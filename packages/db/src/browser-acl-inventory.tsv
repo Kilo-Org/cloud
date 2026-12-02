@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	c2220eaad01081012e3cdcf29766ff1b0c42689bf666cc5b4bdc641d102da632	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	dd12f677b8e8ce5193f60e7e335bed5619db5801a4d0b747e5f7c9557a4e31bb	none
+ENVIRONMENT.md	43488ee742bc6802881bd5fcc7f0775c7f4a022e891a51bc5ed52fe8c8dc0f28	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -902,8 +902,8 @@ packages/web-shared/src/lib/trpc/init.test.ts	dffb6fd39173effe6a3a894f9bcb7315ac
 packages/web-shared/src/lib/trpc/init.ts	e9acb76d65ef7b9574aadc04b4179b75d1496d410ad403347bb85fa7ad46b8c5	none
 packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f5be4e67c9e424d86242bfefcd41940bb4a7	none
 packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	be506afb996f47cad463634fe8f3cf4d8d403cf7d1803bb26349a1ce12f6751b	none
-packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	8d003400c13e8ff4b06e3f321148d7f8cc76714f85e90eacadb765744e69bf9b	none
-packages/web-shared/src/lib/user/server.ts	baf20750266eb7824aa27087ae0a8848b81d6acfee44a6421b24101e0db8beb5	none
+packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	1db48b4c8664a55914432bf6d97a725e48d16145533ea6cbe68aac6153adbdf1	none
+packages/web-shared/src/lib/user/server.ts	700bbbfc11cfa78a25ff4af0869a87e610fffdd1859f553723e4915f198ace5c	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none
 packages/web-shared/src/lib/uts-bff/browser-session.ts	f400986a81067e92d7595df9ce94deb4d11801772669ebf3c69b3e1238d50962	none
 packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	612c2114e3cd4a7ec54e75a090b9c36766dd4fc21a7295fb1af4d227e5f07136	none
@@ -1643,4 +1643,4 @@ services/webhook-agent-ingest/wrangler.jsonc	6ed640c0de74530046f69ad68c3ab38ce42
 tools/i18n/check-catalogs.mjs	f7ad0c354eb750f241c85dd8133a9eeedd0ab3940fba65992e5d5639063f0c34	none
 tools/oxlint/anti-slop/LICENSE	10ed33bf340d6d63dc0633dfc917a346b369b6aa41fe20734aefc6a3fb75ba17	none
 packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts	f0c414e6a8868a6bbe548c38cc44cf16a76040656d87b21c98018a107b243501	none
-apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts	f56422f38aa6fb93f74da5271544638ea237c5e191d643e3752c6634bcd97120	none
+apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts	1f04eb5e34bbaeb9a6d7fdfa92c9236faa2c6b63026e1bf22e9b83049776e1af	none

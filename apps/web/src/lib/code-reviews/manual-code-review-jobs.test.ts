@@ -299,7 +299,7 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
         platformIntegrationId: 'gitlab-integration-1',
         repoFullName: PROJECT_PATH,
         platformProjectId: 501,
-        providerRepositoryId: '501',
+        providerRepositoryId: `${INSTANCE_URL}/-/projects/501`,
         prNumber: 7,
         prUrl: MR_URL,
         prAuthor: 'gl-user',
@@ -321,7 +321,7 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
     ).resolves.toEqual({ reviewId: 'review-gitlab', outputMode: 'provider' });
 
     expect(mockCreateCodeReview).toHaveBeenCalledWith(
-      expect.objectContaining({ platformProjectId: 501, providerRepositoryId: '501' })
+      expect.objectContaining({ platformProjectId: 501, providerRepositoryId: `${INSTANCE_URL}/-/projects/501` })
     );
   });
 

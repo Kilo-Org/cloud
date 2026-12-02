@@ -19,8 +19,9 @@ import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/code-reviews/core';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
-import { addReactionToMR, isMergeCommit, setCommitStatus } from '../adapter';
-import { normalizeGitLabInstanceUrl } from '../instance-url';
+import { addReactionToMR, fetchGitLabMergeRequest, isMergeCommit, setCommitStatus } from '../adapter';
+import { buildGitLabPlatformRepositoryId, buildGitLabUrl, normalizeGitLabInstanceUrl } from '../instance-url';
+import { z } from 'zod';
 import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import {
@@ -35,11 +36,65 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
 const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
+type ProjectWebhookBinding = {
+  integration: PlatformIntegration;
+  projectId: number;
+  instanceUrl: string;
+  claimDelivery: () => Promise<boolean>;
+};
+
+const gitLabWebhookMergeRequestIdentity = z.object({
+  iid: z.number().int().positive(),
+  state: z.literal('opened'),
+  source_project_id: z.number().int().positive(),
+  target_project_id: z.number().int().positive(),
+  source_branch: z.string().min(1),
+  target_branch: z.string().min(1),
+  sha: z.string().min(1),
+  web_url: z.string(),
+});
+
+async function verifyProjectWebhookCheckout(
+  payload: MergeRequestPayload,
+  binding: ProjectWebhookBinding,
+  headSha: string,
+  accessToken: string
+): Promise<boolean> {
+  const { object_attributes: mr, project } = payload;
+  const projectPath = project.path_with_namespace.split('/');
+  if (projectPath.some(segment => !segment || segment === '.' || segment === '..')) return false;
+  const canonicalUrl = buildGitLabUrl(
+    binding.instanceUrl,
+    `/${projectPath.map(encodeURIComponent).join('/')}/-/merge_requests/${mr.iid}`
+  );
+  const provider = gitLabWebhookMergeRequestIdentity.safeParse(await fetchGitLabMergeRequest({
+    accessToken,
+    projectId: binding.projectId,
+    mrIid: mr.iid,
+    instanceUrl: binding.instanceUrl,
+  }));
+  if (!provider.success) return false;
+  const detail = provider.data;
+  return (
+    project.id === binding.projectId &&
+    mr.target_project_id === binding.projectId &&
+    detail.target_project_id === binding.projectId &&
+    detail.iid === mr.iid &&
+    detail.source_project_id === mr.source_project_id &&
+    detail.source_branch === mr.source_branch &&
+    detail.target_branch === mr.target_branch &&
+    detail.sha === headSha &&
+    detail.web_url === canonicalUrl &&
+    mr.url === canonicalUrl
+  );
+}
+
 const DUPLICATE_MERGE_CONTINUATION_REASON = 'Superseded by duplicate merge-commit continuation';
 
 export async function handleMergeRequestCodeReview(
   payload: MergeRequestPayload,
-  integration: GitLabWebhookIntegration
+  integration: GitLabWebhookIntegration,
+  binding?: ProjectWebhookBinding
 ) {
   const { object_attributes: mr, project } = payload;
 
@@ -150,6 +205,20 @@ export async function handleMergeRequestCodeReview(
       return NextResponse.json({ message: 'No head commit found' }, { status: 400 });
     }
 
+    let providerRepositoryId: string | undefined;
+    const boundAccessToken = binding
+      ? await getValidGitLabToken(binding.integration, credentialActor)
+      : undefined;
+    if (binding && boundAccessToken !== undefined) {
+      if (!(await verifyProjectWebhookCheckout(payload, binding, headSha, boundAccessToken))) {
+        return NextResponse.json({ message: 'Merge request no longer matches webhook' }, { status: 200 });
+      }
+      if (!(await binding.claimDelivery())) {
+        return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
+      }
+      providerRepositoryId = buildGitLabPlatformRepositoryId(binding);
+    }
+
     const reviewScope = {
       owner,
       platform: 'gitlab',
@@ -165,6 +234,9 @@ export async function handleMergeRequestCodeReview(
       await shouldSkipUpdateForMergeCommit({
         action: mr.action,
         check: async () => {
+          if (binding && boundAccessToken) {
+            return isMergeCommit(boundAccessToken, mr.source_project_id, headSha, binding.instanceUrl);
+          }
           const integrationForCheck = await getIntegrationById(integration.id);
           if (!integrationForCheck) return false;
           const checkMetadata = integrationForCheck.metadata as {
@@ -224,7 +296,7 @@ export async function handleMergeRequestCodeReview(
     // Status cleanup must run before the duplicate-review return so
     // redeliveries still clean up stale statuses on superseded SHAs even
     // when the new review already exists.
-    const fullIntegration = await getIntegrationById(integration.id);
+    const fullIntegration = binding?.integration ?? await getIntegrationById(integration.id);
     const metadata = fullIntegration?.metadata as {
       gitlab_instance_url?: string;
     } | null;
@@ -272,7 +344,7 @@ export async function handleMergeRequestCodeReview(
       headSha,
       platform: PLATFORM.GITLAB,
       platformProjectId: project.id,
-      providerRepositoryId: String(project.id),
+      providerRepositoryId,
       triggerSource: 'webhook',
     });
 
@@ -588,7 +660,8 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
 
 export async function handleMergeRequest(
   payload: MergeRequestPayload,
-  integration: GitLabWebhookIntegration
+  integration: GitLabWebhookIntegration,
+  binding?: ProjectWebhookBinding
 ) {
   const { action } = payload.object_attributes;
 
@@ -596,7 +669,7 @@ export async function handleMergeRequest(
     case GITLAB_ACTION.OPEN:
     case GITLAB_ACTION.UPDATE:
     case GITLAB_ACTION.REOPEN:
-      return handleMergeRequestCodeReview(payload, integration);
+      return handleMergeRequestCodeReview(payload, integration, binding);
     default:
       return NextResponse.json({ message: 'Event received' }, { status: 200 });
   }

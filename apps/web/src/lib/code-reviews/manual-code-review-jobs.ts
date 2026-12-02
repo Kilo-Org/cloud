@@ -29,6 +29,7 @@ import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integ
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
+import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   authorizeProject,
   gitlabReviewErrorToTrpcError,
@@ -655,6 +656,7 @@ async function resolveConnectedGitLabSource(
       providerRepositoryId: resolveGitLabProviderRepositoryId({
         providerTargetProjectId: mergeRequest.target_project_id,
         authorizedProjectId: access.repositoryId,
+        instanceUrl: access.instanceUrl,
       }),
     });
   } catch (error) {
@@ -715,6 +717,7 @@ function buildGitLabSource(params: {
 function resolveGitLabProviderRepositoryId(params: {
   providerTargetProjectId: number | undefined;
   authorizedProjectId: number;
+  instanceUrl: string;
 }): string | undefined {
   if (params.providerTargetProjectId === undefined) {
     return undefined;
@@ -726,7 +729,7 @@ function resolveGitLabProviderRepositoryId(params: {
         'GitLab returned a merge request for a project that does not match the authorized connection. Check the link and try again.',
     });
   }
-  return String(params.providerTargetProjectId);
+  return buildGitLabPlatformRepositoryId({ instanceUrl: params.instanceUrl, projectId: params.providerTargetProjectId });
 }
 
 function parseGitHubPullRequestUrl(url: string): ParsedGitHubPullRequestUrl {

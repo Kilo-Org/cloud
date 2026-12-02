@@ -999,22 +999,25 @@ describe('the scheduled Web receiver', () => {
       legacy.mockResolvedValue(null);
       const monthly = 'usage-partition-maintenance';
       const slot = Date.UTC(2026, 10, 1);
-      const worker = await workerInvocation(slot, undefined, monthly);
-      const native = vercelInvocation(slot, monthly);
       const late = 7 * 24 * 60 * WEB_CRON_MINUTE_MS;
-      const firstDelivery = first === 'worker' ? slot : slot + late;
-      const clock = jest.spyOn(Date, 'now').mockReturnValue(firstDelivery);
+      const native = vercelInvocation(slot, monthly);
+      jest.useFakeTimers({ now: first === 'worker' ? slot : slot + late });
+      try {
+        const firstRequest =
+          first === 'worker' ? await workerInvocation(slot, undefined, monthly) : native;
+        const result = await runWebCron(firstRequest, monthly, legacy, run);
+        expect(result.status).toBe(200);
+        expect(result.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
 
-      const result = await runWebCron(first === 'worker' ? worker : native, monthly, legacy, run);
-      expect(result.status).toBe(200);
-      expect(result.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
-
-      clock.mockReturnValue(slot + 2 * late);
-      const duplicate = await runWebCron(native, monthly, legacy, run);
-      expect(duplicate.status).toBe(204);
-      expect(duplicate.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
-      expect((await runWebCron(vercelInvocation(slot), job, legacy, run)).status).toBe(400);
-      expect(run).toHaveBeenCalledTimes(1);
+        jest.setSystemTime(slot + 2 * late);
+        const duplicate = await runWebCron(native, monthly, legacy, run);
+        expect(duplicate.status).toBe(204);
+        expect(duplicate.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
+        expect((await runWebCron(vercelInvocation(slot), job, legacy, run)).status).toBe(400);
+        expect(run).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
     }
   );
 

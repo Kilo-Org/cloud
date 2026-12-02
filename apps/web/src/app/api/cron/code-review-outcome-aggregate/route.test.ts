@@ -59,7 +59,8 @@ describe('GET /api/cron/code-review-outcome-aggregate', () => {
     );
   });
 
-  it.each([outcomeMock, openStockMock])('returns 500 when either collector fails', collector => {
+  it.each(['outcome', 'open stock'])('returns 500 when the %s collector fails', async name => {
+    const collector = name === 'outcome' ? outcomeMock : openStockMock;
     collector.mockResolvedValue('failed');
 
     const response = await GET(request('Bearer cron-secret'));

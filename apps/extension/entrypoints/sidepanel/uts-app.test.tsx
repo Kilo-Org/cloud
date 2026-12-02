@@ -122,9 +122,9 @@ describe('UTS panel account state', () => {
 
     state.channel?.dispatchEvent(new Event('message'));
 
-    await new Promise(resolve => {
-      setTimeout(resolve, 20);
-    });
+    const settled = Promise.withResolvers<void>();
+    setTimeout(settled.resolve, 20);
+    await settled.promise;
     expect(screen.getByText('signed in as synthetic@example.test')).toBeTruthy();
     expect(screen.queryByText('Session check failed')).toBeNull();
     expect(state.clearAccountScopedState).not.toHaveBeenCalled();

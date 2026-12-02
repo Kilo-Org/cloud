@@ -1,3 +1,4 @@
+/* eslint-disable import/max-dependencies, max-lines -- the release panel composes its auth states, the account stores and the signed-in surface */
 import { browser } from '#imports';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -60,7 +61,10 @@ function identityChange(
 ): 'change' | 'same' {
   if (status.kind === 'signedIn') {
     const identity = `uts:${status.grantId}`;
-    return previous === null ? (legacyDetected ? 'change' : 'same') : previous === identity ? 'same' : 'change';
+    if (previous === null) {
+      return legacyDetected ? 'change' : 'same';
+    }
+    return previous === identity ? 'same' : 'change';
   }
   if (status.kind === 'signedOut' && status.reason === 'expired') {
     return 'change';
@@ -255,7 +259,7 @@ export function UtsApp({
         return;
       }
       operation.current = null;
-      const current = phaseRef.current;
+      const { current } = phaseRef;
       if (
         status.kind === 'signedIn' &&
         current.kind === 'signedIn' &&

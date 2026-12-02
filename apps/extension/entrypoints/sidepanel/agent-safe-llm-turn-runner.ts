@@ -1,3 +1,4 @@
+/* eslint-disable sort-keys -- option and tool-context objects are listed in the order the runner forwards them */
 /* eslint-disable import/max-dependencies -- The safe turn runner wires every safe-mode tool family: browser tools, workflows, remote MCP, and web search. */
 import type {
   AgentConversationEvent,

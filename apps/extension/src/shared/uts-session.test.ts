@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- one suite covers the extension session's commit, refresh and per-scope token supply */
+/* eslint-disable max-lines, vitest/no-conditional-in-test -- one suite covers the extension session's commit, refresh and per-scope token supply */
 import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -238,17 +238,16 @@ describe('extension account session commitment', () => {
     await network.arrived;
     network.respond(tokenResponse(canonical));
     const signed = await signingIn;
+    expect(signed.kind).toBe('signedIn');
     if (signed.kind !== 'signedIn') {
       throw new Error('expected a signed-in status');
     }
     const requestsAfterSignIn = network.urls.length;
 
-    const gateway = await utsAccessToken(
-      dev,
-      'kilo-gateway:inference',
-      { grantId: signed.grantId, subject },
-      new AbortController().signal
-    );
+    const gateway = await utsAccessToken(dev, 'kilo-gateway:inference', {
+      account: { grantId: signed.grantId, subject },
+      signal: new AbortController().signal,
+    });
 
     expect(network.urls).toHaveLength(requestsAfterSignIn);
     const [, encoded] = z
@@ -270,6 +269,7 @@ describe('extension account session commitment', () => {
     await network.arrived;
     network.respond(tokenResponse(canonical));
     const signed = await signingIn;
+    expect(signed.kind).toBe('signedIn');
     if (signed.kind !== 'signedIn') {
       throw new Error('expected a signed-in status');
     }
@@ -280,8 +280,8 @@ describe('extension account session commitment', () => {
       const request = input instanceof Request ? input : new Request(input, init);
       const body = new URLSearchParams(await request.text());
       requests.push(body);
-      const scope = 'kilo-gateway:inference';
-      const token = accessToken('development', account.grantId, scope);
+      const tokenScope = 'kilo-gateway:inference';
+      const token = accessToken('development', account.grantId, tokenScope);
       return Response.json({
         access_token: token,
         expires_in: 600,
@@ -290,23 +290,21 @@ describe('extension account session commitment', () => {
             access_token: token,
             audience: 'kilo-gateway',
             expires_in: 600,
-            scope,
+            scope: tokenScope,
             token_type: 'Bearer',
           },
         ],
         refresh_token: rotated,
         refresh_token_expires_in: 3600,
-        scope,
+        scope: tokenScope,
         token_type: 'Bearer',
       });
     });
     vi.useFakeTimers({ now: Date.now() + 10 * 60 * 1000 });
-    const token = await utsAccessToken(
-      dev,
-      'kilo-gateway:inference',
+    const token = await utsAccessToken(dev, 'kilo-gateway:inference', {
       account,
-      new AbortController().signal
-    );
+      signal: new AbortController().signal,
+    });
     vi.useRealTimers();
 
     expect(requests[0]?.getAll('resource')).toStrictEqual([dev.gatewayResource]);
@@ -332,12 +330,10 @@ describe('extension account session commitment', () => {
     await expect(signingIn).resolves.toMatchObject({ kind: 'signedIn' });
 
     await expect(
-      utsAccessToken(
-        dev,
-        'kilo-gateway:inference',
-        { grantId: crypto.randomUUID(), subject },
-        new AbortController().signal
-      )
+      utsAccessToken(dev, 'kilo-gateway:inference', {
+        account: { grantId: crypto.randomUUID(), subject },
+        signal: new AbortController().signal,
+      })
     ).rejects.toMatchObject({ reason: 'expired' });
   });
 

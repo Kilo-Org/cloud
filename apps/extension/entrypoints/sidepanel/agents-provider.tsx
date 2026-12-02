@@ -41,7 +41,7 @@ export const ExtensionAgentsProvider = ({
   isActive?: boolean;
   organizationId: string | null;
 }): JSX.Element => {
-  const apiBaseUrl = credential.apiBaseUrl;
+  const { apiBaseUrl } = credential;
   const sessionIngestWsUrl = getSessionIngestWsUrl();
 
   // Create-once via lazy useRef — matching web's CloudAgentProvider pattern.

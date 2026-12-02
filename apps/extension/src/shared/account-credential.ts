@@ -34,7 +34,11 @@ export const utsCredential = (
 ): AccountCredential => ({
   apiBaseUrl: target.resource,
   identity: `uts:${account.grantId}`,
-  tokenFor: scope => utsAccessToken(target, scope, account, signal ?? new AbortController().signal),
+  tokenFor: scope =>
+    utsAccessToken(target, scope, {
+      account,
+      signal: signal ?? new AbortController().signal,
+    }),
 });
 
 /*

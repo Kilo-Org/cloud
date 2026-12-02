@@ -303,7 +303,7 @@ export async function mintTokens(
       const { expiresAt } = claimsOf(target, issued.access_token, issued.scope);
       tokens.set(issued.scope, { expiresAt, token: issued.access_token });
     }
-    const first = issued_tokens[0];
+    const [first] = issued_tokens;
     if (first === undefined) {
       throw new UtsAuthError('issuer');
     }

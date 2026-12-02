@@ -197,8 +197,7 @@ export function signInUts(
 export function utsAccessToken(
   target: UtsTarget,
   scope: ExtensionUtsScope,
-  expected: UtsAccount,
-  signal: AbortSignal
+  { account: expected, signal }: { account: UtsAccount; signal: AbortSignal }
 ): Promise<string> {
   const live = (): string | undefined => {
     const cached = accessTokens.get(cacheKey(target, scope));

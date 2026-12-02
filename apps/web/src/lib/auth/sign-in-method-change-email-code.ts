@@ -194,12 +194,13 @@ export type ConsumeSignInMethodChangeCodeResult = 'ok' | 'invalid' | 'locked' | 
 export async function consumeSignInMethodChangeCode(
   binding: SignInMethodChangeCodeBinding,
   code: string,
-  challengeId: string
+  challengeId: string,
+  transaction?: DrizzleTransaction
 ): Promise<ConsumeSignInMethodChangeCodeResult> {
   const tokenHash = await hashCode(binding, code);
   const normalizedEmail = normalizeEmail(binding.email);
 
-  return db.transaction(async tx => {
+  const consume = async (tx: DrizzleTransaction): Promise<ConsumeSignInMethodChangeCodeResult> => {
     await lockAccountCodes(tx, normalizedEmail);
 
     const failures = await failedAttempts(tx, normalizedEmail);
@@ -239,7 +240,8 @@ export async function consumeSignInMethodChangeCode(
       .set({ consumed_at: sql`NOW()` })
       .where(challengeFilter(challengeId));
     return 'ok';
-  });
+  };
+  return transaction ? consume(transaction) : db.transaction(consume);
 }
 
 /** Removes a new code when its email could not be sent. */

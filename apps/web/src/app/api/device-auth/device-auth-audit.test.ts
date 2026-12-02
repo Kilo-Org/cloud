@@ -14,6 +14,7 @@ import {
   auth_audit_logs,
   device_auth_requests,
   legacy_device_auth_issuance,
+  magic_link_tokens,
   type User,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -23,7 +24,9 @@ import {
   getUserFromAuth,
   getUserFromSessionForCredentialIssuance,
 } from '@kilocode/web-shared/lib/user/server';
-import { createDeviceAuthRequest } from '@/lib/device-auth/device-auth';
+import { createDeviceAuthRequest, DEVICE_AUTH_REFUSAL_CODES } from '@/lib/device-auth/device-auth';
+import { createPendingLink } from '@/lib/auth/pending-link';
+import { createSignInMethodChangeCode } from '@/lib/auth/sign-in-method-change-email-code';
 import { createDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewer-token';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 import { POST as approve } from './tokens/route';
@@ -53,11 +56,17 @@ async function signedInUser(): Promise<User> {
   return user;
 }
 
-function approveRequest(code: string) {
+function approveRequest(
+  code: string,
+  pendingLinkProof?: { pending_link_code: string; pending_link_challenge_id: string }
+) {
   return new Request(`${APP_URL}/api/device-auth/tokens`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: new URL(APP_URL).origin },
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({
+      code,
+      ...(pendingLinkProof && { add_pending_link: true, ...pendingLinkProof }),
+    }),
   });
 }
 
@@ -301,9 +310,43 @@ describe('device authorization audit rows', () => {
   });
 
   it('rejects an approval queued behind cutover with the deployment selector off', async () => {
-    await signedInUser();
+    const user = await signedInUser();
+    const webSessionId = crypto.randomUUID();
+    mockSession.mockResolvedValue({ user, webSessionId, authFailedResponse: null });
     const before = await createDeviceAuthRequest({});
-    const pending = await createDeviceAuthRequest({});
+    const { secret } = await createPendingLink({
+      kiloUserId: user.id,
+      kind: 'existing_account',
+      identity: {
+        google_user_email: user.google_user_email,
+        google_user_name: 'Test User',
+        google_user_image_url: '',
+        hosted_domain: '@@github@@',
+        provider: 'github',
+        provider_account_id: 'device-auth-cutover-fixture',
+        display_name: null,
+      },
+      emailCodeAllowed: true,
+    });
+    const pending = await createDeviceAuthRequest({ pendingLinkToken: secret });
+    const proof = await createSignInMethodChangeCode({
+      userId: user.id,
+      email: user.google_user_email,
+      change: 'link',
+      provider: 'github',
+      webSessionId,
+    });
+    if (proof.status !== 'created') throw new Error(`Expected a code, got ${proof.status}`);
+    const wrongCode = proof.code === '000000' ? '000001' : '000000';
+    const wrong = await approve(
+      approveRequest(pending.userCode, {
+        pending_link_challenge_id: proof.challengeId,
+        pending_link_code: wrongCode,
+      })
+    );
+    expect(await wrong.json()).toMatchObject({
+      error: DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid,
+    });
     expect((await approve(approveRequest(before.userCode))).status).toBe(200);
 
     const barrier = eq(legacy_device_auth_issuance.id, 1);
@@ -318,7 +361,14 @@ describe('device authorization audit rows', () => {
       await allowCommit.promise;
     });
     const started = Promise.race([closing.promise, activate.then(() => closing.promise)]);
-    const approval = started.then(() => approve(approveRequest(pending.userCode)));
+    const approval = started.then(() =>
+      approve(
+        approveRequest(pending.userCode, {
+          pending_link_challenge_id: proof.challengeId,
+          pending_link_code: proof.code,
+        })
+      )
+    );
     try {
       const activationPid = await started;
       let queued = false;
@@ -337,6 +387,11 @@ describe('device authorization audit rows', () => {
       const response = await approval;
       expect(response.status).toBe(410);
       expect(await response.json()).toEqual({ error: 'LEGACY_CREDENTIAL_ISSUANCE_RETIRED' });
+      const [challenge] = await db
+        .select({ attempts: magic_link_tokens.attempts, consumedAt: magic_link_tokens.consumed_at })
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.challenge_id, proof.challengeId));
+      expect(challenge).toEqual({ attempts: 1, consumedAt: null });
       const redeemCode = (deviceCode: string) =>
         redeem(
           new Request(`${APP_URL}/api/device-auth/token`, {

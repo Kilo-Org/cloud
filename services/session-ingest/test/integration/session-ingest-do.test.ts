@@ -1464,11 +1464,21 @@ describe('SessionIngestDO integration', () => {
         r2Key,
         JSON.stringify([{ ...modifiedFile, patch: 'x'.repeat(MAX_SESSION_DIFF_READ_BYTES) }])
       );
-      await stub.ingest([{ type: 'session_diff', data: [] }], kiloUserId, sessionId, 1, 1000, {
-        session_diff: r2Key,
-      });
+      await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        { session_diff: r2Key },
+        true
+      );
 
       expect(await stub.readSessionDiff()).toEqual({
+        kind: 'too_large',
+        maximumBytes: MAX_SESSION_DIFF_READ_BYTES,
+      });
+      expect(await stub.readPersonalSessionDiff()).toEqual({
         kind: 'too_large',
         maximumBytes: MAX_SESSION_DIFF_READ_BYTES,
       });

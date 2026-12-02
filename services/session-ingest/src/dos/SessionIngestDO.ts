@@ -674,14 +674,16 @@ export class SessionIngestDO extends DurableObject<Env> {
     r2References?: Record<string, string>,
     personalUpload?: true
   ): Promise<IngestResult> {
-    const inlineDiff =
-      personalUpload && ingestedAt !== undefined && r2References?.session_diff === undefined
+    const diffCandidate =
+      personalUpload && ingestedAt !== undefined
         ? payload.findLast(item => item.type === 'session_diff')
         : undefined;
-    const inlineDiffBody = inlineDiff ? JSON.stringify(inlineDiff.data) : undefined;
+    const candidateR2Key = diffCandidate ? r2References?.session_diff : undefined;
+    const candidateBody =
+      diffCandidate && !candidateR2Key ? JSON.stringify(diffCandidate.data) : undefined;
     const provenVersion =
-      inlineDiffBody !== undefined && ingestedAt !== undefined
-        ? await personalDiffVersion(ingestedAt, inlineDiffBody)
+      diffCandidate && ingestedAt !== undefined
+        ? await personalDiffVersion(ingestedAt, candidateBody ?? '{}', candidateR2Key)
         : null;
     const deletedRow = this.db
       .select({ value: ingestMeta.value })
@@ -746,6 +748,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     // storing rows must not leave their contributions missing from the total: a retried batch
     // replaces identical rows, so it moves nothing, and a total that exists is never re-seeded.
     this.ctx.storage.transactionSync(() => {
+      let sawOrgHint = false;
       for (const item of payload) {
         const { item_id, item_type } = getItemIdentity(item);
 
@@ -825,7 +828,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         const r2Key = r2References?.[item_id];
         const itemDataJson = r2Key
           ? '{}'
-          : ((item === inlineDiff ? inlineDiffBody : undefined) ?? JSON.stringify(item.data));
+          : ((item === diffCandidate ? candidateBody : undefined) ?? JSON.stringify(item.data));
         const itemDataR2Key = r2Key ?? null;
         // A message row stores its contribution beside the body it was decided from, so a
         // later version of the row moves the running total without reading that body. An
@@ -940,6 +943,7 @@ export class SessionIngestDO extends DurableObject<Env> {
               transitionId: incomingByKey.statusTransitionId ?? null,
             }
           );
+        if (item.type === 'session_diff' && item.orgId != null) sawOrgHint = true;
         for (const extractor of INGEST_META_EXTRACTORS) {
           if (
             olderThanIncomingStatus &&
@@ -950,13 +954,7 @@ export class SessionIngestDO extends DurableObject<Env> {
             continue;
           const maybeValue = extractor.extract(item);
           if (maybeValue !== undefined) {
-            if (extractor.key === 'orgId' && maybeValue !== null) {
-              // The diff items commit before the asynchronous organization projection.
-              writeIngestMetaIfChanged(this.db, {
-                key: 'personalDiffOrganizationFence',
-                incomingValue: 'true',
-              });
-            }
+            if (extractor.key === 'orgId' && maybeValue !== null) sawOrgHint = true;
             incomingByKey[extractor.key] = maybeValue;
           }
         }
@@ -980,12 +978,23 @@ export class SessionIngestDO extends DurableObject<Env> {
           }
         }
       }
+      if (sawOrgHint) {
+        // Content is committed before the organization projection.
+        writeIngestMetaIfChanged(this.db, {
+          key: 'personalDiffOrganizationFence',
+          incomingValue: 'true',
+        });
+      }
       if (storedItems.some(item => item.type === 'session_diff')) {
         const version =
           provenVersion &&
-          inlineDiff &&
-          storedItems.includes(inlineDiff) &&
-          storedItems.some(item => item.type === 'kilo_meta' && item.data.orgId === undefined) &&
+          diffCandidate &&
+          storedItems.includes(diffCandidate) &&
+          (diffCandidate.orgId === null ||
+            (diffCandidate.orgId === undefined &&
+              storedItems.some(
+                item => item.type === 'kilo_meta' && item.data.orgId === undefined
+              ))) &&
           !hasIngestMeta(this.db, 'orgId') &&
           !hasIngestMeta(this.db, 'personalDiffOrganizationFence')
             ? provenVersion
@@ -1675,7 +1684,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (!isPersonal()) return null;
     const version = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
     if (version === null) return null;
-    const diff = await readProvenPersonalDiff(this.db, version);
+    const diff = await readProvenPersonalDiff(this.db, this.env.SESSION_INGEST_R2, version);
     return isPersonal() && readIngestMetaValue(this.db, 'provenPersonalDiffVersion') === version
       ? diff
       : null;

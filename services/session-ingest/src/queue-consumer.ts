@@ -13,6 +13,7 @@ import {
 import { getSessionIngestDO, type IngestResult } from './dos/SessionIngestDO';
 import { provePersonalDiffUpload } from './services/session-access';
 import { withDORetry } from '@kilocode/worker-utils';
+import { userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/metadata';
 export { createItemExtractor } from './ingest/item-extractor';
 import { createItemExtractor } from './ingest/item-extractor';
@@ -150,23 +151,30 @@ async function ingestStagedSessionItems(
   mergedAttentionSignals: AttentionSignal[]
 ): Promise<boolean> {
   const chunker = createIngestChunker(env, msg, mergedChanges, mergedAttentionSignals);
-  const parseError = await streamSessionItems(msg.r2Key, body, rawItem => chunker.stage(rawItem));
+  const { parseError, complete } = await streamSessionItems(
+    msg.r2Key,
+    body,
+    userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true,
+    rawItem => chunker.stage(rawItem)
+  );
 
   if (parseError) {
     throw new MalformedIngestPayloadError(msg.r2Key, parseError);
   }
 
   // Handle any remaining items not flushed yet.
-  await chunker.flushChunkToSessionDO(true);
+  await chunker.flushChunkToSessionDO(complete);
   return chunker.wasAccepted();
 }
 
 async function streamSessionItems(
   r2Key: string,
   body: ReadableStream<Uint8Array>,
+  observeStructure: boolean,
   onItem: (rawItem: Record<string, unknown>) => Promise<boolean>
-): Promise<Error | null> {
-  const { tokenizer, pending, getParseError } = createItemExtractor(r2Key);
+): Promise<{ parseError: Error | null; complete: boolean }> {
+  const extractor = createItemExtractor(r2Key, { observeStructure });
+  const { tokenizer, pending } = extractor;
   const reader = body.getReader();
   let completed = false;
 
@@ -183,13 +191,16 @@ async function streamSessionItems(
       while (pending.length > 0) {
         const rawItem = pending.shift();
         if (!rawItem) break;
-        if (!(await onItem(rawItem))) return null;
+        if (!(await onItem(rawItem))) return { parseError: null, complete: false };
       }
 
       if (result.done) break;
     }
 
-    return getParseError();
+    return {
+      parseError: extractor.getParseError(),
+      complete: observeStructure && extractor.isComplete() && extractor.getSkippedItemCount() === 0,
+    };
   } finally {
     if (!completed) {
       await reader.cancel().catch(err => {
@@ -234,7 +245,11 @@ function projectItemForRpc(item: SessionDataItem): SessionDataItem | null {
       return { type: 'session', data };
     }
     case 'session_diff':
-      return { type: 'session_diff', data: [] };
+      return {
+        type: 'session_diff',
+        data: [],
+        ...(item.orgId === undefined ? {} : { orgId: item.orgId }),
+      };
     case 'model':
       return { type: 'model', data: [] };
     case 'session_open':
@@ -310,7 +325,7 @@ function createIngestChunker(
 
     // Earlier chunks cannot attest that a later chunk will not name an organization.
     const personalUpload =
-      endOfUpload && completeUpload && !r2References?.session_diff
+      endOfUpload && completeUpload
         ? await provePersonalDiffUpload(env, kiloUserId, sessionId, items)
         : undefined;
     completeUpload = false;
@@ -325,7 +340,7 @@ function createIngestChunker(
           ingestVersion,
           ingestedAt,
           r2References,
-          ...(personalUpload ? ([personalUpload] as const) : [])
+          personalUpload
         ),
       'SessionIngestDO.ingest'
     );
@@ -408,7 +423,9 @@ function createIngestChunker(
     }
 
     if (offloadToR2) {
-      const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${ingestedAt}`;
+      const version =
+        item.type === 'session_diff' ? `${ingestedAt}-${crypto.randomUUID()}` : ingestedAt;
+      const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${version}`;
       const staged = await withDORetry(
         () => getSessionIngestDO(env, { kiloUserId, sessionId }),
         async stub => {

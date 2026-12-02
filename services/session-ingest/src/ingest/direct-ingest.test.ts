@@ -216,6 +216,7 @@ describe('agent_notification direct ingest', () => {
     for (const { items, managedDiffs, proven } of [
       { items: [meta, diff], managedDiffs: true, proven: true },
       { items: [diff], managedDiffs: true, proven: false },
+      { items: [{ ...diff, orgId: null }], managedDiffs: true, proven: true },
       { items: [meta, diff], managedDiffs: false, proven: false },
     ]) {
       const { request, ingest } = makeRequest({
@@ -233,6 +234,18 @@ describe('agent_notification direct ingest', () => {
         ...(proven ? [undefined, true] : [])
       );
     }
+  });
+
+  it('writes a personal diff without proof when the provenance lookup fails', async () => {
+    const items = [{ type: 'session_diff', orgId: null, data: [] }];
+    const { request, ingest } = makeRequest({
+      items,
+      managedDiffs: true,
+      sessionRow: { parentSessionId: null },
+      sessionLookupError: new Error('database unavailable'),
+    });
+    expect((await handleDirectIngestRequest(request)).status).toBe(200);
+    expect(ingest).toHaveBeenCalledExactlyOnceWith(items, 'usr_agent', 'ses_agent', 1, 1);
   });
 
   it('drops an invalid agent_notification item and dispatches the valid one', async () => {

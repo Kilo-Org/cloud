@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, isNull, lt } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, lt } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { sha256Hex } from '@kilocode/worker-utils';
@@ -785,28 +785,46 @@ function parseSessionDiffFiles(text: string): SessionDiffFile[] | null {
   return files;
 }
 
-export function personalDiffVersion(ingestedAt: number, body: string): Promise<string> {
-  return sha256Hex(`${ingestedAt}\n${body}`);
+export function personalDiffVersion(
+  ingestedAt: number,
+  body: string,
+  r2Key: string | null | undefined
+): Promise<string> {
+  return sha256Hex(r2Key ? `r2\n${ingestedAt}\n${r2Key}` : `${ingestedAt}\n${body}`);
+}
+
+async function readDiffReference(ref: ItemDataRef, r2: R2Bucket): Promise<SessionDiffRead | null> {
+  const result = await readBoundedItemText(ref, r2, MAX_SESSION_DIFF_READ_BYTES);
+  if (result.kind === 'r2_missing') return null;
+  if (result.kind === 'too_large')
+    return { kind: 'too_large', maximumBytes: MAX_SESSION_DIFF_READ_BYTES };
+  const files = parseSessionDiffFiles(result.text);
+  return files ? { kind: 'value', files } : { kind: 'invalid_data' };
 }
 
 export async function readProvenPersonalDiff(
   db: DrizzleSqliteDODatabase,
+  r2: R2Bucket,
   provenVersion: string
 ): Promise<SessionDiffRead | null> {
   const row = db
-    .select({ itemData: ingestItems.item_data, ingestedAt: ingestItems.ingested_at })
+    .select({
+      item_data: ingestItems.item_data,
+      item_data_r2_key: ingestItems.item_data_r2_key,
+      ingestedAt: ingestItems.ingested_at,
+    })
     .from(ingestItems)
-    .where(and(eq(ingestItems.item_id, 'session_diff'), isNull(ingestItems.item_data_r2_key)))
+    .where(eq(ingestItems.item_id, 'session_diff'))
     .get();
   if (
     !row ||
     row.ingestedAt === null ||
-    (await personalDiffVersion(row.ingestedAt, row.itemData)) !== provenVersion
+    (await personalDiffVersion(row.ingestedAt, row.item_data, row.item_data_r2_key)) !==
+      provenVersion
   ) {
     return null;
   }
-  const files = parseSessionDiffFiles(row.itemData);
-  return files ? { kind: 'value', files } : { kind: 'invalid_data' };
+  return (await readDiffReference(row, r2)) ?? { kind: 'retryable_failure' };
 }
 
 /**
@@ -833,14 +851,8 @@ export async function readSessionDiff(
   let ref = resolveDiff();
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!ref) return { kind: 'value', files: [] };
-    const result = await readBoundedItemText(ref, r2, MAX_SESSION_DIFF_READ_BYTES);
-    if (result.kind === 'too_large') {
-      return { kind: 'too_large', maximumBytes: MAX_SESSION_DIFF_READ_BYTES };
-    }
-    if (result.kind === 'text') {
-      const files = parseSessionDiffFiles(result.text);
-      return files ? { kind: 'value', files } : { kind: 'invalid_data' };
-    }
+    const result = await readDiffReference(ref, r2);
+    if (result !== null) return result;
     const current = resolveDiff();
     if (isSameItemReference(ref, current)) break;
     ref = current;

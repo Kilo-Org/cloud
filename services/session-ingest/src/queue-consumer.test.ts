@@ -224,19 +224,24 @@ describe('queue', () => {
     expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
   });
 
-  it.each([false, true])(
-    'proves only a complete personal envelope (trailing organization: %s)',
-    async lateOrg => {
+  it.each(['personal', 'offloaded', 'late-org', 'truncated', 'extractor-skip'] as const)(
+    'proves only a complete personal envelope (%s)',
+    async variant => {
       const ingest = vi.fn(async (..._args: unknown[]) => ({ changes: [] }));
       mockIngestWithR2(ingest);
       const limit = vi.fn(async () => [{ session_id: 'ses_queued_diff' }]);
       const where = vi.fn(() => ({ limit }));
       const from = vi.fn(() => ({ where }));
       vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+      const diff = {
+        type: 'session_diff',
+        orgId: null,
+        data: variant === 'offloaded' ? [{ file: 'edit.ts', patch: 'x'.repeat(150) }] : [],
+      };
       const data = [
         { type: 'kilo_meta', data: { platform: 'cli' } },
-        { type: 'session_diff', data: [] },
-        ...(lateOrg
+        diff,
+        ...(variant === 'late-org'
           ? [
               {
                 type: 'kilo_meta',
@@ -244,12 +249,15 @@ describe('queue', () => {
               },
             ]
           : []),
+        ...(variant === 'extractor-skip' ? [3] : []),
       ];
+      const wire = JSON.stringify({ data });
       const env = {
         HYPERDRIVE: { connectionString: 'postgres://unused' },
         USER_BEARER_ACCEPT: 'legacy-and-uts',
         SESSION_INGEST_R2: {
-          get: async () => new Response(JSON.stringify({ data })),
+          get: async () => new Response(variant === 'truncated' ? wire.slice(0, -1) : wire),
+          put: vi.fn(async () => undefined),
           delete: vi.fn(async () => undefined),
         },
       } as never;
@@ -274,8 +282,13 @@ describe('queue', () => {
         { waitUntil: vi.fn() } as unknown as ExecutionContext
       );
       expect(ack).toHaveBeenCalledOnce();
+      expect(ingest.mock.calls[0]?.[0]).toContainEqual(
+        variant === 'offloaded' ? { ...diff, data: [] } : diff
+      );
       expect(ingest.mock.calls.map(args => args[6])).toEqual(
-        lateOrg ? [undefined, undefined] : [true]
+        variant === 'late-org'
+          ? [undefined, undefined]
+          : [variant === 'personal' || variant === 'offloaded' ? true : undefined]
       );
     }
   );
@@ -337,7 +350,8 @@ describe('queue', () => {
       'ses_compacted',
       1,
       456,
-      { 'message/msg_compacted': expectedR2Key }
+      { 'message/msg_compacted': expectedR2Key },
+      undefined
     );
     expect(deleteObject).toHaveBeenCalledWith('staging/items');
     expect(ack).toHaveBeenCalledTimes(1);
@@ -405,7 +419,8 @@ describe('queue', () => {
       'ses_meta',
       1,
       456,
-      { kilo_meta: expectedR2Key }
+      { kilo_meta: expectedR2Key },
+      undefined
     );
     expect(deleteObject).toHaveBeenCalledWith('staging/meta');
     expect(ack).toHaveBeenCalledTimes(1);
@@ -469,7 +484,8 @@ describe('queue', () => {
       'ses_status',
       1,
       456,
-      { session_status: expectedR2Key }
+      { session_status: expectedR2Key },
+      undefined
     );
     expect(deleteObject).toHaveBeenCalledWith('staging/status');
     expect(ack).toHaveBeenCalledTimes(1);
@@ -533,7 +549,8 @@ describe('queue', () => {
       'ses_duplicate',
       1,
       1,
-      { 'message/msg_same': expectedR2Key }
+      { 'message/msg_same': expectedR2Key },
+      undefined
     );
     expect(ingest).toHaveBeenNthCalledWith(
       2,
@@ -542,6 +559,7 @@ describe('queue', () => {
       'ses_duplicate',
       1,
       1,
+      undefined,
       undefined
     );
     expect(deleteObject).toHaveBeenCalledWith('staging/duplicate');
@@ -596,7 +614,15 @@ describe('queue', () => {
     );
 
     expect(ingest).toHaveBeenCalledTimes(1);
-    expect(ingest).toHaveBeenCalledWith(items, 'usr_batch', 'ses_batch', 1, 789, undefined);
+    expect(ingest).toHaveBeenCalledWith(
+      items,
+      'usr_batch',
+      'ses_batch',
+      1,
+      789,
+      undefined,
+      undefined
+    );
     expect(deleteObject).toHaveBeenCalledWith('staging/batch');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
@@ -823,6 +849,7 @@ describe('queue', () => {
       'ses_split',
       1,
       1,
+      undefined,
       undefined
     );
     expect(ingest).toHaveBeenNthCalledWith(
@@ -832,6 +859,7 @@ describe('queue', () => {
       'ses_split',
       1,
       1,
+      undefined,
       undefined
     );
     expect(transaction).toHaveBeenCalledTimes(1);
@@ -1841,6 +1869,7 @@ describe('agent_notification attention signals', () => {
       'ses_agent',
       1,
       1,
+      undefined,
       undefined
     );
     expect(sendAgentSessionNotification).toHaveBeenCalledTimes(1);

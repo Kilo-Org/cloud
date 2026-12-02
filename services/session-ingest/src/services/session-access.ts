@@ -47,6 +47,7 @@ export async function provePersonalDiffUpload(
 ): Promise<true | undefined> {
   if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return undefined;
   let personalMetadata = false;
+  let diffScope: string | null | undefined;
   let hasDiff = false;
   for (const item of items) {
     if (item.type === 'kilo_meta') {
@@ -54,16 +55,17 @@ export async function provePersonalDiffUpload(
       personalMetadata = true;
     } else if (item.type === 'session_diff') {
       hasDiff = true;
+      if (item.orgId != null) return undefined;
+      diffScope = item.orgId;
     }
   }
-  if (
-    personalMetadata &&
-    hasDiff &&
-    (await isPersonalDiffSession(env, kiloUserId, kiloSessionId))
-  ) {
-    return true;
+  if (!hasDiff || (diffScope !== null && !personalMetadata)) return undefined;
+  try {
+    return (await isPersonalDiffSession(env, kiloUserId, kiloSessionId)) ? true : undefined;
+  } catch {
+    console.warn({ event: 'personal_diff_provenance_lookup_failed' });
+    return undefined;
   }
-  return undefined;
 }
 
 export async function resolveAccessibleKiloSession(

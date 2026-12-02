@@ -1,13 +1,15 @@
-const BUILT_IN_ERROR_CLASSES = [
+const SAFE_ERROR_CLASSES = [
   'TypeError',
   'RangeError',
   'SyntaxError',
   'ReferenceError',
   'AbortError',
   'TimeoutError',
+  'DrizzleQueryError',
+  'DatabaseError',
 ] as const;
 
-export type ErrorClass = (typeof BUILT_IN_ERROR_CLASSES)[number] | 'Error' | 'non_error';
+export type ErrorClass = (typeof SAFE_ERROR_CLASSES)[number] | 'Error' | 'non_error';
 
 /**
  * A fixed label for a caught value that is safe to log or rethrow. The message,
@@ -16,5 +18,10 @@ export type ErrorClass = (typeof BUILT_IN_ERROR_CLASSES)[number] | 'Error' | 'no
  */
 export function errorClass(error: unknown): ErrorClass {
   if (!(error instanceof Error)) return 'non_error';
-  return BUILT_IN_ERROR_CLASSES.find(name => name === error.name) ?? 'Error';
+  const name = error.name;
+  const safeClass = SAFE_ERROR_CLASSES.find(safeName => safeName === name);
+  if (safeClass !== undefined) return safeClass;
+
+  const constructorName = error.constructor?.name;
+  return SAFE_ERROR_CLASSES.find(safeName => safeName === constructorName) ?? 'Error';
 }

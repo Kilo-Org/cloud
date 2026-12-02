@@ -121,24 +121,25 @@ test.each([
     outcome: 'guided_enrollment_completed',
     destination: '/users/after-sign-in?callbackPath=%2Fprofile',
   },
-])('a $outcome result resumes the guided flow without announcing a session', async ({
-  outcome,
-  destination,
-}) => {
-  await mount(Response.json({ outcome, location: destination }), (container, assign) => {
-    expect(assign).toHaveBeenCalledTimes(1);
-    expect(assign).toHaveBeenCalledWith(new URL(`${origin}${destination}`));
-    expect(container.querySelector('a[href="/byok"]')).toBeNull();
-    expect(container.querySelector('h1')?.textContent).not.toBe('Signed in with ChatGPT');
-    expect(container.textContent).not.toContain('Signed in');
-  });
-});
+])(
+  'a $outcome result resumes the guided flow without announcing a session',
+  async ({ outcome, destination }) => {
+    await mount(Response.json({ outcome, location: destination }), (container, assign) => {
+      expect(assign).toHaveBeenCalledTimes(1);
+      expect(assign).toHaveBeenCalledWith(new URL(`${origin}${destination}`));
+      expect(container.querySelector('a[href="/byok"]')).toBeNull();
+      expect(container.querySelector('h1')?.textContent).not.toBe('Signed in with ChatGPT');
+      expect(container.textContent).not.toContain('Signed in');
+    });
+  }
+);
 
 test('a guided result for an off-site destination is not followed', async () => {
   await mount(
-    Response.json(
-      { outcome: 'guided_proof_verified', location: 'https://other.example.test/return' }
-    ),
+    Response.json({
+      outcome: 'guided_proof_verified',
+      location: 'https://other.example.test/return',
+    }),
     (container, assign) => {
       expect(assign).not.toHaveBeenCalled();
       expect(container.textContent).toContain('This sign-in cannot continue');

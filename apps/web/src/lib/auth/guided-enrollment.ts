@@ -57,19 +57,31 @@ export async function completeGuidedEnrollment({
     let refused = false;
     try {
       const result = await createOrUpdateUser(
-        account, undefined, false, headers, undefined, undefined, true, undefined,
+        account,
+        undefined,
+        false,
+        headers,
+        undefined,
+        undefined,
+        true,
+        undefined,
         {
           attachNewAccount: async (user, tx) => {
             const review = await loadGuidedUtsAccountSnapshot(user.id, options, tx);
-            if (review.outcome !== 'snapshot') throw new Error('New enrollment snapshot is unavailable');
+            if (review.outcome !== 'snapshot')
+              throw new Error('New enrollment snapshot is unavailable');
             await attachBrowserEnrollment(tx, proof, user.id, {
               ...facts,
-              enrollment: { snapshot: review.snapshot, resumeToken: randomBytes(32).toString('base64url') },
+              enrollment: {
+                snapshot: review.snapshot,
+                resumeToken: randomBytes(32).toString('base64url'),
+              },
             });
           },
         }
       );
-      refused = !result.success && result.error !== 'SIGNUP-UNAVAILABLE' && result.error !== 'SYSTEM_ERROR';
+      refused =
+        !result.success && result.error !== 'SIGNUP-UNAVAILABLE' && result.error !== 'SYSTEM_ERROR';
     } catch {
       // A failure after commit must be reconciled from the receipt, not by finding a user by email.
     }
@@ -85,11 +97,13 @@ export async function completeGuidedEnrollment({
   const imported = await createUtsAccountOperator(connection).importAccount(state.snapshot, {
     exactReplay: UTS_EXACT_MAILBOX_REPLAY,
   });
-  if (imported.outcome === 'unavailable' || imported.outcome === 'retry_later') return 'unavailable';
+  if (imported.outcome === 'unavailable' || imported.outcome === 'retry_later')
+    return 'unavailable';
   if (
     (imported.outcome !== 'imported' && imported.outcome !== 'already_imported') ||
     imported.replay_attestation !== UTS_EXACT_MAILBOX_REPLAY
-  ) return 'refused';
+  )
+    return 'refused';
   if (flow === null) return 'completed';
   const prepared = await prepareGuidedResume({
     flow_id: flow,
@@ -98,5 +112,9 @@ export async function completeGuidedEnrollment({
     resume_token: state.resumeToken,
     kind: 'mailbox',
   });
-  return prepared?.status === 'prepared' ? 'completed' : prepared?.status === 'denied' ? 'refused' : 'unavailable';
+  return prepared?.status === 'prepared'
+    ? 'completed'
+    : prepared?.status === 'denied'
+      ? 'refused'
+      : 'unavailable';
 }

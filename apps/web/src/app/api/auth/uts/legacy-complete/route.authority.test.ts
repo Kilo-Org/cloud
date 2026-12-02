@@ -41,6 +41,10 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   createStripeCustomer: async () => ({ id: `cus_${randomUUID()}` }),
   deleteStripeCustomer: jest.fn(async () => {}),
 }));
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
+  bouncerEnabledForDeployment: () => false,
+}));
 jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
   isEmailBlacklisted: async () => false,
 }));
@@ -79,7 +83,12 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-async function setupProof(returnPath: string, guided: boolean, owner: string | null, address = email) {
+async function setupProof(
+  returnPath: string,
+  guided: boolean,
+  owner: string | null,
+  address = email
+) {
   const setup = browserSessionSetup();
   if (!setup) throw new Error('Expected the local Web BFF');
   const binding = (await createBrowserBinding(false)).split(';')[0];
@@ -151,7 +160,9 @@ test('a verified previous method provides only a migration proof in its original
 test('enrollment survives a lost import, retries the exact subject, and resumes only its issuer flow', async () => {
   const address = `new-${randomUUID()}@example.com`;
   const flow = randomUUID();
-  const actualUser = jest.requireActual<{ createOrUpdateUser: typeof createOrUpdateUser }>('@/lib/user');
+  const actualUser = jest.requireActual<{ createOrUpdateUser: typeof createOrUpdateUser }>(
+    '@/lib/user'
+  );
   jest.mocked(createOrUpdateUser).mockImplementationOnce(actualUser.createOrUpdateUser);
   const actual = jest.requireActual<{ createUtsAccountOperator: typeof createUtsAccountOperator }>(
     '@kilocode/uts-contracts'
@@ -159,9 +170,15 @@ test('enrollment survives a lost import, retries the exact subject, and resumes 
   const importAccount = jest
     .fn<Promise<AccountImportResult>, unknown[]>()
     .mockResolvedValueOnce({ outcome: 'unavailable' })
-    .mockResolvedValueOnce({ outcome: 'already_imported', replay_attestation: UTS_EXACT_MAILBOX_REPLAY });
+    .mockResolvedValueOnce({
+      outcome: 'already_imported',
+      replay_attestation: UTS_EXACT_MAILBOX_REPLAY,
+    });
   jest.mocked(createUtsAccountOperator).mockReturnValue({
-    ...actual.createUtsAccountOperator({ issuer: 'http://localhost:8800', mint: async () => 'fixture' }),
+    ...actual.createUtsAccountOperator({
+      issuer: 'http://localhost:8800',
+      mint: async () => 'fixture',
+    }),
     importAccount,
   });
   jest.mocked(prepareGuidedResume).mockResolvedValueOnce({ status: 'prepared' });
@@ -170,7 +187,10 @@ test('enrollment survives a lost import, retries the exact subject, and resumes 
   const first = await proof.complete();
   expect(first.status).toBe(503);
   expect(first.headers.getSetCookie()).toEqual([]);
-  const created = await db.select().from(kilocode_users).where(eq(kilocode_users.google_user_email, address));
+  const created = await db
+    .select()
+    .from(kilocode_users)
+    .where(eq(kilocode_users.google_user_email, address));
   expect(created).toHaveLength(1);
   expect(prepareGuidedResume).not.toHaveBeenCalled();
 
@@ -178,7 +198,10 @@ test('enrollment survives a lost import, retries the exact subject, and resumes 
   expect(response.status).toBe(200);
   expect(response.headers.getSetCookie()).toEqual([]);
   const expected = `/users/move-account/signup/resume?attempt=${proof.attempt}&flow=${flow}`;
-  expect(await response.json()).toEqual({ outcome: 'guided_enrollment_completed', location: expected });
+  expect(await response.json()).toEqual({
+    outcome: 'guided_enrollment_completed',
+    location: expected,
+  });
   expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
   expect(importAccount).toHaveBeenCalledTimes(2);
   expect(importAccount.mock.calls[1]).toEqual(importAccount.mock.calls[0]);
@@ -187,11 +210,19 @@ test('enrollment survives a lost import, retries the exact subject, and resumes 
     { exactReplay: UTS_EXACT_MAILBOX_REPLAY }
   );
   const [grant] = jest.mocked(prepareGuidedResume).mock.calls[0];
-  expect(grant).toMatchObject({ app_user_id: created[0].id, intent_id: proof.attempt, flow_id: flow, kind: 'mailbox' });
+  expect(grant).toMatchObject({
+    app_user_id: created[0].id,
+    intent_id: proof.attempt,
+    flow_id: flow,
+    kind: 'mailbox',
+  });
 
-  const navigate = (path: string, cookie = proof.cookie) => resumeEnrollment(new NextRequest(`${origin}${path}`, {
-    headers: { cookie, 'sec-fetch-site': 'same-origin' },
-  }));
+  const navigate = (path: string, cookie = proof.cookie) =>
+    resumeEnrollment(
+      new NextRequest(`${origin}${path}`, {
+        headers: { cookie, 'sec-fetch-site': 'same-origin' },
+      })
+    );
   expect((await navigate(expected.replace(flow, randomUUID()))).status).toBe(409);
   expect((await navigate(expected, proof.binding)).status).toBe(409);
   const handoff = await navigate(`${expected}&redirect=https://other.example`);
@@ -205,7 +236,9 @@ test('enrollment survives a lost import, retries the exact subject, and resumes 
 test('a new proof cannot claim an existing account at the same address', async () => {
   const address = `existing-${randomUUID()}@example.com`;
   await insertTestUser({ google_user_email: address });
-  const actual = jest.requireActual<{ createOrUpdateUser: typeof createOrUpdateUser }>('@/lib/user');
+  const actual = jest.requireActual<{ createOrUpdateUser: typeof createOrUpdateUser }>(
+    '@/lib/user'
+  );
   jest.mocked(createOrUpdateUser).mockImplementationOnce(actual.createOrUpdateUser);
   const proof = await setupProof('/users/move-account/signup', true, null, address);
   expect((await proof.complete()).status).toBe(409);

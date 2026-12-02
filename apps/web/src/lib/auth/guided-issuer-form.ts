@@ -8,7 +8,10 @@ function escapeAttribute(value: string): string {
 export function guidedIssuerForm(issuer: URL, fields: Record<string, string | undefined>) {
   const inputs = Object.entries(fields)
     .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `<input type="hidden" name="${escapeAttribute(name)}" value="${escapeAttribute(value ?? '')}">`)
+    .map(
+      ([name, value]) =>
+        `<input type="hidden" name="${escapeAttribute(name)}" value="${escapeAttribute(value ?? '')}">`
+    )
     .join('');
   const nonce = randomBytes(16).toString('base64');
   return new Response(

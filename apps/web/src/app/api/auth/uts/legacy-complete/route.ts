@@ -55,12 +55,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const { authority } = selected;
     const [attempt, duplicate] = request.nextUrl.searchParams.getAll('attempt');
     if (!attempt || duplicate !== undefined) return refused();
-    const receipt = pendingLegacyBrowserProof(
-      cookieHeader,
-      secure,
-      authority.generation,
-      attempt
-    );
+    const receipt = pendingLegacyBrowserProof(cookieHeader, secure, authority.generation, attempt);
     if (receipt === null) return refused();
     const proof = await readBrowserContinuation(receipt, 'legacy_sign_in');
     if (
@@ -113,11 +108,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       });
     }
 
-    if (
-      provider !== 'email' ||
-      !facts.verifiedEmail ||
-      selected.kind !== 'initial'
-    ) {
+    if (provider !== 'email' || !facts.verifiedEmail || selected.kind !== 'initial') {
       return refused(MOVE_ACCOUNT_PATH);
     }
     const domain = getLowerDomainFromEmail(account.google_user_email);
@@ -135,7 +126,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       flow: intent.flow,
     });
     if (result === 'unavailable') return unavailable();
-    if (result === 'refused') return refused(guidedPagePath(MOVE_ACCOUNT_PATH, intent.flow ?? undefined));
+    if (result === 'refused')
+      return refused(guidedPagePath(MOVE_ACCOUNT_PATH, intent.flow ?? undefined));
     const location = intent.flow
       ? `${GUIDED_ENROLLMENT_RESUME_PATH}?${new URLSearchParams({ attempt, flow: intent.flow })}`
       : '/users/sign_in';

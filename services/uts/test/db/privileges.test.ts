@@ -89,6 +89,9 @@ const FUNCTION_ONLY_TABLES = [
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
   'code_attestations',
+  'runtime_delegations',
+  'runtime_delegation_pepper_generations',
+  'runtime_delegation_revoked_keys',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */
@@ -449,6 +452,10 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
   );
 
   it.each([
+    [
+      'advance the runtime delegation pepper',
+      `SELECT uts.advance_runtime_delegation_pepper('development', 1)`,
+    ],
     [
       'revoke a grant without its audit row',
       `SELECT uts.end_grant('first_party', gen_random_uuid(), 'sign_out')`,

@@ -1621,7 +1621,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:browser-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
-    'uts:delegation-renew': 'UTS',
+    'uts:delegation-renew': 'UTS Cloud Agent runtime renewal and revoke',
     'uts:workflow-token.mint': 'UTS',
     'uts:work-grant.revoke': 'UTS',
     'web:security-analysis.principal.resolve': 'UTS',
@@ -1724,7 +1724,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     expect(policyFor('staging', workload)).toBeNull();
   });
 
-  it('grants each activated Worker only its own C1 scopes', () => {
+  it('grants each activated Worker only its own C1 and Cloud Agent runtime scopes', () => {
     for (const workload of ACTIVATED) {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))

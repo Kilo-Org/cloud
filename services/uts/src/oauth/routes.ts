@@ -39,7 +39,7 @@ import {
   homeWidgetService,
 } from '../home-widget/exchange';
 import type { MintOptions } from '../http';
-import { delegationPepperTag, runtimeDelegations } from '../exchange/delegations';
+import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
@@ -318,7 +318,7 @@ export function oauthService(
               get runtime() {
                 return {
                   store: runtimeDelegations(binding.connectionString, ctx),
-                  pepperTag: (id: string) => delegationPepperTag(secrets, id),
+                  pepper: (id: string) => delegationPepper(secrets, id),
                 };
               },
             },

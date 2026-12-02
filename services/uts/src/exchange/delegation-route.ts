@@ -6,6 +6,8 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  UTS_RUNTIME_DELEGATION_LIMITS,
+  type RuntimeDelegationSlowDown,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
@@ -16,6 +18,14 @@ import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { ExchangeService } from './endpoint';
+import { type ExchangeWindows, windowRetryAfter } from './limits';
+
+function slowDown(limit: RuntimeDelegationSlowDown['limit'], wait: number): Response {
+  return jsonResponse({ error: 'slow_down', limit }, 429, {
+    'Retry-After': String(wait),
+    Pragma: 'no-cache',
+  });
+}
 
 type RuntimeDelegationDeps = {
   config: UtsConfig;
@@ -23,6 +33,7 @@ type RuntimeDelegationDeps = {
   runtime: ExchangeService['runtime'];
   sign: SignerAccess;
   now: () => number;
+  windows: ExchangeWindows;
 };
 
 export async function handleRuntimeDelegation(
@@ -42,6 +53,14 @@ export async function handleRuntimeDelegation(
     if (caller?.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
       return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
     }
+    const nowMs = deps.now();
+    const callerWait = windowRetryAfter(
+      deps.windows.caller,
+      UTS_RUNTIME_DELEGATION_LIMITS.caller,
+      caller.workload,
+      nowMs
+    );
+    if (callerWait !== null) return slowDown('caller', callerWait);
     let body: unknown;
     const contentType = request.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
     if (contentType === 'application/json') {
@@ -58,17 +77,24 @@ export async function handleRuntimeDelegation(
     if (!parsed.success) return oauthError('invalid_request', 400);
     if (deps.runtime === undefined) return temporarilyUnavailable();
     const id = parsed.data.delegation_id.toLowerCase();
+    const delegationWait = windowRetryAfter(
+      deps.windows.subject,
+      UTS_RUNTIME_DELEGATION_LIMITS.delegation,
+      id,
+      nowMs
+    );
+    if (delegationWait !== null) return slowDown('delegation', delegationWait);
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
       await deps.runtime.store.revoke(input);
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
-    const pepperTag = await deps.runtime.pepperTag(id);
-    if (pepperTag === null) return temporarilyUnavailable();
+    const pepper = await deps.runtime.pepper(id);
+    if (pepper === null) return temporarilyUnavailable();
     const now = Math.floor(deps.now() / 1000);
     const authorized = await deps.runtime.store.renew({
       ...input,
-      pepperTag,
+      pepper,
       issuedAt: new Date(now * 1000),
       maxLifetimeSeconds: UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
     });

@@ -6,6 +6,8 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_ENDPOINTS,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  RuntimeDelegationSlowDownSchema,
+  UTS_RUNTIME_DELEGATION_LIMITS,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -16,19 +18,20 @@ import {
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
 import {
-  delegationPepperTag,
+  delegationPepper,
   runtimeDelegations,
   type RuntimeDelegations,
 } from '../../src/exchange/delegations';
 import { handleTokenExchange } from '../../src/exchange/endpoint';
-import { newExchangeWindows } from '../../src/exchange/limits';
+import { type ExchangeWindows, newExchangeWindows } from '../../src/exchange/limits';
 import { grantsAccess } from '../../src/grants/binding';
 import { paramsOf } from '../../src/oauth/params';
 import type { SignerAccess } from '../../src/token/mint';
 import type { UtsConfig } from '../../src/env';
+import type { UtsSecrets } from '../../src/secrets';
 import { TestDatabase, insertAccount, insertDeviceSession, randomHash } from './harness';
 
 let db: TestDatabase;
@@ -69,18 +72,16 @@ const sign: SignerAccess = async (_, claims) => ({
     )
   ),
 });
-const pepperTag = (id: string, rotated = false) =>
-  delegationPepperTag(
-    async () => ({
-      status: 'read',
-      values: {
-        UTS_RUNTIME_DELEGATION_PEPPER: (rotated ? 'test-pepper-new-' : 'test-pepper-old-').repeat(
-          3
-        ),
-      },
-    }),
-    id
-  );
+const cachedBundle: UtsSecrets = {
+  status: 'read',
+  values: { UTS_RUNTIME_DELEGATION_PEPPER: `1:${'fixture-old-pepper-'.repeat(3)}` },
+};
+const rotatedBundle: UtsSecrets = {
+  status: 'read',
+  values: { UTS_RUNTIME_DELEGATION_PEPPER: `2:${'fixture-new-pepper-'.repeat(3)}` },
+};
+const pepper = (id: string, bundle: UtsSecrets = cachedBundle) =>
+  delegationPepper(async () => bundle, id);
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -92,7 +93,7 @@ afterAll(async () => {
   await db.drop();
 });
 
-async function issue(orgId?: string) {
+async function issue(orgId?: string, subjectKid = kid, bundle = cachedBundle) {
   const accountId = await insertAccount(owner);
   const sessionId = await insertDeviceSession(owner, accountId, 'mobile');
   const grantId = randomUUID();
@@ -117,7 +118,7 @@ async function issue(orgId?: string) {
     exp: now + 60,
     env: environment,
   })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: subjectKid })
     .sign(keyPair.privateKey);
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
   if (resource === undefined || resource === null)
@@ -148,7 +149,7 @@ async function issue(orgId?: string) {
         keys: async () => ({ status: 'found', key }),
         windows: newExchangeWindows(),
         now: () => now * 1000,
-        runtime: { store, pepperTag },
+        runtime: { store, pepper: id => pepper(id, bundle) },
       },
     }
   );
@@ -163,7 +164,9 @@ async function act(
   options: {
     workload?: string;
     time?: number;
-    rotate?: boolean;
+    bundle?: UtsSecrets;
+    windows?: ExchangeWindows;
+    store?: RuntimeDelegations;
     operation?: 'renew' | 'revoke';
   } = {}
 ) {
@@ -181,9 +184,10 @@ async function act(
         header === 'Bearer renew.fixture' && scope === UTS_RUNTIME_DELEGATION_STS_SCOPE
           ? { status: 'verified', workload: options.workload ?? actor }
           : { status: 'invalid' },
-      runtime: { store, pepperTag: delegationId => pepperTag(delegationId, options.rotate) },
+      runtime: { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
       sign,
       now: () => (options.time ?? now + 90) * 1000,
+      windows: options.windows ?? newExchangeWindows(),
     }
   );
 }
@@ -256,28 +260,86 @@ describe('Cloud Agent runtime delegation', () => {
     const denied = await act(id, { workload: 'kilo-mcp' });
     expect(denied.status).toBe(401);
     expect(await denied.json()).toEqual({ error: 'invalid_client' });
-    const tag = await pepperTag(id);
-    if (tag === null) throw new Error('missing test pepper');
+    const proof = await pepper(id);
+    if (proof === null) throw new Error('missing test pepper');
     expect(
       await store.renew({
         id,
         actor: 'kilo-mcp',
         environment,
-        pepperTag: tag,
+        pepper: proof,
         issuedAt: new Date((now + 90) * 1000),
         maxLifetimeSeconds: 300,
       })
     ).toBeNull();
   });
 
-  it('refuses expired, ended, and old-pepper delegations', async () => {
+  it('refuses expired and ended delegations', async () => {
     const { id } = await issue();
     await invalidGrant(await act(id, { time: deadline }));
-    await invalidGrant(await act(id, { rotate: true }));
     expect((await act(id, { operation: 'revoke' })).status).toBe(204);
     expect((await act(id, { operation: 'revoke' })).status).toBe(204);
     await invalidGrant(await act(id));
   });
+
+  it('refuses renewal after a signing-key revocation has left the feed', async () => {
+    const subjectKid = kid.replace('uts-token-05-', 'uts-token-04-');
+    const { id } = await issue(undefined, subjectKid);
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+       VALUES ('kid', $1, now() - interval '20 minutes', now() - interval '1 minute')`,
+      [subjectKid]
+    );
+    await invalidGrant(await act(id));
+    await owner.query('SELECT * FROM uts.maintain_oauth_rows()');
+    const remaining = await owner.query(
+      "SELECT 1 FROM uts.revocations WHERE kind = 'kid' AND subject_id = $1",
+      [subjectKid]
+    );
+    expect(remaining.rowCount).toBe(0);
+    await invalidGrant(await act(id));
+  });
+
+  it('fences an isolate that still holds the old pepper as fresh after rotation', async () => {
+    const { id } = await issue();
+    expect((await act(id, { bundle: cachedBundle })).status).toBe(200);
+    try {
+      const advance = 'SELECT uts.advance_runtime_delegation_pepper($1, 1) AS generation';
+      expect((await owner.query(advance, [environment])).rows).toEqual([{ generation: 2 }]);
+      expect((await owner.query(advance, [environment])).rows).toEqual([{ generation: null }]);
+      await invalidGrant(await act(id, { bundle: cachedBundle }));
+      await invalidGrant(await act(id, { bundle: rotatedBundle }));
+      const fresh = await issue(undefined, kid, rotatedBundle);
+      expect((await act(fresh.id, { bundle: rotatedBundle })).status).toBe(200);
+    } finally {
+      await owner.query(
+        'UPDATE uts.runtime_delegation_pepper_generations SET generation = 1 WHERE environment = $1',
+        [environment]
+      );
+    }
+  });
+
+  it.each(['delegation', 'caller'] as const)(
+    'bounds %s attempts before database work',
+    async limit => {
+      const renew = vi.fn<RuntimeDelegations['renew']>().mockResolvedValue(null);
+      const windows = newExchangeWindows();
+      const options = { windows, store: { ...store, renew } };
+      const sharedId = randomUUID();
+      for (let attempt = 0; attempt < UTS_RUNTIME_DELEGATION_LIMITS[limit]; attempt++) {
+        const id = limit === 'caller' ? randomUUID() : sharedId;
+        await invalidGrant(await act(id, options));
+      }
+      const denied = await act(sharedId, options);
+      expect(denied.status).toBe(429);
+      expect(denied.headers.get('Retry-After')).toBe('60');
+      expect(RuntimeDelegationSlowDownSchema.parse(await denied.json())).toEqual({
+        error: 'slow_down',
+        limit,
+      });
+      expect(renew).toHaveBeenCalledTimes(UTS_RUNTIME_DELEGATION_LIMITS[limit]);
+    }
+  );
 
   it.each([
     'UPDATE uts.accounts SET revoked_before = now() WHERE id = $1',

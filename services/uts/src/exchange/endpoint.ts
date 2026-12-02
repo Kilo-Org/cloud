@@ -29,7 +29,7 @@ import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
 import type { SignerAccess } from '../token/mint';
 import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
 import { type ExchangeLimit, type ExchangeWindows, exchangeRetryAfter } from './limits';
-import type { RuntimeDelegations } from './delegations';
+import type { PepperProof, RuntimeDelegations } from './delegations';
 
 /**
  * The RFC 8693 broker exchange at `POST /token` (design 5.9; wire contract in
@@ -90,7 +90,7 @@ export type ExchangeService = {
   work?: WorkGrantService | undefined;
   runtime?: {
     store: RuntimeDelegations;
-    pepperTag: (id: string) => Promise<Uint8Array | null>;
+    pepper: (id: string) => Promise<PepperProof | null>;
   };
 };
 
@@ -371,18 +371,19 @@ export async function handleTokenExchange(
       const runtime = exchange.runtime;
       if (runtime === undefined) return temporarilyUnavailable();
       delegationId = crypto.randomUUID();
-      const pepperTag = await runtime.pepperTag(delegationId);
-      if (pepperTag === null) return temporarilyUnavailable();
+      const pepper = await runtime.pepper(delegationId);
+      if (pepper === null) return temporarilyUnavailable();
       stored = await runtime.store.create({
         ...input,
         id: delegationId,
         deadline: new Date(deadline * 1000),
-        pepperTag,
+        pepper,
       });
     }
   } catch (error) {
     return failureResponse(error, 'token_exchange');
   }
+  if (stored.outcome === 'pepper_unavailable') return temporarilyUnavailable();
   if (stored.outcome !== 'issued') {
     return stored.outcome === 'invalid_scope'
       ? oauthError('invalid_scope', 400, 'the consent does not cover this scope')

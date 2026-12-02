@@ -12,6 +12,47 @@ AS $$
   END
 $$;
 
+CREATE TABLE uts.runtime_delegation_pepper_generations (
+  environment text PRIMARY KEY CHECK (environment IN ('production', 'development')),
+  generation integer NOT NULL CHECK (generation > 0)
+);
+INSERT INTO uts.runtime_delegation_pepper_generations (environment, generation)
+VALUES ('production', 1), ('development', 1);
+
+CREATE FUNCTION uts.advance_runtime_delegation_pepper(p_environment text, p_current_generation integer)
+RETURNS integer
+LANGUAGE sql
+SET search_path = pg_catalog, pg_temp
+AS $$
+  UPDATE uts.runtime_delegation_pepper_generations SET generation = generation + 1
+  WHERE environment = p_environment AND generation = p_current_generation
+  RETURNING generation
+$$;
+REVOKE ALL ON FUNCTION uts.advance_runtime_delegation_pepper(text, integer) FROM PUBLIC;
+
+-- Feed expiry bounds token verification, not renewal of delegations that outlive those tokens.
+CREATE TABLE uts.runtime_delegation_revoked_keys (kid text PRIMARY KEY);
+
+CREATE FUNCTION uts.remember_runtime_delegation_revoked_key() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  INSERT INTO uts.runtime_delegation_revoked_keys (kid) VALUES (NEW.subject_id)
+  ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION uts.remember_runtime_delegation_revoked_key() FROM PUBLIC;
+
+CREATE TRIGGER remember_runtime_delegation_revoked_key
+AFTER INSERT OR UPDATE ON uts.revocations
+FOR EACH ROW WHEN (NEW.kind = 'kid')
+EXECUTE FUNCTION uts.remember_runtime_delegation_revoked_key();
+
+INSERT INTO uts.runtime_delegation_revoked_keys (kid)
+SELECT subject_id FROM uts.revocations WHERE kind = 'kid' ON CONFLICT DO NOTHING;
+
 CREATE TABLE uts.runtime_delegations (
   id uuid PRIMARY KEY,
   actor text NOT NULL CHECK (actor = 'cloud-agent-next'),
@@ -26,6 +67,7 @@ CREATE TABLE uts.runtime_delegations (
   subject_kid text NOT NULL,
   scope text NOT NULL CHECK (scope = 'kilo-gateway:inference'),
   deadline timestamptz NOT NULL,
+  pepper_generation integer NOT NULL CHECK (pepper_generation > 0),
   pepper_tag bytea NOT NULL CHECK (octet_length(pepper_tag) = 32)
 );
 CREATE INDEX runtime_delegations_account_idx ON uts.runtime_delegations (account_id);
@@ -36,7 +78,7 @@ CREATE FUNCTION uts.create_runtime_delegation(
   p_environment text, p_account_id text, p_client_id text, p_grant_id uuid, p_org_id uuid,
   p_subject_scope text, p_subject_issued_at timestamptz, p_subject_token_id uuid,
   p_subject_kid text, p_scope text, p_actor text, p_lifetime_seconds integer,
-  p_id uuid, p_deadline timestamptz, p_pepper_tag bytea
+  p_id uuid, p_deadline timestamptz, p_pepper_generation integer, p_pepper_tag bytea
 ) RETURNS TABLE (outcome text, token_id uuid)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -49,7 +91,15 @@ BEGIN
     RETURN QUERY SELECT 'invalid_scope'::text, NULL::uuid;
     RETURN;
   END IF;
-  IF p_deadline <= now() OR uts.subject_revoked_since(p_account_id, p_subject_issued_at) THEN
+  PERFORM 1 FROM uts.runtime_delegation_pepper_generations
+  WHERE environment = p_environment AND generation = p_pepper_generation FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT 'pepper_unavailable'::text, NULL::uuid;
+    RETURN;
+  END IF;
+  IF p_deadline <= clock_timestamp() OR uts.subject_revoked_since(p_account_id, p_subject_issued_at)
+    OR EXISTS (SELECT 1 FROM uts.runtime_delegation_revoked_keys WHERE kid = p_subject_kid)
+  THEN
     RETURN QUERY SELECT 'invalid_grant'::text, NULL::uuid;
     RETURN;
   END IF;
@@ -63,10 +113,11 @@ BEGIN
   IF outcome = 'issued' THEN
     INSERT INTO uts.runtime_delegations (
       id, actor, environment, account_id, grant_id, client_id, org_id, subject_scope,
-      subject_issued_at, subject_token_id, subject_kid, scope, deadline, pepper_tag
+      subject_issued_at, subject_token_id, subject_kid, scope, deadline, pepper_generation, pepper_tag
     ) VALUES (
       p_id, p_actor, p_environment, p_account_id, p_grant_id, p_client_id, p_org_id, p_subject_scope,
-      p_subject_issued_at, p_subject_token_id, p_subject_kid, p_scope, p_deadline, p_pepper_tag
+      p_subject_issued_at, p_subject_token_id, p_subject_kid, p_scope, p_deadline,
+      p_pepper_generation, p_pepper_tag
     );
   END IF;
   RETURN NEXT;
@@ -74,8 +125,8 @@ END
 $$;
 
 CREATE FUNCTION uts.renew_runtime_delegation(
-  p_environment text, p_actor text, p_id uuid, p_pepper_tag bytea, p_issued_at timestamptz,
-  p_max_lifetime_seconds integer
+  p_environment text, p_actor text, p_id uuid, p_pepper_generation integer, p_pepper_tag bytea,
+  p_issued_at timestamptz, p_max_lifetime_seconds integer
 ) RETURNS TABLE (
   token_id uuid, account_id text, client_id text, grant_id uuid, org_id uuid,
   lifetime_seconds integer
@@ -87,12 +138,19 @@ DECLARE
   delegation uts.runtime_delegations;
   issuance record;
 BEGIN
+  PERFORM 1 FROM uts.runtime_delegation_pepper_generations
+  WHERE environment = p_environment AND generation = p_pepper_generation FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
   SELECT entry.* INTO delegation FROM uts.runtime_delegations AS entry
   WHERE entry.id = p_id AND entry.actor = p_actor AND entry.environment = p_environment
-    AND entry.pepper_tag = p_pepper_tag AND entry.deadline > greatest(now(), p_issued_at)
+    AND entry.pepper_generation = p_pepper_generation AND entry.pepper_tag = p_pepper_tag
+    AND entry.deadline > greatest(now(), p_issued_at)
   FOR UPDATE;
   IF NOT FOUND OR delegation.deadline <= clock_timestamp()
     OR uts.subject_revoked_since(delegation.account_id, delegation.subject_issued_at)
+    OR EXISTS (SELECT 1 FROM uts.runtime_delegation_revoked_keys WHERE kid = delegation.subject_kid)
   THEN
     RETURN;
   END IF;
@@ -129,13 +187,13 @@ AS $$
 $$;
 
 REVOKE ALL ON FUNCTION
-  uts.create_runtime_delegation(text, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer, uuid, timestamptz, bytea),
-  uts.renew_runtime_delegation(text, text, uuid, bytea, timestamptz, integer),
+  uts.create_runtime_delegation(text, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer, uuid, timestamptz, integer, bytea),
+  uts.renew_runtime_delegation(text, text, uuid, integer, bytea, timestamptz, integer),
   uts.revoke_runtime_delegation(text, text, uuid)
 FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
-  uts.create_runtime_delegation(text, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer, uuid, timestamptz, bytea),
-  uts.renew_runtime_delegation(text, text, uuid, bytea, timestamptz, integer),
+  uts.create_runtime_delegation(text, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer, uuid, timestamptz, integer, bytea),
+  uts.renew_runtime_delegation(text, text, uuid, integer, bytea, timestamptz, integer),
   uts.revoke_runtime_delegation(text, text, uuid)
 TO uts_app;
 

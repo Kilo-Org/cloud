@@ -35,6 +35,7 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'web_authority_readiness.environment': 'development',
   'web_organization_authority_holds.state': 'prepared',
   'refresh_grants.audit_environment': 'development',
+  'runtime_delegation_pepper_generations.environment': 'development',
   'runtime_delegations.actor': 'cloud-agent-next',
   'runtime_delegations.scope': 'kilo-gateway:inference',
   'work_sources.kind': 'run',

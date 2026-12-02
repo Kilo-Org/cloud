@@ -592,7 +592,7 @@ describe('gateway models audience authentication', () => {
         if (result.kind !== 'refused') return;
         answer.status = result.status;
         answer.reason = result.reason;
-        answer.retryAfter = result.retryAfter;
+        answer.retryAfter = 'retryAfter' in result ? result.retryAfter : undefined;
       });
       return answer;
     }

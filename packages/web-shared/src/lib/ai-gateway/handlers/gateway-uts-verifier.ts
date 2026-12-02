@@ -3,6 +3,7 @@ import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
   KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_FEED_HTTPS_WORKLOADS,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';

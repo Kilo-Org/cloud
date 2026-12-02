@@ -1072,6 +1072,9 @@ How a token finds its policy, in this order:
    `identity_rejected` and audited under the policy's workload. A `legacySubject` policy
    also accepts GitHub's default subject `repo:<owner>/<repo>:environment:<environment>` (or
    `:ref:<ref>`); the id claims and every other binding still apply.
+   Desktop's `repoContextRef` policies instead require its existing immutable custom subject
+   `repo:<owner>@<owner id>/<repo>@<repository id>:environment:<environment>:ref:<ref>` with both
+   `repository` and the top-level `workflow_ref` pinned. The default-format subject is refused.
 
 Rules the loader enforces:
 
@@ -1081,10 +1084,12 @@ Rules the loader enforces:
   token's own `ref`. A called reusable workflow is its own entry: its jobs carry its own
   `job_workflow_ref`, at the ref it was called with, while `ref` and `event_name` come from the
   calling run, so a run on one listed ref that calls a workflow pinned to another listed ref is
-  refused. STS does not check the caller (`workflow_ref`) or compare commits (`workflow_sha`,
-  `job_workflow_sha`): any workflow on a listed ref that calls a listed reusable workflow at that
-  ref, with a listed event and in the policy's environment, gets the bundle, so list a reusable
-  workflow only when every caller on that ref may hold it.
+  refused. Desktop's `repoContextRef.callerWorkflowRef` pins the top-level caller at the same
+  single ref; it is available only for Desktop's exact repository name and ids, with an
+  environment and without `legacySubject`. Other policies do not check `workflow_ref`: any
+  caller on a listed ref that calls a listed reusable workflow there, with a listed event and in
+  the policy's environment, gets the bundle. Neither format compares `workflow_sha` or
+  `job_workflow_sha`.
 - `events` is an allowlist of `push`, `schedule`, `workflow_dispatch` and `workflow_run`. No event
   that a fork author can start (`pull_request`, `pull_request_target`, `issues`, `issue_comment`,
   `pull_request_review`, `discussion`, `merge_group` and the rest) can be listed. A policy that
@@ -1100,17 +1105,19 @@ Rules the loader enforces:
 - A policy that grants `production` binds an `environment` and accepts only `refs/heads/main`,
   unless it equals an entry of `GITHUB_PRODUCTION_REF_EXCEPTIONS` in every field (today only
   `ci-kilocode-app-key-v2`); a policy with token grants binds an `environment`.
-- The workload is named `ci-<job>`, and its secrets live in `/ci/<workload>` (then `/shared`). No
-  other kind of policy may use a `ci-` name, so a workload's name alone fixes its folder and a
-  stored bundle never moves between `/workloads` and `/ci`.
+- The workload is named `ci-<job>`, and its secrets live in `/ci/<workload>` (then `/shared`,
+  except for local-only names). A local-only name with an approved alias requires its exact local
+  reference. No other kind of policy may use a `ci-` name, so a workload's name alone fixes its
+  folder and a stored bundle never moves between `/workloads` and `/ci`.
 
 Preconditions on the GitHub side, which STS cannot check:
 
 - **Immutable subjects.** The repository must issue the immutable subject format: repositories
   created after 2026-07-15 do, an older one needs the opt-in in its (or its organization's) OIDC
   settings (https://github.blog/changelog/2026-04-23-immutable-subject-claims-for-github-actions-oidc-tokens).
-  A name-only subject (`repo:<owner>/<repo>:...`) is refused, except on `legacySubject` policies
-  (design Q62a), and so is a customized subject template.
+  A name-only subject (`repo:<owner>/<repo>:...`) is refused except on `legacySubject` policies
+  (design Q62a). A customized subject template is refused except for Desktop's `repoContextRef`.
+  Do not change Desktop's `include_claim_keys`: AWS federation also uses that subject.
 - **Legacy subject (Kilo-Org/kilocode only, decision 2026-11-27).** `identity.legacySubject: true`
   accepts the default subject as well; the loader refuses it on any policy whose repository, id and
   owner id are not `Kilo-Org/kilocode`, `946087422` and `201822503`
@@ -1131,6 +1138,13 @@ Preconditions on the GitHub side, which STS cannot check:
   would also receive the key; such a change needs an approved pull request on `v2`.
 - **Environment names** use only letters, digits, `.`, `_` and `-`, and the workflow spells them
   exactly as the policy does.
+- **Desktop rollout.** The STS identity belongs to the workflow file, not to a job name or matrix
+  cell; every matching job with `id-token: write` can receive its entire bundle. Each dedicated
+  workflow has a distinct pin: `build_macos_sts.yml` gets manual-build Apple signing material;
+  `publish_macos_sts.yml` gets signing material and the Sentry token; `publish_sentry_sts.yml`
+  gets only the Sentry token. The legacy build and publish matrices and the release finalizer
+  have no bundle. Both GitHub environments use production STS. Verify delivery and denial with
+  GitHub-issued tokens and verify complete bundles before switching from the legacy source.
 
 Denial rows carry `repository_id`, `repository_owner_id`, `repository`, `environment`, `ref`,
 `event_name`, `job_workflow_ref` and `sub_format`, never the token, the raw `sub`, or per-run
@@ -1140,8 +1154,9 @@ for GitHub's default forms, `custom` for a customized template (which can carry 
 or `absent`. A delivery writes the usual
 `ai.kilo.sts.bundle.delivered` row for the policy's workload, plus the verified token's
 `jobWorkflowRef`, `runId` and, when present, `runAttempt` as flat string attributes (a run id or
-attempt that is not 1-20 decimal digits is left out). GitHub tokens carry no job claim, so the row
-names the workflow file and run, not the job.
+attempt that is not 1-20 decimal digits is left out). The row names the workflow file and run,
+not a stable job or matrix key. A Desktop caller-pin denial has a bounded `caller_workflow`
+classification of `missing` or `mismatch`, never the caller ref itself.
 
 **Cost per CI job.** One `POST /v1/bundle`: the token check runs in the Worker, with GitHub's
 discovery document and key set cached per isolate (a cold isolate fetches both once), then one

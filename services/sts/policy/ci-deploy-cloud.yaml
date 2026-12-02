@@ -67,6 +67,8 @@ dynamic:
       - usage-ingest
       - uts
       - uts-feed
+      # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy or staging grant.
+      - user-data-export
     intendedRoutes:
       - 'ai-attribution.kiloapps.io/*'
       - 'ops.kiloapps.io/*'

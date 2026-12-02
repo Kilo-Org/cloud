@@ -28,9 +28,7 @@ import {
 } from '@kilocode/worker-utils/kilo-token-policy';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
-import {
-  KILO_API_UTS_SCOPES,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';

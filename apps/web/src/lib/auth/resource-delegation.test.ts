@@ -16,7 +16,7 @@ import { POST as organizationResourcePost } from '@/app/api/organizations/[id]/u
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
 const shared = { enabled: true };
-const mockBearerFamily = jest.fn<(token: string) => 'legacy' | 'uts'>();
+const mockBearerFamily = jest.fn((_token: string) => 'legacy');
 const mockVerifyUts = jest.fn();
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiBearerFamily: (token: string) => mockBearerFamily(token),

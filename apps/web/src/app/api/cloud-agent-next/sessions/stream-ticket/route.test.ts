@@ -41,10 +41,10 @@ function authenticateAs(credential: Credential) {
 }
 
 function ticketRequest(body: unknown): NextRequest {
-  return new NextRequest(
-    'http://localhost:3000/api/cloud-agent-next/sessions/stream-ticket',
-    { method: 'POST', body: JSON.stringify(body) }
-  );
+  return new NextRequest('http://localhost:3000/api/cloud-agent-next/sessions/stream-ticket', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }
 
 const OWNED_SESSION = { kiloSessionId };
@@ -130,7 +130,7 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: null,
       authFailedResponse: NextResponse.json(
-        { error: 'insufficient_scope' },
+        { success: false, error: 'insufficient_scope' },
         { status: 403 }
       ),
     });

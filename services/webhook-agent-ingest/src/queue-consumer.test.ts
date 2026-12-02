@@ -798,6 +798,11 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     expect(stored?.capabilityHash).toBe(await hashCallbackCapability(sent));
     expect(stored?.capabilityHash).not.toContain(sent);
     expect(stored?.capabilityExpiresAt).toBeGreaterThan(Date.now());
+    expect(prepareBody).toMatchObject({
+      callbackTarget: {
+        headers: { 'x-webhook-callback-capability-expires-at': String(stored?.capabilityExpiresAt) },
+      },
+    });
     expect(stub.updateRequest).not.toHaveBeenCalled();
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();

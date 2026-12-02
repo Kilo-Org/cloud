@@ -202,6 +202,9 @@ export async function deliverCallbackJob(
       attempts
     );
   }
+  if (auth.kind === 'headers' && auth.legacyWebhook) {
+    console.log('webhook_execution_callback_legacy_send');
+  }
   const result = await deliverToTarget(
     target,
     payload,

@@ -8036,6 +8036,15 @@ export const github_branch_pull_requests = pgTable(
 export type GithubBranchPullRequest = typeof github_branch_pull_requests.$inferSelect;
 export type NewGithubBranchPullRequest = typeof github_branch_pull_requests.$inferInsert;
 
+export const legacy_device_auth_issuance = pgTable(
+  'legacy_device_auth_issuance',
+  {
+    id: integer().primaryKey(),
+    retired: boolean().notNull(),
+  },
+  table => [check('legacy_device_auth_issuance_singleton', sql`${table.id} = 1`)]
+);
+
 export const device_auth_requests = pgTable(
   'device_auth_requests',
   {

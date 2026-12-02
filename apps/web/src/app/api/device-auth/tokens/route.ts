@@ -1,9 +1,13 @@
-import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import {
+  legacyCredentialIssuanceRefusal,
+  retiredLegacyCredentialIssuanceResponse,
+} from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import {
   approveDeviceAuthRequest,
   DEVICE_AUTH_REFUSAL_CODES,
   DeviceAuthRefusalError,
+  LegacyDeviceApprovalRetiredError,
   refusalCopyFor,
   type ApprovedDeviceAuthRequest,
   type DeviceAuthRefusalCode,
@@ -141,6 +145,9 @@ async function approve(request: Request, attempt: AuthAuditAttempt): Promise<Res
     });
     attempt.metadata = { deviceAuthRequestId: approved.id };
   } catch (error) {
+    if (error instanceof LegacyDeviceApprovalRetiredError) {
+      return retiredLegacyCredentialIssuanceResponse();
+    }
     if (error instanceof DeviceAuthRefusalError) {
       if (error.requestId) attempt.metadata = { deviceAuthRequestId: error.requestId };
       if (isAuthAuditLockout(error)) attempt.lockout = true;

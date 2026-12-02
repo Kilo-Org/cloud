@@ -8,9 +8,14 @@ jest.mock('@vercel/firewall', () => ({
   checkRateLimit: jest.fn(async () => ({ rateLimited: false })),
 }));
 
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { checkRateLimit } from '@vercel/firewall';
-import { auth_audit_logs, device_auth_requests, type User } from '@kilocode/db/schema';
+import {
+  auth_audit_logs,
+  device_auth_requests,
+  legacy_device_auth_issuance,
+  type User,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -292,6 +297,60 @@ describe('device authorization audit rows', () => {
       expect(await legacyPost.json()).toMatchObject({ token: expect.any(String) });
     } finally {
       env.restore();
+    }
+  });
+
+  it('rejects an approval queued behind cutover with the deployment selector off', async () => {
+    await signedInUser();
+    const before = await createDeviceAuthRequest({});
+    const pending = await createDeviceAuthRequest({});
+    expect((await approve(approveRequest(before.userCode))).status).toBe(200);
+
+    const barrier = eq(legacy_device_auth_issuance.id, 1);
+    const closing = Promise.withResolvers<number>();
+    const allowCommit = Promise.withResolvers<void>();
+    const activate = db.transaction(async tx => {
+      await tx.update(legacy_device_auth_issuance).set({ retired: true }).where(barrier);
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      const [connection] = rows;
+      if (!connection) throw new Error('No activation backend');
+      closing.resolve(connection.pid);
+      await allowCommit.promise;
+    });
+    const started = Promise.race([closing.promise, activate.then(() => closing.promise)]);
+    const approval = started.then(() => approve(approveRequest(pending.userCode)));
+    try {
+      const activationPid = await started;
+      let queued = false;
+      for (let i = 0; i < 1000 && !queued; i++) {
+        const { rowCount } = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND ${activationPid} = ANY(pg_blocking_pids(pid))
+        `);
+        queued = (rowCount ?? 0) > 0;
+      }
+      expect(queued).toBe(true);
+      allowCommit.resolve();
+      await activate;
+
+      const response = await approval;
+      expect(response.status).toBe(410);
+      expect(await response.json()).toEqual({ error: 'LEGACY_CREDENTIAL_ISSUANCE_RETIRED' });
+      const redeemCode = (deviceCode: string) =>
+        redeem(
+          new Request(`${APP_URL}/api/device-auth/token`, {
+            method: 'POST',
+            body: JSON.stringify({ deviceCode }),
+          })
+        );
+      expect((await redeemCode(pending.deviceCode)).status).toBe(202);
+      expect((await redeemCode(before.deviceCode)).status).toBe(200);
+      expect((await redeemCode(before.deviceCode)).status).toBe(410);
+    } finally {
+      allowCommit.resolve();
+      await Promise.allSettled([activate, approval]);
+      await db.update(legacy_device_auth_issuance).set({ retired: false }).where(barrier);
     }
   });
 

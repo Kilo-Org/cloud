@@ -1,6 +1,11 @@
 import 'server-only';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { device_auth_requests, device_sessions, kilocode_users } from '@kilocode/db/schema';
+import {
+  device_auth_requests,
+  device_sessions,
+  kilocode_users,
+  legacy_device_auth_issuance,
+} from '@kilocode/db/schema';
 import { eq, and, gt, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { randomInt, randomBytes } from 'node:crypto';
@@ -410,6 +415,8 @@ export type ApprovedDeviceAuthRequest = {
   ipAddress: string | null;
 };
 
+export class LegacyDeviceApprovalRetiredError extends Error {}
+
 /**
  * Approve a device authorization request by its displayed user code. Returns
  * the request only to the call whose conditional update approved it; a refusal
@@ -463,28 +470,40 @@ export async function approveDeviceAuthRequest(
     }
   }
 
-  const [approved] = await db
-    .update(device_auth_requests)
-    .set({
-      status: 'approved',
-      kilo_user_id: userId,
-      approved_at: now,
-      ...(confirmed ? { client_confirmed_at: now } : {}),
-      ...(clearPendingLink ? { pending_link_secret_hash: null } : {}),
-    })
-    .where(
-      and(
-        eq(device_auth_requests.user_code, code),
-        eq(device_auth_requests.status, 'pending'),
-        requestIsLiveAt(now)
+  const [approved] = await db.transaction(async tx => {
+    // Hold the shared lock through commit. The cutover UPDATE must wait for
+    // existing approvals; approvals queued behind it see the retired row.
+    const [barrier] = await tx
+      .select({ retired: legacy_device_auth_issuance.retired })
+      .from(legacy_device_auth_issuance)
+      .where(eq(legacy_device_auth_issuance.id, 1))
+      .for('share');
+    if (!barrier) throw new Error('Legacy device issuance barrier is missing');
+    if (barrier.retired) throw new LegacyDeviceApprovalRetiredError();
+
+    return tx
+      .update(device_auth_requests)
+      .set({
+        status: 'approved',
+        kilo_user_id: userId,
+        approved_at: now,
+        ...(confirmed ? { client_confirmed_at: now } : {}),
+        ...(clearPendingLink ? { pending_link_secret_hash: null } : {}),
+      })
+      .where(
+        and(
+          eq(device_auth_requests.user_code, code),
+          eq(device_auth_requests.status, 'pending'),
+          requestIsLiveAt(now)
+        )
       )
-    )
-    .returning({
-      id: device_auth_requests.id,
-      requestingClientName: device_auth_requests.requesting_client_name,
-      userAgent: device_auth_requests.user_agent,
-      ipAddress: device_auth_requests.ip_address,
-    });
+      .returning({
+        id: device_auth_requests.id,
+        requestingClientName: device_auth_requests.requesting_client_name,
+        userAgent: device_auth_requests.user_agent,
+        ipAddress: device_auth_requests.ip_address,
+      });
+  });
 
   if (approved) {
     return approved;

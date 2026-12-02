@@ -206,7 +206,9 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       {
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
-        STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') }),
+        STS: testSts({
+          SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+        }),
       } as unknown as CloudflareEnv
     );
     const params = {
@@ -504,7 +506,9 @@ describe('Cloud Agent create authorization parity with capability issuance', () 
       {
         GITHUB_APP_SLUG: 'example-app',
         GITHUB_APP_BOT_USER_ID: '123',
-        STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64') }),
+        STS: testSts({
+          SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+        }),
       } as unknown as CloudflareEnv
     );
   // Session create sends these fields for an unpinned repository; the grant adds the

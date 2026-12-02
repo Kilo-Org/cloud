@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import {
-  readGitTokenServiceSecret,
-  type GitTokenServiceSecretName,
-} from './secrets';
+import { readGitTokenServiceSecret, type GitTokenServiceSecretName } from './secrets';
 
 const NAMES: GitTokenServiceSecretName[] = [
   'NEXTAUTH_SECRET',

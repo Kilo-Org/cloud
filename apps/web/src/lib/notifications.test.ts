@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { captureException } from '@sentry/nextjs';
-import { eq } from 'drizzle-orm';
+import { eq, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { kilocode_users, microdollar_usage, type User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
@@ -32,7 +33,7 @@ describe('passesLegacyExtensionGate', () => {
 
 describe('autocomplete removal notification', () => {
   const NOTIFICATION_ID = 'autocomplete-removed-dec-2026';
-  const SIXTY_DAYS_SECONDS = 60 * 24 * 60 * 60;
+  const SIX_WEEKS_SECONDS = 6 * 7 * 24 * 60 * 60;
   let user: User;
 
   async function notificationIds(): Promise<string[]> {
@@ -55,24 +56,45 @@ describe('autocomplete removal notification', () => {
     });
   }
 
-  // Other generators also read through `readDb`, so tell the usage existence check apart by its
-  // selected column.
+  // The usage existence check runs in its own `readDb` transaction; tell it apart from other
+  // readers by its selected column, and record the statements it runs before the select.
   const isUsageSelect = (fields: unknown) =>
     typeof fields === 'object' &&
     fields !== null &&
     'id' in fields &&
     fields.id === microdollar_usage.id;
 
-  function spyOnUsageSelect(failWith?: Error) {
-    const original = readDb.select.bind(readDb) as (fields?: unknown) => unknown;
-    return jest.spyOn(readDb, 'select').mockImplementation(((fields?: unknown) => {
-      if (failWith && isUsageSelect(fields)) throw failWith;
-      return original(fields);
-    }) as typeof readDb.select);
+  const pgDialect = new PgDialect();
+
+  type UsageQuerySpy = { selects: unknown[]; statements: string[] };
+
+  function spyOnUsageSelect(failWith?: Error): UsageQuerySpy {
+    const spy: UsageQuerySpy = { selects: [], statements: [] };
+    const original = readDb.transaction.bind(readDb);
+    jest.spyOn(readDb, 'transaction').mockImplementation(((
+      run: Parameters<typeof readDb.transaction>[0],
+      config?: Parameters<typeof readDb.transaction>[1]
+    ) =>
+      original(async tx => {
+        const execute = tx.execute.bind(tx);
+        const select = tx.select.bind(tx) as (fields?: unknown) => unknown;
+        tx.execute = ((query: Parameters<typeof tx.execute>[0]) => {
+          spy.statements.push(pgDialect.sqlToQuery(query as SQL).sql);
+          return execute(query);
+        }) as typeof tx.execute;
+        tx.select = ((fields?: unknown) => {
+          if (isUsageSelect(fields)) {
+            spy.selects.push(fields);
+            if (failWith) throw failWith;
+          }
+          return select(fields);
+        }) as typeof tx.select;
+        return run(tx);
+      }, config)) as typeof readDb.transaction);
+    return spy;
   }
 
-  const usageSelectCalls = (select: ReturnType<typeof spyOnUsageSelect>) =>
-    select.mock.calls.filter(([fields]) => isUsageSelect(fields));
+  const usageSelectCalls = (spy: UsageQuerySpy) => spy.selects;
 
   function useFakeDate(now: string) {
     jest.useFakeTimers({
@@ -149,10 +171,21 @@ describe('autocomplete removal notification', () => {
       expect(redisClient.set).toHaveBeenCalledWith(
         autocompleteUsedNovember2026RedisKey(user.id),
         'true',
-        { ex: SIXTY_DAYS_SECONDS }
+        { ex: SIX_WEEKS_SECONDS }
       );
     }
   );
+
+  test('bounds the usage query with a 5 second statement timeout', async () => {
+    jest.mocked(redisClient.get).mockResolvedValue(null);
+    await insertUsage();
+    const spy = spyOnUsageSelect();
+
+    await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
+
+    expect(usageSelectCalls(spy)).toHaveLength(1);
+    expect(spy.statements[0]).toBe("SET LOCAL statement_timeout = '5s'");
+  });
 
   test('caches a negative result when there is no usage', async () => {
     jest.mocked(redisClient.get).mockResolvedValue(null);
@@ -162,7 +195,7 @@ describe('autocomplete removal notification', () => {
     expect(redisClient.set).toHaveBeenCalledWith(
       autocompleteUsedNovember2026RedisKey(user.id),
       'false',
-      { ex: SIXTY_DAYS_SECONDS }
+      { ex: SIX_WEEKS_SECONDS }
     );
   });
 
@@ -222,7 +255,7 @@ describe('autocomplete removal notification', () => {
   });
 
   test('does not touch Redis or the database once the notification has expired', async () => {
-    useFakeDate('2026-12-31T08:00:00Z');
+    useFakeDate('2027-01-15T00:00:00Z');
     const select = spyOnUsageSelect();
 
     await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);

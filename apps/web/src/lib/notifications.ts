@@ -1,5 +1,5 @@
 import { captureException } from '@sentry/nextjs';
-import { and, eq, gte, inArray, lt } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import { microdollar_usage, type User } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
@@ -275,7 +275,7 @@ const AUTOCOMPLETE_REMOVED_NOTIFICATION: KiloNotification = {
   message:
     'Autocomplete is being removed from Kilo because Mistral and Inception are ending support for the models it relies on.',
   showIn: ['extension'],
-  expiresAt: '2026-12-31T08:00:00Z',
+  expiresAt: '2027-01-15T00:00:00Z',
 };
 
 // The upstream model ids the FIM handler recorded in `microdollar_usage.model` for Codestral and
@@ -284,7 +284,7 @@ const AUTOCOMPLETE_REMOVED_NOTIFICATION: KiloNotification = {
 const AUTOCOMPLETE_USAGE_MODELS = [AUTOCOMPLETE_MODEL, 'mercury-edit-2'];
 const AUTOCOMPLETE_USAGE_START = '2026-11-01T00:00:00Z';
 const AUTOCOMPLETE_USAGE_END = '2026-12-01T00:00:00Z';
-const AUTOCOMPLETE_USAGE_CACHE_TTL_SECONDS = 60 * 24 * 60 * 60;
+const AUTOCOMPLETE_USAGE_CACHE_TTL_SECONDS = 6 * 7 * 24 * 60 * 60;
 
 async function readCachedAutocompleteUsage(userId: string): Promise<boolean | null> {
   try {
@@ -320,19 +320,22 @@ async function generateAutocompleteRemovedNotification(
   let used = await readCachedAutocompleteUsage(user.id);
   if (used === null) {
     try {
-      const rows = await readDb
-        .select({ id: microdollar_usage.id })
-        .from(microdollar_usage)
-        .where(
-          and(
-            eq(microdollar_usage.kilo_user_id, user.id),
-            gte(microdollar_usage.created_at, AUTOCOMPLETE_USAGE_START),
-            lt(microdollar_usage.created_at, AUTOCOMPLETE_USAGE_END),
-            inArray(microdollar_usage.model, AUTOCOMPLETE_USAGE_MODELS),
-            eq(microdollar_usage.has_error, false)
+      const rows = await readDb.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
+        return tx
+          .select({ id: microdollar_usage.id })
+          .from(microdollar_usage)
+          .where(
+            and(
+              eq(microdollar_usage.kilo_user_id, user.id),
+              gte(microdollar_usage.created_at, AUTOCOMPLETE_USAGE_START),
+              lt(microdollar_usage.created_at, AUTOCOMPLETE_USAGE_END),
+              inArray(microdollar_usage.model, AUTOCOMPLETE_USAGE_MODELS),
+              eq(microdollar_usage.has_error, false)
+            )
           )
-        )
-        .limit(1);
+          .limit(1);
+      });
       used = rows.length > 0;
     } catch (error) {
       captureException(error, { tags: { source: 'autocomplete_removed_notification' } });

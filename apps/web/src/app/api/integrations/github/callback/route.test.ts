@@ -2268,7 +2268,9 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       for (const cookies of [undefined, cookie]) {
         const response = await GET(shellRequest(path, cookies));
         expectRedirectLocation(response, '/app-shell/expired');
-        await expect(stateModule.checkInstallState(token, user.id)).resolves.toEqual({ status: 'valid' });
+        await expect(stateModule.checkInstallState(token, user.id)).resolves.toEqual({
+          status: 'valid',
+        });
       }
       mockScoped.mockResolvedValue({ user, sessionId: originalSession });
       const accepted = await GET(shellRequest(path, cookie));

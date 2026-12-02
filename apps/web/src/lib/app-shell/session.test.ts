@@ -15,7 +15,9 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ readScopedUtsBrowserSession: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  readScopedUtsBrowserSession: jest.fn(),
+}));
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
@@ -27,7 +29,9 @@ const { findUserById } = jest.requireMock<typeof FindUserById>(
 const { isUserBlacklistedByDomain } = jest.requireMock<typeof DomainGates>(
   '@kilocode/web-shared/lib/user/domain-gates'
 );
-const { readScopedUtsBrowserSession } = jest.requireMock<typeof UserServer>('@kilocode/web-shared/lib/user/server');
+const { readScopedUtsBrowserSession } = jest.requireMock<typeof UserServer>(
+  '@kilocode/web-shared/lib/user/server'
+);
 const {
   APP_SHELL_SESSION_COOKIE,
   APP_SHELL_SESSION_TTL_SECONDS,
@@ -40,9 +44,9 @@ const {
   verifyAppShellSessionToken,
 } = jest.requireActual<typeof SessionModule>('./session');
 const { createSignedToken } = jest.requireActual<typeof SignedToken>('@/lib/signed-token');
-const { createAppShellFlowToken, verifyAppShellFlowToken } = jest.requireActual<typeof AppShellFlow>(
-  '@/lib/integrations/oauth/app-shell-flow'
-);
+const { createAppShellFlowToken, verifyAppShellFlowToken } = jest.requireActual<
+  typeof AppShellFlow
+>('@/lib/integrations/oauth/app-shell-flow');
 
 const mockCookies = jest.mocked(cookies);
 const mockHeaders = jest.mocked(headers);
@@ -129,12 +133,20 @@ describe('appShellSessionToken', () => {
       stateHash: createHash('sha256').update(state).digest('hex'),
     };
     const payloadWithoutFreshness = (token: string) => {
-      const { iat, nonce, ...payload } = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8'));
+      const { iat: _iat, nonce: _nonce, ...payload } = JSON.parse(
+        Buffer.from(token.split('.')[0], 'base64url').toString('utf8')
+      );
       return JSON.stringify(payload);
     };
-    expect(payloadWithoutFreshness(await createAppShellSessionToken(session))).toBe(JSON.stringify(sessionPayload));
-    expect(payloadWithoutFreshness(await createAppShellFlowToken({ session, state }))).toBe(JSON.stringify(flowPayload));
-    await expect(verifyAppShellSessionToken(await createSignedToken(sessionPayload))).resolves.toEqual(session);
+    expect(payloadWithoutFreshness(await createAppShellSessionToken(session))).toBe(
+      JSON.stringify(sessionPayload)
+    );
+    expect(payloadWithoutFreshness(await createAppShellFlowToken({ session, state }))).toBe(
+      JSON.stringify(flowPayload)
+    );
+    await expect(
+      verifyAppShellSessionToken(await createSignedToken(sessionPayload))
+    ).resolves.toEqual(session);
     const callback = new NextRequest('http://localhost:3000/api/integrations/github/callback', {
       headers: { cookie: `kilo_app_shell_flow=${await createSignedToken(flowPayload)}` },
     });
@@ -276,7 +288,9 @@ describe('UTS-bound shell sessions', () => {
   const UTS_SESSION_ID = '1be016e1-bc7b-46a9-b54c-4ca712177c4a';
 
   function liveUtsSession(sessionId = UTS_SESSION_ID, user = shellUser('user-1')) {
-    mockHeaders.mockResolvedValue(new Headers({ cookie: 'kilo-web-authority-generation=credential' }));
+    mockHeaders.mockResolvedValue(
+      new Headers({ cookie: 'kilo-web-authority-generation=credential' })
+    );
     jest.mocked(readScopedUtsBrowserSession).mockResolvedValue({ sessionId, user });
   }
 

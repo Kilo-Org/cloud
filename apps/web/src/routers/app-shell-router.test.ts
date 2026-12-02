@@ -113,7 +113,9 @@ describe('appShell.mintHandoff bound to a UTS browser session', () => {
       webSessionId: 'uts-session-1',
     });
 
-    await expect(caller.mintHandoff({ page: 'integration', platform: 'slack' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      caller.mintHandoff({ page: 'integration', platform: 'slack' })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(mockMint).not.toHaveBeenCalled();
   });
 

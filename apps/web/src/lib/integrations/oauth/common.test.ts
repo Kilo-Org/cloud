@@ -11,7 +11,10 @@ import type * as CommonModule from './common';
 import type * as SignedToken from '@/lib/signed-token';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn(), readScopedUtsBrowserSession: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromAuth: jest.fn(),
+  readScopedUtsBrowserSession: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(),
@@ -58,7 +61,10 @@ function callbackRequest(cookie?: string): NextRequest {
   );
 }
 
-async function flowCookie(webSessionPepper: string | null = null, utsSessionId: string | null = null): Promise<string> {
+async function flowCookie(
+  webSessionPepper: string | null = null,
+  utsSessionId: string | null = null
+): Promise<string> {
   const token = await createAppShellFlowToken({
     session: bindAppShellSession(USER_ID, webSessionPepper, utsSessionId),
     state: RAW_STATE,
@@ -70,7 +76,10 @@ beforeEach(() => {
   jest.resetAllMocks();
   // The in-app browser has no web session: only the shell's state and its flow
   // cookie can identify the caller.
-  mockGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse: NextResponse.json(failureResult('unauthenticated'), { status: 401 }) });
+  mockGetUserFromAuth.mockResolvedValue({
+    user: null,
+    authFailedResponse: NextResponse.json(failureResult('unauthenticated'), { status: 401 }),
+  });
   mockIsUserBlacklistedByDomain.mockResolvedValue(false);
 });
 
@@ -90,12 +99,19 @@ describe('resolveOAuthCallbackActor', () => {
   test('requires the original live UTS session even when the same user has a web login', async () => {
     const user = shellUser(USER_ID);
     mockGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
-    const input = { request: callbackRequest(await flowCookie(null, 'original-session')), rawState: RAW_STATE, verified: VERIFIED };
+    const input = {
+      request: callbackRequest(await flowCookie(null, 'original-session')),
+      rawState: RAW_STATE,
+      verified: VERIFIED,
+    };
     const mockScoped = jest.mocked(readScopedUtsBrowserSession);
     mockScoped.mockResolvedValue({ sessionId: 'other-session', user });
     await expect(resolveOAuthCallbackActor(input)).resolves.toEqual({ status: 'unauthenticated' });
     mockScoped.mockResolvedValue({ sessionId: 'original-session', user });
-    await expect(resolveOAuthCallbackActor(input)).resolves.toMatchObject({ status: 'app_shell', user: { id: USER_ID } });
+    await expect(resolveOAuthCallbackActor(input)).resolves.toMatchObject({
+      status: 'app_shell',
+      user: { id: USER_ID },
+    });
     mockScoped.mockResolvedValue(null);
     await expect(resolveOAuthCallbackActor(input)).resolves.toEqual({ status: 'unauthenticated' });
   });

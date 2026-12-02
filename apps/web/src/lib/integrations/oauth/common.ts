@@ -392,7 +392,9 @@ export async function resolveOAuthCallbackActor(input: {
   const flow = await verifyAppShellFlowToken(input.request, input.rawState);
   if (!flow || flow.userId !== input.verified.userId) return { status: 'unauthenticated' };
 
-  const lookup = await loadAppShellUser(flow, { cookieHeader: input.request.headers.get('cookie') });
+  const lookup = await loadAppShellUser(flow, {
+    cookieHeader: input.request.headers.get('cookie'),
+  });
   return lookup.status === 'active'
     ? { status: 'app_shell', user: lookup.user }
     : { status: 'unauthenticated' };

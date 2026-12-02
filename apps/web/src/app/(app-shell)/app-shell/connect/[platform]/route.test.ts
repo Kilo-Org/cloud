@@ -24,7 +24,8 @@ jest.mock('@/lib/integrations/oauth/routes', () => ({
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
 // mocks are registered.
-const { readActiveAppShellSession } = jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
+const { readActiveAppShellSession } =
+  jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
 const { handlePlatformOAuthConnectForAppShell } = jest.requireMock<typeof RoutesModule>(
   '@/lib/integrations/oauth/routes'
 );
@@ -45,7 +46,10 @@ function routeContext(platform: string) {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  mockReadShell.mockResolvedValue({ user: shellUser('user-1'), session: { userId: 'user-1', webSessionBinding: null, utsSessionId: 'uts-session' } });
+  mockReadShell.mockResolvedValue({
+    user: shellUser('user-1'),
+    session: { userId: 'user-1', webSessionBinding: null, utsSessionId: 'uts-session' },
+  });
 });
 
 describe('GET /app-shell/connect/[platform]', () => {

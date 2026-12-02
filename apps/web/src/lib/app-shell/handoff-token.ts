@@ -109,10 +109,12 @@ export async function consumeAppShellHandoff(
         sql`${app_shell_handoff_tokens.expires_at} > NOW()`,
         or(
           isNull(app_shell_handoff_tokens.uts_session_id),
-          browser ? and(
-            eq(app_shell_handoff_tokens.uts_session_id, browser.sessionId),
-            eq(app_shell_handoff_tokens.kilo_user_id, browser.user.id)
-          ) : undefined
+          browser
+            ? and(
+                eq(app_shell_handoff_tokens.uts_session_id, browser.sessionId),
+                eq(app_shell_handoff_tokens.kilo_user_id, browser.user.id)
+              )
+            : undefined
         ),
         sql`${app_shell_handoff_tokens.web_session_pepper} IS NOT DISTINCT FROM (${accountPepper})`
       )

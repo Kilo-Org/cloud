@@ -53,7 +53,12 @@ export type InstallStatePreflightResult =
   | InstallStateUserMismatch
   | UnusableInstallState;
 
-export type InstallStateRejectionReason = 'consumed' | 'expired' | 'not_found' | 'unavailable' | 'shell_required';
+export type InstallStateRejectionReason =
+  | 'consumed'
+  | 'expired'
+  | 'not_found'
+  | 'unavailable'
+  | 'shell_required';
 
 export type ConsumeInstallStateResult =
   | { status: 'success'; state: GitHubInstallState }

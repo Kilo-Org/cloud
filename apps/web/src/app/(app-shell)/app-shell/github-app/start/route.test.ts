@@ -41,7 +41,10 @@ function startRequest(query = ''): NextRequest {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  mockReadShell.mockResolvedValue({ user: shellUser('user-1'), session: bindAppShellSession('user-1', null) });
+  mockReadShell.mockResolvedValue({
+    user: shellUser('user-1'),
+    session: bindAppShellSession('user-1', null),
+  });
   mockBeginInstall.mockResolvedValue({ token: 'install-state', appType: 'standard' });
   mockBuildInstallUrl.mockReturnValue(
     'https://github.com/apps/kilo/installations/new?state=install-state'
@@ -74,7 +77,10 @@ describe('GET /app-shell/github-app/start', () => {
 
   test("carries the shell session's original UTS and pepper binding into the flow cookie", async () => {
     const session = bindAppShellSession('user-1', 'pepper-1', 'uts-session-1');
-    mockReadShell.mockResolvedValue({ user: { ...shellUser('user-1'), web_session_pepper: 'pepper-1' }, session });
+    mockReadShell.mockResolvedValue({
+      user: { ...shellUser('user-1'), web_session_pepper: 'pepper-1' },
+      session,
+    });
 
     const response = await GET(startRequest());
 

@@ -152,9 +152,12 @@ export async function loadAppShellUser(
     if (!user) return { status: 'gone' };
     if (await isAppShellAccountRestricted(user)) return { status: 'restricted' };
   } else {
-    const carried = source && 'browser' in source
-      ? source.browser
-      : await readScopedUtsBrowserSession(source ? source.cookieHeader : (await headers()).get('cookie'));
+    const carried =
+      source && 'browser' in source
+        ? source.browser
+        : await readScopedUtsBrowserSession(
+            source ? source.cookieHeader : (await headers()).get('cookie')
+          );
     if (carried?.sessionId !== session.utsSessionId || carried.user.id !== session.userId) {
       return { status: 'revoked' };
     }

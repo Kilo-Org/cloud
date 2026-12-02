@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
+import { RequestCookiesAdapter } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { eq } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -17,6 +18,7 @@ import type * as BrowserEnd from '@/app/api/auth/uts/end/route';
 import type * as HandoffStart from '@/app/(app-shell)/app-shell/handoff/start/route';
 import type * as Handoff from '@/app/(app-shell)/app-shell/handoff/route';
 import type * as Session from './session';
+import { createAppShellHandoff } from './handoff-token';
 
 jest.mock('next/headers', () => ({ headers: jest.fn(), cookies: jest.fn() }));
 jest.mock('@/lib/auth/auth-audit', () => ({
@@ -25,11 +27,19 @@ jest.mock('@/lib/auth/auth-audit', () => ({
 }));
 
 const { headers, cookies } = jest.requireMock<typeof NextHeaders>('next/headers');
-const { GET: startSignIn } = jest.requireActual<typeof BrowserSignIn>('@/app/api/auth/uts/start/route');
-const { GET: finishSignIn } = jest.requireActual<typeof BrowserCallback>('@/app/api/auth/uts/callback/route');
+const { GET: startSignIn } = jest.requireActual<typeof BrowserSignIn>(
+  '@/app/api/auth/uts/start/route'
+);
+const { GET: finishSignIn } = jest.requireActual<typeof BrowserCallback>(
+  '@/app/api/auth/uts/callback/route'
+);
 const { POST: endSignIn } = jest.requireActual<typeof BrowserEnd>('@/app/api/auth/uts/end/route');
-const { GET: mint } = jest.requireActual<typeof HandoffStart>('@/app/(app-shell)/app-shell/handoff/start/route');
-const { GET: redeem } = jest.requireActual<typeof Handoff>('@/app/(app-shell)/app-shell/handoff/route');
+const { GET: mint } = jest.requireActual<typeof HandoffStart>(
+  '@/app/(app-shell)/app-shell/handoff/start/route'
+);
+const { GET: redeem } = jest.requireActual<typeof Handoff>(
+  '@/app/(app-shell)/app-shell/handoff/route'
+);
 const { APP_SHELL_SESSION_COOKIE, requireAppShellUser, verifyAppShellSessionToken } =
   jest.requireActual<typeof Session>('./session');
 
@@ -63,28 +73,44 @@ async function signIn(uts: FakeUts, subject: string): Promise<string> {
   if (!transaction || !state || !challenge || !callbackUri) throw new Error('Expected PKCE start');
   const code = uts.issueCode(subject, callbackUri, challenge);
   const callback = await finishSignIn(
-    browserRequest(`${callbackUri}?${new URLSearchParams({ state, code, iss: uts.issuer })}`, `${bindingCookie}; ${transaction}`)
+    browserRequest(
+      `${callbackUri}?${new URLSearchParams({ state, code, iss: uts.issuer })}`,
+      `${bindingCookie}; ${transaction}`
+    )
   );
   expect(callback.status).toBe(303);
   const published = callback.headers.getSetCookie().map(header => header.split(';')[0]);
   expect(published.some(pair => pair.startsWith('kilo-web-authority-'))).toBe(true);
   expect(published.some(pair => pair.startsWith('kilo-web-session='))).toBe(false);
-  return [bindingCookie, ...published.filter(pair => !pair.endsWith('='))].join('; ');
+  const jar = new Map<string, string>();
+  for (const pair of [bindingCookie, ...published]) {
+    const separator = pair.indexOf('=');
+    const name = pair.slice(0, separator);
+    if (separator === pair.length - 1) jar.delete(name);
+    else jar.set(name, pair);
+  }
+  return [...jar.values()].join('; ');
 }
 
 async function readShell(browserCookie: string, shellCookie: string) {
-  const request = browserRequest('/app-shell/connected-accounts', `${browserCookie}; ${shellCookie}`);
+  const request = browserRequest(
+    '/app-shell/connected-accounts',
+    `${browserCookie}; ${shellCookie}`
+  );
   jest.mocked(headers).mockResolvedValue(request.headers);
-  jest.mocked(cookies).mockResolvedValue(request.cookies);
+  jest.mocked(cookies).mockResolvedValue(RequestCookiesAdapter.seal(request.cookies));
   return requireAppShellUser();
 }
 
 async function endSession(cookie: string) {
-  const end = (body: Record<string, unknown>) => endSignIn(new Request(`${APP_ORIGIN}/api/auth/uts/end`, {
-    method: 'POST',
-    headers: { cookie, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  }));
+  const end = (body: Record<string, unknown>) =>
+    endSignIn(
+      new Request(`${APP_ORIGIN}/api/auth/uts/end`, {
+        method: 'POST',
+        headers: { cookie, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    );
   const prepared = await end({ action: 'prepare', revokeAllBrowsers: false });
   expect(prepared.status).toBe(200);
   const { receipt } = await prepared.json();
@@ -106,17 +132,42 @@ async function installIssuer() {
   return uts;
 }
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.restoreAllMocks();
+});
 
 describe('app-shell hand-off with scoped sign-in', () => {
+  test('redeems using the authority cookie published by the scoped sign-in callback', async () => {
+    const uts = await installIssuer();
+    const user = await insertTestUser();
+    const browser = await signIn(uts, user.id);
+    const session = uts.sessions.values().next().value;
+    if (!session) throw new Error('Missing issuer session');
+    const token = await createAppShellHandoff({
+      userId: user.id,
+      targetPath: '/app-shell/connected-accounts',
+      utsSessionId: session.session_id,
+    });
+    const response = await redeem(
+      browserRequest(`/app-shell/handoff?${new URLSearchParams({ token })}`, browser)
+    );
+    expect(location(response)).toBe('/app-shell/connected-accounts');
+  });
+
   test('the callback publishes the only browser credential that can mint, redeem and read the shell', async () => {
     const uts = await installIssuer();
     const user = await insertTestUser({ web_session_pepper: 'original-pepper' });
     const original = await signIn(uts, user.id);
     const other = await signIn(uts, user.id);
     expect(location(await mint(browserRequest(START_PATH)))).toBe(EXPIRED_PATH);
-    expect(location(await mint(browserRequest(START_PATH, original, { authorization: 'Bearer synthetic' })))).toBe(EXPIRED_PATH);
-    expect(location(await mint(browserRequest('/app-shell/handoff/start?page=credits', original)))).toBe(EXPIRED_PATH);
+    expect(
+      location(
+        await mint(browserRequest(START_PATH, original, { authorization: 'Bearer synthetic' }))
+      )
+    ).toBe(EXPIRED_PATH);
+    expect(
+      location(await mint(browserRequest('/app-shell/handoff/start?page=credits', original)))
+    ).toBe(EXPIRED_PATH);
     const generation = original.split('; ').find(pair => pair.startsWith('kilo-web-authority-'));
     if (!generation) throw new Error('Missing published authority cookie');
     expect(location(await mint(browserRequest(START_PATH, generation)))).toBe(EXPIRED_PATH);
@@ -131,7 +182,10 @@ describe('app-shell hand-off with scoped sign-in', () => {
     expect(location(opened)).toBe('/app-shell/connected-accounts');
     const token = opened.cookies.get(APP_SHELL_SESSION_COOKIE)?.value;
     if (!token) throw new Error('Missing shell cookie');
-    expect(await verifyAppShellSessionToken(token)).toMatchObject({ userId: user.id, utsSessionId: expect.any(String) });
+    expect(await verifyAppShellSessionToken(token)).toMatchObject({
+      userId: user.id,
+      utsSessionId: expect.any(String),
+    });
     const shellCookie = `${APP_SHELL_SESSION_COOKIE}=${token}`;
     await expect(readShell(other, shellCookie)).resolves.toBeNull();
     await expect(readShell(original, shellCookie)).resolves.toMatchObject({ id: user.id });
@@ -139,8 +193,13 @@ describe('app-shell hand-off with scoped sign-in', () => {
 
     const pending = location(await mint(browserRequest(START_PATH, original)));
     await endSession(original);
-    expect(uts.calls.some(call => call.path === '/account/browser-sessions/end' && call.status === 200)).toBe(true);
-    const [account] = await db.select({ pepper: kilocode_users.web_session_pepper }).from(kilocode_users).where(eq(kilocode_users.id, user.id));
+    expect(
+      uts.calls.some(call => call.path === '/account/browser-sessions/end' && call.status === 200)
+    ).toBe(true);
+    const [account] = await db
+      .select({ pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
     expect(account.pepper).toBe('original-pepper');
     await expect(readShell(original, shellCookie)).resolves.toBeNull();
     expect(location(await redeem(browserRequest(pending, original)))).toBe(EXPIRED_PATH);
@@ -155,7 +214,10 @@ describe('app-shell hand-off with scoped sign-in', () => {
     const cookie = opened.cookies.get(APP_SHELL_SESSION_COOKIE)?.value;
     if (!cookie) throw new Error('Missing shell cookie');
     const pending = location(await mint(browserRequest(START_PATH, browser)));
-    await db.update(kilocode_users).set({ web_session_pepper: 'new-pepper' }).where(eq(kilocode_users.id, user.id));
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: 'new-pepper' })
+      .where(eq(kilocode_users.id, user.id));
     expect(location(await mint(browserRequest(START_PATH, browser)))).toBe(EXPIRED_PATH);
     expect(location(await redeem(browserRequest(pending, browser)))).toBe(EXPIRED_PATH);
     await expect(readShell(browser, `${APP_SHELL_SESSION_COOKIE}=${cookie}`)).resolves.toBeNull();

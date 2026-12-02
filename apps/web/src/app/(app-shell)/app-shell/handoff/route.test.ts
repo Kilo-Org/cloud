@@ -5,7 +5,9 @@ import type * as HandoffRouteModule from './route';
 import { NextRequest } from 'next/server';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ readScopedUtsBrowserSession: async () => null }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  readScopedUtsBrowserSession: async () => null,
+}));
 jest.mock('@/lib/app-shell/handoff-token', () => ({
   consumeAppShellHandoff: jest.fn(),
 }));

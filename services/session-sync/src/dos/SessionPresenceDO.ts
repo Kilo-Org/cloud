@@ -17,10 +17,11 @@ import {
   reconnectHint,
   sameTicket,
   send,
+  socketRole,
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { verifyTicket, type LiveTicket } from '../live/ticket';
+import { verifyLiveTicket, type LiveTicket } from '../live/ticket';
 import {
   isBoundedJson,
   sessionIDSchema,
@@ -67,6 +68,7 @@ const ticketSchema = z.strictObject({
   tenant: tenantSchema,
   userID: userIDSchema,
   role: z.enum(['runner', 'viewer', 'controller']),
+  sid: z.uuid().optional(),
   exp: z.number().int(),
   iat: z.number().int(),
 });
@@ -229,8 +231,15 @@ export class SessionPresenceDO extends DurableObject<Env> {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
     const token = socketTicket(request);
+    const role = socketRole(request);
     const ticket = token
-      ? await verifyTicket(token, this.env, 'session-presence', this.ctx)
+      ? await verifyLiveTicket(
+          token,
+          this.env,
+          'session-presence',
+          this.ctx,
+          role === undefined ? undefined : { role }
+        )
       : undefined;
     if (
       !ticket ||
@@ -362,8 +371,14 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
     const frame = parsed.data;
     if (frame.type === 'reauth') {
-      const ticket = await verifyTicket(frame.ticket, this.env, 'session-presence', this.ctx);
       state = this.attachment(ws);
+      const ticket = await verifyLiveTicket(
+        frame.ticket,
+        this.env,
+        'session-presence',
+        this.ctx,
+        state === undefined ? undefined : { role: state.ticket.role }
+      );
       if (!state || state.closed) return;
       if (
         !ticket ||

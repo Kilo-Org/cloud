@@ -1273,9 +1273,9 @@ describe('one-time tickets', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('refuse every caller in production and staging, whose redeemer lists are empty', async () => {
+  it('refuse a caller it does not list, including every caller in staging', async () => {
+    expect(TICKET_REDEEMERS.staging).toEqual({});
     for (const environment of ['production', 'staging'] as const) {
-      expect(TICKET_REDEEMERS[environment]).toEqual({});
       const store = fakeTickets();
       const deps = { ...store.deps, config: { ...config, environment } };
       expect(
@@ -1283,6 +1283,36 @@ describe('one-time tickets', () => {
       ).toEqual({ status: 'refused' });
       expect(store.calls).toEqual([]);
     }
+  });
+
+  it('admit Session Sync for its own live audience in production', async () => {
+    const store = fakeTickets({
+      redeem: async () => ({
+        outcome: 'redeemed',
+        accountId: 'oauth/runtime-user',
+        purpose: 'stream',
+        resource: 'presence',
+        orgId: null,
+        grantId,
+        clientId: 'kilo-cli',
+      }),
+    });
+    const deps = { ...store.deps, config: { ...config, environment: 'production' as const } };
+    const result = await redeemTicket(
+      deps,
+      'session-sync',
+      randomCredential(),
+      'session-sync-live',
+      'stream',
+      'presence'
+    );
+    expect(result.status).toBe('redeemed');
+    expect(store.calls).toEqual([
+      {
+        method: 'redeem',
+        input: ['production', expect.any(Uint8Array), 'session-sync-live', 'stream', 'presence'],
+      },
+    ]);
   });
 
   it('answer invalid_ticket alike for a malformed or unknown ticket, and 503-style failures by class', async () => {

@@ -10,7 +10,7 @@ import {
   socketProtocol,
   socketTicket,
 } from '../live/protocol';
-import { ticketSchema, verifyTicket, type LiveTicket } from '../live/ticket';
+import { ticketSchema, verifyLiveTicket, type LiveTicket } from '../live/ticket';
 import { sessionNotificationSchema } from '../notifications/protocol';
 import { userIDSchema } from '../protocol';
 
@@ -41,7 +41,9 @@ export class SessionNotificationsDO extends DurableObject<Env> {
     }
     const token = socketTicket(request);
     const ticket = token
-      ? await verifyTicket(token, this.env, 'session-notifications', this.ctx)
+      ? await verifyLiveTicket(token, this.env, 'session-notifications', this.ctx, {
+          role: 'viewer',
+        })
       : undefined;
     if (!ticket || ticket.role !== 'viewer' || !this.matches(ticket.userID)) {
       return new Response('Invalid notification ticket', { status: 401 });
@@ -126,11 +128,12 @@ export class SessionNotificationsDO extends DurableObject<Env> {
     }
     if (frame.data.type === 'ping') this.control(ws, 'pong', {});
     else {
-      const ticket = await verifyTicket(
+      const ticket = await verifyLiveTicket(
         frame.data.ticket,
         this.env,
         'session-notifications',
-        this.ctx
+        this.ctx,
+        { role: 'viewer' }
       );
       const current = this.attachment(ws);
       if (

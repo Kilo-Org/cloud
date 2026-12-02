@@ -1,7 +1,8 @@
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { z } from 'zod';
 
 import type { Env } from '../env';
-import type { LiveTicket } from './ticket';
+import type { LiveRole, LiveTicket } from './ticket';
 
 export const LIVE_LIMITS = {
   messageBytes: 65_536,
@@ -47,6 +48,17 @@ export function socketProtocol(request: Request): string | undefined {
   return selected && /^[A-Za-z0-9_.-]+$/.test(selected) ? selected : undefined;
 }
 
+const ROLE = z.enum(['runner', 'viewer', 'controller']);
+
+/**
+ * The role a UTS one-use ticket opens, which the ticket itself cannot name. A signed Worker
+ * ticket carries its own role, so this value is used only when a ticket is redeemed.
+ */
+export function socketRole(request: Request): LiveRole | undefined {
+  const parsed = ROLE.safeParse(new URL(request.url).searchParams.get('role') ?? undefined);
+  return parsed.success ? parsed.data : undefined;
+}
+
 export function socketTicket(request: Request): string | undefined {
   if (new URL(request.url).searchParams.has('ticket')) return undefined;
   const authorization = request.headers.get('authorization');
@@ -63,7 +75,8 @@ export function sameTicket(a: LiveTicket, b: LiveTicket): boolean {
     a.tenant.id === b.tenant.id &&
     a.sessionID === b.sessionID &&
     a.userID === b.userID &&
-    a.role === b.role
+    a.role === b.role &&
+    a.sid === b.sid
   );
 }
 

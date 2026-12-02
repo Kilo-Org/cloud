@@ -84,26 +84,37 @@ Device propagation belongs to the remote-control delivery, not the initial inges
 No deletion endpoint removes workspace files or credentials.
 
 Credential exchange accepts a personal target or an organization target.
-The service verifies current account status and credential revocation before issuing a grant.
+The service verifies current account status and credential revocation before admitting either.
 Organization exchange also verifies current membership using the shared access rules.
-A grant lasts at most five minutes, never beyond the original credential, and has the dedicated `session-sync` audience.
-This bounds how long a revoked or blocked account keeps sync access, and keeps exchange load on the account database low.
-Do not repeat the account-database lookup for every upload packet.
+A legacy Kilo credential receives a Worker-signed grant that lasts at most five minutes, never
+beyond the original credential, and has the dedicated `session-sync` audience. This bounds how
+long a revoked or blocked account keeps sync access through the legacy path and keeps exchange
+load on the account database low. Do not repeat the account-database lookup for every upload
+packet.
 `ENVIRONMENT` is required and must match the credential's `env` claim. Missing or
 empty configuration returns `auth_unavailable` (503) and logs a configuration error;
 a credential from another environment is rejected before account SQL.
 
 `USER_BEARER_ACCEPT` (`disabled`, `legacy-only` by default, `legacy-and-uts`, `uts-only`) decides
-whether the exchange also accepts a UTS access token (`@kilocode/worker-uts-auth`). A UTS token
+whether the service accepts UTS credentials (`@kilocode/worker-uts-auth`). A UTS access token
 must carry scope `session-sync:grants.exchange`, audience `session-sync`, a session (`sid`) and
 no `act`, from this environment's UTS issuer. For a personal target it must carry no `org`; for an
 organization target its `org` must equal `organizationID`, so a personal token never reaches an
 organization and an organization-bound token never reaches a personal target or another
 organization. The revocation feed, read through the `UTS_FEED` binding (`FeedReader`), replaces
-the pepper and device-session reads. The IP and account limits, the account, block and
-membership checks, the grant lifetime and the grant secret stay the same. The local Worker binds
-`FeedReader` on `uts-feed-local` as `session-sync-local`. Production has no feed binding in this
-configuration; the exchange defaults to `legacy-only` everywhere.
+the pepper and device-session reads and is re-read for every request, so a revoked device session
+or account stops sync access at once. The IP and account limits, the account, block and
+membership checks stay the same.
+
+A UTS access token is the resource-bound device credential: the exchange verifies the same
+account and tenant and returns that issuer-signed token unchanged, with the issuer's own expiry.
+No Worker-local signing secret is read on that path. A legacy credential still receives the
+Worker-signed grant until the legacy cohorts drain; the two bearer families never fall back into
+each other. Routes accept either credential according to `USER_BEARER_ACCEPT`, and a UTS token is
+verified live against the feed on every request rather than trusted to the exchange's deadline.
+
+The local Worker binds `FeedReader` on `uts-feed-local` as `session-sync-local`; production binds
+`uts-feed` as `session-sync`.
 
 Registration supplies `{version, sourceID}`.
 The creator identity comes from the grant, not the registration body.
@@ -663,12 +674,27 @@ in Logpush-visible URLs. Never log authorization or subprotocol headers.
 | POST | `/v1/presence/instances/:instanceID/commands` | Opaque live-only instance command, awaiting reply up to ten seconds |
 | GET | `/v1/sessions?limit=50&cursor=…` | Creator-index page `{version:1,items,cursor}` |
 
-Minting session tickets first checks the SyncDO ACL. Tickets are audience,
-environment, tenant, subject, role, and session/user bound; their lifetime is at
-most 120 seconds and never exceeds the parent grant. Relay and Presence verify
-tickets without account-database queries, allowing five seconds issued-at clock
-skew. Send `{type:"reauth",ticket}` before expiry. Reauthorization extends lifetime
-but cannot change identity or role. All `expiresAt`/`reauthAt` values are ISO8601
+A socket credential is either a Worker-signed ticket from the mint endpoints above
+(legacy cohorts) or a UTS one-use ticket the client mints itself at the issuer
+(`POST /tickets`) from its live UTS grant. A UTS ticket carries audience
+`session-sync-live`, purpose `stream` and one exact resource marker: the session id
+for a relay socket, `presence`, or `notifications`. The Worker redeems it through the
+UTS `TicketRedeemer` entrypoint before use, so the issuer consumes it on first use and
+a second use, another marker or another audience redeems nothing. The distinct
+markers keep the null-target presence and notifications sockets from substituting
+for each other. The UTS grant must hold the `session-sync-live:connect` scope; a grant
+for another purpose mints nothing here. Redeeming binds the ticket's account and
+`sid` (the exact UTS grant/device) to the socket.
+
+Minting a Worker-signed ticket first checks the SyncDO ACL. That ticket is audience,
+environment, tenant, subject, role, and session/user bound; its lifetime is at most
+120 seconds and never exceeds the parent grant. Relay and Presence verify
+Worker-signed tickets without account-database queries, allowing five seconds
+issued-at clock skew. A redeemed UTS ticket is mapped first to the exact session and
+role the socket opens: the relay checks the session ACL at connect, and a socket keeps
+the `sid` it opened with. Send `{type:"reauth",ticket}` before expiry with a fresh
+credential (a new UTS one-use ticket for a UTS socket). Reauthorization extends
+lifetime but cannot change identity, role, session or `sid`. All `expiresAt`/`reauthAt` values are ISO8601
 strings; expired credentials never authorize frames. Idle session runners are
 fenced lazily on the next message/connect, without periodic/expiry alarms or a
 pushed `reauth_required`. Runners schedule renewal themselves from `reauthAt`.

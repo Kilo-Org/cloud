@@ -8,11 +8,18 @@ import { getTenantStub } from '../dos/SessionSyncTenantDO';
 import { getPresenceStub } from '../dos/SessionPresenceDO';
 import { getRelayStub } from '../dos/SessionRelayDO';
 import type { Env } from '../env';
-import { ERROR_STATUS, errorBody, sessionIDSchema } from '../protocol';
+import { ERROR_STATUS, errorBody, principalSchema, sessionIDSchema } from '../protocol';
 import { rateLimit } from '../rate-limit';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { LIVE_LIMITS, socketTicket } from './protocol';
-import { mintTicket, verifyTicket } from './ticket';
+import { LiveTicketError, issueTicket, mintTicket, verifyTicket } from './ticket';
+import {
+  NOTIFICATIONS_TICKET_RESOURCE,
+  PRESENCE_TICKET_RESOURCE,
+  isOpaqueUtsTicket,
+  redeemUtsTicket,
+  relayTicketResource,
+} from './uts-ticket';
 import { phase } from '../metrics';
 import { requestContext } from '../request-context';
 
@@ -42,24 +49,72 @@ async function body(c: C, max: number): Promise<unknown> {
     return error('invalid_request', 'The request body is not valid JSON');
   }
 }
+async function authorizeSession(
+  env: Env,
+  auth: Principal,
+  sessionID: string
+): Promise<Response | undefined> {
+  const allowed = await phase(
+    env,
+    'authorizeLive',
+    'rpc',
+    async () =>
+      await getSessionSyncDOStub(env, { tenant: auth.tenant, sessionID }).authorizeLive({
+        principal: auth,
+        sessionID,
+      }),
+    auth.tenant.type
+  );
+  if (!allowed.ok) return json(errorBody(allowed.error), ERROR_STATUS[allowed.error.code]);
+  return undefined;
+}
 async function sessionAuth(c: C) {
   const auth = await principal(c);
   if (auth instanceof Response) return auth;
   const id = sessionIDSchema.safeParse(c.req.param('id'));
   if (!id.success) return error('invalid_request', 'Invalid session ID');
-  const allowed = await phase(
-    c.env,
-    'authorizeLive',
-    'rpc',
-    async () =>
-      await getSessionSyncDOStub(c.env, {
-        tenant: auth.tenant,
-        sessionID: id.data,
-      }).authorizeLive({ principal: auth, sessionID: id.data }),
-    auth.tenant.type
-  );
-  if (!allowed.ok) return json(errorBody(allowed.error), ERROR_STATUS[allowed.error.code]);
-  return { principal: auth, sessionID: id.data };
+  const denied = await authorizeSession(c.env, auth, id.data);
+  return denied ?? { principal: auth, sessionID: id.data };
+}
+
+const liveRole = z.enum(['runner', 'viewer', 'controller']);
+
+/** The tenant a redeemed UTS ticket names: its organization, or the account alone. */
+function redeemedPrincipal(sub: string, org: string | undefined) {
+  return principalSchema.safeParse({
+    userID: sub,
+    tenant: org === undefined ? { type: 'user', id: sub } : { type: 'organization', id: org },
+  });
+}
+
+/**
+ * A redeemed ticket is one-use and carries no identity for this Worker's Durable Objects, so the
+ * route signs the short-lived ticket they verify and swaps it into the forwarded request. The
+ * client's UTS ticket is consumed here and never reaches a Durable Object.
+ */
+async function internalTicket(
+  c: C,
+  subject: Parameters<typeof issueTicket>[1]
+): Promise<Response | { ticket: string }> {
+  try {
+    const issued = await issueTicket(
+      c.env,
+      subject,
+      Math.floor(Date.now() / 1000) + LIVE_LIMITS.heartbeatMs * 4,
+      requestContext(c)
+    );
+    return { ticket: issued.ticket };
+  } catch (thrown) {
+    if (thrown instanceof LiveTicketError) return error(thrown.code, thrown.message, thrown.status);
+    throw thrown;
+  }
+}
+
+/** Forwards a request to a Durable Object with the Worker's own ticket, never a query ticket. */
+function withTicket(request: Request, ticket: string): Request {
+  const headers = new Headers(request.headers);
+  headers.set('authorization', `Bearer ${ticket}`);
+  return new Request(request, { headers });
 }
 
 live.post('/sessions/:id/live-ticket', async c => {
@@ -86,9 +141,45 @@ live.post('/sessions/:id/live-ticket', async c => {
 
 live.get('/sessions/:id/live', async c => {
   const token = socketTicket(c.req.raw);
-  const ticket = token
-    ? await verifyTicket(token, c.env, 'session-relay', requestContext(c))
-    : undefined;
+  if (!token) return error('invalid_ticket', 'A valid session ticket is required', 401);
+  if (isOpaqueUtsTicket(token)) {
+    const id = sessionIDSchema.safeParse(c.req.param('id'));
+    if (!id.success) return error('invalid_request', 'Invalid session ID');
+    const role = liveRole.safeParse(c.req.query('role'));
+    if (!role.success) return error('invalid_request', 'A live role is required');
+    const redeemed = await redeemUtsTicket(c.env, token, relayTicketResource(id.data));
+    if (!redeemed.ok) {
+      return redeemed.retryable
+        ? error('auth_unavailable', 'Authentication is temporarily unavailable', 503)
+        : error('invalid_ticket', 'A valid session ticket is required', 401);
+    }
+    const principal = redeemedPrincipal(redeemed.redemption.sub, redeemed.redemption.org);
+    if (!principal.success) return error('invalid_ticket', 'A valid session ticket is required', 401);
+    const denied =
+      (await rateLimit(c.env.USER_REQUEST_LIMITER, principal.data.userID)) ??
+      (await authorizeSession(c.env, principal.data, id.data));
+    if (denied) return denied;
+    const internal = await internalTicket(c, {
+      audience: 'session-relay',
+      role: role.data,
+      tenant: principal.data.tenant,
+      userID: principal.data.userID,
+      sessionID: id.data,
+      sid: redeemed.redemption.sid,
+    });
+    if (internal instanceof Response) return internal;
+    return phase(
+      c.env,
+      'relayConnect',
+      'rpc',
+      () =>
+        getRelayStub(c.env, principal.data.tenant, id.data).fetch(
+          withTicket(c.req.raw, internal.ticket)
+        ),
+      principal.data.tenant.type
+    );
+  }
+  const ticket = await verifyTicket(token, c.env, 'session-relay', requestContext(c));
   if (!ticket || !ticket.sessionID || ticket.sessionID !== c.req.param('id'))
     return error('invalid_ticket', 'A valid session ticket is required', 401);
   const sessionID = ticket.sessionID;
@@ -166,9 +257,41 @@ live.post('/presence/ticket', async c => {
 
 live.get('/presence', async c => {
   const token = socketTicket(c.req.raw);
-  const ticket = token
-    ? await verifyTicket(token, c.env, 'session-presence', requestContext(c))
-    : undefined;
+  if (!token) return error('invalid_ticket', 'A valid presence ticket is required', 401);
+  if (isOpaqueUtsTicket(token)) {
+    const role = liveRole.safeParse(c.req.query('role'));
+    if (!role.success) return error('invalid_request', 'A presence role is required');
+    const redeemed = await redeemUtsTicket(c.env, token, PRESENCE_TICKET_RESOURCE);
+    if (!redeemed.ok) {
+      return redeemed.retryable
+        ? error('auth_unavailable', 'Authentication is temporarily unavailable', 503)
+        : error('invalid_ticket', 'A valid presence ticket is required', 401);
+    }
+    const principal = redeemedPrincipal(redeemed.redemption.sub, redeemed.redemption.org);
+    if (!principal.success)
+      return error('invalid_ticket', 'A valid presence ticket is required', 401);
+    const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, principal.data.userID);
+    if (denied) return denied;
+    const internal = await internalTicket(c, {
+      audience: 'session-presence',
+      role: role.data,
+      tenant: principal.data.tenant,
+      userID: principal.data.userID,
+      sid: redeemed.redemption.sid,
+    });
+    if (internal instanceof Response) return internal;
+    return phase(
+      c.env,
+      'presenceConnect',
+      'rpc',
+      () =>
+        getPresenceStub(c.env, principal.data.userID).fetch(
+          withTicket(c.req.raw, internal.ticket)
+        ),
+      principal.data.tenant.type
+    );
+  }
+  const ticket = await verifyTicket(token, c.env, 'session-presence', requestContext(c));
   if (!ticket) return error('invalid_ticket', 'A valid presence ticket is required', 401);
   return phase(
     c.env,

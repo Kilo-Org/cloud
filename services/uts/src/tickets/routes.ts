@@ -111,16 +111,19 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
 /**
  * The services that may redeem tickets, by the deployed name their service binding carries as
  * `props.caller`, with the audiences each may redeem for. A ticket opens one service, so a caller
- * redeems only tickets minted for its own audiences. Production and staging list no caller yet:
- * every redemption there is refused until a surface that takes tickets moves to UTS (phase 4) and
- * adds itself here; `test/repo` keeps every other config from binding the redeemer.
+ * redeems only tickets minted for its own audiences. Session Sync redeems its live sockets'
+ * one-use tickets in production; staging lists none; `test/repo` keeps every other config from
+ * binding the redeemer.
  */
 export const TICKET_REDEEMERS: Readonly<
   Record<UtsEnvironment, Readonly<Record<string, readonly string[]>>>
 > = {
-  production: {},
+  production: { 'session-sync': ['session-sync-live'] },
   staging: {},
-  development: { 'uts-ticket-test': ['gateway', 'kilo-chat', 'event-service'] },
+  development: {
+    'uts-ticket-test': ['gateway', 'kilo-chat', 'event-service'],
+    'session-sync-local': ['session-sync-live'],
+  },
 };
 
 /**

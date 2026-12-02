@@ -282,23 +282,30 @@ describe('UTS token exchange against the account database', () => {
     });
   }
 
-  it('issues a personal grant that never outlives the token or 300 seconds', async () => {
+  it('returns the resource-bound UTS credential itself, with the issuer’s expiry', async () => {
     const user = await account();
+    const { feed, mint } = await fixture;
     for (const lifetime of [600, 120]) {
-      const response = await utsExchange(user.id, undefined, lifetime);
+      const now = Math.floor(Date.now() / 1000);
+      const exp = now + lifetime;
+      const token = await mint({
+        aud: 'session-sync',
+        scope: SCOPE,
+        sub: user.id,
+        iat: now,
+        exp,
+      });
+      const response = await exchange(request(token), {
+        ...env,
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_FEED: feed,
+      });
       expect(response.status).toBe(200);
       const body = exchangeResponseSchema.parse(await response.json());
+      // No Worker-local grant: the issuer-signed, feed-checked token is the credential.
+      expect(body.token).toBe(token);
+      expect(Date.parse(body.expiresAt)).toBe(exp * 1000);
       expect(body).toMatchObject({ userID: user.id, tenant: { type: 'user', id: user.id } });
-      const remaining = Date.parse(body.expiresAt) - Date.now();
-      expect(remaining).toBeGreaterThan(0);
-      expect(remaining).toBeLessThanOrEqual(Math.min(300, lifetime) * 1000);
-      const data = new Request('https://session-sync.test/v1/sessions/ses_synthetic', {
-        headers: { Authorization: `Bearer ${body.token}` },
-      });
-      await expect(authorize(data, env)).resolves.toEqual({
-        userID: user.id,
-        tenant: { type: 'user', id: user.id },
-      });
     }
   });
 

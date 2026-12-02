@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { TELEMETRY_DESCRIPTION_KEY } from '@/lib/telemetry/error-sink';
 
 import {
@@ -21,7 +22,11 @@ vi.mock('@/lib/storage-keys', () => ({
   ORGANIZATION_STORAGE_KEY: 'organization',
 }));
 const gatewayFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/auth/uts-gateway', () => ({ fetchPersonalGatewayModels: gatewayFetch }));
+vi.mock('@/lib/auth/uts-gateway', () => ({ fetchGatewayModels: gatewayFetch }));
+const orgDefaultsFetch = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/auth/uts-organizations', () => ({
+  fetchOrganizationDefaults: orgDefaultsFetch,
+}));
 
 describe('toModelOptions', () => {
   it('passes pricing through to the ModelOption', () => {
@@ -159,6 +164,7 @@ describe('OrganizationDefaultsResponseSchema', () => {
 
 beforeEach(() => {
   gatewayFetch.mockReset();
+  orgDefaultsFetch.mockReset();
 });
 
 function refusal(status: number, statusText: string): Response {
@@ -235,10 +241,72 @@ describe('model-catalog read failures', () => {
     });
   });
 
-  it('refuses an organization default read that has no hosted route', async () => {
+  it('reads the organization catalogue with that organization', async () => {
+    gatewayFetch.mockResolvedValueOnce(Response.json({ data: [{ id: 'org/model', name: 'Org' }] }));
+
+    await expect(fetchModels('org_1', 'member')).resolves.toEqual({
+      data: [{ id: 'org/model', name: 'Org' }],
+    });
+    expect(gatewayFetch).toHaveBeenCalledWith('org_1', 'member');
+  });
+
+  it('reads the personal catalogue when no organization is selected', async () => {
+    gatewayFetch.mockResolvedValueOnce(
+      Response.json({ data: [{ id: 'personal/model', name: 'Personal' }] })
+    );
+
+    await fetchModels(undefined, 'member');
+
+    expect(gatewayFetch).toHaveBeenCalledWith(undefined, 'member');
+  });
+
+  it('keeps a refused grant as the catalogue error and never issues a personal fallback', async () => {
+    gatewayFetch.mockRejectedValueOnce(new MobileUtsError('grant_refused'));
+
+    const error = await rejectionOf(() => fetchModels('org_1', 'member'));
+
+    expect(error).toMatchObject({ code: 'grant_refused' });
+    expect(gatewayFetch).toHaveBeenCalledTimes(1);
+    expect(gatewayFetch).toHaveBeenCalledWith('org_1', 'member');
+  });
+
+  it('passes the requested audience, never the member list, for an organization service', async () => {
+    gatewayFetch.mockResolvedValueOnce(Response.json({ data: [{ id: 'org/model', name: 'Org' }] }));
+
+    await fetchModels('org_1', 'shared_services');
+
+    expect(gatewayFetch).toHaveBeenCalledWith('org_1', 'shared_services');
+  });
+
+  it('reads the organization default with the organization in the request', async () => {
+    orgDefaultsFetch.mockResolvedValueOnce(
+      Response.json({ defaultModel: 'org/default', defaultFreeModel: null })
+    );
+
+    await expect(fetchOrgDefaults('org_1')).resolves.toEqual({ defaultModel: 'org/default' });
+    expect(orgDefaultsFetch).toHaveBeenCalledWith('org_1');
+    expect(gatewayFetch).not.toHaveBeenCalled();
+  });
+
+  it('files a non-ok default answer as a model-catalog failure, with no catalogue fallback', async () => {
+    orgDefaultsFetch.mockResolvedValueOnce(refusal(403, 'Forbidden'));
+
     const error = await rejectionOf(() => fetchOrgDefaults('org_1'));
 
-    expect(error).toMatchObject({ code: 'route_not_available' });
+    expect(declaredTelemetry(error)).toMatchObject({
+      fingerprint: ['models-fetch', 'org-defaults', 'http.403'],
+      tags: { 'error.operation': 'org-defaults', 'http.status': 403 },
+    });
+    expect(gatewayFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a refused grant as the default-read error, with no fallback', async () => {
+    orgDefaultsFetch.mockRejectedValueOnce(new MobileUtsError('grant_refused'));
+
+    const error = await rejectionOf(() => fetchOrgDefaults('org_1'));
+
+    expect(error).toMatchObject({ code: 'grant_refused' });
+    expect(orgDefaultsFetch).toHaveBeenCalledTimes(1);
     expect(gatewayFetch).not.toHaveBeenCalled();
   });
 });

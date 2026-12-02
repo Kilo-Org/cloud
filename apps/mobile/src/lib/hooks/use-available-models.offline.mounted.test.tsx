@@ -44,7 +44,7 @@ vi.mock('@/lib/trpc', async () => {
 });
 vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
 vi.mock('@/lib/auth/uts-gateway', () => ({
-  fetchPersonalGatewayModels: () => fetch('https://gateway.example/api/v1/models'),
+  fetchGatewayModels: () => fetch('https://gateway.example/api/v1/models'),
 }));
 vi.mock('@/lib/auth/token-owner', () => ({
   getAuthTokenForRequest: () => Promise.resolve('token'),

@@ -1,5 +1,6 @@
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
+import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import type { CustomRouterDefinition } from '@kilocode/auto-routing-contracts';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -39,20 +40,24 @@ export async function usableCustomRouters(params: {
 }
 
 /**
- * The member-effective organization catalog composed exactly as `GET /api/v1/models`
- * serves it: organization policy, the auto-routing step, and the custom routers usable in
- * that context.
+ * The organization catalog composed exactly as `GET /api/v1/models` serves it:
+ * organization policy for the requested audience, the auto-routing step, and the
+ * custom routers usable in that context. `shared_services` runs a platform service
+ * for the organization, so only the organization's own routers can be listed; a
+ * member's personal router belongs to the member, not to that service.
  */
 export async function organizationMemberCatalog(params: {
   organizationId: string;
   kiloUserId: string;
   countryCode: string | null;
   endpoint: string;
+  audience?: OrganizationModelAudience;
 }): Promise<OpenRouterModelsResponse> {
+  const audience = params.audience ?? 'member';
   const result = await getAvailableModelsForOrganization(
     params.organizationId,
     { type: 'member', kiloUserId: params.kiloUserId },
-    'member',
+    audience,
     { fromDb: readDb, countryCode: params.countryCode }
   );
   const [models, customRouters] = await Promise.all([
@@ -63,7 +68,13 @@ export async function organizationMemberCatalog(params: {
       endpoint: params.endpoint,
     }),
   ]);
-  return { ...result, data: addCustomRouterModels(models, customRouters) };
+  const routable =
+    audience === 'shared_services'
+      ? customRouters.filter(
+          router => router.ownerType === 'org' && router.ownerId === params.organizationId
+        )
+      : customRouters;
+  return { ...result, data: addCustomRouterModels(models, routable) };
 }
 
 /**

@@ -44,6 +44,7 @@ vi.mock('@/components/app-screen-layout', () => ({ appScreenLayout: vi.fn() }));
 vi.mock('@/components/hosted-feature-unavailable', () => ({
   HostedFeatureUnavailable: () => null,
 }));
+vi.mock('@/lib/glanceable/mount', () => ({ GlanceablePublisherMount: () => null }));
 vi.mock('@/components/agents/user-web-connection-provider', () => ({
   UserWebConnectionProvider: () => null,
 }));

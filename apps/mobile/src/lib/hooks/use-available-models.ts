@@ -5,7 +5,6 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as z from 'zod';
 
-import { MobileUtsError } from '@/lib/auth/uts-error';
 import { i18n } from '@/i18n';
 import { collator } from '@/lib/intl-cache';
 import { formatShortModelDisplayName } from '@/lib/model-display-name';
@@ -247,17 +246,15 @@ class ModelCatalogFetchError extends Error {
  */
 export async function fetchModels(
   organizationId: string | undefined,
-  _audience: OrganizationModelAudience
+  audience: OrganizationModelAudience
 ): Promise<ModelResponse> {
-  // The personal catalogue comes through the managed gateway. An
-  // organization-scoped catalogue has no hosted route yet.
-  const response = await fetchUtsModels(organizationId);
+  const response = await fetchUtsModels(organizationId, audience);
   if (!response.ok) {
     throw new ModelCatalogFetchError({
       endpoint: 'models',
       status: response.status,
       statusText: response.statusText,
-      audience: _audience,
+      audience,
       message: `Failed to fetch models: ${response.status} ${response.statusText}`,
     });
   }
@@ -265,18 +262,34 @@ export async function fetchModels(
   return OpenRouterModelsResponseSchema.parse(await response.json());
 }
 
-async function fetchUtsModels(organizationId: string | undefined) {
-  if (organizationId) {
-    throw new MobileUtsError('route_not_available');
-  }
-  // Loading the gateway adapter also loads the native UTS credential store.
-  const { fetchPersonalGatewayModels } = await import('@/lib/auth/uts-gateway');
-  const response = await fetchPersonalGatewayModels();
-  return response;
+async function fetchUtsModels(
+  organizationId: string | undefined,
+  audience: OrganizationModelAudience
+) {
+  // A static import would load the native UTS credential store for screens
+  // that never read a catalogue; the adapter is only needed once the query runs.
+  const { fetchGatewayModels } = await import('@/lib/auth/uts-gateway');
+  return fetchGatewayModels(organizationId, audience);
 }
 
-export function fetchOrgDefaults(_organizationId: string): Promise<{ defaultModel: string }> {
-  throw new MobileUtsError('route_not_available');
+export async function fetchOrgDefaults(organizationId: string): Promise<{ defaultModel: string }> {
+  const response = await fetchUtsOrgDefaults(organizationId);
+  if (!response.ok) {
+    throw new ModelCatalogFetchError({
+      endpoint: 'org-defaults',
+      status: response.status,
+      statusText: response.statusText,
+      message: `Failed to fetch org defaults: ${response.status} ${response.statusText}`,
+    });
+  }
+  return OrganizationDefaultsResponseSchema.parse(await response.json());
+}
+
+async function fetchUtsOrgDefaults(organizationId: string) {
+  // Same reason as the catalogue read: keep the native credential store out of
+  // the module graph until an organization default is actually read.
+  const { fetchOrganizationDefaults } = await import('@/lib/auth/uts-organizations');
+  return fetchOrganizationDefaults(organizationId);
 }
 
 // ── Hooks ────────────────────────────────────────────────────────────

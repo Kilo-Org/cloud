@@ -7242,6 +7242,9 @@ export const cloud_agent_worktrees = pgTable(
       .notNull()
       .default(sql`'[]'::jsonb`),
     deletion_manifest: jsonb().$type<unknown>(),
+    // The begin-only sole root that authorized this deletion, kept through the
+    // tombstone so a scoped replay can prove the same sole session.
+    deletion_sole_root_session_id: text(),
     deleted_session_ids: text()
       .array()
       .notNull()

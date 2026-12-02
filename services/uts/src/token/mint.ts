@@ -108,12 +108,13 @@ export function tokenResponseBody(
   claims: readonly UtsAccessTokenClaims[],
   tokens: readonly string[],
   refresh: { token: string; expiresAt: Date } | null,
-  nowMs: number
+  nowMs: number,
+  accessLifetimeFromSeconds?: number
 ): TokenResponse {
   const issued: IssuedToken[] = claims.map((claimSet, index) => ({
     access_token: tokens[index],
     token_type: 'Bearer',
-    expires_in: claimSet.exp - claimSet.iat,
+    expires_in: claimSet.exp - (accessLifetimeFromSeconds ?? claimSet.iat),
     audience: claimSet.aud,
     scope: claimSet.scope,
   }));

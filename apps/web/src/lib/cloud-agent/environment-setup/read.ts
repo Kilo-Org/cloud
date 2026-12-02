@@ -9,7 +9,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import { toSetupRunResponse, type SetupRunAgentState } from './response';
-import { userCloudAgentClient } from './worker';
+import { readEnvironmentSetupSession } from './worker';
 
 async function readEnvironment(
   id: string | null,
@@ -43,8 +43,11 @@ export async function setupRunResponse(
   ) {
     agentState = { kind: 'unknown' };
     try {
-      const client = await userCloudAgentClient(ctx, organizationId);
-      const session = await client.getSession(run.cloud_agent_session_id, organizationId);
+      const session = await readEnvironmentSetupSession(
+        ctx,
+        organizationId,
+        run.cloud_agent_session_id
+      );
       if (session.latestPreparation?.status === 'running' && session.execution === null) {
         agentState = { kind: 'working' };
       } else if (session.latestPreparation?.status === 'failed' && session.execution === null) {

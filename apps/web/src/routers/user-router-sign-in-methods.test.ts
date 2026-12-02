@@ -56,7 +56,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => {
             webSessionId:
               'webSessionId' in mockCredentialSession.claims
                 ? mockCredentialSession.claims.webSessionId
-                : 'web-session-fixture',
+                : `web-session-${randomUUID()}`,
             webSessionPepper: mockCredentialSession.claims.webSessionPepper,
           }
     ),

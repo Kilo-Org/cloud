@@ -5,6 +5,7 @@ import { Sidebar, SidebarProvider, SidebarInset } from '@/components/ui/sidebar'
 import { RoleTestingProvider } from '@/contexts/RoleTestingContext';
 import { PageTitleProvider } from '@/contexts/PageTitleContext';
 import { EventServiceProvider } from '@/contexts/EventServiceContext';
+import { kiloChatTokenIssuer } from '@/lib/kilo-chat/token';
 import { AdminOmnibox } from '@/components/admin-omnibox';
 import { AppShellSkipLink } from '@/components/AppShellSkipLink';
 import { PrefetchedOrganizations } from './components/PrefetchedOrganizations';
@@ -15,7 +16,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleTestingProvider>
       <PageTitleProvider>
-        <EventServiceProvider>
+        <EventServiceProvider chatIssuer={kiloChatTokenIssuer()}>
           <PlatformPresenceMount />
           <LegacySessionDatabasePurge />
           {/*

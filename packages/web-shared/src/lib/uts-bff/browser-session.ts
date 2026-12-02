@@ -127,6 +127,7 @@ export function browserSessionSetup(
     appOrigin: new URL(redirectUri).origin,
     cookies: browserSessionCookieNames(environment),
     client: createKiloWebClient({
+      environment,
       issuer,
       signingKey: kiloWebSigningKeyProvider(environment, runtime),
       fetch: fetchImpl,

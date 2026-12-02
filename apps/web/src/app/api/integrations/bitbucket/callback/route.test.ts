@@ -68,9 +68,10 @@ const WORKSPACE = {
   name: 'Workspace One',
 };
 
-function makeRequest(state: string) {
+function makeRequest(state: string, headers?: HeadersInit) {
   return new NextRequest(
-    `http://localhost:3000/api/integrations/bitbucket/callback?code=authorization-code&state=${encodeURIComponent(state)}`
+    `http://localhost:3000/api/integrations/bitbucket/callback?code=authorization-code&state=${encodeURIComponent(state)}`,
+    headers === undefined ? undefined : { headers }
   );
 }
 
@@ -142,6 +143,62 @@ describe('GET /api/integrations/bitbucket/callback', () => {
     expect(mockedStoreBitbucketIntegration).toHaveBeenCalledWith(
       expect.objectContaining({ availableWorkspaces: [WORKSPACE] })
     );
+    expect(mockedScheduleBitbucketRepositoryCachePrime).toHaveBeenCalledWith({
+      owner: { type: 'user', id: USER_ID },
+      kiloUserId: USER_ID,
+      integrationId: 'integration-id',
+    });
+  });
+
+  test('captures the UTS browser authority for the cache prime', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+      webSessionPepper: 'pepper',
+    } as never);
+    mockedFetchBitbucketWorkspaces.mockResolvedValue([WORKSPACE]);
+    mockedStoreBitbucketIntegration.mockResolvedValue({
+      status: 'connected',
+      integrationId: 'integration-id',
+    });
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+      provider: 'bitbucket',
+    });
+
+    const request = makeRequest(state, { cookie: 'kilo-web-authority-abc=secret' });
+    await callBitbucketCallbackImplementation(request);
+
+    expect(mockedScheduleBitbucketRepositoryCachePrime).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: { type: 'user', id: USER_ID },
+        kiloUserId: USER_ID,
+        integrationId: 'integration-id',
+        mint: expect.objectContaining({
+          userId: USER_ID,
+          scopedUtsBrowserSession: true,
+          webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+          webSessionPepper: 'pepper',
+        }),
+      })
+    );
+    const scheduled = mockedScheduleBitbucketRepositoryCachePrime.mock.calls[0]?.[0];
+    expect(scheduled?.mint?.headersList?.get('cookie')).toBe('kilo-web-authority-abc=secret');
+  });
+
+  test('schedules the prime without a mint when the request is not a UTS browser session', async () => {
+    mockedFetchBitbucketWorkspaces.mockResolvedValue([WORKSPACE]);
+    mockedStoreBitbucketIntegration.mockResolvedValue({
+      status: 'connected',
+      integrationId: 'integration-id',
+    });
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+      provider: 'bitbucket',
+    });
+
+    await callBitbucketCallbackImplementation(makeRequest(state));
+
     expect(mockedScheduleBitbucketRepositoryCachePrime).toHaveBeenCalledWith({
       owner: { type: 'user', id: USER_ID },
       kiloUserId: USER_ID,

@@ -182,6 +182,8 @@ export async function selectBitbucketOAuthWorkspace(input: {
   kiloUserId: string;
   workspaceUuid: string;
   workspaceSlug: string;
+  /** The triggering request's browser authority; present only when that request used UTS. */
+  mint?: ForgeBrowserSession;
 }) {
   const row = await findBitbucketOAuthIntegration(input.owner);
   if (!row || row.integrationStatus !== INTEGRATION_STATUS.PENDING || row.revokedAt) {
@@ -228,6 +230,7 @@ export async function selectBitbucketOAuthWorkspace(input: {
     owner: input.owner,
     kiloUserId: input.kiloUserId,
     integrationId: row.integrationId,
+    mint: input.mint,
   });
   return { success: true, workspace: selectedWorkspace };
 }

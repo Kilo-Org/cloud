@@ -218,8 +218,19 @@ export const organizationBitbucketRouter = createTRPCRouter({
 
   selectWorkspace: organizationBillingProcedure
     .input(SelectWorkspaceInputSchema)
-    .mutation(({ ctx, input }) =>
-      runBitbucketWrite(
+    .mutation(({ ctx, input }) => {
+      // Only a browser request through a UTS session carries the mint context.
+      const mint =
+        ctx.scopedUtsBrowserSession === true && ctx.headersList
+          ? {
+              userId: ctx.user.id,
+              headersList: ctx.headersList,
+              scopedUtsBrowserSession: true,
+              webSessionId: ctx.webSessionId,
+              webSessionPepper: ctx.webSessionPepper,
+            }
+          : undefined;
+      return runBitbucketWrite(
         ctx,
         input.organizationId,
         'select_workspace',
@@ -230,9 +241,10 @@ export const organizationBitbucketRouter = createTRPCRouter({
             kiloUserId: ctx.user.id,
             workspaceUuid: input.workspaceUuid,
             workspaceSlug: input.workspaceSlug,
+            ...(mint === undefined ? {} : { mint }),
           })
-      )
-    ),
+      );
+    }),
 
   refreshRepositories: organizationBillingProcedure
     .input(ExistingIntegrationInputSchema)

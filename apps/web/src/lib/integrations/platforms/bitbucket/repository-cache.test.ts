@@ -405,6 +405,112 @@ describe('Bitbucket repository cache', () => {
     expect(updated?.syncedAt).toBeTruthy();
   });
 
+  it('primes through the captured UTS context when the flag is on', async () => {
+    const previousIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
+    process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+    try {
+      const integration = await insertActiveIntegration(user.id, {
+        repositories: null,
+        syncedAt: null,
+      });
+      mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+        status: 'available',
+        repositories: [LIVE_REPOSITORY],
+      });
+      const session = mintSession(user.id);
+
+      await primeBitbucketRepositoryCache({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+        integrationId: integration.id,
+        mint: session,
+      });
+
+      expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledWith(
+        user.id,
+        undefined,
+        session
+      );
+      const [updated] = await db
+        .select({ repositories: platform_integrations.repositories })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration.id));
+      expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
+    } finally {
+      if (previousIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
+      else process.env.GIT_FORGE_TOKEN_ISSUER = previousIssuer;
+    }
+  });
+
+  it('skips the prime when the captured session no longer mints', async () => {
+    const previousIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
+    process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+    try {
+      const integration = await insertActiveIntegration(user.id, {
+        repositories: null,
+        syncedAt: null,
+      });
+      // A session that ended before `after()` refuses at the mint; the answer is not_connected.
+      mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+        status: 'not_connected',
+      });
+      const session = mintSession(user.id);
+
+      await primeBitbucketRepositoryCache({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+        integrationId: integration.id,
+        mint: session,
+      });
+
+      expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+      expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledWith(
+        user.id,
+        undefined,
+        session
+      );
+      const [unchanged] = await db
+        .select({ repositories: platform_integrations.repositories })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration.id));
+      expect(unchanged?.repositories).toBeNull();
+    } finally {
+      if (previousIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
+      else process.env.GIT_FORGE_TOKEN_ISSUER = previousIssuer;
+    }
+  });
+
+  it('primes unchanged with the flag off', async () => {
+    const previousIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
+    delete process.env.GIT_FORGE_TOKEN_ISSUER;
+    try {
+      const integration = await insertActiveIntegration(user.id, {
+        repositories: null,
+        syncedAt: null,
+      });
+      mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+        status: 'available',
+        repositories: [LIVE_REPOSITORY],
+      });
+
+      await primeBitbucketRepositoryCache({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+        integrationId: integration.id,
+        mint: mintSession(user.id),
+      });
+
+      const [updated] = await db
+        .select({ repositories: platform_integrations.repositories })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration.id));
+      expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
+    } finally {
+      if (previousIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
+      else process.env.GIT_FORGE_TOKEN_ISSUER = previousIssuer;
+    }
+  });
+
   it('replaces an initialized cache when refresh is forced', async () => {
     const integration = await insertActiveIntegration(user.id);
     mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({

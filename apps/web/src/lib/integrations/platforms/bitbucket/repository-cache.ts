@@ -64,6 +64,8 @@ type PrimeBitbucketRepositoryCacheInput = {
   owner: Owner;
   kiloUserId: string;
   integrationId: string;
+  /** The trigger request's browser authority; present only when that request used UTS. */
+  mint?: ForgeBrowserSession;
 };
 
 function ownerCondition(owner: Owner) {
@@ -237,6 +239,7 @@ export async function primeBitbucketRepositoryCache({
   owner,
   kiloUserId,
   integrationId,
+  mint,
 }: PrimeBitbucketRepositoryCacheInput): Promise<void> {
   try {
     const result = await listBitbucketRepositories({
@@ -244,6 +247,7 @@ export async function primeBitbucketRepositoryCache({
       kiloUserId,
       forceRefresh: true,
       expectedIntegrationId: integrationId,
+      mint,
     });
     if (result.status !== 'available') {
       captureMessage('Bitbucket repository cache prime failed', {

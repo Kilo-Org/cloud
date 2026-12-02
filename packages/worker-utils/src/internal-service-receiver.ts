@@ -146,9 +146,13 @@ function stsRouteConfig(env: InternalReceiverEnv): StsRouteConfig | { error: str
     Object.hasOwn(LOOPBACK_HOSTS, url.hostname)
   ) {
     const configuredIssuer = env.STS_ISSUER;
-    if (configuredIssuer === undefined || !URL.canParse(configuredIssuer))
+    if (configuredIssuer === undefined) return { error: 'sts_issuer' };
+    let localIssuer: URL;
+    try {
+      localIssuer = new URL(configuredIssuer);
+    } catch {
       return { error: 'sts_issuer' };
-    const localIssuer = new URL(configuredIssuer);
+    }
     if (
       localIssuer.protocol !== 'http:' ||
       !Object.hasOwn(LOOPBACK_HOSTS, localIssuer.hostname) ||

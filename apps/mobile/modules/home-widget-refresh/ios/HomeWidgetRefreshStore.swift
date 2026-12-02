@@ -121,16 +121,24 @@ enum HomeWidgetRefreshStore {
     var changed = false
     defer { if changed { WidgetCenter.shared.reloadTimelines(ofKind: widgetName) } }
     guard let result = try locked({ defaults -> String in
+      let refused = readJSON(defaults, "homeWidgetUtsRefusal")
+      var stored: String? = nil
       if let previous = try protectedJSON(keyQuery) {
         if let grant = HomeWidgetUts.grant(previous), grant["key"] as? String == id,
            previous["scopeKey"] as? String == scope {
-          return HomeWidgetUts.status(grant)
+          stored = HomeWidgetUts.status(grant)
+        } else {
+          try retireLocked(defaults, previous)
+          changed = true
         }
-        try retireLocked(defaults, previous)
-        changed = true
       }
-      let refused = readJSON(defaults, "homeWidgetUtsRefusal")
-      return refused?["key"] as? String == id && refused?["scopeKey"] as? String == scope ? "refused" : "exchange"
+      return HomeWidgetUtsPolicy.prepare(
+        refusedKey: refused?["key"] as? String,
+        refusedScope: refused?["scopeKey"] as? String,
+        key: id,
+        scope: scope,
+        stored: stored
+      )
     }) else { throw HomeWidgetUts.Failure.unavailable }
     return result
   }
@@ -168,6 +176,15 @@ enum HomeWidgetRefreshStore {
       if let requested = HomeWidgetUts.grant(config) {
         guard let id = requested["key"] as? String, let target = HomeWidgetUts.Target(key: id),
               config["endpoint"] as? String == target.web + "/api/mobile/widgets" else { throw HomeWidgetUts.Failure.unavailable }
+        // A refusal that landed while the exchange was in flight wins: the new
+        // grant is not committed and the refusal stays recorded under this lock.
+        let refused = readJSON(defaults, "homeWidgetUtsRefusal")
+        if HomeWidgetUtsPolicy.refused(
+          refusedKey: refused?["key"] as? String,
+          refusedScope: refused?["scopeKey"] as? String,
+          key: id,
+          scope: config["scopeKey"] as? String
+        ) { throw HomeWidgetUts.Failure.refused }
         _ = try target.privateKey()
         if requested["refreshToken"] == nil {
           guard let stored = HomeWidgetUts.grant(previous), stored["key"] as? String == id,
@@ -278,6 +295,19 @@ enum HomeWidgetRefreshStore {
     return request
   }
 
+
+  /// The stored child grant can still refresh. When neither its cached access
+  /// token nor its refresh token is usable, the widget keeps the last snapshot
+  /// and stops waking until the app installs a replacement.
+  static func refreshable() -> Bool {
+    guard let config = context(), let grant = HomeWidgetUts.grant(config) else { return true }
+    return HomeWidgetUtsPolicy.canRefresh(
+      accessExpiresAt: grant["accessExpiresAt"] as? Double ?? 0,
+      refreshExpiresAt: grant["refreshExpiresAt"] as? Double ?? 0,
+      now: HomeWidgetUts.now,
+      renewalMargin: HomeWidgetUts.renewalMargin
+    )
+  }
 
   static func widgetToken(_ config: [String: Any], _ generation: String) async throws -> String? {
     guard let grant = HomeWidgetUts.grant(config) else { return config["token"] as? String }

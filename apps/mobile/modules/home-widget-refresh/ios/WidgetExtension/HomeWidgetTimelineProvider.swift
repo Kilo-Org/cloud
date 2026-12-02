@@ -27,6 +27,13 @@ struct HomeWidgetTimelineProvider: TimelineProvider {
     Task {
       await HomeWidgetRefreshStore.refresh()
       base.getTimeline(in: context) { timeline in
+        guard HomeWidgetRefreshStore.refreshable() else {
+          // Neither the cached access token nor the refresh token is usable:
+          // keep the last snapshot and stop asking WidgetKit to wake until the
+          // app installs a replacement.
+          completion(Timeline(entries: timeline.entries, policy: .never))
+          return
+        }
         let next = HomeWidgetRefreshStore.locked { defaults -> Double? in
           guard !defaults.bool(forKey: "homeWidgetFixture"),
                 HomeWidgetRefreshStore.context() != nil else { return nil }

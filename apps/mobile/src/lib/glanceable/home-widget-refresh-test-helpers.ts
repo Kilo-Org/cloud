@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => {
     addBreadcrumb: vi.fn(),
     widgetCredential: vi.fn(),
     uts: false,
-    optedIn: false,
+    utsSupported: false,
     issue: vi.fn(),
     owner: vi.fn(),
     revoke: vi.fn(),
@@ -51,7 +51,7 @@ vi.mock('@/lib/auth/token-issuer', () => ({
     return mocks.uts;
   },
 }));
-vi.mock('@/lib/auth/uts-widget-key', () => ({ widgetGrantOptedIn: () => mocks.optedIn }));
+vi.mock('@/lib/auth/uts-widget-key', () => ({ widgetUtsSupported: () => mocks.utsSupported }));
 vi.mock('@/lib/auth/uts-session', () => ({
   issueMobileWidgetGrant: mocks.issue,
   widgetGrantOwner: mocks.owner,
@@ -130,7 +130,7 @@ function validToken(token: string, now = Date.now()): { token: string; expiresAt
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
   mocks.uts = false;
-  mocks.optedIn = false;
+  mocks.utsSupported = false;
   mocks.issue.mockReset();
   mocks.revoke.mockReset().mockResolvedValue(undefined);
   mocks.owner.mockReset().mockReturnValue('native:development:widget-reference');

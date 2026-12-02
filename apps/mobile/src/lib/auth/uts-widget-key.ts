@@ -7,10 +7,12 @@ import { MobileUtsError } from './uts-error';
 const widgetModule = () =>
   requireOptionalNativeModule<HomeWidgetRefreshModule>('HomeWidgetRefresh');
 
-export function widgetGrantOptedIn(): boolean {
-  if (process.env.EXPO_PUBLIC_MOBILE_UTS_HOME_WIDGET !== 'true') {
-    return false;
-  }
+/**
+ * The Home widget's UTS path ships with the app module: the four native entry
+ * points are all it needs. A build without them keeps the legacy widget
+ * credential instead of half-configuring the UTS one.
+ */
+export function widgetUtsSupported(): boolean {
   const module = widgetModule();
   return Boolean(
     module?.createUtsWidgetKey &&

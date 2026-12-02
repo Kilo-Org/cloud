@@ -124,13 +124,12 @@ internal object HomeWidgetUts {
     return try { connection.responseCode == 200 } finally { connection.disconnect() }
   }
 
-  fun grantState(grant: JSONObject): String {
-    // A child grant that expired locally is replaced through the app's parent
-    // grant. Only the token endpoint can refuse the replacement.
-    val remaining = grant.optLong("refreshExpiresAt", 0) - System.currentTimeMillis()
-    if (remaining <= 0) return "exchange"
-    return if (grant.getBoolean("refreshLimited") || remaining > REPLACEMENT_MARGIN) "reuse" else "exchange"
-  }
+  fun grantState(grant: JSONObject): String = HomeWidgetUtsPolicy.status(
+    refreshExpiresAt = if (grant.has("refreshExpiresAt")) grant.getLong("refreshExpiresAt") else null,
+    refreshLimited = grant.optBoolean("refreshLimited"),
+    now = System.currentTimeMillis(),
+    replacementMargin = REPLACEMENT_MARGIN,
+  )
 
   fun renew(grant: JSONObject, config: JSONObject): JSONObject {
     // Local expiry means the app must exchange a replacement, not that the

@@ -110,11 +110,12 @@ enum HomeWidgetUts {
   }
 
   static func status(_ current: [String: Any]) -> String {
-    guard let expiry = current["refreshExpiresAt"] as? Double else { return "refused" }
-    // A child grant that expired locally is replaced through the app's parent
-    // grant. Only the token endpoint can refuse the replacement.
-    guard expiry > now else { return "exchange" }
-    return current["refreshLimited"] as? Bool == true || expiry - now > replacementMargin ? "reuse" : "exchange"
+    HomeWidgetUtsPolicy.status(
+      refreshExpiresAt: current["refreshExpiresAt"] as? Double,
+      refreshLimited: current["refreshLimited"] as? Bool == true,
+      now: now,
+      replacementMargin: replacementMargin
+    )
   }
 
   private static func post(_ target: Target, path: String, fields: [URLQueryItem]) -> URLRequest? {

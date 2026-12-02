@@ -99,9 +99,9 @@ internal object HomeWidgetStore {
     val grant = previous?.optJSONObject("uts")
     if (previous != null && (grant?.text("key") != key || previous.text("scopeKey") != scope)) clear(context)
     val refused = prefs(context).getString("refusedUts", null)?.let { JSONObject(it) }
-    if (refused?.text("key") == key && refused.text("scopeKey") == scope) return "refused"
-    if (grant?.text("key") == key && previous?.text("scopeKey") == scope) return HomeWidgetUts.grantState(grant)
-    return "exchange"
+    val stored =
+      if (grant?.text("key") == key && previous?.text("scopeKey") == scope) HomeWidgetUts.grantState(grant) else null
+    return HomeWidgetUtsPolicy.prepare(refused?.text("key"), refused?.text("scopeKey"), key, scope, stored)
   }
 
   @Synchronized fun retireUtsKey(context: Context, key: String) {
@@ -115,6 +115,12 @@ internal object HomeWidgetStore {
     if (requestedGrant != null) {
       val key = requestedGrant.getString("key")
       check(HomeWidgetUts.hasKey(key) && config.getString("endpoint") == HomeWidgetUts.target(key).web + "/api/mobile/widgets")
+      // A refusal that landed while the exchange was in flight wins: the new
+      // grant is not committed and the refusal stays recorded under this lock.
+      val refused = prefs(context).getString("refusedUts", null)?.let { JSONObject(it) }
+      if (HomeWidgetUtsPolicy.refused(refused?.text("key"), refused?.text("scopeKey"), key, config.text("scopeKey"))) {
+        throw HomeWidgetUts.Refused()
+      }
       if (!requestedGrant.has("refreshToken")) {
         check(oldGrant != null && oldGrant.text("key") == key && previous?.text("scopeKey") == config.text("scopeKey"))
         config.put("uts", oldGrant)
@@ -148,6 +154,16 @@ internal object HomeWidgetStore {
   /** The two reasons a scheduled refresh stands down: no placed widget, or fixture mode holding it. */
   private fun suspended(context: Context): Boolean =
     !hasWidgets(context) || prefs(context).getBoolean("fixture", false)
+  /** Neither the cached access token nor the refresh token is usable, so only a foreground configure can restart it. */
+  private fun exhausted(config: JSONObject): Boolean {
+    val grant = config.optJSONObject("uts") ?: return false
+    return !HomeWidgetUtsPolicy.canRefresh(
+      accessExpiresAt = grant.optLong("accessExpiresAt", 0),
+      refreshExpiresAt = grant.optLong("refreshExpiresAt", 0),
+      now = System.currentTimeMillis(),
+      renewalMargin = HomeWidgetUts.RENEWAL_MARGIN,
+    )
+  }
   @Synchronized fun generation(context: Context) = prefs(context).getString("generation", "")!!
   @Synchronized fun current(context: Context, scope: String, epoch: Long, generation: String): Boolean {
     if (suspended(context) || generation(context) != generation) return false
@@ -156,7 +172,8 @@ internal object HomeWidgetStore {
   }
   @Synchronized fun data(context: Context): JSONObject? = prefs(context).getString("data", null)?.let { JSONObject(it) }
   @Synchronized fun schedule(context: Context, replace: Boolean = false) {
-    if (config(context) == null || suspended(context)) {
+    val current = config(context)
+    if (current == null || suspended(context) || exhausted(current)) {
       WorkManager.getInstance(context).cancelUniqueWork(WORK)
       return
     }

@@ -291,7 +291,7 @@ describe('UTS Home widget refresh', () => {
 
   beforeEach(() => {
     mocks.uts = true;
-    mocks.optedIn = true;
+    mocks.utsSupported = true;
     mocks.issue.mockResolvedValue(child);
   });
 

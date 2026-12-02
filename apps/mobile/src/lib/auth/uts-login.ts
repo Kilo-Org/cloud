@@ -21,7 +21,7 @@ import {
   tokenSelection,
 } from './uts-protocol';
 import { type MobileUtsSession } from './uts-session';
-import { createUtsWidgetKey, deleteUtsWidgetKey, widgetGrantOptedIn } from './uts-widget-key';
+import { createUtsWidgetKey, deleteUtsWidgetKey, widgetUtsSupported } from './uts-widget-key';
 
 function isSignInActive(signal: AbortSignal): boolean {
   return !signal.aborted;
@@ -32,7 +32,7 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
   if (!unattestedLoopback && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
   }
-  const signer = widgetGrantOptedIn() ? await createUtsWidgetKey(environment) : null;
+  const signer = widgetUtsSupported() ? await createUtsWidgetKey(environment) : null;
   let session: MobileUtsSession | null = null;
   try {
     const [key, verifier, state] = await Promise.all([

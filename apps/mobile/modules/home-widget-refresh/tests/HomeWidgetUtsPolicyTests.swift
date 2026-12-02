@@ -1,0 +1,84 @@
+// Compiles and runs with the compiler alone:
+// swiftc -parse-as-library ios/HomeWidgetUtsPolicy.swift tests/HomeWidgetUtsPolicyTests.swift
+@main struct HomeWidgetUtsPolicyTests {
+  static func main() {
+    let now = 1_000.0
+    let day = 86_400.0
+    let replacementMargin = 7 * day
+
+    // A locally expired grant asks for a replacement; only a record without an
+    // expiry is a refusal.
+    precondition(HomeWidgetUtsPolicy.status(
+      refreshExpiresAt: now - 1, refreshLimited: false, now: now, replacementMargin: replacementMargin
+    ) == "exchange")
+    precondition(HomeWidgetUtsPolicy.status(
+      refreshExpiresAt: now + 8 * day, refreshLimited: false, now: now, replacementMargin: replacementMargin
+    ) == "reuse")
+    precondition(HomeWidgetUtsPolicy.status(
+      refreshExpiresAt: now + day, refreshLimited: false, now: now, replacementMargin: replacementMargin
+    ) == "exchange")
+    precondition(HomeWidgetUtsPolicy.status(
+      refreshExpiresAt: now + 8 * day, refreshLimited: true, now: now, replacementMargin: replacementMargin
+    ) == "exchange")
+    precondition(HomeWidgetUtsPolicy.status(
+      refreshExpiresAt: nil, refreshLimited: false, now: now, replacementMargin: replacementMargin
+    ) == "refused")
+
+    // A matching key-and-scope refusal wins over an expired grant that would
+    // otherwise be replaced.
+    precondition(HomeWidgetUtsPolicy.prepare(
+      refusedKey: "native:development:key", refusedScope: "scope",
+      key: "native:development:key", scope: "scope", stored: "exchange"
+    ) == "refused")
+    precondition(HomeWidgetUtsPolicy.prepare(
+      refusedKey: "native:development:other", refusedScope: "scope",
+      key: "native:development:key", scope: "scope", stored: "exchange"
+    ) == "exchange")
+    precondition(HomeWidgetUtsPolicy.prepare(
+      refusedKey: "native:development:key", refusedScope: "other-scope",
+      key: "native:development:key", scope: "scope", stored: "exchange"
+    ) == "exchange")
+    precondition(HomeWidgetUtsPolicy.prepare(
+      refusedKey: nil, refusedScope: nil,
+      key: "native:development:key", scope: "scope", stored: nil
+    ) == "exchange")
+    precondition(HomeWidgetUtsPolicy.prepare(
+      refusedKey: nil, refusedScope: nil,
+      key: "native:development:key", scope: "scope", stored: "reuse"
+    ) == "reuse")
+
+    // The configure recheck names its own key and scope only.
+    precondition(HomeWidgetUtsPolicy.refused(
+      refusedKey: "native:development:key", refusedScope: "scope",
+      key: "native:development:key", scope: "scope"
+    ))
+    precondition(!HomeWidgetUtsPolicy.refused(
+      refusedKey: "native:development:key", refusedScope: "scope",
+      key: "native:development:key", scope: "replaced"
+    ))
+    precondition(!HomeWidgetUtsPolicy.refused(
+      refusedKey: nil, refusedScope: nil,
+      key: "native:development:key", scope: "scope"
+    ))
+    precondition(!HomeWidgetUtsPolicy.refused(
+      refusedKey: "native:development:key", refusedScope: "scope",
+      key: nil, scope: "scope"
+    ))
+
+    // Recurring wakes stop only when the access token and the refresh token are
+    // both unusable.
+    precondition(!HomeWidgetUtsPolicy.canRefresh(
+      accessExpiresAt: now - 1, refreshExpiresAt: now - 1, now: now, renewalMargin: 30_000
+    ))
+    precondition(HomeWidgetUtsPolicy.canRefresh(
+      accessExpiresAt: now + 60_000, refreshExpiresAt: now - 1, now: now, renewalMargin: 30_000
+    ))
+    precondition(HomeWidgetUtsPolicy.canRefresh(
+      accessExpiresAt: now - 1, refreshExpiresAt: now + 1, now: now, renewalMargin: 30_000
+    ))
+    precondition(!HomeWidgetUtsPolicy.canRefresh(
+      accessExpiresAt: 0, refreshExpiresAt: 0, now: now, renewalMargin: 30_000
+    ))
+    print("HomeWidgetUtsPolicy: all checks passed")
+  }
+}

@@ -15,6 +15,7 @@ const MODULE_FILES = [
   'HomeWidgetRefreshStore.swift',
   'HomeWidgetAccessibilityLabel.swift',
   'HomeWidgetUts.swift',
+  'HomeWidgetUtsPolicy.swift',
 ];
 const PROVIDER_FILE = 'HomeWidgetTimelineProvider.swift';
 

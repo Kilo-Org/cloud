@@ -19,7 +19,7 @@ import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protocol';
 import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
-import { widgetGrantOptedIn } from '@/lib/auth/uts-widget-key';
+import { widgetUtsSupported } from '@/lib/auth/uts-widget-key';
 import { API_BASE_URL, WEB_BASE_URL } from '@/lib/config';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 import { trpcClient } from '@/lib/trpc';
@@ -151,7 +151,7 @@ export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void>
   if (!MOBILE_USES_UTS) {
     return configureHomeWidget(HomeWidgetRefresh, context);
   }
-  if (!widgetGrantOptedIn()) {
+  if (!widgetUtsSupported()) {
     if (HomeWidgetRefresh.prepareUtsWidgetGrant) {
       await clearHomeWidgetRefresh();
     }

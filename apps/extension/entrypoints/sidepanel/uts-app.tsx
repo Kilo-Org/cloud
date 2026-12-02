@@ -128,11 +128,13 @@ type OwnerRead =
   | { readonly kind: 'unreadable' };
 
 /* A successful read of `null` is the only proof that no transition is pending. */
-const readPendingIntent = (): Promise<CleanupIntent | null | 'unreadable'> =>
-  readPendingCleanup(storage).then(
-    (stored): CleanupIntent | null => stored,
-    (): 'unreadable' => 'unreadable'
-  );
+const readPendingIntent = async (): Promise<CleanupIntent | null | 'unreadable'> => {
+  try {
+    return await readPendingCleanup(storage);
+  } catch {
+    return 'unreadable';
+  }
+};
 
 const signedInGrantId = (state: ViewState): string =>
   state.kind === 'signedIn' ? state.grant.grantId : '';

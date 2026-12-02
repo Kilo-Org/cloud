@@ -335,76 +335,79 @@ describe('finalizeCompletedAnalysisCallback', () => {
       errorMessage: 'Analysis completed but its result exceeded the read limit',
       failureCode: 'STATE_GUARD_REJECTED',
     },
-  ] as const)('records a terminal $status with no further retrieval after a size refusal', async fixture => {
-    const findingUpdates: unknown[] = [];
-    const queueTransitions: unknown[] = [];
-    const db = {
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: async () => [
-              {
-                id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-                session_id: 'agent-123',
-                cli_session_id: 'ses-123',
-                ignored_reason: null,
-                analysis_status: 'running',
-                claimToken: ATTEMPT_TOKEN,
+  ] as const)(
+    'records a terminal $status with no further retrieval after a size refusal',
+    async fixture => {
+      const findingUpdates: unknown[] = [];
+      const queueTransitions: unknown[] = [];
+      const db = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => [
+                {
+                  id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                  session_id: 'agent-123',
+                  cli_session_id: 'ses-123',
+                  ignored_reason: null,
+                  analysis_status: 'running',
+                  claimToken: ATTEMPT_TOKEN,
+                },
+              ],
+            }),
+          }),
+        }),
+        update: () => ({
+          set: (values: unknown) => ({
+            where: () => ({
+              returning: async () => {
+                findingUpdates.push(values);
+                return [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }];
               },
-            ],
+            }),
           }),
         }),
-      }),
-      update: () => ({
-        set: (values: unknown) => ({
-          where: () => ({
-            returning: async () => {
-              findingUpdates.push(values);
-              return [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }];
-            },
-          }),
-        }),
-      }),
-      execute: async (statement: unknown) => {
-        queueTransitions.push(statement);
-        return { rows: [] };
-      },
-    };
-    const read = vi.fn(async () => fixture.read);
+        execute: async (statement: unknown) => {
+          queueTransitions.push(statement);
+          return { rows: [] };
+        },
+      };
+      const read = vi.fn(async () => fixture.read);
 
-    await expect(
-      finalizeCompletedAnalysisCallback({
-        db: db as never,
+      await expect(
+        finalizeCompletedAnalysisCallback({
+          db: db as never,
+          findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          attemptToken: ATTEMPT_TOKEN,
+          payload: {
+            sessionId: 'session-123',
+            cloudAgentSessionId: 'agent-123',
+            executionId: 'exec-123',
+            kiloSessionId: 'ses-123',
+            status: 'completed',
+          },
+          fetchLatestAssistantText: read,
+          extractSandboxAnalysis: async () => {
+            throw new Error('A failed result must skip extraction');
+          },
+          sleep: async () => undefined,
+        })
+      ).resolves.toEqual({ status: fixture.status });
+      expect(read).toHaveBeenCalledTimes(fixture.calls);
+
+      expect(findingUpdates).toHaveLength(0);
+      expect(queueTransitions).toHaveLength(0);
+      expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
         findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
         attemptToken: ATTEMPT_TOKEN,
-        payload: {
-          sessionId: 'session-123',
-          cloudAgentSessionId: 'agent-123',
-          executionId: 'exec-123',
-          kiloSessionId: 'ses-123',
-          status: 'completed',
+        outcome: {
+          type: 'failed',
+          errorMessage: fixture.errorMessage,
+          failureCode: fixture.failureCode,
         },
-        fetchLatestAssistantText: read,
-        extractSandboxAnalysis: async () => {
-          throw new Error('A failed result must skip extraction');
-        },
-        sleep: async () => undefined,
-      })
-    ).resolves.toEqual({ status: fixture.status });
-    expect(read).toHaveBeenCalledTimes(fixture.calls);
-
-    expect(findingUpdates).toHaveLength(0);
-    expect(queueTransitions).toHaveLength(0);
-    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
-      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      attemptToken: ATTEMPT_TOKEN,
-      outcome: {
-        type: 'failed',
-        errorMessage: fixture.errorMessage,
-        failureCode: fixture.failureCode,
-      },
-    });
-  });
+      });
+    }
+  );
 
   it('rejects completed callbacks before extraction when no active attempt exists', async () => {
     const extractSandboxAnalysis = vi.fn();

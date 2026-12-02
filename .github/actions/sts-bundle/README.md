@@ -50,9 +50,16 @@ in Infisical production `/shared/KILOCODE_MAINTAINER_APP_KEY`. The workflow read
 `CLOUD_MCP_RELEASE_KEY_SOURCE` selects it. Unset or `secret` keeps the legacy
 `KILO_MAINTAINER_APP_SECRET` in environment `release`, so the workflow moves one arm at a time.
 
-`RELEASE_CATALOG_SECRET_SOURCE=sts` selects STS separately for release notes and the manual
-changelog history rewrite. These two jobs use `release-catalog-notes` and receive neither the
-Expo token nor the App key.
+`CATALOG_MINT_SECRET_SOURCE` selects the catalog merge job's mint authentication;
+`RELEASE_CATALOG_SECRET_SOURCE` does the same for release notes and the manual changelog rewrite.
+Unset or `secret` uses the original GitHub secret; `sts` reads the same shared secret from its
+existing bundle. `service-token` instead uses GitHub OIDC to mint just `web:mcp-catalog-token.mint`
+and never loads the legacy key. The PR check has no mint credential. The release notes jobs use
+`release-catalog-notes` and receive neither the Expo token nor the App key.
+
+Before enabling `service-token`, deploy the exact workload grants at STS and set
+`MCP_CATALOG_TOKEN_RECEIVER_AUTH=dual` on Web. To roll back, restore each workflow variable to its
+prior value (`secret`/unset or `sts`) before reverting Web to `legacy`.
 
 ## What it does
 

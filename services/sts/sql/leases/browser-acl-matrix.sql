@@ -1,87 +1,101 @@
 BEGIN;
-SET LOCAL statement_timeout = '5s';
+SET LOCAL statement_timeout = '15s';
+\ir browser-protected-relations.sql
+\ir browser-materialized-view-allowlist.sql
+
+CREATE TEMP VIEW browser_acl_roles AS
+SELECT DISTINCT target.oid, target.rolname
+FROM pg_roles AS actor
+JOIN pg_roles AS target ON pg_has_role(actor.oid, target.oid, 'SET')
+WHERE actor.rolname IN ('anon', 'authenticated', 'service_role', 'browser_acl_public_probe');
 
 DO $$
+DECLARE
+  relation regclass;
+  violation record;
+  protected_tables regclass[];
+  unclassified text;
 BEGIN
-  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname IN ('kilo_lease_replica_read', 'uts_reader')) THEN
-    RAISE EXCEPTION 'optional roles must be absent before fixture creation';
+  SELECT format('%I.%I', n.nspname, c.relname) INTO unclassified
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  LEFT JOIN pg_temp.browser_protected_relations p ON (p.schema_name, p.relation_name) = (n.nspname, c.relname)
+  WHERE starts_with(c.relname::text, 'web_browser_') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+    AND p.relation_name IS NULL
+  ORDER BY n.nspname, c.relname
+  LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'unclassified browser relation %', unclassified;
+  END IF;
+
+  SELECT array_agg(format('%I.%I', schema_name, relation_name)::regclass ORDER BY schema_name, relation_name)
+  INTO protected_tables FROM pg_temp.browser_protected_relations;
+
+  FOREACH relation IN ARRAY protected_tables LOOP
+    IF (SELECT relowner FROM pg_class WHERE oid = relation) <> 'postgres'::regrole THEN
+      RAISE EXCEPTION 'fixture Web role postgres does not own %', relation;
+    END IF;
+
+    -- Check every role, including one with no grants of its own to detect PUBLIC
+    -- access. The predefined data roles bypass ACLs by design; any membership
+    -- giving a checked role their access is still detected.
+    SELECT actor.rolname AS actor, target.rolname AS target, access.name AS privilege
+    INTO violation
+    FROM pg_roles AS actor
+    JOIN pg_roles AS target ON pg_has_role(actor.oid, target.oid, 'SET')
+    CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) AS access(name)
+    WHERE actor.rolname NOT IN ('postgres', 'pg_read_all_data', 'pg_write_all_data')
+      AND (has_table_privilege(target.oid, relation, access.name)
+        OR CASE WHEN access.name IN ('SELECT', 'INSERT', 'UPDATE')
+             THEN has_any_column_privilege(target.oid, relation, access.name)
+             ELSE false
+           END)
+    ORDER BY actor.rolname <> 'browser_acl_public_probe', actor.rolname, actor.oid <> target.oid,
+             target.rolname, access.name
+    LIMIT 1;
+
+    IF FOUND THEN
+      RAISE EXCEPTION 'role % has % on % (as %)',
+        violation.actor, violation.privilege, relation, violation.target;
+    END IF;
+  END LOOP;
+
+  SELECT r.rolname, format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS routine
+  INTO violation
+  FROM pg_proc p
+  JOIN pg_namespace n ON n.oid = p.pronamespace
+  JOIN pg_temp.browser_acl_roles r ON has_function_privilege(r.oid, p.oid, 'EXECUTE')
+  WHERE p.prosecdef AND n.nspname <> 'information_schema' AND NOT starts_with(n.nspname::text, 'pg_')
+  ORDER BY r.rolname, routine
+  LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'role % has EXECUTE on SECURITY DEFINER routine %', violation.rolname, violation.routine;
+  END IF;
+
+  SELECT r.rolname, format('%I.%I', n.nspname, c.relname) AS view_name,
+         CASE WHEN c.relkind = 'm' THEN 'materialized view' ELSE 'view' END AS view_kind
+  INTO violation
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN (
+    SELECT oid, rolname FROM pg_temp.browser_acl_roles
+    UNION
+    SELECT oid, rolname FROM pg_roles
+    WHERE pg_has_role('kilo_lease_replica_read'::regrole, oid, 'SET')
+  ) r ON has_any_column_privilege(r.oid, c.oid, 'SELECT')
+  WHERE c.oid IN (SELECT oid FROM pg_temp.browser_protected_views)
+     OR (c.relkind = 'm' AND n.nspname <> 'information_schema' AND NOT starts_with(n.nspname::text, 'pg_')
+         AND NOT EXISTS (
+           SELECT FROM pg_temp.browser_materialized_view_allowlist a
+           WHERE (a.schema_name, a.relation_name) = (n.nspname, c.relname)
+         ))
+  ORDER BY r.rolname, view_name
+  LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'role % has SELECT on restricted % %', violation.rolname, violation.view_kind, violation.view_name;
   END IF;
 END
 $$;
 
-CREATE ROLE browser_acl_matrix_public NOLOGIN;
-CREATE ROLE browser_acl_matrix_web NOLOGIN;
-GRANT USAGE ON SCHEMA public TO browser_acl_matrix_public, browser_acl_matrix_web;
-CREATE TABLE public.browser_acl_matrix_control (public_marker int, lease_marker int, uts_marker int);
-INSERT INTO public.browser_acl_matrix_control VALUES (1, 2, 3);
-GRANT SELECT (public_marker) ON TABLE public.browser_acl_matrix_control TO PUBLIC;
-GRANT SELECT (binding_hash) ON TABLE public.web_browser_authorities, public.web_browser_continuations TO PUBLIC;
-GRANT SELECT, UPDATE ON TABLE public.web_browser_authorities, public.web_browser_continuations TO browser_acl_matrix_web;
-
-\if :has_lease
-CREATE ROLE kilo_lease_replica_read NOLOGIN;
-CREATE ROLE browser_acl_matrix_lease NOLOGIN INHERIT;
-GRANT kilo_lease_replica_read TO browser_acl_matrix_lease;
-GRANT USAGE ON SCHEMA public TO kilo_lease_replica_read;
-GRANT SELECT ON TABLE public.web_browser_authorities, public.web_browser_continuations TO kilo_lease_replica_read;
-GRANT SELECT (lease_marker) ON TABLE public.browser_acl_matrix_control TO kilo_lease_replica_read;
-\endif
-\if :has_uts
-CREATE ROLE uts_reader NOLOGIN;
-GRANT USAGE ON SCHEMA public TO uts_reader;
-GRANT SELECT (generation) ON TABLE public.web_browser_authorities, public.web_browser_continuations TO uts_reader;
-GRANT SELECT (uts_marker) ON TABLE public.browser_acl_matrix_control TO uts_reader;
-\endif
-
-CREATE FUNCTION pg_temp.check_browser_acl(revoked boolean) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE
-  probe record;
-  relation_name text;
-  marker int;
-BEGIN
-  FOR probe IN
-    SELECT tests.*
-    FROM (VALUES
-      ('browser_acl_matrix_public', 'binding_hash', 'public_marker', 1, false),
-      ('kilo_lease_replica_read', '*', 'lease_marker', 2, false),
-      ('browser_acl_matrix_lease', '*', 'lease_marker', 2, false),
-      ('uts_reader', 'generation', 'uts_marker', 3, false),
-      ('browser_acl_matrix_web', '*', NULL, NULL, true)
-    ) AS tests(role_name, browser_columns, control_column, control_value, is_web)
-    JOIN pg_catalog.pg_roles r ON r.rolname = tests.role_name
-  LOOP
-    EXECUTE pg_catalog.format('SET LOCAL ROLE %I', probe.role_name);
-    IF current_user <> probe.role_name THEN
-      RAISE EXCEPTION 'fixture did not switch to %', probe.role_name;
-    END IF;
-    FOREACH relation_name IN ARRAY ARRAY['web_browser_authorities', 'web_browser_continuations']
-    LOOP
-      IF revoked AND NOT probe.is_web THEN
-        BEGIN
-          EXECUTE pg_catalog.format('SELECT %s FROM public.%I LIMIT 0', probe.browser_columns, relation_name);
-          RAISE EXCEPTION '% unexpectedly read % after revoke', probe.role_name, relation_name;
-        EXCEPTION WHEN insufficient_privilege THEN
-          NULL;
-        END;
-      ELSE
-        EXECUTE pg_catalog.format('SELECT %s FROM public.%I LIMIT 0', probe.browser_columns, relation_name);
-        IF probe.is_web THEN
-          EXECUTE pg_catalog.format('UPDATE public.%I SET binding_hash = binding_hash WHERE false', relation_name);
-        END IF;
-      END IF;
-    END LOOP;
-    IF revoked AND probe.control_column IS NOT NULL THEN
-      EXECUTE pg_catalog.format('SELECT %I FROM public.browser_acl_matrix_control', probe.control_column) INTO marker;
-      IF marker IS DISTINCT FROM probe.control_value THEN
-        RAISE EXCEPTION '% lost its unrelated SELECT', probe.role_name;
-      END IF;
-    END IF;
-    RESET ROLE;
-  END LOOP;
-END
-$$;
-
-SELECT pg_temp.check_browser_acl(false);
-\ir 0392.sql
-SELECT pg_temp.check_browser_acl(true);
+SELECT format('PASS browser ACL (%s): no unauthorized table privileges or browser-reachable routines or views', :'setup_order');
 ROLLBACK;

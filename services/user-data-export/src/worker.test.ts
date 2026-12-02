@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   consumeDeadLetterBatch,
@@ -893,8 +894,7 @@ describe('dispatchReadyNotifications', () => {
         })),
       };
     },
-    // One real binding serves both entry points. The sweeps below send with a minted token or with
-    // the plain secret, never with a bundle, so a bundle read here is a bug in the test.
+    // The token arm must never read the bundle; the shared-key case supplies its own reply.
     async getBundle(): Promise<never> {
       throw new Error('dispatchReadyNotifications tests never read a bundle');
     },
@@ -908,7 +908,6 @@ describe('dispatchReadyNotifications', () => {
     await dispatchReadyNotifications(
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
-        INTERNAL_API_SECRET: 'shared-secret',
         WEB_INTERNAL_AUTH: 'sts',
         STS: sts(minted),
       },
@@ -934,13 +933,12 @@ describe('dispatchReadyNotifications', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const minted: unknown[] = [];
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
-    const get = vi.fn(async () => 'shared-secret');
+    const getBundle = vi.fn(testSts({ INTERNAL_API_SECRET: 'shared-secret' }).getBundle);
 
     await dispatchReadyNotifications(
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
-        INTERNAL_API_SECRET: { get },
-        STS: sts(minted),
+        STS: { ...sts(minted), getBundle },
       },
       pending
     );
@@ -950,7 +948,7 @@ describe('dispatchReadyNotifications', () => {
     expect(headers.has('authorization')).toBe(false);
     expect(minted).toEqual([]);
     // One read for the whole sweep, however many items it sends.
-    expect(get).toHaveBeenCalledOnce();
+    expect(getBundle).toHaveBeenCalledOnce();
   });
 
   it('leaves the sweep for the next run when no credential can be built', async () => {
@@ -973,7 +971,6 @@ describe('dispatchReadyNotifications', () => {
     await dispatchReadyNotifications(
       {
         USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai',
-        INTERNAL_API_SECRET: 'shared-secret',
         WEB_INTERNAL_AUTH: 'sts',
       },
       pending
@@ -1010,10 +1007,10 @@ describe('dispatchReadyNotifications', () => {
   it('does not read any secret when nothing is pending', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
 
-    // `sts` without the binding: a read here would throw, so resolving proves none happened.
+    // A read without STS would throw, so resolving proves none happened.
     await expect(
       dispatchReadyNotifications(
-        { USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai', SECRETS_SOURCE: 'sts' },
+        { USER_DATA_EXPORT_WEB_URL: 'https://api.kilo.ai' },
         { pendingNotifications: async () => [] }
       )
     ).resolves.toBeUndefined();

@@ -22,7 +22,10 @@ import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-brows
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
-import { EXPORT_DISPATCH_TARGET_HEADER, mintExportDispatchTarget } from '@kilocode/worker-utils';
+import {
+  EXPORT_DISPATCH_TARGET_HEADER,
+  mintExportDispatchTarget,
+} from '@kilocode/worker-utils/export-dispatch-target';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import {
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,

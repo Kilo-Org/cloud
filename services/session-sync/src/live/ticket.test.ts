@@ -5,6 +5,7 @@ import { authorize, verifyGrant } from '../auth';
 import type { Env } from '../env';
 import type { Principal } from '../protocol';
 import { testEnv } from '../../test/helpers';
+import { stsBinding } from '../../test/sts-fixture';
 import { sameTicket } from './protocol';
 import {
   LiveTicketError,
@@ -19,7 +20,11 @@ const USER = 'usr-ticket-owner';
 const ORG = '00000000-0000-4000-8000-000000000001';
 const SESSION = 'ses_ticket_security';
 const principal: Principal = { userID: USER, tenant: { type: 'user', id: USER } };
-const env: Env = { ...testEnv, SESSION_SYNC_SECRET: SECRET, ENVIRONMENT: 'development' };
+const env: Env = {
+  ...testEnv,
+  STS: stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET }),
+  ENVIRONMENT: 'development',
+};
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 function sign(claims: Record<string, unknown>, secret = SECRET, alg = 'HS256') {
@@ -261,7 +266,7 @@ describe('live tickets', () => {
     await expect(
       mintTicket(
         req,
-        { ...env, SESSION_SYNC_SECRET: 'weak' },
+        { ...env, STS: stsBinding({ SESSION_SYNC_SECRET: 'weak', NEXTAUTH_SECRET: SECRET }) },
         principal,
         'session-relay',
         'viewer',

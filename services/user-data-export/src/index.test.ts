@@ -14,7 +14,11 @@ import type { ExportEnv } from './worker';
 import worker, { __test__ } from './index';
 import { dispatchExport } from './dispatch';
 import { USER_DATA_EXPORT_UTS_ROUTES } from './uts-route';
-import { EXPORT_DISPATCH_TARGET_HEADER, mintExportDispatchTarget } from '@kilocode/worker-utils';
+import {
+  EXPORT_DISPATCH_TARGET_HEADER,
+  mintExportDispatchTarget,
+} from '@kilocode/worker-utils/export-dispatch-target';
+import { testSts } from './sts-test-fixture';
 
 const { claimOutboxGeneration, completeOutboxClaim, releaseOutboxClaim, readyObject } = vi.hoisted(
   () => ({
@@ -178,8 +182,6 @@ describe('dispatch authorization', () => {
       operation: 'generate',
       caller: { kind: 'user', kiloUserId: 'owner-user', personalOnly: true },
     });
-  });
-
   it('releases the claim when the queue refuses the send', async () => {
     const state = {
       claimOutboxGeneration: vi.fn().mockResolvedValue(claim),
@@ -193,6 +195,45 @@ describe('dispatch authorization', () => {
     );
     expect(state.releaseOutboxClaim).toHaveBeenCalledExactlyOnceWith(claim);
     expect(state.completeOutboxClaim).not.toHaveBeenCalled();
+  });
+});
+
+describe('authentication contract', () => {
+  const request = (key: string) =>
+    new Request('https://worker.local/internal/exports/dispatch', {
+      method: 'POST',
+      headers: { 'x-internal-api-key': key, authorization: 'Bearer assertion' },
+      body: '{}',
+    });
+
+  it('answers 503 with Retry-After at the edge when the secret source is unavailable', async () => {
+    const response = await worker.fetch(request('candidate-key'), exportEnv());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+  });
+
+  it('refuses an incorrect internal key after reading the bundle', async () => {
+    const sts = testSts({ INTERNAL_API_SECRET: 'stored-value', NEXTAUTH_SECRET: 'assertion-key' });
+    const getBundle = vi.fn(sts.getBundle);
+    const response = await worker.fetch(
+      request('wrong-key'),
+      exportEnv({ STS: { ...sts, getBundle } })
+    );
+    expect(response.status).toBe(401);
+    expect(getBundle).toHaveBeenCalledOnce();
+  });
+
+  it('does not confirm a correct internal key when another secret cannot be read', async () => {
+    const env = exportEnv({ STS: testSts({ INTERNAL_API_SECRET: 'stored-value' }) });
+
+    // Reading every secret before judging the credential makes both keys indistinguishable.
+    await expect(__test__.authenticatedUserId(request('wrong-key'), env)).resolves.toEqual({
+      status: 'unavailable',
+    });
+    await expect(__test__.authenticatedUserId(request('stored-value'), env)).resolves.toEqual({
+      status: 'unavailable',
+    });
   });
 });
 
@@ -258,9 +299,10 @@ describe('export service and user credentials', () => {
     };
     const sharedKey = 'synthetic-shared-key';
     const legacyRead = vi.fn().mockResolvedValue(sharedKey);
+    const retiredBinding = { INTERNAL_API_SECRET: { get: legacyRead } };
     const env = exportEnv({
-      INTERNAL_API_SECRET: { get: legacyRead },
-      NEXTAUTH_SECRET: nextAuth,
+      ...retiredBinding,
+      STS: testSts({ INTERNAL_API_SECRET: sharedKey, NEXTAUTH_SECRET: nextAuth }),
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: origin,
     });
@@ -327,8 +369,7 @@ describe('export service and user credentials', () => {
     expect(await legacy.json()).toEqual({ error: 'Invalid export dispatch' });
     expect(await dualLegacy.json()).toEqual({ error: 'Invalid export dispatch' });
     expect(fetchKeys).not.toHaveBeenCalled();
-    expect(legacyRead).toHaveBeenCalledTimes(2);
-    legacyRead.mockClear();
+    expect(legacyRead).not.toHaveBeenCalled();
 
     const dualSts = await send('dispatch', 'legacy-and-sts', webDispatch, user);
     const strict = await send('download', 'sts-only', webDownload, user);
@@ -344,42 +385,6 @@ describe('export service and user credentials', () => {
     ]);
     expect(refused.map(response => response.status)).toEqual([403, 403, 401, 401, 401, 400]);
     expect(legacyRead).not.toHaveBeenCalled();
-  });
-
-  it('compares only the selected legacy user key when the service credential is STS', async () => {
-    const { assertion, legacyRead, nextAuth, send, webDispatch } = await fixture();
-    const getBundle = vi.fn<BundleBinding['getBundle']>().mockResolvedValue({
-      status: 'ok',
-      workload: 'user-data-export',
-      environment: 'production',
-      etag: '"0123456789abcdef"',
-      stale: false,
-      fetchedAt: '2026-11-27T00:00:00.000Z',
-      secrets: { NEXTAUTH_SECRET: { value: nextAuth, version: 1 } },
-      missing: [],
-    });
-    const ctx = invocationContext();
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const response = await send('dispatch', 'sts-only', webDispatch, await assertion('owner'), {
-      ctx,
-      env: {
-        SECRETS_SOURCE: 'secrets-store',
-        SECRETS_COMPARE_ENABLED: 'true',
-        STS: { getBundle, mintTokens: unexpectedBindingCall },
-      },
-    });
-    expect(await response.json()).toEqual({ error: 'Invalid export dispatch' });
-    await Promise.all(ctx.waitUntil.mock.calls.map(([work]) => work));
-    expect(getBundle).toHaveBeenCalledOnce();
-    expect(legacyRead).not.toHaveBeenCalled();
-    expect(
-      log.mock.calls.filter(([event]) => event === 'user_data_export_secrets_compare')
-    ).toEqual([
-      [
-        'user_data_export_secrets_compare',
-        { route: 'dispatch', secret: 'NEXTAUTH_SECRET', source: 'secrets-store', result: 'match' },
-      ],
-    ]);
   });
 
   it('enqueues only for the export owner under the same signed Web dispatch proof', async () => {
@@ -557,9 +562,8 @@ describe('export service and user credentials', () => {
   });
 
   it('signs only for the export owner under the same signed Web download proof', async () => {
-    const { assertion, legacyRead, send, webDownload } = await fixture();
+    const { assertion, legacyRead, nextAuth, send, webDownload } = await fixture();
     const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
-    const readSigningKey = vi.fn().mockResolvedValue('fixture-serving-key');
     readyObject.mockImplementation(async (id, userId) =>
       id === exportId && userId === 'owner'
         ? {
@@ -568,13 +572,7 @@ describe('export service and user credentials', () => {
           }
         : null
     );
-    const options = {
-      body: { version: 1, exportId },
-      env: {
-        R2_ACCESS_KEY_ID: 'fixture-serving-id',
-        R2_SECRET_ACCESS_KEY: { get: readSigningKey },
-      },
-    };
+    const options = { body: { version: 1, exportId } };
 
     const wrong = await send(
       'download',
@@ -585,18 +583,20 @@ describe('export service and user credentials', () => {
     );
     expect(wrong.status).toBe(404);
     expect(readyObject).toHaveBeenLastCalledWith(exportId, 'other');
-    expect(readSigningKey).not.toHaveBeenCalled();
+    // The fixture bundle has no signing credentials; a non-owner stops before needing them.
 
-    const right = await send(
-      'download',
-      'sts-only',
-      webDownload,
-      await assertion('owner'),
-      options
-    );
+    const right = await send('download', 'sts-only', webDownload, await assertion('owner'), {
+      ...options,
+      env: {
+        STS: testSts({
+          NEXTAUTH_SECRET: nextAuth,
+          R2_ACCESS_KEY_ID: 'fixture-serving-id',
+          R2_SECRET_ACCESS_KEY: 'fixture-serving-key',
+        }),
+      },
+    });
     expect(right.status).toBe(200);
     expect(readyObject).toHaveBeenLastCalledWith(exportId, 'owner');
-    expect(readSigningKey).toHaveBeenCalledOnce();
     const { downloadUrl } = (await right.json()) as { downloadUrl: string };
     const signedUrl = new URL(downloadUrl);
     expect(signedUrl.pathname).toBe('/fixture-export/fixture-object');
@@ -608,6 +608,7 @@ describe('export service and user credentials', () => {
 describe('export download signing', () => {
   afterEach(() => {
     vi.useRealTimers();
+    readyObject.mockReset();
   });
 
   async function pipelineDownload(exportExpiresAt: string, advanceClock: () => void) {
@@ -616,15 +617,12 @@ describe('export download signing', () => {
     const internal = 'fixture-internal-key';
     const nextAuth = 'fixture-nextauth-secret-that-is-long-enough';
     const env = exportEnv({
-      INTERNAL_API_SECRET: internal,
-      NEXTAUTH_SECRET: nextAuth,
-      R2_ACCESS_KEY_ID: 'fixture-serving-id',
-      R2_SECRET_ACCESS_KEY: {
-        get: async () => {
-          advanceClock();
-          return 'fixture-serving-key';
-        },
-      },
+      STS: testSts({
+        INTERNAL_API_SECRET: internal,
+        NEXTAUTH_SECRET: nextAuth,
+        R2_ACCESS_KEY_ID: 'fixture-serving-id',
+        R2_SECRET_ACCESS_KEY: 'fixture-serving-key',
+      }),
     });
     const { token } = await signKiloToken({
       userId,
@@ -633,9 +631,9 @@ describe('export download signing', () => {
       expiresInSeconds: 300,
       audience: USER_DATA_EXPORT_AUDIENCE,
     });
-    readyObject.mockResolvedValueOnce({
-      r2_object_key: 'fixture-object',
-      expires_at: exportExpiresAt,
+    readyObject.mockImplementationOnce(async () => {
+      advanceClock();
+      return { r2_object_key: 'fixture-object', expires_at: exportExpiresAt };
     });
     const request = new Request('https://worker.test/internal/exports/download', {
       method: 'POST',
@@ -645,7 +643,7 @@ describe('export download signing', () => {
     return { request, env, exportId };
   }
 
-  it('dates the signature after the key read so the URL never outlives its deadline', async () => {
+  it('dates the signature using the remaining export lifetime', async () => {
     const start = Date.parse('2026-08-09T03:00:00.000Z');
     const exportExpiresAt = new Date(start + 290_000).toISOString();
     vi.useFakeTimers({ now: start });
@@ -673,7 +671,7 @@ describe('export download signing', () => {
     expect(Date.parse(expiresAt)).toBeLessThanOrEqual(Date.parse(exportExpiresAt));
   });
 
-  it('refuses when the key read leaves less than a second before the export deadline', async () => {
+  it('refuses when preparation leaves less than a second before expiry', async () => {
     const start = Date.parse('2026-08-09T03:00:00.000Z');
     const exportExpiresAt = new Date(start + 290_000).toISOString();
     vi.useFakeTimers({ now: start });
@@ -694,7 +692,27 @@ describe('export download signing', () => {
     }
   });
 
-  it('refuses when the export expires while the signing key is read', async () => {
+  it('refuses a fractional retention deadline that leaves under a second after rounding', async () => {
+    const start = Date.parse('2026-08-09T03:00:00.000Z');
+    vi.useFakeTimers({ now: start });
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { request, env, exportId } = await pipelineDownload('2026-08-09T03:04:50.999Z', () => {
+      vi.setSystemTime(Date.parse('2026-08-09T03:04:49.999Z'));
+    });
+    try {
+      const response = await worker.fetch(request, env, invocationContext());
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Export not found' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"export_download_expired"')
+      );
+      expect(String(log.mock.calls[0]?.[0])).toContain(exportId);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('refuses when the export expires before signing', async () => {
     const start = Date.parse('2026-08-09T03:00:00.000Z');
     const exportExpiresAt = new Date(start + 10_000).toISOString();
     vi.useFakeTimers({ now: start });
@@ -715,7 +733,7 @@ describe('export download signing', () => {
     }
   });
 
-  it.each([undefined, 'true'])('keeps legacy signing with comparison flag %s', async flag => {
+  it('signs the ready export with the R2 credentials from the STS bundle', async () => {
     const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
     const userId = 'fixture-export-owner';
     const internal = 'fixture-internal-key';
@@ -730,19 +748,14 @@ describe('export download signing', () => {
       secrets: {
         INTERNAL_API_SECRET: { value: internal, version: 1 },
         NEXTAUTH_SECRET: { value: nextAuth, version: 1 },
-        R2_ACCESS_KEY_ID: { value: 'fixture-other-id', version: 1 },
-        R2_SECRET_ACCESS_KEY: { value: 'fixture-other-key', version: 1 },
+        R2_ACCESS_KEY_ID: { value: 'fixture-serving-id', version: 1 },
+        R2_SECRET_ACCESS_KEY: { value: 'fixture-serving-key', version: 1 },
       },
       missing: [],
     });
     const mintTokens = vi.fn(unexpectedBindingCall);
     const env = exportEnv({
-      INTERNAL_API_SECRET: internal,
-      NEXTAUTH_SECRET: nextAuth,
-      R2_ACCESS_KEY_ID: 'fixture-serving-id',
-      R2_SECRET_ACCESS_KEY: 'fixture-serving-key',
       STS: { getBundle, mintTokens },
-      SECRETS_COMPARE_ENABLED: flag,
     });
     const { token } = await signKiloToken({
       userId,
@@ -776,19 +789,7 @@ describe('export download signing', () => {
       expect(signedUrl.searchParams.get('X-Amz-Credential')).toMatch(/^fixture-serving-id\//);
       expect(fetch).not.toHaveBeenCalled();
       expect(mintTokens).not.toHaveBeenCalled();
-      if (flag === 'true') {
-        await Promise.all(ctx.waitUntil.mock.calls.map(([work]) => work));
-        expect(getBundle).toHaveBeenCalledOnce();
-        expect(log).toHaveBeenCalledWith('user_data_export_secrets_compare', {
-          route: 'download_signing',
-          secret: 'R2_ACCESS_KEY_ID+R2_SECRET_ACCESS_KEY',
-          source: 'secrets-store',
-          result: 'mismatch',
-        });
-      } else {
-        expect(ctx.waitUntil).not.toHaveBeenCalled();
-        expect(getBundle).not.toHaveBeenCalled();
-      }
+      expect(getBundle).toHaveBeenCalledOnce();
     } finally {
       fetch.mockRestore();
       log.mockRestore();

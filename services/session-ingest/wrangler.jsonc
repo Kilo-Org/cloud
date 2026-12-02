@@ -9,7 +9,7 @@
   // (panva/jose#892). The staging block inherits it.
   "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
   "dev": {
-    "port": 8800,
+    "port": 8821,
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },
@@ -36,12 +36,8 @@
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "WORKER_ENV": "production",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
-    // SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT is unset, which means `legacy-only`:
-    // POST /internal/session-access/invalidate accepts only X-Internal-Secret, exactly as before
-    // (src/session-access-invalidate-auth.ts). Accepting STS tokens needs the
-    // `session-ingest:session-access.invalidate` scope registered and granted to `web`, then a
-    // separate change that sets it and STS_ENVIRONMENT `production`. Rollback is a redeploy with
-    // it unset or `legacy-only` (README, "Session access invalidation credentials").
+    "SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
   },
   "observability": {
     "enabled": true,

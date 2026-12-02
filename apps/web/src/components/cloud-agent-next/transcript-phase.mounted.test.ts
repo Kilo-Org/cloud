@@ -1008,6 +1008,27 @@ describe('CloudChatPage route-aware transcript phase', () => {
     ).toEqual(['View details']);
   });
 
+  it('shows the Stop retry prompt and enables retry in a ready chat when a sibling is preparing', () => {
+    const message = 'Could not stop workspace preparation. Try Stop again.';
+    mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.cloudStatus = { type: 'ready' };
+    mockAtomValues.statusIndicator = { type: 'error', message };
+    mockAtomValues.isStreaming = false;
+    mockAtomValues.isLoading = false;
+    mockAtomValues.canInterrupt = true;
+
+    render();
+
+    expect(alert()?.textContent).toContain(message);
+    expect(mockChatInput).toMatchObject({
+      isStreaming: false,
+      isPreparing: false,
+      canInterrupt: true,
+      canRetryStop: true,
+    });
+  });
+
   it('does not resume the ?at= anchor until the requested session owns the transcript', () => {
     mockAtParam = 'msg_1';
 

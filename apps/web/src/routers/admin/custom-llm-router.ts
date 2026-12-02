@@ -29,8 +29,8 @@ function badRequest(message: string): never {
 }
 
 /** The gateway treats a model with a free id as free, so Kilo must never charge for one. */
-function assertPricingMatchesPublicId(publicId: string, definition: CustomLlmDefinition) {
-  if (isFreeModel(publicId) && definition.pricing) {
+async function assertPricingMatchesPublicId(publicId: string, definition: CustomLlmDefinition) {
+  if ((await isFreeModel(publicId)) && definition.pricing) {
     badRequest(`public_id "${publicId}" is a free model id, so pricing must not be set`);
   }
 }
@@ -146,7 +146,7 @@ export const adminCustomLlmRouter = createTRPCRouter({
     })
     .input(UpsertCustomLlmSchema)
     .mutation(async ({ ctx, input }) => {
-      assertPricingMatchesPublicId(input.public_id, input.definition);
+      await assertPricingMatchesPublicId(input.public_id, input.definition);
       assertBaseUrlUsesHttps(input.definition);
       const existing = await db.query.custom_llm2.findFirst({
         where: eq(custom_llm2.public_id, input.public_id),
@@ -232,7 +232,7 @@ export const adminCustomLlmRouter = createTRPCRouter({
       if (source.definition.partner) {
         badRequest('A partner custom LLM cannot be copied');
       }
-      assertPricingMatchesPublicId(input.public_id, source.definition);
+      await assertPricingMatchesPublicId(input.public_id, source.definition);
       await assertPublicIdIsClaimable(input.public_id);
 
       const [inserted] = await db

@@ -14,6 +14,7 @@ import type {
   PromptInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type {
   OrganizationPlan,
@@ -33,6 +34,7 @@ import {
   extractHeaderAndLimitLength,
   makeErrorReadable,
   modelDoesNotExistResponse,
+  credentialUnreadableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
   freeModelRateLimitRejection,
@@ -63,7 +65,6 @@ import {
   emitGatewayApiMetrics,
   type ApiMetricsParams,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   responseUsageContext,
   rewriteModelResponse_UsageEndpoint,
@@ -137,7 +138,9 @@ export type UsageEndpoint<Body> = {
     organizationDecision: () => Promise<EffectiveModelDecision | undefined>;
     /** The organization's gateway settings; the pipeline checks the chosen route against them. */
     gatewaySettings: OrganizationGatewaySettings;
-  }): Promise<{ provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }>;
+  }): Promise<
+    { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean } | ByokKeysUnreadable
+  >;
   /** A request rejection after the account checks, before bouncer decides. */
   validate?(body: Body, requestedModelLowerCased: string): NextResponse | null;
   buildUpstreamBody(input: UsageEndpointUpstreamBodyInput<Body>): Promise<
@@ -191,9 +194,10 @@ export async function handleUsageEndpointRequest<Body>(
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
   const auth = await getGatewayUserFromAuth(request.headers, gatewayBearer);
+  const requestedModelIsFree = await isFreeModel(requestedModelLowerCased);
   const caller = endpoint.allowAnonymousFreeModels
     ? resolveGatewayCaller(auth, {
-        allowAnonymous: isFreeModel(requestedModelLowerCased),
+        allowAnonymous: requestedModelIsFree,
         ipAddress,
       })
     : resolveGatewayCaller(auth, { allowAnonymous: false, passThroughAuthFailure: true });
@@ -214,7 +218,7 @@ export async function handleUsageEndpointRequest<Body>(
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) || endpoint.defaultFeature
   );
-  if (isFreeModel(requestedModelLowerCased)) {
+  if (requestedModelIsFree) {
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller,
@@ -249,13 +253,15 @@ export async function handleUsageEndpointRequest<Body>(
     settings: account?.settings,
   });
 
-  const { provider, userByok, isFree } = await endpoint.resolveProvider({
+  const resolved = await endpoint.resolveProvider({
     requestedModelLowerCased,
     user,
     organizationId,
     organizationDecision,
     gatewaySettings,
   });
+  if ('kind' in resolved) return credentialUnreadableResponse('byok');
+  const { provider, userByok, isFree } = resolved;
 
   const bouncerIp = bareIpLiteral(ipAddress);
   const ja4Digest = usageBase.context.fraudHeaders.http_x_vercel_ja4_digest;
@@ -482,7 +488,7 @@ export async function accountAndRewriteUsageResponse(
 
   return await rewriteModelResponse_UsageEndpoint({
     response,
-    usageContext: responseUsageContext(usageContext, await getCustomPricingConfig()),
+    usageContext: responseUsageContext(usageContext),
     vercelRequestId: upstream.vercelRequestId,
   });
 }

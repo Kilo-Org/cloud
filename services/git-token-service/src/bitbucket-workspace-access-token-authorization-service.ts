@@ -85,10 +85,9 @@ export type BitbucketWorkspaceAccessTokenAuthorizationResult =
   | { status: 'temporarily_unavailable' };
 
 type Secret = SecretsStoreSecret | string | undefined;
-type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE'> & {
+type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> & {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: Secret;
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: Secret;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY?: Secret;
 };
 type AuthorizationDependencies = {
   store?: BitbucketWorkspaceAccessTokenAuthorizationStore;

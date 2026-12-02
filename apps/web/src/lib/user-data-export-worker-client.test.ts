@@ -47,7 +47,7 @@ import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts'
 import {
   EXPORT_DISPATCH_TARGET_AUDIENCE,
   EXPORT_DISPATCH_TARGET_HEADER,
-} from '@kilocode/worker-utils';
+} from '@kilocode/worker-utils/export-dispatch-target';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 const mockMint = jest.mocked(serviceSenderToken);

@@ -165,13 +165,23 @@ export async function handleLlmProxyRequest(
   // A benchmark case request is authenticated by its signed assignment and is bounded by the
   // Worker's per-case concurrency, so it is not subject to the per-account inference cap: its
   // bearer is not a user token and an IP-keyed allowance would count every case as one account.
-  const chatRoute = request.headers.get(FEATURE_HEADER) === 'bot' ? 'bot-chat' : 'ci-chat';
+  // Direct installation grants serve only bot chat completions. A bot runtime lease
+  // arrives through the Cloud Agent proxy with the caller's own feature header (or
+  // none) and on whichever inference endpoint the model uses, so it gets its own
+  // route on all three; the lease branch itself stays selector-gated.
+  const bearerRoute =
+    request.method !== 'POST'
+      ? undefined
+      : path === '/chat/completions'
+        ? request.headers.get(FEATURE_HEADER) === 'bot'
+          ? 'bot-chat'
+          : 'ci-chat'
+        : path === '/messages' || path === '/responses'
+          ? 'bot-runtime'
+          : undefined;
   const gatewayBearer = benchmark
     ? undefined
-    : await resolveGatewayBearer(
-        request.headers,
-        path === '/chat/completions' && request.method === 'POST' ? chatRoute : undefined
-      );
+    : await resolveGatewayBearer(request.headers, bearerRoute);
   if (!benchmark) {
     // Cap the account before this function starts any database work. Every WAF
     // rule in front of this route counts per IP, so an actor rotating addresses
@@ -213,6 +223,20 @@ export async function handleLlmProxyRequest(
     // The exact signed concrete model, never a routed alias and never a virtual auto model.
     if (signedModelViolation(benchmark.assignment, requestedModel)) {
       return benchmarkRefusalResponse('payer_unavailable', false);
+    }
+  }
+
+  // A bot bearer was IP-capped before authorization. Charge the linked account as
+  // soon as authorization resolves — before funding, routing, or guardrail work
+  // starts — so an over-cap request is refused without incurring scan charges.
+  if (gatewayBearer?.kind === 'uts-bot' || gatewayBearer?.kind === 'uts-bot-runtime') {
+    const botCaller = await callerPromise;
+    if (botCaller.kind === 'signed-in') {
+      const botAccountRateLimited = await gatewayValidatedBotRateLimitRejection(
+        request,
+        gatewayBearer
+      );
+      if (botAccountRateLimited) return botAccountRateLimited;
     }
   }
 
@@ -406,13 +430,6 @@ export async function handleLlmProxyRequest(
   authSpan.end();
   if (caller.kind === 'rejected') return caller.response;
   if (caller.kind === 'anonymous' && !isPubliclyFreeModel) return paidModelAuthRequiredResponse();
-  // A bot bearer was IP-capped before authorization; now that the caller resolved
-  // (live link rechecked for a direct grant), charge the linked account itself.
-  const botAccountRateLimited =
-    caller.kind === 'signed-in'
-      ? await gatewayValidatedBotRateLimitRejection(request, gatewayBearer)
-      : null;
-  if (botAccountRateLimited) return botAccountRateLimited;
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;

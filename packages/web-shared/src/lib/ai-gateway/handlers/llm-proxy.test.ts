@@ -23,6 +23,10 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
+  issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
+import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
 } from '@kilocode/web-shared/lib/tokens';
@@ -1192,23 +1196,48 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           target: `workspace_${leaseId}`,
           ...(organizationId === null ? {} : { org: organizationId }),
         };
+        // The real proxy shape: no bot feature header, the lease bearer, and the
+        // runtime proxy attestation binding that bearer to the lease workspace.
         const infer = async (
           override: Record<string, unknown> = {},
           payer: string | null = organizationId,
-          feature = 'bot',
-          path = '/chat/completions'
-        ) =>
-          handleLlmProxyRequest(
+          path = '/chat/completions',
+          attestation: 'match' | 'none' | 'wrong-workspace' | 'wrong-bearer' = 'match'
+        ) => {
+          const finalClaims = { ...claims, ...override };
+          const token = await fixture.token(finalClaims);
+          const proof =
+            attestation === 'none'
+              ? undefined
+              : await issueRuntimeProxyAttestation({
+                  secret: getEnvVariable('NEXTAUTH_SECRET'),
+                  audience: 'kilo-gateway',
+                  userId: user.id,
+                  authorizationId: String(finalClaims.sid),
+                  resourceId:
+                    attestation === 'wrong-workspace'
+                      ? `workspace_${randomUUID()}`
+                      : String(finalClaims.target),
+                  bearer: attestation === 'wrong-bearer' ? 'a-different-bearer' : token,
+                });
+          const body =
+            path === '/responses'
+              ? { model: 'openai/gpt-4o', input: 'hello' }
+              : path === '/messages'
+                ? { ...makeBody(), max_tokens: 100 }
+                : makeBody();
+          return handleLlmProxyRequest(
             makeRequest(
-              makeBody(),
+              body,
               {
-                authorization: `Bearer ${await fixture.token({ ...claims, ...override })}`,
-                [FEATURE_HEADER]: feature,
+                authorization: `Bearer ${token}`,
+                ...(proof === undefined ? {} : { [RUNTIME_PROXY_ATTESTATION_HEADER]: proof }),
                 ...(payer === null ? {} : { 'x-kilocode-organizationid': payer }),
               },
               path
             )
           );
+        };
 
         await runWithDualMode(
           async () => {
@@ -1224,8 +1253,13 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             );
             expect((await infer({}, randomUUID())).status).toBe(403);
             if (orgOwned) expect((await infer({}, null)).status).toBe(403);
-            expect((await infer({}, organizationId, 'bot', '/messages')).status).toBe(403);
-            expect((await infer({}, organizationId, 'vscode')).status).toBe(403);
+            expect((await infer({}, organizationId, '/chat/completions', 'none')).status).toBe(403);
+            expect(
+              (await infer({}, organizationId, '/chat/completions', 'wrong-workspace')).status
+            ).toBe(403);
+            expect(
+              (await infer({}, organizationId, '/chat/completions', 'wrong-bearer')).status
+            ).toBe(403);
             expect((await infer({ target: `workspace_${randomUUID()}` })).status).toBe(403);
             expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
             expect((await infer({ workflow_root: leaseId })).status).not.toBe(200);
@@ -1234,6 +1268,8 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
             expect(mockedGetProvider).not.toHaveBeenCalled();
             expect((await infer()).status).toBe(200);
+            expect((await infer({}, organizationId, '/messages')).status).toBe(200);
+            expect((await infer({}, organizationId, '/responses')).status).toBe(200);
             expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
               kiloUserId: user.id,
               organizationId: organizationId ?? undefined,
@@ -1275,6 +1311,55 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             .mock.calls.map(([, key]) => key);
           expect(chargedKeys).toEqual(['anon:127.0.0.1']);
           expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        },
+        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+      );
+    });
+
+    it('refuses an over-cap bot lease before funding or guardrail work', async () => {
+      await runWithDualMode(
+        async () => {
+          mockedGetProvider.mockResolvedValue(
+            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+          );
+          const capped = jest.mocked(isGatewayAccountRateLimited);
+      const leaseId = randomUUID();
+      const token = await fixture.token({
+        ...target,
+        sub: user.id,
+        client_id: 'kilo-web',
+        req: 'cloud-agent-next',
+        act: { sub: 'cloud-agent-next' },
+        workflow_grant: true,
+        workflow_root: randomUUID(),
+        sid: leaseId,
+        target: `workspace_${leaseId}`,
+      });
+      const proof = await issueRuntimeProxyAttestation({
+        secret: getEnvVariable('NEXTAUTH_SECRET'),
+        audience: 'kilo-gateway',
+        userId: user.id,
+        authorizationId: leaseId,
+        resourceId: `workspace_${leaseId}`,
+        bearer: token,
+      });
+          capped.mockReset().mockImplementation(async (_request, key) => key === user.id);
+          mockedGetBalanceAndOrgSettings.mockClear();
+          jest.mocked(recordEnkryptUsage).mockClear();
+          try {
+            const request = makeRequest(makeBody(), {
+              authorization: `Bearer ${token}`,
+              [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
+            });
+            expect((await handleLlmProxyRequest(request)).status).toBe(429);
+            expect(capped.mock.calls.map(([, key]) => key)).toEqual(['anon:127.0.0.1', user.id]);
+            expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+            expect(recordEnkryptUsage).not.toHaveBeenCalled();
+            expect(mockedGetProvider).not.toHaveBeenCalled();
+            expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+          } finally {
+            capped.mockReset().mockResolvedValue(false);
+          }
         },
         { KILO_GATEWAY_BOT_INFERENCE: 'true' }
       );

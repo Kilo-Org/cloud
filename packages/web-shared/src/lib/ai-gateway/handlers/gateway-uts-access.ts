@@ -58,7 +58,13 @@ export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  ci?: { payer: string | undefined; requestedOrganizationId: string | null; allowBot?: boolean }
+  ci?: {
+    payer: string | undefined;
+    requestedOrganizationId: string | null;
+    allowBot?: boolean;
+    allowBotRuntime?: boolean;
+    allowCi?: boolean;
+  }
 ) {
   const inspection = ci?.allowBot ? inspectBearerScope(authorization) : null;
   const hint = inspection?.scopeHint;
@@ -87,7 +93,7 @@ export async function verifyGatewayUtsAccess(
   if (scope !== SCOPE) {
     const target = installationTarget.safeParse(claims.target);
     if (
-      !ci ||
+      !ci?.allowBot ||
       clientId !== KILO_WEB_CLIENT_ID ||
       !actor ||
       !BOT_ROUTE.actorWorkloads.some(workload => workload === actor.sub) ||
@@ -123,12 +129,12 @@ export async function verifyGatewayUtsAccess(
   // The bot runtime lease UTS mints for a Cloud Agent session: the linked user stays the
   // subject, the runtime workload is both actor and requester, the installation grant is
   // the workflow root, and the target names the exact workspace (session) the lease runs
-  // in. It serves only where direct bot grants serve (chat completions, selector on), and
+  // in. It serves the inference endpoints the runtime proxy forwards (selector on), and
   // the request must bill the lease's signed tenant: its organization, or the personal
   // account when it carries none. UTS revalidates the installation link at every renewal.
   if (claims.req === UTS_RUNTIME_DELEGATION_ACTOR && claims.workflow_root !== undefined) {
     if (
-      !ci?.allowBot ||
+      !ci?.allowBotRuntime ||
       clientId !== KILO_WEB_CLIENT_ID ||
       !actor ||
       actor.sub !== UTS_RUNTIME_DELEGATION_ACTOR ||
@@ -152,7 +158,13 @@ export async function verifyGatewayUtsAccess(
     if (ci.requestedOrganizationId?.toLowerCase() !== (org ?? undefined)) {
       return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'bot_payer' } as const;
     }
-    return { kind: 'uts-bot-runtime', subject, organizationId: org } as const;
+    return {
+      kind: 'uts-bot-runtime',
+      subject,
+      organizationId: org,
+      leaseId: claims.sid,
+      target: `workspace_${claims.sid}`,
+    } as const;
   }
   if (
     (actor !== null && !GATEWAY_INFERENCE_ACTORS.includes(actor.sub)) ||
@@ -164,7 +176,7 @@ export async function verifyGatewayUtsAccess(
   if (actor === null && isGatewayCiClientId(clientId)) {
     const payer = parseCiPayer(ci?.payer);
     const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
-    if (!ci || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
+    if (!ci?.allowCi || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
       return insufficientScope('ci_not_allowed');
     }
     if (claims.sid !== undefined || claims.auth_time !== undefined || claims.amr !== undefined) {

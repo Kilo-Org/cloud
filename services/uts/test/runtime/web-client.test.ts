@@ -827,6 +827,47 @@ describe('browser-session API', () => {
     expect(BrowserSessionTicketSchema.parse(await ok.json()).expires_in).toBe(30);
   });
 
+  it('caps expires_in at the ticket lifetime', async () => {
+    const now = Date.now();
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(now + 90_000) }),
+    });
+    const ok = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+        })
+      ),
+      webDeps(sessions, { now: () => now })
+    );
+    expect(ok.status).toBe(200);
+    expect(BrowserSessionTicketSchema.parse(await ok.json()).expires_in).toBe(60);
+  });
+
+  it('answers a retryable refusal when the stored deadline has already passed', async () => {
+    const now = Date.now();
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(now - 1) }),
+    });
+    const response = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+        })
+      ),
+      webDeps(sessions, { now: () => now })
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('60');
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
+  });
+
   it('refuses a ticket whose purpose, audience, scope or resource the mapping does not allow', async () => {
     const sessions = fakeSessions({
       issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date() }),

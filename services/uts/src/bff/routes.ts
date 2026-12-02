@@ -8,6 +8,7 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
   UTS_RESOURCE_ORIGINS,
+  UTS_TICKET_LIFETIME_SECONDS,
   UtsScopeSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
@@ -224,10 +225,12 @@ async function mintSessionTicket(
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
   // The stored expiry may be shorter than 60 seconds when the session ends sooner.
-  const expiresIn = Math.max(1, Math.ceil((result.expiresAt.getTime() - deps.now()) / 1000));
+  const expiresIn = Math.floor((result.expiresAt.getTime() - deps.now()) / 1000);
+  // No full second remains: the stored ticket is unusable, and a retry mints a fresh one.
+  if (expiresIn < 1) return temporarilyUnavailable();
   const body: TicketResponse = {
     ticket,
-    expires_in: expiresIn,
+    expires_in: Math.min(UTS_TICKET_LIFETIME_SECONDS, expiresIn),
     purpose: mapping.purpose,
     audience: mapping.audience,
   };

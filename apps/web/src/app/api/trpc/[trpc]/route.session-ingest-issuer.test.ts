@@ -412,3 +412,31 @@ it('keeps a worker 503 retryable with the worker Retry-After and no second reque
   expect(response.headers.get('Retry-After')).toBe('7');
   expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.read']);
 });
+
+it.each(['share', 'unshare'])(
+  'keeps a UTS worker 401 typed and the legacy arm at 500 for %s',
+  async procedure => {
+    process.env[shareFlag] = 'uts';
+    workerStatus = 401;
+    expect((await send(procedure)).status).toBe(401);
+    expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.share']);
+
+    workerCalls.length = 0;
+    delete process.env[shareFlag];
+    expect((await send(procedure)).status).toBe(500);
+    expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
+  }
+);
+
+it.each(['share', 'unshare'])(
+  'keeps a UTS worker 503 retryable with its Retry-After for %s',
+  async procedure => {
+    process.env[shareFlag] = 'uts';
+    workerStatus = 503;
+    workerRetryAfter = '9';
+    const response = await send(procedure);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('9');
+    expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.share']);
+  }
+);

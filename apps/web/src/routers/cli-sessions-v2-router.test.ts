@@ -33,7 +33,6 @@ import {
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
-import { CONTROL_PLANE_PROCEDURE_BUDGET_MS } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { rootRouter } from '@/routers/root-router';
 import {
   getPrLinkVerificationKey,
@@ -902,7 +901,7 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
-    it('attributes a stalled history body to the existing outer deadline', async () => {
+    it('bounds a stalled history body by the upstream budget, before the outer deadline', async () => {
       const startedBodyRead = Promise.withResolvers<void>();
       const finishBody = Promise.withResolvers<void>();
       const body = new ReadableStream<Uint8Array>(
@@ -951,28 +950,15 @@ describe('cli-sessions-v2-router', () => {
         const earlyResponse = await Promise.race([startedBodyRead.promise, observed]);
         if (earlyResponse)
           throw new Error(`HTTP ${earlyResponse.status} before the history body read`);
+        // The body is bounded by the upstream budget, so the read settles here
+        // instead of waiting for the outer 10 s control-plane deadline.
         await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-        expect(settled).toBe(false);
-        await jest.advanceTimersByTimeAsync(
-          CONTROL_PLANE_PROCEDURE_BUDGET_MS - CONTROL_PLANE_UPSTREAM_BUDGET_MS
-        );
 
         const response = await pending;
-        expect(response.status).toBe(500);
+        expect(settled).toBe(true);
+        expect(response.status).toBe(503);
         expect(await response.json()).toMatchObject({
-          error: {
-            message: 'Control-plane request timed out',
-            data: { code: 'INTERNAL_SERVER_ERROR' },
-          },
-        });
-        const deadline = log.mock.calls.find(
-          ([line]) => typeof line === 'string' && line.includes('"budget":"mobile_control_plane"')
-        );
-        expect(JSON.parse(String(deadline?.[0] ?? 'null'))).toMatchObject({
-          path,
-          stage: 'procedure',
-          budget: 'mobile_control_plane',
-          pendingPhase: 'session_ingest_history_body',
+          error: { data: { code: 'SERVICE_UNAVAILABLE' } },
         });
       } finally {
         finishBody.resolve();

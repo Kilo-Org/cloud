@@ -58,6 +58,8 @@ import {
   deleteSession as deleteSessionIngest,
   fetchSharedSession,
   shareSession as shareSessionIngest,
+  SessionIngestAuthDeniedError,
+  SessionIngestUnavailableError,
   SessionShareTooLargeError,
   sessionIngestTrpcError,
   unshareSession as unshareSessionIngest,
@@ -3139,6 +3141,14 @@ export const cliSessionsV2Router = createTRPCRouter({
       if (error instanceof SessionShareTooLargeError) {
         throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message: error.message, cause: error });
       }
+      // The selected UTS arm keeps the worker's meaning: an auth denial is
+      // UNAUTHORIZED and a 503 is retryable with its Retry-After.
+      if (
+        error instanceof SessionIngestAuthDeniedError ||
+        error instanceof SessionIngestUnavailableError
+      ) {
+        throw sessionIngestTrpcError('Failed to share session', error);
+      }
       captureException(error, {
         tags: { source: 'cli-sessions-v2-router', endpoint: 'share' },
         extra: { session_id },
@@ -3168,6 +3178,14 @@ export const cliSessionsV2Router = createTRPCRouter({
     } catch (error) {
       if (error instanceof Error && error.message === 'Session not found') {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+      }
+      // The selected UTS arm keeps the worker's meaning: an auth denial is
+      // UNAUTHORIZED and a 503 is retryable with its Retry-After.
+      if (
+        error instanceof SessionIngestAuthDeniedError ||
+        error instanceof SessionIngestUnavailableError
+      ) {
+        throw sessionIngestTrpcError('Failed to unshare session', error);
       }
       captureException(error, {
         tags: { source: 'cli-sessions-v2-router', endpoint: 'unshare' },

@@ -16,6 +16,7 @@ import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
   fetchWithinBudget,
+  readJsonWithinBudget,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
 import {
@@ -425,6 +426,11 @@ export async function fetchSessionMessagesPage(
 
   const { token, ...transport } = await sessionIngestUserBearer(credential);
   const { progress } = options;
+  // The headers and the body share the caller's deadline: the fetch timer
+  // disarms when the headers arrive, so an upstream that stalls the body must
+  // be bounded by what is left of the same budget.
+  const budgetMs = options.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const deadlineAt = Date.now() + budgetMs;
   if (progress) progress.pendingPhase = 'session_ingest_history_headers';
   const response = await fetchSessionIngest(
     url,
@@ -432,7 +438,7 @@ export async function fetchSessionMessagesPage(
       headers: { Authorization: `Bearer ${token}` },
       ...transport,
     },
-    options.budgetMs
+    deadlineAt - Date.now()
   );
 
   if (response.status === 404) {
@@ -450,7 +456,9 @@ export async function fetchSessionMessagesPage(
     );
   }
 
-  const parsed = SessionMessagesPageResponseSchema.safeParse(await response.json());
+  const parsed = SessionMessagesPageResponseSchema.safeParse(
+    await readJsonWithinBudget(response, deadlineAt - Date.now(), budgetMs)
+  );
   if (!parsed.success) {
     const error = new Error(
       `Session ingest messages page returned an unexpected response: ${parsed.error.message}`

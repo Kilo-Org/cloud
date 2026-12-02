@@ -1257,6 +1257,23 @@ describe('bounded upstream budget', () => {
     expect(await outcome).toBeInstanceOf(ServiceFetchTimeoutError);
   });
 
+  it('bounds the page body read by what the headers left of the budget', async () => {
+    const stalled = new ReadableStream<Uint8Array>({ start() {} }, { highWaterMark: 0 });
+    mockFetch.mockResolvedValueOnce(new Response(stalled, { status: 200 }));
+
+    const outcome = fetchSessionMessagesPage('ses_abc123', 'user_123', { budgetMs: 2_000 }).then(
+      () => null,
+      (error: unknown) => error
+    );
+
+    await jest.advanceTimersByTimeAsync(2_000);
+
+    const error = await outcome;
+    expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect((error as ServiceFetchTimeoutError).stage).toBe('response_body');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('emits one allow-listed timeout line with no session id, token or query string', async () => {
     const log = jest.spyOn(console, 'log').mockImplementation(() => {});
     mockFetch.mockImplementation(() => new Promise<Response>(() => {}));

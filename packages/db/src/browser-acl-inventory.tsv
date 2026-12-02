@@ -1598,7 +1598,7 @@ services/uts/test/db/mint-roles.test.ts	7589e5f735bf988d2db30ecf1a1da134db8baa74
 services/uts/test/db/notices.test.ts	89e129c27e50973c9e6fd3b1e09bd8a3a2f601f4c446e924912b7c52fff1e041	none
 services/uts/test/db/oauth-%67rants.test.ts	686defc767b239ccb4d31a8179e3b386be298cf9b28c4aeaf52501cee8f94e0c	none
 services/uts/test/db/platform-access.test.ts	9a4e210f61cb8f25c4121abc2357f4f6247eac70b08d2f352048edab2c39df8a	none
-services/uts/test/db/privileges.test.ts	731e6e04784b9272a66979f3b574df78d4ecab780ee2fc19db0317b0533d82a3	none
+services/uts/test/db/privileges.test.ts	32541af56167e2b6b0a303b076483b88c4184c6810c3335024d1b71f8f7178e8	none
 services/uts/test/db/provider-signin.test.ts	e735637ea927f6a427a0e88e49801e1b6b39432de88d70d5652fb81c27744401	none
 services/uts/test/db/revocation-feed.test.ts	a9b4f3573ee7c713af44517a04f9640c768e940c33d8d2d57b8acddaf6269623	none
 services/uts/test/db/schema-drift.test.ts	63fb8eb612ef970dafe54b9b530537e13520dc487c232f0c5a11e2274aedf0bc	none

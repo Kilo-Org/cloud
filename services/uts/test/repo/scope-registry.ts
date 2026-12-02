@@ -3,6 +3,7 @@ import {
   THIRD_PARTY_CLIENTS,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
+  UTS_EXCHANGE_POLICY,
   UTS_ORG_ROLES,
   UtsEnvironmentSchema,
   UtsScopeSchema,
@@ -121,14 +122,31 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
         problem('is minted by the exchange but not delegable, PAT-eligible or delegating');
       }
       const sources = Object.values(registry).filter(other => other.delegatesTo.includes(scope));
-      if (sources.length !== 1) problem('is the exchange target of other than exactly one scope');
+      const workSources = Object.values(UTS_EXCHANGE_POLICY).some(rules =>
+        rules?.some(rule => rule.source !== 'access_token' && rule.targetScope === scope)
+      );
+      if (workSources ? sources.length !== 0 : sources.length !== 1) {
+        problem('is the exchange target of other than exactly one scope');
+      }
     }
     if (entry.delegatesTo.length > 0 && (entry.issuance !== 'grant' || entry.delegable)) {
       problem('delegates but is itself delegable or minted by the exchange');
     }
     for (const target of entry.delegatesTo) {
       const targetEntry = Object.hasOwn(registry, target) ? registry[target] : undefined;
-      if (targetEntry?.issuance !== 'token_exchange') {
+      const runtimeTarget = Object.values(UTS_EXCHANGE_POLICY).some(rules =>
+        rules?.some(
+          rule =>
+            rule.source === 'access_token' &&
+            rule.renewable &&
+            rule.targetScope === target &&
+            rule.subjectAudience === entry.audience
+        )
+      );
+      if (
+        targetEntry === undefined ||
+        (targetEntry.issuance !== 'token_exchange' && !runtimeTarget)
+      ) {
         problem(`delegates to ${target}, which is not a registered exchange scope`);
       }
     }

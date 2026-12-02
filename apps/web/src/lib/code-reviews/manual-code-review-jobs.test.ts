@@ -258,10 +258,10 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
       sha: 'sha-7',
       web_url: MR_URL,
       author: { username: 'gl-user' },
-      // The provider's ids differ from the cached repository id (501) so the
-      // assertion pins which id the review row stores.
+      // The fork source differs from the cached target, so the assertion pins
+      // that the immutable target (501), not the fork source, is stored.
       project_id: 999,
-      target_project_id: 999,
+      target_project_id: 501,
       ...overrides,
     };
   }
@@ -299,6 +299,7 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
         platformIntegrationId: 'gitlab-integration-1',
         repoFullName: PROJECT_PATH,
         platformProjectId: 501,
+        providerRepositoryId: '501',
         prNumber: 7,
         prUrl: MR_URL,
         prAuthor: 'gl-user',
@@ -308,6 +309,19 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
       })
     );
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('refuses a provider target project that differs from the authorized cached project', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue(mergeRequest({ target_project_id: 999 }));
+
+    const error = await captureError(gitlabJob(MR_URL));
+
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('BAD_GATEWAY');
+    // No row and no dispatch when the provider's target cannot be trusted as
+    // the authorized project.
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
   it('refuses a project outside the connection repository scope before any credential or provider call', async () => {
@@ -424,7 +438,7 @@ describe('createManualCodeReviewJob operation key', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );
@@ -552,7 +566,7 @@ describe('createManualCodeReviewJob happy path', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );
@@ -562,6 +576,9 @@ describe('createManualCodeReviewJob happy path', () => {
       reviewId: 'review-1',
       outputMode: 'kilo',
     });
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({ providerRepositoryId: '101' })
+    );
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
   });
 
@@ -574,7 +591,7 @@ describe('createManualCodeReviewJob happy path', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );

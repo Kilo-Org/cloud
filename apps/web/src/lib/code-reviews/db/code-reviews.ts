@@ -275,6 +275,7 @@ function codeReviewInsertValues(
     head_sha: params.headSha,
     platform: params.platform ?? 'github',
     platform_project_id: params.platformProjectId ?? null,
+    provider_repository_id: params.providerRepositoryId ?? null,
     manual_config: params.manualConfig ?? null,
     manual_operation_key: params.manualOperationKey ?? null,
     review_type: params.reviewType ?? 'standard',

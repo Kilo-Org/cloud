@@ -39,6 +39,7 @@ import {
   homeWidgetService,
 } from '../home-widget/exchange';
 import type { MintOptions } from '../http';
+import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
@@ -78,6 +79,11 @@ import {
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { type SignerAccess, signerAccess } from '../token/mint';
+import {
+  securityPrincipalResolver,
+  workGrantLinkValidator,
+} from '../workflow-grants/security-principal';
+import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
@@ -305,6 +311,20 @@ export function oauthService(
               keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
               windows: exchangeWindows,
               now: Date.now,
+              get work() {
+                if (env.UTS_WORK_SOURCES !== 'on') return undefined;
+                return {
+                  store: workSources(binding.connectionString, ctx),
+                  resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
+                  validateLink: workGrantLinkValidator(env.STS, config, ctx),
+                };
+              },
+              get runtime() {
+                return {
+                  store: runtimeDelegations(binding.connectionString, ctx),
+                  pepper: (id: string) => delegationPepper(secrets, id),
+                };
+              },
             },
       homeWidget: homeWidgetService(env),
       ci: ciExchange(env, config, scopes, binding.connectionString, ctx),

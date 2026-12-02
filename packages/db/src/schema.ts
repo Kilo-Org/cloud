@@ -6730,6 +6730,12 @@ export const cloud_agent_code_reviews = pgTable(
     // Platform-specific project ID (e.g., GitLab numeric project ID)
     platform_project_id: integer(),
 
+    // Immutable provider repository identity: GitHub numeric repository ID,
+    // GitLab numeric project ID, or Bitbucket repository UUID, as a decimal or
+    // canonical string. Null on legacy rows and on rows whose ingress could not
+    // establish it; such rows are ineligible for name-independent grants.
+    provider_repository_id: text(),
+
     // Cloud agent session
     session_id: text(), // Cloud agent session ID (agent_xxx)
     cli_session_id: text(), // Kilo CLI session ID (ses_xxx from cli_sessions_v2, or legacy UUID from cli_sessions v1)

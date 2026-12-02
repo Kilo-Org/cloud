@@ -5,7 +5,7 @@ import { compactVerify, exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
-import { TokenKeySetDO } from '../../src/dos/TokenKeySetDO';
+import { SNAPSHOT_KEY_PREFIX, TokenKeySetDO } from '../../src/dos/TokenKeySetDO';
 import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import {
@@ -37,6 +37,7 @@ beforeEach(async () => {
   // Synthetic ephemeral key: the fixtures carry no signing secret.
   const pair = await generateKeyPair('EdDSA', { extractable: true });
   signing = { pkcs8: await exportPKCS8(pair.privateKey), publicKey: pair.publicKey };
+  await storeKey(KEY_VERSION, signing.pkcs8);
 });
 
 afterEach(async () => {
@@ -44,14 +45,20 @@ afterEach(async () => {
   await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
 });
 
-/** The test Env with the snapshot route on; the secret is only ever the runtime-generated key. */
+async function storeKey(version: string, pkcs8: string): Promise<void> {
+  await runInDurableObject(keySet(), (_instance, state) =>
+    state.storage.put(`${SNAPSHOT_KEY_PREFIX}${version}`, pkcs8)
+  );
+}
+
+/** Turn the route on without giving the HTTP Worker a signing key. */
 async function snapshot(overrides: Partial<Env> = {}): Promise<Response> {
   return await handleRequest(
     new Request(`${config.issuer}${JWKS_SNAPSHOT_PATH}`),
     {
       ...env,
       JWKS_SNAPSHOT_KEY_VERSION: KEY_VERSION,
-      JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8,
+      JWKS_SNAPSHOT_SIGNER: 'key-set',
       ...overrides,
     },
     createExecutionContext()
@@ -131,6 +138,7 @@ describe('signed key-set snapshot', () => {
   });
 
   it('accepts a dotted signing key version', async () => {
+    await storeKey('2026.11.v1', signing.pkcs8);
     const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: '2026.11.v1' });
     expect(response.status).toBe(200);
     const { header, payload } = await payloadOf(await response.text());
@@ -145,13 +153,46 @@ describe('signed key-set snapshot', () => {
     }
   });
 
+  it('keeps serving the Worker signature before cutover and refuses a failed signer RPC after cutover', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot').mockRejectedValue(
+      new TypeError('No such method')
+    );
+    const credentials = { JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8 };
+    const before = await snapshot({ ...credentials, JWKS_SNAPSHOT_SIGNER: undefined });
+    expect(before.status).toBe(200);
+    expect((await payloadOf(await before.text())).payload.key_version).toBe(KEY_VERSION);
+    const after = await snapshot(credentials);
+    expect(after.status).toBe(503);
+  });
+
+  it('reuses a fresh signature for the same version and revocations only', async () => {
+    const current = await authoritative(unusedKid());
+    const sign = vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot');
+    const first = await (await snapshot()).text();
+    expect(await (await snapshot()).text()).toBe(first);
+    expect(sign).toHaveBeenCalledTimes(1);
+    const revoked = current[0].kid;
+    const changed = await snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked });
+    const { payload } = await payloadOf(await changed.text());
+    expect(payload.jwks.keys.map(key => key.kid)).not.toContain(revoked);
+  });
+
   it('answers 503 when the enabled route has no signing key', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    for (const secret of [undefined, '']) {
-      const response = await snapshot({ JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: secret });
-      expect(response.status).toBe(503);
-      expect(response.headers.get('cache-control')).toBe('no-store');
-    }
+    const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: 'unprovisioned' });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('does not use the stored signer when the default Worker signer has no key', async () => {
+    expect((await snapshot()).status).toBe(200);
+    const response = await snapshot({
+      JWKS_SNAPSHOT_SIGNER: undefined,
+      JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: undefined,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
   it('answers 503 for a signing key that is not an Ed25519 PKCS#8 key and logs neither value nor error', async () => {
@@ -159,8 +200,10 @@ describe('signed key-set snapshot', () => {
     const wrongAlgorithm = await exportPKCS8(
       (await generateKeyPair('ES256', { extractable: true })).privateKey
     );
-    for (const invalid of ['not a pkcs8 key', wrongAlgorithm]) {
-      const response = await snapshot({ JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: invalid });
+    for (const [index, invalid] of ['not a pkcs8 key', wrongAlgorithm].entries()) {
+      const version = `invalid-${index}`;
+      await storeKey(version, invalid);
+      const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: version });
       expect(response.status).toBe(503);
       expect(response.headers.get('cache-control')).toBe('no-store');
       const logged = JSON.stringify(warnings.mock.calls);

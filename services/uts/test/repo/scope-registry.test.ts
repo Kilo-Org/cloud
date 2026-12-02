@@ -156,6 +156,19 @@ describe('the UTS scope registry', () => {
     );
   });
 
+  it.each(['kilo-cli', 'kilo-mobile', 'kilo-extension'])(
+    'keeps direct inference grant issuance for %s',
+    clientId => {
+      expect(
+        clientScopeRefusal(
+          [KILO_GATEWAY_INFERENCE_SCOPE],
+          { kind: 'first_party', clientId },
+          utsScopeEntry
+        )
+      ).toBeNull();
+    }
+  );
+
   it.each([
     ['kilo-api:model-preferences.read', ['kilo-extension']],
     ['kilo-api:model-preferences.write', ['kilo-extension']],
@@ -178,7 +191,9 @@ describe('the UTS scope registry', () => {
         requiresOrgClaim: false,
         delegable: false,
         issuance: 'grant',
-        delegatesTo: [],
+        delegatesTo: scope.startsWith('kilo-api:cloud-agent.sessions.')
+          ? [KILO_GATEWAY_INFERENCE_SCOPE]
+          : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
@@ -346,6 +361,7 @@ describe('the UTS scope registry', () => {
     ['ai-attribution:identity.read', ['kilo-cli'], ['owner', 'member']],
     ['ai-attribution:attributions.write', ['kilo-cli'], ['owner', 'member']],
     ['session-sync:grants.exchange', ['kilo-cli', 'kilo-mobile'], null],
+    ['session-sync-live:connect', ['kilo-cli', 'kilo-mobile'], null],
     ['notifications:badges.read', ['kilo-mobile'], null],
     ['notifications:badges.write', ['kilo-mobile'], null],
     ['event-service:events.subscribe', ['kilo-web', 'kilo-mobile', 'kilo-cli'], null],
@@ -459,7 +475,11 @@ describe('the UTS scope registry', () => {
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.delegatesTo.length > 0)
         .map(([scope, entry]) => [scope, entry.delegatesTo])
-    ).toEqual([[KILO_MCP_CATALOG_READ_SCOPE, [KILO_API_MCP_READ_SCOPE]]]);
+    ).toEqual([
+      ['kilo-api:cloud-agent.sessions.read', ['kilo-gateway:inference']],
+      ['kilo-api:cloud-agent.sessions.write', ['kilo-gateway:inference']],
+      [KILO_MCP_CATALOG_READ_SCOPE, [KILO_API_MCP_READ_SCOPE]],
+    ]);
     expect(credentialScopeCheck(KILO_MCP_CATALOG_READ_SCOPE, null)).toEqual({
       status: 'not_pat_eligible',
     });
@@ -617,6 +637,7 @@ describe('Wave 1 resource and grant closure', () => {
       'session-ingest:sessions.write',
     ],
     'session-sync': ['session-sync:grants.exchange'],
+    'session-sync-live': ['session-sync-live:connect'],
   } as const;
 
   function grantScopesForAudience(

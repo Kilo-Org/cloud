@@ -99,6 +99,7 @@ type ResolvedManualReviewSource = {
   headRef: string;
   headSha: string;
   platformProjectId?: number;
+  providerRepositoryId?: string;
 };
 
 type GitHubPullRequestFetchResult =
@@ -127,6 +128,7 @@ const GitHubPullRequestApiSchema = z.object({
   base: z.object({
     ref: z.string(),
     repo: z.object({
+      id: z.number(),
       full_name: z.string(),
     }),
   }),
@@ -314,6 +316,7 @@ export async function createManualCodeReviewJob(params: {
       headSha: source.headSha,
       platform: source.platform,
       platformProjectId: source.platformProjectId,
+      providerRepositoryId: source.providerRepositoryId,
       manualConfig,
       manualOperationKey: operationKey ?? undefined,
       reviewType,
@@ -467,6 +470,12 @@ async function resolveLocalPublicSource(
       projectPath: parsed.projectPath,
       integrationId: undefined,
       platformProjectId: mergeRequest.target_project_id ?? mergeRequest.project_id,
+      // Local mode has no authorized cache to cross-check. Use only the
+      // provider's target project; `project_id` may name a fork's source.
+      providerRepositoryId:
+        mergeRequest.target_project_id === undefined
+          ? undefined
+          : String(mergeRequest.target_project_id),
     });
   } catch (error) {
     // The local (DEBUG_SHOW_DEV_UI) path reads the pull request from the provider's
@@ -643,6 +652,10 @@ async function resolveConnectedGitLabSource(
       projectPath: access.projectPath,
       integrationId: access.integrationId,
       platformProjectId: access.repositoryId,
+      providerRepositoryId: resolveGitLabProviderRepositoryId({
+        providerTargetProjectId: mergeRequest.target_project_id,
+        authorizedProjectId: access.repositoryId,
+      }),
     });
   } catch (error) {
     throw gitlabReviewErrorToTrpcError(error, reviewOwner);
@@ -665,6 +678,7 @@ function buildGitHubSource(
     baseRef: pullRequest.base.ref,
     headRef: getGitHubPullRequestCheckoutRef(pullRequest.number),
     headSha: pullRequest.head.sha,
+    providerRepositoryId: String(pullRequest.base.repo.id),
   };
 }
 
@@ -673,6 +687,7 @@ function buildGitLabSource(params: {
   projectPath: string;
   integrationId: string | undefined;
   platformProjectId: number | undefined;
+  providerRepositoryId: string | undefined;
 }): ResolvedManualReviewSource {
   return {
     platform: PLATFORM.GITLAB,
@@ -686,7 +701,31 @@ function buildGitLabSource(params: {
     headRef: `refs/merge-requests/${params.mergeRequest.iid}/head`,
     headSha: params.mergeRequest.sha,
     platformProjectId: params.platformProjectId,
+    providerRepositoryId: params.providerRepositoryId,
   };
+}
+
+/**
+ * The immutable GitLab target repository ID for a manual review, taken from the
+ * authorized cached project. When the provider reports `target_project_id` it
+ * must agree; a fork's `project_id` names the source project and never
+ * substitutes for the target.
+ */
+function resolveGitLabProviderRepositoryId(params: {
+  providerTargetProjectId: number | undefined;
+  authorizedProjectId: number;
+}): string {
+  if (
+    params.providerTargetProjectId !== undefined &&
+    params.providerTargetProjectId !== params.authorizedProjectId
+  ) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message:
+        'GitLab returned a merge request for a project that does not match the authorized connection. Check the link and try again.',
+    });
+  }
+  return String(params.authorizedProjectId);
 }
 
 function parseGitHubPullRequestUrl(url: string): ParsedGitHubPullRequestUrl {

@@ -66,7 +66,17 @@ export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
  */
 const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
-});
+  workflow_grant: z.literal(true).optional(),
+  workflow_root: z.uuid().optional(),
+  sandbox_grant: z.literal(true).optional(),
+  target: z.string().min(1).max(512).optional(),
+}).refine(
+  claims =>
+    claims.workflow_root === undefined ||
+    (claims.workflow_grant === true &&
+      claims.sid !== undefined &&
+      claims.sid !== claims.workflow_root)
+);
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 
 /** What the UTS scope registry says about one scope of one audience (phase 3 supplies it). */
@@ -552,7 +562,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
 
     // Rows 10, 11 and 13 against the feed, with the head-age limit for this token's lifetime.
-    const read = await issuer.feed.read(maxHeadAgeForLifetime(claims.exp - claims.iat), scope);
+    const lifetimeHeadAge = maxHeadAgeForLifetime(claims.exp - claims.iat);
+    const read = await issuer.feed.read(
+      claims.workflow_grant || claims.sandbox_grant
+        ? Math.min(lifetimeHeadAge, FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS)
+        : lifetimeHeadAge,
+      scope
+    );
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }
@@ -561,7 +577,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (revokedBefore !== undefined && claims.iat <= revokedBefore) {
       return failures.invalidToken('revoked_subject');
     }
-    if (claims.sid !== undefined && list.revokedSids.has(claims.sid)) {
+    if (
+      (claims.sid !== undefined && list.revokedSids.has(claims.sid)) ||
+      (claims.workflow_root !== undefined && list.revokedSids.has(claims.workflow_root))
+    ) {
       return failures.invalidToken('revoked_session');
     }
     if (list.revokedKids.has(signed.kid)) return failures.invalidToken('revoked_kid');

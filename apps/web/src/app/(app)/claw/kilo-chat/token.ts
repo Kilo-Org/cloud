@@ -20,7 +20,10 @@ export function kiloChatRefreshAt(receivedAt: number, expiresAt: number): number
 }
 
 class TokenFetchError extends Error {
-  constructor(message: string, readonly retryAt: number) {
+  constructor(
+    message: string,
+    readonly retryAt: number
+  ) {
     super(message);
   }
 }

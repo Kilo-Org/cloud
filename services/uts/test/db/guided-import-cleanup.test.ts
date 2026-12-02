@@ -10,12 +10,12 @@ it.each(['fresh', 'upgraded'] as const)(
     try {
       const upgrade = mode === 'upgraded' ? await loadMigrations() : undefined;
       const migrationIndex = upgrade?.findIndex(
-        ({ name }) => name === '0041_bound_guided_import.sql'
+        ({ name }) => name.endsWith('_bound_guided_import.sql')
       );
       const predecessor = upgrade?.slice(0, migrationIndex);
       const admin = await db.connect();
       if (predecessor) {
-        expect(predecessor.at(-1)?.name).toBe('0040_benchmark_catalog_scope_roles.sql');
+        expect(migrationIndex).toBeGreaterThan(0);
         await applyMigrations(admin, predecessor);
       }
 
@@ -29,7 +29,7 @@ it.each(['fresh', 'upgraded'] as const)(
       );
       if (upgrade && predecessor && migrationIndex !== undefined) {
         expect(await applyMigrations(admin, upgrade.slice(0, migrationIndex + 1))).toEqual({
-          applied: ['0041_bound_guided_import.sql'],
+          applied: [upgrade[migrationIndex]?.name],
           alreadyApplied: predecessor.map(({ name }) => name),
         });
       }

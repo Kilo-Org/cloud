@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { ServiceTokenError as ServiceTokenErrorClass } from '@kilocode/service-token-client';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
 import type * as WorkerClientModule from './code-review-worker-client';
 
@@ -34,6 +35,16 @@ const LOCAL_URL = 'http://localhost:8789';
 const SECRET = 'legacy-code-review-worker-token';
 const TOKEN = 'sts-service-token';
 const REVIEW_ID = 'rev-1';
+
+async function credentialFailure(outcome: Promise<unknown>) {
+  try {
+    await outcome;
+  } catch (error) {
+    if (error instanceof ServiceSenderCredentialError) return error.failure;
+    throw error;
+  }
+  throw new Error('expected a credential failure');
+}
 
 type Runtime = Partial<Record<'VERCEL_ENV' | 'VERCEL_TARGET_ENV', string>>;
 const runtimeNames = [
@@ -333,8 +344,14 @@ describe('code review worker client, sts', () => {
           : new Error('no Vercel token for the STS audience: exchange answered 500')
     );
 
-    await expect(client.codeReviewWorkerClient.dispatchReview(PAYLOAD)).rejects.toThrow(
-      'No STS service token for code-review:review.dispatch; try again'
+    await expect(
+      credentialFailure(client.codeReviewWorkerClient.dispatchReview(PAYLOAD))
+    ).resolves.toEqual(
+      kind === 'denied'
+        ? { kind: 'refused', reason: 'unknown_scope' }
+        : kind === 'unavailable'
+          ? { kind: 'unavailable', reason: 'unavailable' }
+          : { kind: 'unavailable', reason: 'mint_failed' }
     );
     expect(mockFetch).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledTimes(1);
@@ -395,37 +412,32 @@ describe('code review worker client, sts', () => {
 
 describe('code review worker client, refused', () => {
   test.each([
-    ['an invalid switch', { auth: 'STS' }, 'invalid_auth', 'must be legacy or sts'],
-    ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only', 'production'],
+    ['an invalid switch', { auth: 'STS' }, 'invalid_auth'],
+    ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only'],
     [
       'sts to a plaintext worker URL',
       { auth: 'sts', url: 'http://code-review.example.test' },
       'insecure_url',
-      'allowed https receiver URL',
     ],
     [
       'sts to an unexpected host',
       { auth: 'sts', url: 'https://code-review.example.test' },
       'insecure_url',
-      'allowed https receiver URL',
     ],
-    [
-      'sts to a nondefault port',
-      { auth: 'sts', url: `${WORKER_URL}:8443` },
-      'insecure_url',
-      'allowed https receiver URL',
-    ],
+    ['sts to a nondefault port', { auth: 'sts', url: `${WORKER_URL}:8443` }, 'insecure_url'],
     [
       'sts with URL userinfo',
       { auth: 'sts', url: WORKER_URL.replace('://', '://fixture@') },
       'insecure_url',
-      'allowed https receiver URL',
     ],
-  ] as const)('%s fails every call; nothing is sent', async (_name, config, reason, message) => {
+  ] as const)('%s fails every call; nothing is sent', async (_name, config, reason) => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient(config);
     for (const action of ACTION_NAMES) {
-      await expect(ACTIONS[action].call(client)).rejects.toThrow(message);
+      await expect(credentialFailure(ACTIONS[action].call(client))).resolves.toEqual({
+        kind: 'refused',
+        reason,
+      });
     }
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();

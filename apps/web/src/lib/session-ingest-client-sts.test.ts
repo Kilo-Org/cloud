@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import type * as SessionIngestClient from './session-ingest-client';
 
 // `invalidateOrganizationSessionAccess` under `SESSION_INGEST_SENDER_AUTH`: the real switch, the
@@ -36,6 +37,16 @@ const SECRET = 'legacy-internal-secret';
 const TOKEN = 'sts-service-token';
 const USER_ID = 'usr_removed';
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
+
+async function credentialFailure(outcome: Promise<unknown>) {
+  try {
+    await outcome;
+  } catch (error) {
+    if (error instanceof ServiceSenderCredentialError) return error.failure;
+    throw error;
+  }
+  throw new Error('expected a credential failure');
+}
 
 type Runtime = Partial<Record<(typeof runtimeNames)[number], string>>;
 const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'INTERNAL_API_SECRET'] as const;
@@ -126,8 +137,8 @@ describe('invalidateOrganizationSessionAccess, sts', () => {
     mockTokenGet.mockRejectedValue(new Error('no Vercel token for the STS audience'));
     const client = await loadClient({ auth: 'sts' });
     await expect(
-      client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID)
-    ).rejects.toThrow('No STS service token for session-ingest:session-access.invalidate');
+      credentialFailure(client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID))
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'mint_failed' });
     expect(mockFetch).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       'session ingest invalidate: no STS token; request refused',
@@ -198,30 +209,30 @@ describe('invalidateOrganizationSessionAccess, legacy and refused', () => {
   });
 
   test.each([
-    ['an invalid switch', { auth: 'dual' }, 'must be legacy or sts'],
-    ['sts on staging', { auth: 'sts', runtime: STAGING }, 'production'],
+    ['an invalid switch', { auth: 'dual' }, 'invalid_auth'],
+    ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only'],
     [
       'sts to a plaintext URL',
       { auth: 'sts', url: 'http://ingest.test.example.com' },
-      'https receiver URL',
+      'insecure_url',
     ],
     [
       'sts to an unexpected host',
       { auth: 'sts', url: 'https://ingest.example.test' },
-      'https receiver URL',
+      'insecure_url',
     ],
-    ['sts to a nondefault port', { auth: 'sts', url: `${INGEST_URL}:8443` }, 'https receiver URL'],
+    ['sts to a nondefault port', { auth: 'sts', url: `${INGEST_URL}:8443` }, 'insecure_url'],
     [
       'sts with URL userinfo',
       { auth: 'sts', url: 'https://fixture@ingest.kilosessions.ai' },
-      'https receiver URL',
+      'insecure_url',
     ],
-  ] as const)('%s fails the call; nothing is sent', async (_name, config, message) => {
+  ] as const)('%s fails the call; nothing is sent', async (_name, config, reason) => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const client = await loadClient(config);
     await expect(
-      client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID)
-    ).rejects.toThrow(message);
+      credentialFailure(client.invalidateOrganizationSessionAccess(USER_ID, ORGANIZATION_ID))
+    ).resolves.toEqual({ kind: 'refused', reason });
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
     expect(mockTokenGet).not.toHaveBeenCalled();

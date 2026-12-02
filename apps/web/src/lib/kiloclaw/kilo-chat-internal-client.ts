@@ -146,6 +146,18 @@ async function settleBeforeDeadline(
   }
 }
 
+/**
+ * The secret reader's `SecretUnavailableError` carries the policy answer: a
+ * non-retryable reason is a permanent refusal, a retryable one a transient
+ * outage. Read it structurally so the secrets client stays out of this bundle,
+ * and never copy its message.
+ */
+function secretReadRetryable(error: unknown): boolean | null {
+  if (!(error instanceof Error) || error.name !== 'SecretUnavailableError') return null;
+  if (!('retryable' in error)) return null;
+  return typeof error.retryable === 'boolean' ? error.retryable : null;
+}
+
 /** One send with its delivery classification; never rejects. */
 export async function postMessageAsUser(
   params: PostMessageAsUserParams
@@ -209,7 +221,17 @@ export async function postMessageAsUser(
     label: 'kilo-chat internal client',
     request: STS_KILO_CHAT_MESSAGES_POST_AS_USER,
     legacyHeaders: async () => {
-      const internalApiSecret = await readInternalApiSecret();
+      let internalApiSecret: string;
+      try {
+        internalApiSecret = await readInternalApiSecret();
+      } catch (error) {
+        const retryable = secretReadRetryable(error);
+        if (retryable === null) throw error;
+        throw new ServiceSenderCredentialError({
+          kind: retryable ? 'unavailable' : 'refused',
+          reason: retryable ? 'internal_api_secret_unavailable' : 'internal_api_secret_denied',
+        });
+      }
       if (!internalApiSecret) {
         throw new ServiceSenderCredentialError({
           kind: 'refused',

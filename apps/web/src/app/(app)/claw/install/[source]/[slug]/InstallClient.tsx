@@ -27,6 +27,11 @@ type InstallClientProps = {
   payload: InstallPayload;
 };
 
+// An install whose send may have happened is never presented as a retry: the
+// prompt would be posted twice if the first delivery landed.
+const UNCONFIRMED_DELIVERY_MESSAGE =
+  'We couldn’t confirm whether this install was delivered. Check your KiloClaw chat before trying again.';
+
 /**
  * Install confirmation. The signed payload was fetched and verified
  * server-side (and paid-access gated) in `page.tsx`; this is a permission-style
@@ -75,23 +80,31 @@ export function InstallClient({ source, sourceLabel, payload }: InstallClientPro
       if (result.code === 'unconfirmed') {
         // The request may have reached kilo-chat. Never invite a blind retry:
         // the message would be posted twice if the first one landed.
-        toast.error(
-          'We couldn’t confirm whether this install was delivered. Check your KiloClaw chat before trying again.'
-        );
+        toast.error(UNCONFIRMED_DELIVERY_MESSAGE);
         return;
       }
       if (result.code === 'retryable') {
+        // A typed pre-send failure is the only case that invites a retry.
         toast.error('Could not start the install. Please try again.');
         return;
       }
       toast.error('This install was refused. Please reload the byte page.');
     } catch (err) {
-      let message = 'Could not install this byte. Please try again.';
+      // A rejected mutation is not proof that nothing was sent: the response may
+      // have been lost after kilo-chat accepted the prompt. Only a typed TRPC
+      // refusal proves the dispatch never left, so anything else is unconfirmed.
+      let message = UNCONFIRMED_DELIVERY_MESSAGE;
       if (err instanceof TRPCClientError) {
         if (err.data?.code === 'NOT_FOUND') {
           message = 'This install link is no longer available.';
         } else if (err.data?.code === 'CONFLICT') {
           message = 'This byte changed since you opened this page. Please reload and try again.';
+        } else if (
+          err.data?.code === 'FORBIDDEN' ||
+          err.data?.code === 'UNAUTHORIZED' ||
+          err.data?.code === 'PAYMENT_REQUIRED'
+        ) {
+          message = 'This install was refused. Please reload the byte page.';
         }
       }
       toast.error(message);

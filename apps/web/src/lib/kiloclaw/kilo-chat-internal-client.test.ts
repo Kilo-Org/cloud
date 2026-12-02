@@ -523,3 +523,58 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
     expect(headers.Authorization).toBeUndefined();
   });
 });
+
+describe('postMessageAsUser legacy secret reads', () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    jest.dontMock('@kilocode/web-shared/lib/internal-api-secret');
+    jest.restoreAllMocks();
+  });
+
+  function secretFailure(retryable: boolean): Error {
+    return Object.assign(new Error('secret read fixture'), {
+      name: 'SecretUnavailableError',
+      retryable,
+    });
+  }
+
+  async function loadWithSecretRead(rejection: unknown) {
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/internal-api-secret', () => ({
+      readInternalApiSecret: jest.fn().mockRejectedValue(rejection),
+    }));
+    delete process.env.KILO_CHAT_SENDER_AUTH;
+    const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
+    return send;
+  }
+
+  it('keeps a non-retryable secret read as a permanent refusal', async () => {
+    const send = await loadWithSecretRead(secretFailure(false));
+    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+
+    await expect(send(VALID_PARAMS)).resolves.toEqual({
+      ok: false,
+      delivery: 'refused',
+      code: 'policy',
+      error: 'kilo-chat sender configuration was refused',
+      status: null,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a retryable secret read as a retryable pre-send failure', async () => {
+    const send = await loadWithSecretRead(secretFailure(true));
+    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+
+    await expect(send(VALID_PARAMS)).resolves.toEqual({
+      ok: false,
+      delivery: 'retryable',
+      code: 'credential_unavailable',
+      error: 'kilo-chat credential is unavailable',
+      status: null,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});

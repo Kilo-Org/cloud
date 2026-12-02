@@ -684,20 +684,37 @@ export async function getByokCredentials(
     .where(byokOwnerWhere(owner, { enabledOnly: true, providerIds }))
     .orderBy(...BYOK_KEY_ORDER);
 
-  const reads = await Promise.all(
+  // Settled one by one, so a row that fails unexpectedly, such as one without an envelope, does not
+  // hide the keys that decrypt.
+  const results = await Promise.allSettled(
     rows.map(async row => {
       const settings = parseByokSettings(row.settings);
-      const read = await toByokResult(row, settings);
-      if (read.kind === 'unreadable') {
-        reportByokDecryptFailure(row.id, read.cause);
-        return null;
-      }
-      return { ...read.credential, serveCatalogModels: servesCatalogModels(settings) };
+      return { settings, read: await toByokResult(row, settings) };
     })
   );
 
-  const credentials = reads.filter(credential => credential !== null);
-  if (credentials.length === 0 && rows.length > 0) return BYOK_KEYS_UNREADABLE;
+  const credentials: ByokCredential[] = [];
+  let firstFailure: { kind: 'unreadable' } | { kind: 'error'; error: unknown } | undefined;
+  for (const [index, result] of results.entries()) {
+    const rowId = rows[index].id;
+    if (result.status === 'rejected') {
+      reportByokDecryptFailure(rowId, result.reason);
+      firstFailure ??= { kind: 'error', error: result.reason };
+      continue;
+    }
+    const { settings, read } = result.value;
+    if (read.kind === 'unreadable') {
+      reportByokDecryptFailure(rowId, read.cause);
+      firstFailure ??= { kind: 'unreadable' };
+      continue;
+    }
+    credentials.push({ ...read.credential, serveCatalogModels: servesCatalogModels(settings) });
+  }
+
+  if (credentials.length === 0 && firstFailure) {
+    if (firstFailure.kind === 'error') throw firstFailure.error;
+    return BYOK_KEYS_UNREADABLE;
+  }
   return { kind: 'credentials', credentials };
 }
 

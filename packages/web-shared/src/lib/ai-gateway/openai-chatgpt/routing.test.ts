@@ -1042,14 +1042,14 @@ describe('checkOpenAiChatGptByok', () => {
       expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
     });
 
-    it('tags the models the connection would serve, since the connection exists', async () => {
+    it('tags no models, so automatic routing never picks one only the connection serves', async () => {
       jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(unreadableConnection);
 
       const [modelIds] = await withLoggedErrors(() =>
         getOpenAiChatGptByokModelIds(USER_OWNER, [REQUESTED_MODEL])
       );
 
-      expect(modelIds).toEqual(new Set([REQUESTED_MODEL]));
+      expect(modelIds).toBeNull();
     });
   });
 

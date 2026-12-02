@@ -315,7 +315,10 @@ export async function getOpenAiChatGptByokModelIds(
   // must not read and decrypt the stored row to find that out.
   if ((await readOpenAiChatGptPartnerKey()) === null) return null;
 
-  if (!(await readServableStoredConnection(owner))) return null;
+  // An unreadable connection fails every request it takes, so it tags nothing: automatic routing
+  // reads these ids as servable and must not pick a model only that connection serves.
+  const stored = await readServableStoredConnection(owner);
+  if (!stored || 'kind' in stored) return null;
 
   const tagged = await Promise.all(
     candidateModelIds.map(async modelId => {

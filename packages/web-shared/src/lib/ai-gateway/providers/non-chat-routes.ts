@@ -129,11 +129,17 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
         );
         // One undecryptable key does not fail the request while another still decrypts. When none
         // does, fail closed so the request never falls back to a route Kilo pays for.
-        const decryptions = await Promise.all(providerKeys.map(decrypt));
-        const credentials = decryptions.flatMap(decryption =>
-          decryption.kind === 'decrypted' ? [decryption.credential] : []
+        const results = await Promise.allSettled(providerKeys.map(decrypt));
+        const credentials = results.flatMap(result =>
+          result.status === 'fulfilled' && result.value.kind === 'decrypted'
+            ? [result.value.credential]
+            : []
         );
-        if (credentials.length === 0) return BYOK_KEYS_UNREADABLE;
+        if (credentials.length === 0) {
+          const [first] = results;
+          if (first?.status === 'rejected') throw first.reason;
+          return BYOK_KEYS_UNREADABLE;
+        }
         return { provider: VERCEL_AI_GATEWAY, userByok: credentials };
       }
     }

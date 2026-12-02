@@ -325,6 +325,29 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
       expect(route.userByok).toEqual([credential('codestral')]);
     });
 
+    it('skip a key that fails unexpectedly while another still decrypts', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
+      const decrypt = storeKeys(key('mistral'), key('codestral'));
+      decrypt.mockImplementation(async providerId => {
+        if (providerId === 'mistral') throw new Error('BYOK key has no encryption envelope');
+        return { kind: 'decrypted', credential: credential(providerId) };
+      });
+      vercelServes('embedding', vercelModelId);
+
+      const route = await resolveEmbedding();
+
+      expect(route.userByok).toEqual([credential('codestral')]);
+    });
+
+    it('rethrow an unexpected failure when no key decrypts', async () => {
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+      const decrypt = storeKeys(key('mistral'));
+      decrypt.mockRejectedValue(new Error('BYOK key has no encryption envelope'));
+      vercelServes('embedding', vercelModelId);
+
+      await expect(resolveEmbeddingOrUnreadable()).rejects.toThrow('no encryption envelope');
+    });
+
     it('resolve unreadable when no key decrypts', async () => {
       mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
       const decrypt = storeKeys(key('mistral'));

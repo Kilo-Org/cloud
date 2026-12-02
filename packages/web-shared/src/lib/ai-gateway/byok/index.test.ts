@@ -725,6 +725,28 @@ describe('envelope-encrypted BYOK rows', () => {
     );
   });
 
+  test('keeps the keys that decrypt when another row has no envelope, and reports it', async () => {
+    const user = await createUser();
+    await db.insert(byok_api_keys).values({
+      kilo_user_id: user.id,
+      provider_id: 'anthropic',
+      created_by: user.id,
+    });
+    const openaiSecret = await insertByokKey(
+      { type: 'user', id: user.id },
+      user.id,
+      'openai',
+      '2026-01-01T00:00:00.000Z'
+    );
+    mockedCaptureException.mockClear();
+
+    await expect(getBYOKforUser(db, user.id, ['anthropic', 'openai'])).resolves.toEqual({
+      kind: 'credentials',
+      credentials: [{ decryptedAPIKey: openaiSecret, providerId: 'openai' }],
+    });
+    expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+  });
+
   test('reads keys as unreadable when the KMS service rejects the request', async () => {
     const user = await createUser();
     await insertEnvelopeRow(user.id, 'secret', randomBytes(32).toString('base64'));

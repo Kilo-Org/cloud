@@ -382,18 +382,21 @@ async function attemptRefresh(
  * The data key every write of one refresh shares, created at most once. OpenAI rotates
  * the refresh token on use, so the key must exist before the token request is sent: a
  * rotated pair that cannot be stored would leave only the spent refresh token behind.
+ * Resolves null, after logging, when the KMS service cannot create it.
  */
-type SealingKeySource = () => Promise<OpenAiChatGptSealingKey>;
+type SealingKeySource = () => Promise<OpenAiChatGptSealingKey | null>;
 
 function memoizedSealingKey(owner: OpenAiChatGptOwner): SealingKeySource {
-  let pending: Promise<OpenAiChatGptSealingKey> | null = null;
-  return () => {
-    pending ??= createOpenAiChatGptConnectionSealingKey(owner, OPENAI_CHATGPT_REFRESH_KMS_ACTOR);
+  let created: OpenAiChatGptSealingKey | null = null;
+  return async () => {
+    if (created) return created;
     // A failed attempt is not reused, so the next attempt asks the KMS service again.
-    pending.catch(() => {
-      pending = null;
-    });
-    return pending;
+    created = await createOpenAiChatGptConnectionSealingKey(
+      owner,
+      OPENAI_CHATGPT_REFRESH_KMS_ACTOR
+    ).catch(() => null);
+    if (!created) logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+    return created;
   };
 }
 
@@ -435,13 +438,8 @@ async function resolveInsideLock(
 
   // Usually already created before the lock was taken; a row the replica had not shown
   // yet creates it here, still before anything is sent to OpenAI.
-  let sealingKey: OpenAiChatGptSealingKey;
-  try {
-    sealingKey = await sealingKeySource();
-  } catch {
-    logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-    return { kind: 'kms_unavailable' };
-  }
+  const sealingKey = await sealingKeySource();
+  if (!sealingKey) return { kind: 'kms_unavailable' };
 
   const attempt = await attemptRefresh(tx, owner, connection, sealingKey, clientSecret);
   if (attempt.kind === 'terminal') {
@@ -497,14 +495,7 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     // A live row needs a refresh, so its data key is created now, before the row lock,
     // keeping the KMS round trip out of the time the lock is held.
     const sealingKeySource = memoizedSealingKey(owner);
-    if (current) {
-      try {
-        await sealingKeySource();
-      } catch {
-        logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-        return { kind: 'kms_unavailable' };
-      }
-    }
+    if (current && !(await sealingKeySource())) return { kind: 'kms_unavailable' };
 
     for (let attempt = 1; attempt <= OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS; attempt++) {
       const decision = await db.transaction(tx =>

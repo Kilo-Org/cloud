@@ -176,8 +176,6 @@ jobs:
         if: steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true'
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
-      # The browser ACL inventory is checked by plugin-contract, not built or
-      # imported by any workspace. Product path filters exclude that file alone.
       - name: Detect changes
         id: filter
         continue-on-error: true
@@ -199,7 +197,7 @@ jobs:
               - 'apps/web/jest.config.ts'
               - 'apps/web/postcss.config.mjs'
               - 'apps/web/sentry.*'
-              - 'packages/db/!(src/browser-acl-inventory.tsv)'
+              - 'packages/db/**'
               - 'packages/encryption/**'
               - 'packages/trpc/**'
               - 'packages/web-shared/**'
@@ -218,7 +216,7 @@ jobs:
               - 'apps/ai-gateway/**'
               - 'apps/web/.env'
               - 'apps/web/.env.test'
-              - 'packages/!(db/src/browser-acl-inventory.tsv)'
+              - 'packages/**'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -245,7 +243,7 @@ jobs:
               - 'apps/web/jest.config.ts'
               - 'apps/web/postcss.config.mjs'
               - 'apps/web/sentry.*'
-              - 'packages/db/!(src/browser-acl-inventory.tsv)'
+              - 'packages/db/**'
               - 'packages/encryption/**'
               - 'packages/trpc/**'
               - 'packages/web-shared/**'
@@ -264,7 +262,7 @@ jobs:
               - 'apps/ai-gateway/**'
               - 'apps/web/.env'
               - 'apps/web/.env.test'
-              - 'packages/!(db/src/browser-acl-inventory.tsv)'
+              - 'packages/**'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -351,7 +349,7 @@ jobs:
           filters: |
             session_sync:
               - 'services/session-sync/**'
-              - 'packages/db/!(src/browser-acl-inventory.tsv)'
+              - 'packages/db/**'
               - 'packages/worker-utils/**'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
@@ -363,7 +361,7 @@ jobs:
           filters: |
             session_sync:
               - 'services/session-sync/**'
-              - 'packages/db/!(src/browser-acl-inventory.tsv)'
+              - 'packages/db/**'
               - 'packages/worker-utils/**'
               - '.github/workflows/ci.yml'
               - 'pnpm-lock.yaml'
@@ -496,7 +494,7 @@ jobs:
               - '.github/workflows/kilo-mcp-release.yml'
               - '.github/workflows/deploy-production.yml'
               - 'apps/extension/wxt.config.ts'
-              - 'packages/db/!(src/browser-acl-inventory.tsv)'
+              - 'packages/db/**'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
               - 'package.json'
@@ -534,7 +532,7 @@ jobs:
               - '.github/workflows/kilo-mcp-release.yml'
               - '.github/workflows/deploy-production.yml'
               - 'apps/extension/wxt.config.ts'
-              - 'packages/db/!(src/browser-acl-inventory.tsv)'
+              - 'packages/db/**'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
               - 'package.json'
@@ -557,7 +555,7 @@ jobs:
             test_scripts_db:
               - 'services/session-ingest/**'
               - 'services/container-usage-meter/**'
-              - 'packages/db/!(src/browser-acl-inventory.tsv)'
+              - 'packages/db/**'
               - 'packages/encryption/**'
               - 'packages/app-shared/**'
               - 'packages/notifications/**'
@@ -578,7 +576,7 @@ jobs:
             test_scripts_db:
               - 'services/session-ingest/**'
               - 'services/container-usage-meter/**'
-              - 'packages/db/!(src/browser-acl-inventory.tsv)'
+              - 'packages/db/**'
               - 'packages/encryption/**'
               - 'packages/app-shared/**'
               - 'packages/notifications/**'
@@ -793,8 +791,17 @@ jobs:
       - name: Phase 4 verifier inventory
         run: node --test scripts/verifier-inventory.test.mjs
 
-      - name: Browser ACL inventory
-        run: node --test scripts/browser-acl-inventory.test.mjs scripts/browser-acl-inventory-fix.test.mjs
+  # Check actual table privileges after all shared migrations and STS lease setup.
+  browser-acl:
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Check browser table privileges
+        run: bash services/sts/sql/leases/check-browser-acl.sh
 
   # One producer for the tRPC declarations. Both matrices used to run the
   # trpc-declarations action behind `matrix.group == 'trpc'`, so a cache miss
@@ -1365,6 +1372,7 @@ jobs:
       - changes
       - ci-wiring
       - plugin-contract
+      - browser-acl
       - web-test
       - test-scripts
       - dependency-cycle-check
@@ -1385,11 +1393,11 @@ jobs:
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          BROWSER_ACL_RESULT: ${{ needs.browser-acl.result }}
         run: |
           echo "$RESULTS"
-          if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
-            exit 1
-          fi
+          [[ "$BROWSER_ACL_RESULT" == success ]] &&
+            jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
   build:
     needs: changes
@@ -1918,10 +1926,16 @@ jobs:
       - name: Run UTS identity-store tests
         run: pnpm --filter cloudflare-uts test:postgres
 
+      - name: Exercise the UTS migration gate over local TLS
+        run: |
+          sudo install -d -m 0755 /usr/local/libexec/kilo
+          sudo ln -s "$(command -v node)" /usr/local/libexec/kilo/uts-migration-node
+          trap 'sudo rm /usr/local/libexec/kilo/uts-migration-node' EXIT
+          pnpm --filter cloudflare-uts test:migration-gate
+
       - name: Exercise UTS issuance receipts over local HTTP
         env:
           UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
-          UTS_MIGRATION_DATABASE_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
           UTS_E2E_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:5432/uts
           UTS_E2E_BASE_URL: http://127.0.0.1:9291/
           UTS_E2E_INSPECTOR_PORT: '9292'
@@ -1929,7 +1943,7 @@ jobs:
           CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: postgres://uts_pat_a:uts-fixture-pat@127.0.0.1:5432/uts
           CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: postgres://uts_reader_a:uts-fixture-reader@127.0.0.1:5432/uts
         run: |
-          pnpm --filter cloudflare-uts db:migrate
+          pnpm --filter cloudflare-uts db:migrate:local --apply
           docker exec -i "$UTS_PG_CONTAINER" psql -qX -v ON_ERROR_STOP=1 -U postgres -d uts <<'SQL'
           ALTER ROLE uts_app_a PASSWORD 'uts-fixture-app';
           ALTER ROLE uts_pat_a PASSWORD 'uts-fixture-pat';

@@ -365,9 +365,6 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
   // `changed`.
   const testOnlyChanged = new Set();
   for (const file of changedFiles) {
-    // The always-run browser ACL inventory check owns this review metadata.
-    // It does not change the db workspace or any of its readers.
-    if (file === 'packages/db/src/browser-acl-inventory.tsv') continue;
     const dir = owner(dirs, file);
     if (dir) {
       if (!file.endsWith('.md')) {

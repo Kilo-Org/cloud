@@ -28,8 +28,6 @@
     "format:check": "oxfmt --list-different .",
     "format:changed": "bash scripts/format-changed.sh",
     "check:md-table-padding": "tsx script/check-md-table-padding.ts",
-    "check:browser-acl-inventory": "node scripts/browser-acl-inventory-fix.mjs",
-    "test:browser-acl-inventory": "node --test scripts/browser-acl-inventory.test.mjs scripts/browser-acl-inventory-fix.test.mjs",
     "validate": "node scripts/validate.mjs",
     "drizzle": "pnpm --filter @kilocode/db exec drizzle-kit",
     "drizzle:verify-bootstrap": "bash scripts/verify-drizzle-bootstrap.sh",

@@ -102,13 +102,6 @@ test('a change reaches workspace dependents and relative-import readers', () => 
   ]);
 });
 
-test('ACL review metadata does not select the database or its readers', () => {
-  const inventory = 'packages/db/src/browser-acl-inventory.tsv';
-  for (const paths of [[], ['services/leaf/src/index.ts'], ['packages/db/src/schema.ts']]) {
-    assert.deepEqual(select([inventory, ...paths]), select(paths));
-  }
-});
-
 test('a nested workspace change selects the workspace around it', () => {
   assert.deepEqual(select(['services/agent/wrapper/src/main.ts']).packages.slice(0, 2), [
     '@kilocode/trpc',

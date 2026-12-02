@@ -1356,7 +1356,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       kiloSessionId: kiloSessionIdFor(sessionId),
     }));
     const handle = await peer(SESSION).issueRuntimeCredentialProxyGrant(fence);
-    if (handle === null) throw new Error('missing handle');
+    if (typeof handle !== 'string') throw new Error('missing handle');
     provider.failPolicy = true;
     const failed = await runInDurableObject(stub, async instance => {
       try {

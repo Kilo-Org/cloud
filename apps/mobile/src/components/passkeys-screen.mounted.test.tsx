@@ -37,9 +37,7 @@ describe('PasskeysScreen', () => {
       screen = TestRenderer.create(createElement(PasskeysScreen));
     });
     expect(screen?.root.findByProps({ title: 'Passkeys' })).toBeDefined();
-    const notice = screen?.root.findAll(
-      node => typeof node.type === 'string' && node.type === 'Text'
-    );
+    const notice = screen?.root.findAll(node => String(node.type) === 'Text');
     expect(notice?.flatMap(node => node.children)).toEqual(['Unavailable']);
     act(() => {
       screen?.unmount();

@@ -4007,6 +4007,7 @@ const STS_ONLY_STEPS = new Set([
   'Get temporary R2 credentials',
   'Revoke the runtime token',
   'Inherit Secrets Store bindings',
+  'Require a successful Pages sync',
   'Revoke the deploy token',
 ]);
 const STORED_DEPLOY_SECRET = /secrets\.(CLOUDFLARE_API_TOKEN|CLOUD_AGENT_RUNTIME_R2_)/;
@@ -4070,15 +4071,17 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     delete legacy.permissions;
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
     // The same condition, with the switch flipped and the ordered predecessor's twin. The two
-    // Pages-capable twins also carry the Pages-only sync gate; remove it for the comparison.
+    // Pages-capable twins also gate their Pages entry in a step; that step is STS-only in the
+    // comparison.
     assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} condition: ${job.if}`);
     let twinIf = twin.if;
     if (id === 'deploy-manual' || id === 'deploy-changed') {
       assert.match(twin.if, /^!cancelled\(\)/, `${id}-sts is not always()`);
-      const pagesGate =
-        /\((?:inputs\.worker|matrix\.worker) != 'services\/pages' \|\| needs\.sync-pages-secrets\.result == 'success'\) && /;
-      assert.match(twin.if, pagesGate, `${id}-sts gates only the Pages entry`);
-      twinIf = twin.if.replace(/^!cancelled\(\) && /, '').replace(pagesGate, '');
+      assert.doesNotMatch(twin.if, /needs\.sync-pages-secrets/, `${id}-sts gates in a step`);
+      const gate = twin.steps.find(step => step.name === 'Require a successful Pages sync');
+      assert.ok(gate, `${id}-sts has the Pages sync gate`);
+      assert.match(gate.if, /== 'failure'/, `${id}-sts blocks only a failed sync`);
+      twinIf = twin.if.replace(/^!cancelled\(\) && /, '');
     }
     assert.equal(
       twinIf.replace(/ == 'sts'$/, " != 'sts'"),
@@ -4480,13 +4483,18 @@ test('only the opted-in Pages entry depends on the sync; legacy jobs do not', ()
     assert.equal(workers.jobs[id].needs, undefined, id);
     assert.doesNotMatch(workers.jobs[id].if, /sync-pages-secrets|needs\./, id);
   }
-  // Only the STS twins wait on the sync, and only their Pages entry needs it to succeed.
+  // Only the STS twins wait on the sync; each gates just its own Pages entry in a step.
   for (const id of ['deploy-manual-sts', 'deploy-changed-sts']) {
     const job = workers.jobs[id];
     assert.deepEqual([job.needs].flat(), ['sync-pages-secrets'], id);
     assert.match(job.if, /^!cancelled\(\)/, id);
     assert.doesNotMatch(job.if, /always\(/, id);
-    assert.match(job.if, /needs\.sync-pages-secrets\.result == 'success'/, id);
+    assert.doesNotMatch(job.if, /needs\.sync-pages-secrets/, id);
+    const gate = job.steps.find(step => step.name === 'Require a successful Pages sync');
+    assert.ok(gate, id);
+    assert.match(gate.if, /services\/pages/);
+    assert.match(gate.if, /needs\.sync-pages-secrets\.result == 'failure'/);
+    assert.match(gate.run, /exit 1/);
   }
 
   const context = {
@@ -4502,23 +4510,28 @@ test('only the opted-in Pages entry depends on the sync; legacy jobs do not', ()
     cancelled: false,
   };
   const changed = workers.jobs['deploy-changed-sts'];
-  assert.equal(
-    evaluateExpression(changed.if, context),
-    false,
-    'a failed sync blocks the Pages matrix entry'
-  );
-  context.needs['sync-pages-secrets'].result = 'skipped';
-  assert.equal(evaluateExpression(changed.if, context), false, 'a skipped sync is not success');
-  context.needs['sync-pages-secrets'].result = 'success';
-  assert.equal(evaluateExpression(changed.if, context), true);
-  context.needs['sync-pages-secrets'].result = 'failure';
+  const gate = changed.steps.find(step => step.name === 'Require a successful Pages sync').if;
+  const gateRuns = result =>
+    evaluateExpression(gate, {
+      ...context,
+      needs: { 'sync-pages-secrets': { result } },
+    });
+  assert.equal(gateRuns('failure'), true, 'a failed sync blocks the Pages entry');
+  assert.equal(gateRuns('skipped'), false, 'an unset opt-in leaves the Pages upload alone');
+  assert.equal(gateRuns('success'), false);
   context.matrix.worker = 'services/other-worker';
-  assert.equal(
-    evaluateExpression(changed.if, context),
-    true,
-    'a non-Pages matrix entry runs despite the failure'
-  );
+  assert.equal(gateRuns('failure'), false, 'a non-Pages entry is never blocked');
+
+  // The job itself starts after a failed sync so non-Pages entries can run.
   context.matrix.worker = 'services/pages';
+  assert.equal(evaluateExpression(changed.if, context), true, 'the matrix job starts');
+  const manualGate = workers.jobs['deploy-manual-sts'].steps.find(
+    step => step.name === 'Require a successful Pages sync'
+  ).if;
+  assert.equal(evaluateExpression(manualGate, context), true, 'the manual Pages entry is blocked');
+  context.inputs.worker = 'services/other-worker';
+  assert.equal(evaluateExpression(manualGate, context), false, 'another manual Worker is not');
+
   context.vars.DEPLOY_TOKEN_SOURCE_PRODUCTION = 'secret';
   assert.equal(
     evaluateExpression(changed.if, context),

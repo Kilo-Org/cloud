@@ -1442,7 +1442,7 @@ jobs:
     # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-staging.yml, whose
     # caller job is itself guarded.)
-    if: "!cancelled() && inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (inputs.worker != 'services/pages' || needs.sync-pages-secrets.result == 'success') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'"
+    if: "!cancelled() && inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'"
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
@@ -1452,6 +1452,12 @@ jobs:
       actions: read
       id-token: write
     steps:
+      - name: Require a successful Pages sync
+        if: inputs.worker == 'services/pages' && needs.sync-pages-secrets.result == 'failure'
+        run: |
+          echo "::error::The Pages secret sync failed; refusing to deploy services/pages" >&2
+          exit 1
+
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
@@ -1751,7 +1757,7 @@ jobs:
 
   deploy-changed-sts:
     needs: sync-pages-secrets
-    if: "!cancelled() && inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (matrix.worker != 'services/pages' || needs.sync-pages-secrets.result == 'success') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'"
+    if: "!cancelled() && inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'"
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 90 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
@@ -1765,6 +1771,12 @@ jobs:
         worker: ${{ fromJson(inputs.worker_matrix) }}
     name: Deploy ${{ matrix.worker }}
     steps:
+      - name: Require a successful Pages sync
+        if: matrix.worker == 'services/pages' && needs.sync-pages-secrets.result == 'failure'
+        run: |
+          echo "::error::The Pages secret sync failed; refusing to deploy services/pages" >&2
+          exit 1
+
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:

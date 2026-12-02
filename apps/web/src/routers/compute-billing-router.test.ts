@@ -18,7 +18,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-compute';
 import { computeBillingRouter, computeChargesInputSchema } from './compute-billing-router';
 import { formatComputePrice } from '@/lib/cloud-agent/compute-price';
-import { containerInstanceForSku } from '@/lib/cloud-agent/compute-billing';
+import { containerInstanceForSku, readComputeCharges } from '@/lib/cloud-agent/compute-billing';
 import type * as CodeReviewComputeBilling from '@/lib/code-reviews/compute-billing';
 import {
   isCodeReviewComputeBillingEnabled,
@@ -553,6 +553,54 @@ describe('customer compute billing PostgreSQL queries', () => {
     await expect(createCaller({ user: outsider }).charges(input)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
+  });
+
+  it('logs bounded read telemetry for each grouping and payer scope without identifiers', async () => {
+    const { owner, member, org, skuId } = await fixture();
+    await charge({ skuId, userId: owner.id, sessionId: 'workspace_test' });
+    await charge({ skuId, orgId: org.id, actorId: member.id, bot: true });
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await createCaller({ user: owner }).charges(range);
+      await createCaller({ user: member }).charges({
+        ...range,
+        organizationId: org.id,
+        groupBy: 'session',
+      });
+      await createCaller({ user: owner }).charges({
+        ...range,
+        organizationId: org.id,
+        view: 'all',
+      });
+      await expect(
+        readComputeCharges(db, {
+          scope: { type: 'personal', userId: owner.id },
+          startDate: 'not a date',
+          endDate: range.endDate,
+          groupBy: 'day',
+          page: 0,
+        })
+      ).rejects.toThrow();
+      const events = log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('"type":"compute_charges_read"'))
+        .map(line => JSON.parse(line));
+      const base = { type: 'compute_charges_read', page: 0, durationMs: expect.any(Number) };
+      expect(events).toEqual([
+        { ...base, groupBy: 'day', scope: 'personal', outcome: 'success', rowCount: 1 },
+        {
+          ...base,
+          groupBy: 'session',
+          scope: 'organization_member',
+          outcome: 'success',
+          rowCount: 1,
+        },
+        { ...base, groupBy: 'day', scope: 'organization', outcome: 'success', rowCount: 1 },
+        { ...base, groupBy: 'day', scope: 'personal', outcome: 'error', rowCount: null },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('bounds dates and pagination', async () => {

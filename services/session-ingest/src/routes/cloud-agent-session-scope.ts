@@ -19,7 +19,6 @@ import {
 import { hasOrganizationAccess, zodJsonValidator, withDORetry } from '@kilocode/worker-utils';
 
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
-import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import {

@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 
 const lookup = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
@@ -47,21 +47,23 @@ describe('SessionIngestDO pending delete fence', () => {
     const kiloUserId = 'usr_pending_new_generation';
     const sessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
     const stub = getStub(kiloUserId, sessionId);
-    const started = Promise.withResolvers<void>();
-    const firstLookup = Promise.withResolvers<boolean>();
-    lookup.mockResolvedValue(false).mockImplementationOnce(() => {
-      started.resolve();
-      return firstLookup.promise;
+    await runInDurableObject(stub, async instance => {
+      const started = Promise.withResolvers<void>();
+      const firstLookup = Promise.withResolvers<boolean>();
+      lookup.mockResolvedValue(false).mockImplementationOnce(() => {
+        started.resolve();
+        return firstLookup.promise;
+      });
+
+      await instance.seal('rolled-back');
+      const probe = instance.isRetired(kiloUserId, sessionId);
+      await started.promise;
+      await instance.seal('committed', [{ sessionId, generation: 'committed' }]);
+      firstLookup.resolve(true);
+
+      expect(await probe).toBe(true);
+      expect(await instance.pendingErase()).toEqual([{ sessionId, generation: 'committed' }]);
+      expect(await instance.retire('committed')).toBe(true);
     });
-
-    await stub.seal('rolled-back');
-    const probe = stub.isRetired(kiloUserId, sessionId);
-    await started.promise;
-    await stub.seal('committed', [{ sessionId, generation: 'committed' }]);
-    firstLookup.resolve(true);
-
-    expect(await probe).toBe(true);
-    expect(await stub.pendingErase()).toEqual([{ sessionId, generation: 'committed' }]);
-    expect(await stub.retire('committed')).toBe(true);
   });
 });

@@ -266,7 +266,12 @@ async function seedSession(
   return id;
 }
 
-function request(path: string, bearer: string | null, init: RequestInit = {}, env = makeEnv()) {
+async function request(
+  path: string,
+  bearer: string | null,
+  init: RequestInit = {},
+  env = makeEnv()
+) {
   const headers = new Headers(init.headers);
   if (bearer !== null) headers.set('Authorization', `Bearer ${bearer}`);
   return app.request(`http://localhost:8821${path}`, { ...init, headers }, env);
@@ -545,7 +550,12 @@ describe('Session Ingest personal browser deletion', () => {
         await finish.promise;
         if (outcome === 'rollback') throw new Error('roll back the sealed delete');
       });
-      const deleting = request(`/api/session/${id}`, deleteBearer, deletion, deletionEnvFor(deleter));
+      const deleting = request(
+        `/api/session/${id}`,
+        deleteBearer,
+        deletion,
+        deletionEnvFor(deleter)
+      );
       expect(await Promise.race([sealed.promise, deleting.then(() => false)])).toBe(true);
       const lookup = sessionRowExists(taggedConnection(reader), userId, id);
       try {
@@ -578,7 +588,12 @@ describe('Session Ingest personal browser deletion', () => {
         deletingRow.resolve(true);
         await finish.promise;
       });
-      const deleting = request(`/api/session/${id}`, deleteBearer, deletion, deletionEnvFor(deleter));
+      const deleting = request(
+        `/api/session/${id}`,
+        deleteBearer,
+        deletion,
+        deletionEnvFor(deleter)
+      );
       expect(await Promise.race([deletingRow.promise, deleting.then(() => false)])).toBe(true);
       const creation = request(
         '/internal/cloud-agent/v1/session',

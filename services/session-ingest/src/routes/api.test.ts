@@ -618,7 +618,7 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
-    const tombstone = vi.fn(async () => {
+    const tombstone = vi.fn<() => Promise<boolean>>(async () => {
       throw new Error('DO unavailable');
     });
     tombstone.mockResolvedValueOnce(false);

@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../secrets';
 import type { KiloClawEnv } from '../types';
 import type { NorthflankClientConfig } from './client';
 import type { InstanceTierKey } from '@kilocode/kiloclaw-instance-tiers';
@@ -53,9 +54,20 @@ function positiveIntegerEnv(
   return parsed;
 }
 
-export function getNorthflankConfig(env: KiloClawEnv): NorthflankConfig {
+export async function northflankIngressHeader(env: KiloClawEnv) {
+  const edgeHeaderValue = await readProviderSecret(env, 'NF_EDGE_HEADER_VALUE');
+  if (!edgeHeaderValue?.trim()) throw new Error('NF_EDGE_HEADER_VALUE is not configured');
+  return { edgeHeaderName: requiredEnv(env, 'NF_EDGE_HEADER_NAME'), edgeHeaderValue };
+}
+
+export async function getNorthflankConfig(env: KiloClawEnv): Promise<NorthflankConfig> {
+  const [apiToken, ingressHeader] = await Promise.all([
+    readProviderSecret(env, 'NF_API_TOKEN'),
+    northflankIngressHeader(env),
+  ]);
+  if (!apiToken?.trim()) throw new Error('NF_API_TOKEN is not configured');
   return {
-    apiToken: requiredEnv(env, 'NF_API_TOKEN'),
+    apiToken,
     apiBase: optionalEnv(env, 'NF_API_BASE') ?? NORTHFLANK_API_BASE,
     teamId: optionalEnv(env, 'NF_TEAM_ID'),
     region: requiredEnv(env, 'NF_REGION'),
@@ -75,8 +87,7 @@ export function getNorthflankConfig(env: KiloClawEnv): NorthflankConfig {
     storageAccessMode: optionalEnv(env, 'NF_STORAGE_ACCESS_MODE') ?? 'ReadWriteMany',
     volumeSizeMb: positiveIntegerEnv(env, 'NF_VOLUME_SIZE_MB', 10240),
     ephemeralStorageMb: positiveIntegerEnv(env, 'NF_EPHEMERAL_STORAGE_MB', 10240),
-    edgeHeaderName: requiredEnv(env, 'NF_EDGE_HEADER_NAME'),
-    edgeHeaderValue: requiredEnv(env, 'NF_EDGE_HEADER_VALUE'),
+    ...ingressHeader,
     imagePathTemplate: optionalEnv(env, 'NF_IMAGE_PATH_TEMPLATE'),
     imageCredentialsId: optionalEnv(env, 'NF_IMAGE_CREDENTIALS_ID'),
   };
@@ -86,8 +97,8 @@ export function resolveNorthflankPlan(config: NorthflankConfig, tier: InstanceTi
   return config.deploymentPlans[tier] ?? config.deploymentPlan;
 }
 
-export function northflankClientConfig(env: KiloClawEnv): NorthflankClientConfig {
-  const base = getNorthflankConfig(env);
+export async function northflankClientConfig(env: KiloClawEnv): Promise<NorthflankClientConfig> {
+  const base = await getNorthflankConfig(env);
   // Always redact the edge-header secret: it's sent in request bodies
   // (buildPortSecurity) under a non-sensitive key name (`value`), so
   // redactUnknown's key-based heuristic does not catch it. Without this,

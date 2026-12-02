@@ -101,7 +101,9 @@ type AccountTokenTarget =
   | {
       scope: 'cloud-agent-next:sessions.read' | 'cloud-agent-next:pending-interactions.read';
       org?: never;
-    };
+    }
+  /** One tenant's allocation offers; the grant names that organization and only that one. */
+  | { scope: 'cloud-agent-next:allocation-offers.read'; org: string };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -393,7 +395,8 @@ export function createKiloWebClient(config: {
       onHandle(handle, async () => {
         const resource =
           target.scope === 'cloud-agent-next:sessions.read' ||
-          target.scope === 'cloud-agent-next:pending-interactions.read'
+          target.scope === 'cloud-agent-next:pending-interactions.read' ||
+          target.scope === 'cloud-agent-next:allocation-offers.read'
             ? resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE)
             : target.scope === KILO_CHAT_USE_SCOPE
               ? resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE)

@@ -33,6 +33,13 @@ vi.mock('./byoc/vercel-credential-resolver.js', async importActual => {
   };
 });
 
+const { assertOrganizationMembershipMock } = vi.hoisted(() => ({
+  assertOrganizationMembershipMock: vi.fn(),
+}));
+vi.mock('./router/handlers/organization-membership.js', () => ({
+  assertOrganizationMembership: assertOrganizationMembershipMock,
+}));
+
 const configured = Object.assign({} as Env, {
   CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
   SANDBOX_SELECTION_IDS: 'org-id',
@@ -60,6 +67,8 @@ const availableOptions = (capabilities: Capabilities) =>
 beforeEach(() => {
   fetchByocVercelEnrollmentMock.mockReset();
   fetchByocVercelEnrollmentForUserMock.mockReset();
+  assertOrganizationMembershipMock.mockReset();
+  assertOrganizationMembershipMock.mockResolvedValue(undefined);
   fetchByocVercelEnrollmentMock.mockResolvedValue({
     organizationId: owner.orgId,
     credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4aa',
@@ -618,6 +627,43 @@ describe('sandbox selection API', () => {
       authToken: 'test-token',
       request: new Request('http://localhost'),
     } as TRPCContext);
+
+  const organizationId = '11111111-1111-4111-8111-111111111111';
+  const scopedCaller = (env: Env, tokenOrganizationId: string | undefined) =>
+    appRouter.createCaller({
+      env,
+      userId: '',
+      authToken: '',
+      utsAllocationOffersUserId: owner.userId,
+      utsAllocationOffersOrganizationId: tokenOrganizationId,
+      request: new Request('http://localhost'),
+    } as TRPCContext);
+
+  it('binds an organization-scoped offers identity to the organization it names', async () => {
+    const env = {
+      ...configured,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+
+    await expect(
+      scopedCaller(env, organizationId).getSandboxSelectionOptions({
+        kilocodeOrganizationId: organizationId,
+      })
+    ).resolves.toBeDefined();
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      expect.anything(),
+      owner.userId,
+      organizationId
+    );
+
+    assertOrganizationMembershipMock.mockClear();
+    for (const input of [{ kilocodeOrganizationId: organizationId }, {}]) {
+      await expect(
+        scopedCaller(env, '22222222-2222-4222-8222-222222222222').getSandboxSelectionOptions(input)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+  });
 
   it('offers both providers when BYOC enrollment has ready credentials', async () => {
     const env = {

@@ -1,15 +1,32 @@
 import 'server-only';
+import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
+import { decodeJwt } from 'jose';
+import {
+  KILO_WEB_CLIENT_ID,
+  resourceOriginOf,
+  UtsAccessTokenClaimsSchema,
+} from '@kilocode/uts-contracts';
 import {
   getSandboxAllocation,
+  sandboxSelectionCapabilitiesSchema,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import type { User } from '@kilocode/db/schema';
+import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import {
+  browserSessionSetup,
+  decodeBrowserSessionCookie,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
   createCloudAgentNextClient,
   type GetSandboxSelectionOptionsInput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
 /**
  * The one check for whether an owner may save a sandbox allocation. Cloud Agent
@@ -18,15 +35,159 @@ import {
  */
 
 type SandboxRepositoryType = NonNullable<GetSandboxSelectionOptionsInput['repositoryType']>;
+const ALLOCATION_OFFERS_SCOPE = 'cloud-agent-next:allocation-offers.read';
+
+export type SandboxOffersContext = Pick<
+  TRPCContext,
+  'user' | 'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
+>;
+
+function staleSession(): TRPCError {
+  return new TRPCError({
+    code: 'UNAUTHORIZED',
+    message: 'Browser session is no longer current',
+  });
+}
+
+function unavailable(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Sandbox allocation offers are unavailable',
+  });
+}
+
+function readClaims(token: string) {
+  try {
+    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Reads one tenant's offers through the live browser session's own UTS scope. The scope names
+ * the signed-in user and that tenant and nothing else: the Worker admits it only for the exact
+ * offers read, and the claims below repeat that binding before the request leaves this process.
+ */
+async function readUtsSandboxCapabilities(
+  ctx: SandboxOffersContext,
+  organizationId: string,
+  repositoryType: SandboxRepositoryType | undefined
+): Promise<SandboxSelectionCapabilities> {
+  const timeout = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+  if (timeout.aborted) throw unavailable();
+  const { headersList, webSessionId, webSessionPepper } = ctx;
+  if (
+    ctx.scopedUtsBrowserSession !== true ||
+    !headersList ||
+    headersList.has('authorization') ||
+    !webSessionId ||
+    webSessionPepper === undefined
+  ) {
+    throw staleSession();
+  }
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const origin = setup && resourceOriginOf(setup.environment, CLOUD_AGENT_NEXT_AUDIENCE);
+  if (setup === null || origin === null) throw unavailable();
+
+  const authority = await untilAborted(
+    readBrowserAuthority(headersList.get('cookie'), NEXTAUTH_URL.startsWith('https://')),
+    timeout,
+    unavailable
+  );
+  if (timeout.aborted) throw unavailable();
+  if (authority.kind === 'unavailable') throw unavailable();
+  if (
+    authority.kind !== 'current' ||
+    authority.authority.family !== 'uts' ||
+    authority.authority.user_id !== ctx.user.id
+  ) {
+    throw staleSession();
+  }
+  const credential = decodeBrowserSessionCookie(authority.credential);
+  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)) {
+    throw staleSession();
+  }
+  const minted = await untilAborted(
+    setup.client.mintAccountToken(credential.handle, {
+      scope: ALLOCATION_OFFERS_SCOPE,
+      org: organizationId,
+    }),
+    timeout,
+    unavailable
+  );
+  if (timeout.aborted) throw unavailable();
+  if (minted.kind === 'invalid_session') throw staleSession();
+  if (minted.kind !== 'ok') throw unavailable();
+
+  const claims = readClaims(minted.value);
+  if (
+    claims?.iss !== setup.issuer ||
+    claims.env !== setup.environment ||
+    claims.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.aud !== CLOUD_AGENT_NEXT_AUDIENCE ||
+    claims.scope !== ALLOCATION_OFFERS_SCOPE ||
+    claims.sid !== webSessionId ||
+    claims.sub !== ctx.user.id ||
+    claims.org !== organizationId ||
+    claims.act !== undefined ||
+    claims.req !== undefined ||
+    claims.bot_user !== undefined
+  ) {
+    throw unavailable();
+  }
+
+  const client = createTRPCUntypedClient({
+    links: [
+      httpLink({
+        url: `${origin}/trpc`,
+        headers: { authorization: `Bearer ${minted.value}` },
+        fetch: (url, init) => {
+          timeout.throwIfAborted();
+          return fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
+        },
+      }),
+    ],
+  });
+  const input: GetSandboxSelectionOptionsInput = {
+    kilocodeOrganizationId: organizationId,
+    ...(repositoryType ? { repositoryType } : {}),
+  };
+  let result: unknown;
+  try {
+    result = await client.query('getSandboxSelectionOptions', input, { signal: timeout });
+  } catch (error) {
+    if (error instanceof TRPCClientError) {
+      if (error.data?.code === 'UNAUTHORIZED') throw staleSession();
+      if (error.data?.code === 'FORBIDDEN') {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Sandbox allocation offers access denied',
+        });
+      }
+    }
+    throw unavailable();
+  }
+  const parsed = sandboxSelectionCapabilitiesSchema.safeParse(result);
+  if (!parsed.success) throw unavailable();
+  return parsed.data;
+}
 
 export async function loadSandboxCapabilities(
-  user: User,
-  headersList: Headers | undefined,
+  ctx: SandboxOffersContext,
   organizationId: string | undefined,
   repositoryType?: SandboxRepositoryType
 ): Promise<SandboxSelectionCapabilities> {
-  const { token } = await createControlTokenForRequest(user, 'cloud-agent-next', {
-    headers: headersList,
+  if (
+    process.env.CLOUD_AGENT_ALLOCATION_OFFERS_TOKEN_ISSUER === 'uts' &&
+    organizationId !== undefined &&
+    ctx.scopedUtsBrowserSession === true
+  ) {
+    return readUtsSandboxCapabilities(ctx, organizationId, repositoryType);
+  }
+
+  const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+    headers: ctx.headersList,
     ...(organizationId ? { organizationId } : {}),
     tokenSource: 'cloud-agent',
   });

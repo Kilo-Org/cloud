@@ -102,12 +102,7 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
           code: 'BAD_REQUEST',
           message: 'The first repository must be a GitHub repository.',
         });
-      const capabilities = await loadSandboxCapabilities(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId,
-        'github'
-      );
+      const capabilities = await loadSandboxCapabilities(ctx, input.organizationId, 'github');
       const sandboxOptions = capabilities.options
         .flatMap(option => {
           const allocation = getSandboxAllocation(option.allocation);

@@ -10,17 +10,12 @@ import { UtsApp } from './uts-app';
 const SUBJECT = 'subject-1';
 const GRANT_1 = '11111111-1111-4111-8111-111111111111';
 const GRANT_2 = '22222222-2222-4222-8222-222222222222';
-const signedIn = (
-  grantId: string,
-  email = 'synthetic@example.test',
-  subject = SUBJECT,
-  recheckInMs = 10_000
-) => ({
+const signedIn = (grantId: string, email = 'synthetic@example.test', recheckInMs = 10_000) => ({
   email,
   grantId,
   kind: 'signedIn',
   recheckAt: Date.now() + recheckInMs,
-  subject,
+  subject: SUBJECT,
 });
 const deviceCodeToken = (userId: string): string => {
   /* The shape `generateApiToken` signs for a device-code extension token. */
@@ -38,8 +33,8 @@ const state = vi.hoisted(() => ({
   channel: undefined as EventTarget | undefined,
   clearAccountScopedState: vi.fn<() => Promise<void>>(),
   clearStoredAuth: vi.fn<() => Promise<void>>(),
-  loadStoredAuth: vi.fn<() => Promise<unknown>>(),
   isolate: vi.fn<() => Promise<void>>(),
+  loadStoredAuth: vi.fn<() => Promise<unknown>>(),
   nextChecks: [] as unknown[],
   session: undefined as unknown,
   signOutUts: vi.fn<() => Promise<unknown>>(),
@@ -317,7 +312,7 @@ describe('UTS panel account lifecycle', () => {
     try {
       vi.setSystemTime(Date.now());
       state.nextChecks = [
-        signedIn(GRANT_1, 'synthetic@example.test', SUBJECT, 1000),
+        signedIn(GRANT_1, 'synthetic@example.test', 1000),
         { canSignOut: true, kind: 'unavailable' },
         signedIn(GRANT_1),
       ];

@@ -45,13 +45,7 @@ const receivers = new Map([
     'services/session-sync',
     { selectors: ['INTERNAL_CREDENTIAL_ACCEPT'], origin: 'https://session-sync.kiloapps.io' },
   ],
-  [
-    'services/user-data-export',
-    {
-      selectors: ['INTERNAL_CREDENTIAL_ACCEPT'],
-      origin: 'https://user-data-export.kilosessions.ai',
-    },
-  ],
+  // services/user-data-export is manually released and excluded by deploy-workers.yml.
   ['services/webhook-agent-ingest', { selectors: ['EXECUTION_CALLBACK_CREDENTIAL_ACCEPT'] }],
 ]);
 

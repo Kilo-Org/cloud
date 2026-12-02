@@ -2866,7 +2866,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
     lastSuccessSha,
     ciRuns = pages(['1', runs(successfulMainPush(git('rev-parse', 'HEAD')))]),
     legacyRuns = pages(['1', runs()]),
-    failLookup = ''
+    { failLookup = '', workflowFile = 'deploy-production.yml' } = {}
   ) => {
     const outputPath = join(directory, '.git', 'test-output');
     const summaryPath = join(directory, '.git', 'test-summary');
@@ -2910,7 +2910,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
           CI_RUNS: ciRuns,
           LEGACY_RUNS: legacyRuns,
           FAIL_LOOKUP: failLookup,
-          WORKFLOW_FILE: 'deploy-production.yml',
+          WORKFLOW_FILE: workflowFile,
         },
       }
     );
@@ -2973,20 +2973,24 @@ test('deployment gate only deploys changes since the last complete run', () => {
     assert.equal(runGate(deployedSha).should_deploy, 'false');
 
     const beforeRoster = git('rev-parse', 'HEAD');
+    const staging = { workflowFile: 'deploy-staging.yml' };
     mkdirSync(join(directory, 'scripts', 'ci'));
     const receiverRoster = join(directory, 'scripts', 'ci', 'worker-receiver-cohort.json');
     writeFileSync(receiverRoster, '{"retained":[],"cohort":["services/o11y"]}\n');
     commit('update only the Worker receiver roster');
     assert.equal(runGate(beforeRoster).should_deploy, 'true');
+    assert.equal(runGate(beforeRoster, undefined, undefined, staging).should_deploy, 'false');
     const afterRoster = git('rev-parse', 'HEAD');
     writeFileSync(receiverRoster, '{"retained":[],"cohort":[]}\n');
     commit('remove a Worker from only the receiver roster');
     assert.equal(runGate(afterRoster).should_deploy, 'true');
+    assert.equal(runGate(afterRoster, undefined, undefined, staging).should_deploy, 'false');
 
     const originalPin = git('rev-parse', 'HEAD');
     writeFileSync(installer, 'VERCEL_VERSION: 59.5.1\n');
     commit('update only the CLI pin');
     assert.equal(runGate(originalPin).should_deploy, 'true');
+    assert.equal(runGate(originalPin, undefined, undefined, staging).should_deploy, 'true');
     const updatedPin = git('rev-parse', 'HEAD');
     writeFileSync(installer, 'VERCEL_VERSION: 59.5.0\n');
     commit('revert only the CLI pin');
@@ -3133,8 +3137,8 @@ test('deployment gate only deploys changes since the last complete run', () => {
       runGate('', ciRuns, pages(['1', runs(...nonReleaseRuns)], ['2', runs()])).base_sha,
       git('hash-object', '-t', 'tree', '/dev/null')
     );
-    runGate(deployedSha, pages(['1', runs(...unrelatedRuns)]), pages(), 'ci:2');
-    runGate('', ciRuns, pages(['1', runs(...unrelatedRuns)]), 'legacy:2');
+    runGate(deployedSha, pages(['1', runs(...unrelatedRuns)]), pages(), { failLookup: 'ci:2' });
+    runGate('', ciRuns, pages(['1', runs(...unrelatedRuns)]), { failLookup: 'legacy:2' });
     assert.equal(
       runGate(
         '',
@@ -4904,7 +4908,7 @@ test('production Worker receiver config is prepared before any bundle or upload'
 
 test('config changes in more than five Workers outside the approved cohort cannot admit STS', () => {
   const selected = 'services/o11y';
-  const retained = 'services/user-data-export';
+  const retained = 'services/session-sync';
   const outside = new Map([
     ['services/ai-attribution', 'AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT'],
     ['services/auto-routing', 'INTERNAL_CREDENTIAL_ACCEPT'],
@@ -4914,7 +4918,6 @@ test('config changes in more than five Workers outside the approved cohort canno
     ['services/notifications', 'LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT'],
     ['services/security-auto-analysis', 'INTERNAL_CREDENTIAL_ACCEPT'],
     ['services/session-ingest', 'SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT'],
-    ['services/session-sync', 'INTERNAL_CREDENTIAL_ACCEPT'],
   ]);
   const rollout = { retained: [retained], cohort: [selected] };
   const root = mkdtempSync(join(tmpdir(), 'worker-receiver-cohort-'));
@@ -4953,7 +4956,7 @@ test('config changes in more than five Workers outside the approved cohort canno
         ...previous.vars,
         INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
-        STS_RESOURCE_ORIGIN: 'https://user-data-export.kilosessions.ai',
+        STS_RESOURCE_ORIGIN: 'https://session-sync.kiloapps.io',
       },
     });
 
@@ -5105,6 +5108,16 @@ test('production Worker receiver roster changes validate against the last comple
     unapproved.stderr,
     /Retained Worker was not in the last complete production rollout/
   );
+
+  // A recorded roster cannot make a manually released Worker eligible for automatic retention.
+  const manual = 'services/user-data-export';
+  roster([manual]);
+  const priorWithManual = commit('claim the manually released Worker in the prior rollout');
+  roster([], [manual]);
+  commit('try to retain the manually released Worker');
+  const manualRetained = detected(priorWithManual);
+  assert.equal(manualRetained.status, 1);
+  assert.match(manualRetained.stderr, /Unknown or duplicate Worker in the receiver rollout/);
 
   roster([added, removed, retained, ...other]);
   commit('reject more than five new Workers');

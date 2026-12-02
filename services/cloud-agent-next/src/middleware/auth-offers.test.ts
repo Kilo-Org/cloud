@@ -119,7 +119,6 @@ describe('UTS allocation-offers admission', () => {
     expect(await response.json()).toEqual({
       offers: claims.sub,
       offersOrg: organizationId,
-      userId: null,
     });
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
@@ -155,12 +154,15 @@ describe('UTS allocation-offers admission', () => {
       { method: 'POST' },
       { path: '/trpc/getSandboxSelectionOptions/' },
       { path: '/trpc/getSandboxSelectionOptions,getSession?batch=1' },
-      { path: '/trpc/getSession' },
     ]) {
       const { response } = await request(token, options);
       expect(response.status, JSON.stringify(options)).toBe(200);
       expect(await response.json()).toEqual({ userId: 'legacy' });
     }
+    // A UTS bearer never downgrades on another reader's exact path.
+    const elsewhere = await request(token, { path: '/trpc/getSession' });
+    expect(elsewhere.response.status).toBe(403);
+    expect(validateKiloToken).toHaveBeenCalledTimes(4);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 

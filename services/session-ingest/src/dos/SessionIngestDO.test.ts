@@ -2143,6 +2143,46 @@ describe('SessionIngestDO live activity + cost persist', () => {
       }
     );
 
+    it.each([
+      { version: 1, kind: 'close' },
+      { version: 1, kind: 'metadata' },
+      { version: 0, kind: 'metadata' },
+    ])(
+      'uses verified attribution when a scoped v$version $kind continues a legacy turn',
+      async ({ version, kind }) => {
+        const scopedOrganization = crypto.randomUUID();
+        const harness = makeLiveHarness();
+        await harness.durableObject.ingest(
+          [{ type: 'session_open', data: {} }],
+          'usr_live',
+          'ses_live',
+          1
+        );
+        await harness.durableObject.ingestScoped(
+          kind === 'close'
+            ? [{ type: 'session_close', data: { reason: 'completed' } }]
+            : [{ type: 'kilo_meta', data: { platform: 'cli' } }],
+          'usr_live',
+          'ses_live',
+          version,
+          Date.now(),
+          scopedOrganization
+        );
+        await harness.durableObject.ingest(
+          [{ type: 'session_close', data: { reason: 'completed' } }],
+          'usr_live',
+          'ses_live',
+          1
+        );
+        harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+        await harness.durableObject.alarm();
+
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId: scopedOrganization })
+        );
+      }
+    );
+
     it('publishes a scoped turn without staging a manifest in R2, then attributes a new legacy turn separately', async () => {
       const scopedOrganization = crypto.randomUUID();
       const legacyOrganization = crypto.randomUUID();

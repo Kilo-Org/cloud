@@ -103,7 +103,7 @@ describe('mobile UTS grant ownership', () => {
     await persistMobileGrant(newSession(), new AbortController().signal);
     expect([...deps.store.keys()]).toEqual([grantKey]);
     const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
-    expect(restored?.subject).toEqual(subject);
+    expect(restored).toMatchObject({ kind: 'grant', session: { subject } });
     const form = new URLSearchParams({
       scope: PROFILE_SCOPE,
       resource: 'urn:kilo:service:kilo-api',
@@ -184,7 +184,9 @@ describe('mobile UTS grant ownership', () => {
     publishMobileGrant(session, currentAuthEpoch());
     deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
     await retireMobileGrant();
-    expect(await restoreMobileGrant(currentAuthEpoch(), () => true)).toBeNull();
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toEqual({
+      kind: 'retired',
+    });
     expect(deps.requestUtsTokens).not.toHaveBeenCalled();
     expect(deps.store.get(grantKey)).not.toContain(key);
     await persistMobileGrant(
@@ -237,8 +239,10 @@ describe('mobile UTS grant ownership', () => {
       deps.requestUtsTokens.mockResolvedValue(issued(PROFILE_SCOPE, environment));
       const fresh = await import('./uts-session');
       const restored = await fresh.restoreMobileGrant(0, () => true);
-      expect(restored?.subject).toEqual(subject);
-      expect(restored?.tokens.get(PROFILE_SCOPE)?.value).toBe('scoped-token');
+      expect(restored).toMatchObject({ kind: 'grant', session: { subject } });
+      expect(restored.kind === 'grant' && restored.session.tokens.get(PROFILE_SCOPE)?.value).toBe(
+        'scoped-token'
+      );
       expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(
         key,
         new URLSearchParams({

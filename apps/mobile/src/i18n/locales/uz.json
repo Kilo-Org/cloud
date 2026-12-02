@@ -232,6 +232,8 @@
     "signInCode": "Kirish kodingiz:",
     "signInCodeAccessibility": "Kirish kodi: {{code}}",
     "openSignInPageInBrowser": "Brauzerda kirish sahifasini ochish",
+    "reconnectThisAccount": "Bu hisobni qayta ulash",
+    "reconnectWrongAccount": "Bu brauzerda boshqa Kilo hisobiga kirilgansiz. Brauzeringizda faqat Kilo hisobiga kirish saytining cookie fayllarini o‘chirib, qayta urinib ko‘ring.",
     "copySignInLink": "Kirish havolasini nusxalash",
     "cancelSignIn": "Kirishni bekor qilish",
     "startingSignIn": "Kirish boshlanmoqda…",

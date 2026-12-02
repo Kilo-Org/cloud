@@ -53,6 +53,8 @@ import {
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type * as FindUserByIdModule from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
+import type * as OrganizationsModule from '@kilocode/web-shared/lib/organizations/organizations';
 
 jest.mock('@kilocode/web-shared/lib/email', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/email');
@@ -95,6 +97,16 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
     '@kilocode/web-shared/lib/user/find-user-by-id'
   );
   return { ...actual, findUserById: jest.fn(actual.findUserById) };
+});
+
+jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => {
+  const actual = jest.requireActual<typeof OrganizationsModule>(
+    '@kilocode/web-shared/lib/organizations/organizations'
+  );
+  return {
+    ...actual,
+    getUserOrganizationsWithSeats: jest.fn(actual.getUserOrganizationsWithSeats),
+  };
 });
 
 const mockSendSignInCodeEmail = jest.mocked(sendSignInCodeEmail);
@@ -1613,16 +1625,16 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.balanceAlerts).toEqual(UNAVAILABLE_BALANCE_ALERTS);
-    expect(result.capabilities.kiloclawActivity).toEqual(UNAVAILABLE_KILOCLAW_ACTIVITY);
-    expect(result.capabilities.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
+    expect(result.capabilities?.balanceAlerts).toEqual(UNAVAILABLE_BALANCE_ALERTS);
+    expect(result.capabilities?.kiloclawActivity).toEqual(UNAVAILABLE_KILOCLAW_ACTIVITY);
+    expect(result.capabilities?.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
     // The five always-on categories stay available for a signed-in user. Spend
     // alerts are always available: every account has a personal scope.
-    expect(result.capabilities.chatMessages).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.agentAttention).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.agentUpdates).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.sessionStatus).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.spendAlerts).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.chatMessages).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.agentAttention).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.agentUpdates).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.sessionStatus).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.spendAlerts).toEqual(AVAILABLE_CAPABILITY);
   });
 
   it('reports securityFindings unavailable when Security is disabled everywhere', async () => {
@@ -1632,8 +1644,8 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.balanceAlerts).toEqual(AVAILABLE_CAPABILITY);
-    expect(result.capabilities.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
+    expect(result.capabilities?.balanceAlerts).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
   });
 
   it('reports securityFindings available when the personal scope has Security enabled', async () => {
@@ -1649,7 +1661,7 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.securityFindings).toEqual(AVAILABLE_CAPABILITY);
+    expect(result.capabilities?.securityFindings).toEqual(AVAILABLE_CAPABILITY);
   });
 
   it('reports securityFindings unavailable when the personal scope has Security disabled', async () => {
@@ -1665,7 +1677,7 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
+    expect(result.capabilities?.securityFindings).toEqual(UNAVAILABLE_SECURITY_FINDINGS);
   });
 
   it('reports kiloclawActivity unavailable when the only instance is destroyed', async () => {
@@ -1678,7 +1690,7 @@ describe('user router - notification capabilities', () => {
     const caller = await createCallerForUser(capUser.id);
     const result = await caller.user.getNotificationPreferences();
 
-    expect(result.capabilities.kiloclawActivity).toEqual(UNAVAILABLE_KILOCLAW_ACTIVITY);
+    expect(result.capabilities?.kiloclawActivity).toEqual(UNAVAILABLE_KILOCLAW_ACTIVITY);
   });
 
   it('reports every capability available when all gates are satisfied', async () => {
@@ -1741,6 +1753,92 @@ describe('user router - register push token', () => {
       .delete(kilocode_users)
       .where(inArray(kilocode_users.id, [tokenUser.id, otherTokenUser.id]));
   });
+
+  it('keeps the recovered Expo registration when the reconnect delete arrives late', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = 'reconnect-expo';
+    await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.0' });
+    const legacy = await caller.user.getNotificationPreferences();
+    expect(legacy).not.toHaveProperty('reconnectDelivery');
+    const snapshot = await caller.user.getNotificationPreferences({
+      reconnectDelivery: { activityTokens: [] },
+    });
+    const initial = snapshot.reconnectDelivery?.expo.find(row => row.token === token);
+    if (!initial) {
+      throw new Error('Expected an Expo registration version');
+    }
+    const { id, updatedAt } = initial;
+
+    await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.1' });
+    await expect(
+      caller.user.unregisterPushToken({ registration: { id, updatedAt } })
+    ).resolves.toEqual({
+      success: false,
+    });
+    expect(await caller.user.getMyPushTokens()).toEqual([
+      { token, platform: 'ios', appVersion: '1.0.1', locale: null },
+    ]);
+  });
+
+  it('can retire the current installation when the notification capability read fails', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = 'reconnect-without-capabilities';
+    await caller.user.registerPushToken({ token, platform: 'ios' });
+    jest
+      .mocked(getUserOrganizationsWithSeats)
+      .mockRejectedValueOnce(new Error('Organization lookup unavailable'));
+    const snapshot = await caller.user.getNotificationPreferences({
+      reconnectDelivery: { activityTokens: [] },
+    });
+    await expect(caller.user.getNotificationPreferences()).rejects.toThrow(
+      'Organization lookup unavailable'
+    );
+    const registration = snapshot.reconnectDelivery?.expo.find(row => row.token === token);
+    if (!registration) {
+      throw new Error('Registration snapshot unavailable');
+    }
+    expect(snapshot).not.toHaveProperty('capabilities');
+    expect(snapshot).not.toHaveProperty('notificationPreviews');
+    await expect(caller.user.unregisterPushToken({ registration })).resolves.toEqual({
+      success: true,
+    });
+    expect(await caller.user.getMyPushTokens()).toEqual([]);
+  });
+
+  it.each([
+    { unchanged: true, deletes: true },
+    { unchanged: false, deletes: false },
+  ])(
+    'compares the Expo registration version at microsecond precision ($unchanged)',
+    async ({ unchanged, deletes }) => {
+      const caller = await createCallerForUser(tokenUser.id);
+      const token = 'reconnect-precise-version';
+      await caller.user.registerPushToken({ token, platform: 'ios' });
+      await db
+        .update(user_push_tokens)
+        .set({ updated_at: '2000-01-01T00:00:00.000001Z' })
+        .where(eq(user_push_tokens.token, token));
+      const snapshot = await caller.user.getNotificationPreferences({
+        reconnectDelivery: { activityTokens: [] },
+      });
+      const registration = snapshot.reconnectDelivery?.expo.find(row => row.token === token);
+      if (!registration) {
+        throw new Error('Registration snapshot unavailable');
+      }
+      if (!unchanged) {
+        await db
+          .update(user_push_tokens)
+          .set({ updated_at: '2000-01-01T00:00:00.000002Z' })
+          .where(eq(user_push_tokens.token, token));
+      }
+      await expect(caller.user.unregisterPushToken({ registration })).resolves.toEqual({
+        success: deletes,
+      });
+      expect(await caller.user.getMyPushTokens()).toEqual(
+        deletes ? [] : [{ token, platform: 'ios', locale: null, appVersion: null }]
+      );
+    }
+  );
 
   it('stores the app version when provided', async () => {
     const caller = await createCallerForUser(tokenUser.id);
@@ -2367,6 +2465,41 @@ describe('user router - register activity token', () => {
       .from(user_activity_tokens)
       .where(eq(user_activity_tokens.user_id, tokenUser.id));
     expect(afterOwn).toHaveLength(0);
+  });
+
+  it('keeps the recovered activity registration when the reconnect delete arrives late', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = 'reconnect-activity';
+    const activity = {
+      token,
+      platform: 'ios',
+      kind: 'ios_push_to_start',
+      organizationId: null,
+    } as const;
+    await caller.user.registerActivityToken(activity);
+    const snapshot = await caller.user.getNotificationPreferences({
+      reconnectDelivery: { activityTokens: [token] },
+    });
+    const initial = snapshot.reconnectDelivery?.activity.find(row => row.token === token);
+    if (!initial) {
+      throw new Error('Expected an activity registration version');
+    }
+    const { id, updatedAt } = initial;
+
+    await caller.user.registerActivityToken(activity);
+    await expect(
+      caller.user.unregisterActivityToken({ registrations: [{ id, updatedAt }] })
+    ).resolves.toEqual({
+      success: false,
+    });
+    expect(
+      await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(
+          and(eq(user_activity_tokens.user_id, tokenUser.id), eq(user_activity_tokens.token, token))
+        )
+    ).toEqual([{ token }]);
   });
 
   describe('session cards', () => {

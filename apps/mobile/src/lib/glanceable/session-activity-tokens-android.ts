@@ -11,8 +11,8 @@ import {
   readSessionTokenIdentity,
   rememberSessionTokenIdentity,
 } from './session-token-identity';
-import { enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
+import { activityUpsertsPaused, enqueueTokenMutation } from './token-mutation-queue';
+import { deleteActivityTokens } from './unregister-session';
 
 /**
  * The push-token rows of the followed sessions on Android
@@ -151,6 +151,7 @@ async function attemptRegistration(scope: PendingRegistration): Promise<boolean>
     // An unfollow queued its delete after this attempt started: registering now
     // would bring the row back.
     if (
+      activityUpsertsPaused(scope.authEpoch) ||
       !isCurrent(scope) ||
       pending.get(scope.sessionId) !== scope ||
       tokensBySession.get(scope.sessionId) === token
@@ -265,13 +266,8 @@ async function deleteSessionRow(
     if (generations.get(sessionId) !== generation) {
       return;
     }
-    const authToken = await readUnregisterAuthToken();
-    if (authToken === null) {
-      return;
-    }
     remaining = await deleteActivityTokens(
       [...tokens],
-      authToken,
       [androidSessionActivityTokens],
       sessionId
     );
@@ -333,6 +329,14 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
       releasesInFlight.delete(sessionId);
     }
     pruneGeneration(sessionId);
+  }
+}
+
+export function forgetRetiredAndroidActivityTokens(retired: ReadonlySet<string>): void {
+  for (const [sessionId, token] of tokensBySession) {
+    if (retired.has(token)) {
+      tokensBySession.delete(sessionId);
+    }
   }
 }
 

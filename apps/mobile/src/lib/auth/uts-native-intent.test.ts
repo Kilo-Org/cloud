@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { redirectSystemPath } from '@/app/+native-intent';
+
 const legacyMapper = vi.hoisted(() => vi.fn(() => '/legacy-route'));
 // Emulates the exact private-use redirect match the native intent performs.
 const utsRedirect = vi.hoisted(() =>
@@ -37,36 +39,20 @@ beforeEach(() => {
   vi.stubGlobal('__DEV__', false);
   legacyMapper.mockClear();
   utsRedirect.mockClear();
-  vi.resetModules();
 });
 
 afterEach(() => {
-  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
 describe('mobile OAuth native intent selection', () => {
-  it.each([undefined, 'legacy', 'UTS', ''])(
-    'keeps the existing mapper for selector %s',
-    async value => {
-      vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', value);
-      // Reload the native intent module so each arm uses its own build-time selector.
-      const { redirectSystemPath } = await import('@/app/+native-intent');
-      const intent = { path: callback, initial: true };
-      expect(redirectSystemPath(intent)).toBe('/legacy-route');
-      expect(legacyMapper).toHaveBeenCalledExactlyOnceWith(intent);
-      const warmIntent = { path: callback, initial: false };
-      expect(redirectSystemPath(warmIntent)).toBe('/legacy-route');
-      expect(legacyMapper).toHaveBeenLastCalledWith(warmIntent);
-      // The default iOS build registers the bundle-id scheme natively (Expo appends it to
-      // CFBundleURLSchemes), but the callback is not processed without the exact selector.
-      expect(utsRedirect).not.toHaveBeenCalled();
-    }
-  );
+  it('keeps the existing mapper for a link that is not the UTS callback', () => {
+    const intent = { path: 'kiloapp:///agent-chat/ses_fixture', initial: true };
+    expect(redirectSystemPath(intent)).toBe('/legacy-route');
+    expect(legacyMapper).toHaveBeenCalledExactlyOnceWith(intent);
+  });
 
-  it('consumes only the UTS callback in the selected arm', async () => {
-    vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
-    const { redirectSystemPath } = await import('@/app/+native-intent');
+  it('consumes only the UTS callback', () => {
     expect(redirectSystemPath({ path: callback, initial: true })).toBe('/');
     expect(redirectSystemPath({ path: callback, initial: false })).toBeNull();
     expect(utsRedirect).toHaveBeenCalledTimes(2);

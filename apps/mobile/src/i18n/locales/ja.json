@@ -231,6 +231,8 @@
     "signInCode": "サインインコード：",
     "signInCodeAccessibility": "サインインコード：{{code}}",
     "openSignInPageInBrowser": "ブラウザーでサインインページを開く",
+    "reconnectThisAccount": "このアカウントを再接続する",
+    "reconnectWrongAccount": "このブラウザーでは、別のKiloアカウントにサインインしています。ブラウザーでKiloのサインインサイトのCookieを削除してから、もう一度お試しください。",
     "copySignInLink": "サインインリンクをコピー",
     "cancelSignIn": "サインインをキャンセル",
     "startingSignIn": "サインインを開始中…",

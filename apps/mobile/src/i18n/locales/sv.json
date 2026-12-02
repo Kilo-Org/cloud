@@ -232,6 +232,8 @@
     "signInCode": "Din inloggningskod:",
     "signInCodeAccessibility": "Inloggningskod: {{code}}",
     "openSignInPageInBrowser": "Öppna inloggningssidan i webbläsaren",
+    "reconnectThisAccount": "Återanslut det här kontot",
+    "reconnectWrongAccount": "Du är inloggad på ett annat Kilo-konto i den här webbläsaren. Rensa bara kakorna för Kilos inloggningswebbplats i webbläsaren och försök sedan igen.",
     "copySignInLink": "Kopiera inloggningslänken",
     "cancelSignIn": "Avbryt inloggning",
     "startingSignIn": "Startar inloggning…",

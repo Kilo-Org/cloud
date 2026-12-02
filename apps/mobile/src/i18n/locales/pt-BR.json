@@ -234,6 +234,8 @@
     "signInCode": "Seu código de login:",
     "signInCodeAccessibility": "Código de login: {{code}}",
     "openSignInPageInBrowser": "Abrir a página de login no navegador",
+    "reconnectThisAccount": "Reconectar esta conta",
+    "reconnectWrongAccount": "Neste navegador, você está conectado a outra conta do Kilo. Limpe apenas os cookies do site de login do Kilo no navegador e tente novamente.",
     "copySignInLink": "Copiar link de login",
     "cancelSignIn": "Cancelar login",
     "startingSignIn": "Iniciando login…",

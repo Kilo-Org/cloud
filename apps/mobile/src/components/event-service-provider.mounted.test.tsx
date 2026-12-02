@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(),
   subscribe: vi.fn(),
   unsubscribe: vi.fn(),
-  clearToken: vi.fn(),
   options: { current: undefined as { onUnauthorized: () => string } | undefined },
 }));
 
@@ -29,7 +28,6 @@ vi.mock('@kilocode/event-service', () => ({
 vi.mock('@/lib/config', () => ({ EVENT_SERVICE_URL: 'ws://localhost:8809' }));
 vi.mock('@/lib/hooks/use-app-state-active', () => ({ useAppStateActive: () => mocks.active }));
 vi.mock('@/lib/hooks/use-event-service-token', () => ({
-  clearEventServiceTokenCache: mocks.clearToken,
   useEventServiceTokenGetter: () => vi.fn(),
 }));
 
@@ -78,13 +76,12 @@ describe('generic mobile presence', () => {
     expect(mocks.release).toHaveBeenCalledTimes(2);
   });
 
-  it('refreshes rejected event tokens before reconnecting', () => {
+  it('retries once after a rejected event token', () => {
     const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
     act(() => {
       mounted.renderer = TestRenderer.create(tree(null));
     });
     expect(mocks.options.current?.onUnauthorized()).toBe('retry');
-    expect(mocks.clearToken).toHaveBeenCalledTimes(1);
     act(() => {
       mounted.renderer?.unmount();
     });

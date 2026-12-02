@@ -141,6 +141,8 @@ const CREDIT_GRANT_HISTORY_LIMIT = 100;
 const AUTO_TOP_UP_DESCRIPTION = 'Auto top-up via stripe';
 const PERSONAL_TOP_UP_DESCRIPTIONS = ['Top-up via stripe', AUTO_TOP_UP_DESCRIPTION];
 
+const registrationVersion = z.object({ id: z.uuid(), updatedAt: z.string().min(1).max(64) });
+
 /**
  * Resolve one of the user's passkey credential ids from the opaque row id the
  * management UI holds.
@@ -2167,11 +2169,25 @@ export const userRouter = createTRPCRouter({
 
   unregisterPushToken: baseProcedure
     .input(
-      z.object({
-        token: z.string().min(1),
-      })
+      z.union([
+        z.object({ token: z.string().min(1) }),
+        z.object({ registration: registrationVersion }),
+      ])
     )
     .mutation(async ({ ctx, input }) => {
+      if ('registration' in input) {
+        const removed = await db
+          .delete(user_push_tokens)
+          .where(
+            and(
+              eq(user_push_tokens.user_id, ctx.user.id),
+              eq(user_push_tokens.id, input.registration.id),
+              sql`extract(epoch from ${user_push_tokens.updated_at})::text = ${input.registration.updatedAt}`
+            )
+          )
+          .returning({ id: user_push_tokens.id });
+        return { success: removed.length === 1 };
+      }
       await db
         .delete(user_push_tokens)
         .where(
@@ -2334,26 +2350,39 @@ export const userRouter = createTRPCRouter({
 
   unregisterActivityToken: baseProcedure
     .input(
-      z.object({
-        token: z.string().min(1),
-        /**
-         * Delete only this session's row. An Android device shares one token
-         * across its followed sessions, so an unfollow names the session.
-         * Without it, every row of the token goes: the device left the scope.
-         */
-        sessionId: z.string().min(1).optional(),
-      })
+      z.union([
+        z.object({
+          token: z.string().min(1),
+          /**
+           * Delete only this session's row. An Android device shares one token
+           * across its followed sessions, so an unfollow names the session.
+           * Without it, every row of the token goes: the device left the scope.
+           */
+          sessionId: z.string().min(1).optional(),
+        }),
+        z.object({ registrations: z.array(registrationVersion).min(1) }),
+      ])
     )
     .mutation(async ({ ctx, input }) => {
+      const guarded = 'registrations' in input;
       const removed = await db
         .delete(user_activity_tokens)
         .where(
           and(
             eq(user_activity_tokens.user_id, ctx.user.id),
-            eq(user_activity_tokens.token, input.token),
-            input.sessionId === undefined
-              ? undefined
-              : eq(user_activity_tokens.session_id, input.sessionId)
+            guarded
+              ? or(
+                  ...input.registrations.map(version =>
+                    and(
+                      eq(user_activity_tokens.id, version.id),
+                      sql`extract(epoch from ${user_activity_tokens.updated_at})::text = ${version.updatedAt}`
+                    )
+                  )
+                )
+              : eq(user_activity_tokens.token, input.token),
+            !guarded && input.sessionId !== undefined
+              ? eq(user_activity_tokens.session_id, input.sessionId)
+              : undefined
           )
         )
         .returning({
@@ -2370,7 +2399,7 @@ export const userRouter = createTRPCRouter({
           console.error('[unregisterActivityToken] Failed to request glanceable refresh:', error);
         });
       }
-      return { success: true };
+      return { success: !guarded || removed.length === input.registrations.length };
     }),
 
   getMyPushTokens: baseProcedure.query(async ({ ctx }) => {
@@ -2394,40 +2423,82 @@ export const userRouter = createTRPCRouter({
 
   // ─── Notification Preferences ──────────────────────────────────────
 
-  getNotificationPreferences: baseProcedure.query(async ({ ctx }) => {
-    const [row] = await db
-      .select({
-        agent_push_enabled: user_notification_preferences.agent_push_enabled,
-        chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
-        agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
-        session_status_enabled: user_notification_preferences.session_status_enabled,
-        kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
-        balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
-        spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
-        security_findings_enabled: user_notification_preferences.security_findings_enabled,
-        notification_previews: user_notification_preferences.notification_previews,
-      })
-      .from(user_notification_preferences)
-      .where(eq(user_notification_preferences.user_id, ctx.user.id))
-      .limit(1);
-    // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
-    // column `agent_push_enabled`; ship both keys for shipped-client compat.
-    const agentPushEnabled = row?.agent_push_enabled ?? true;
-    const capabilities = await computeNotificationCapabilities(ctx.user.id);
-    return {
-      chatMessages: row?.chat_messages_enabled ?? true,
-      agentAttention: row?.agent_attention_enabled ?? true,
-      agentUpdates: agentPushEnabled,
-      sessionStatus: row?.session_status_enabled ?? true,
-      kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
-      balanceAlerts: row?.balance_alerts_enabled ?? true,
-      spendAlerts: row?.spend_alerts_enabled ?? true,
-      securityFindings: row?.security_findings_enabled ?? true,
-      notificationPreviews: row?.notification_previews ?? 'generic',
-      agentPushEnabled,
-      capabilities,
-    };
-  }),
+  getNotificationPreferences: baseProcedure
+    .input(
+      z
+        .object({ reconnectDelivery: z.object({ activityTokens: z.array(z.string()) }).optional() })
+        .optional()
+    )
+    .query(async ({ ctx, input }) => {
+      const activityTokens = input?.reconnectDelivery?.activityTokens;
+      if (activityTokens !== undefined) {
+        const reconnectDelivery =
+          activityTokens.length === 0
+            ? {
+                expo: await db
+                  .select({
+                    id: user_push_tokens.id,
+                    updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+                    token: user_push_tokens.token,
+                    platform: user_push_tokens.platform,
+                    appVersion: user_push_tokens.app_version,
+                    locale: user_push_tokens.locale,
+                  })
+                  .from(user_push_tokens)
+                  .where(eq(user_push_tokens.user_id, ctx.user.id)),
+                activity: [],
+              }
+            : {
+                expo: [],
+                activity: await db
+                  .select({
+                    id: user_activity_tokens.id,
+                    updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
+                    token: user_activity_tokens.token,
+                  })
+                  .from(user_activity_tokens)
+                  .where(
+                    and(
+                      eq(user_activity_tokens.user_id, ctx.user.id),
+                      inArray(user_activity_tokens.token, activityTokens)
+                    )
+                  ),
+              };
+        return { reconnectDelivery };
+      }
+      const [row] = await db
+        .select({
+          agent_push_enabled: user_notification_preferences.agent_push_enabled,
+          chat_messages_enabled: user_notification_preferences.chat_messages_enabled,
+          agent_attention_enabled: user_notification_preferences.agent_attention_enabled,
+          session_status_enabled: user_notification_preferences.session_status_enabled,
+          kiloclaw_activity_enabled: user_notification_preferences.kiloclaw_activity_enabled,
+          balance_alerts_enabled: user_notification_preferences.balance_alerts_enabled,
+          spend_alerts_enabled: user_notification_preferences.spend_alerts_enabled,
+          security_findings_enabled: user_notification_preferences.security_findings_enabled,
+          notification_previews: user_notification_preferences.notification_previews,
+        })
+        .from(user_notification_preferences)
+        .where(eq(user_notification_preferences.user_id, ctx.user.id))
+        .limit(1);
+      // `agentUpdates` and legacy `agentPushEnabled` both map to the same physical
+      // column `agent_push_enabled`; ship both keys for shipped-client compat.
+      const agentPushEnabled = row?.agent_push_enabled ?? true;
+      const capabilities = await computeNotificationCapabilities(ctx.user.id);
+      return {
+        chatMessages: row?.chat_messages_enabled ?? true,
+        agentAttention: row?.agent_attention_enabled ?? true,
+        agentUpdates: agentPushEnabled,
+        sessionStatus: row?.session_status_enabled ?? true,
+        kiloclawActivity: row?.kiloclaw_activity_enabled ?? true,
+        balanceAlerts: row?.balance_alerts_enabled ?? true,
+        spendAlerts: row?.spend_alerts_enabled ?? true,
+        securityFindings: row?.security_findings_enabled ?? true,
+        notificationPreviews: row?.notification_previews ?? 'generic',
+        agentPushEnabled,
+        capabilities,
+      };
+    }),
 
   // ─── Notification History ──────────────────────────────────────────
 

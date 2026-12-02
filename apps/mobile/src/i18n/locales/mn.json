@@ -232,6 +232,8 @@
     "signInCode": "Таны нэвтрэх код:",
     "signInCodeAccessibility": "Нэвтрэх код: {{code}}",
     "openSignInPageInBrowser": "Нэвтрэх хуудсыг хөтөч дээр нээх",
+    "reconnectThisAccount": "Энэ бүртгэлийг дахин холбох",
+    "reconnectWrongAccount": "Та энэ хөтчөөр өөр Kilo бүртгэлд нэвтэрсэн байна. Хөтөч дээрээ зөвхөн Kilo-д нэвтрэх сайтын күүкиг устгаад дахин оролдоно уу.",
     "copySignInLink": "Нэвтрэх холбоосыг хуулах",
     "cancelSignIn": "Нэвтрэлтийг цуцлах",
     "startingSignIn": "Нэвтрэлт эхэлж байна…",

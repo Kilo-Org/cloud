@@ -1,30 +1,24 @@
 import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 import * as SecureStore from 'expo-secure-store';
-import { z } from 'zod';
+import { type infer as Infer } from 'zod';
 
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
-import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
+import { MOBILE_SCOPES, mobileUtsConfig, mobileUtsRecordKey, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
   readScopedTokens,
-  refreshGrantSchema,
   requestUtsTokens,
   revokeMobileGrant,
   tokenSelection,
 } from './uts-protocol';
+import { mobileGrantRecordSchema } from './uts-record-schema';
 
 const storageOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const recordSchema = z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('grant'),
-    key: z.string().regex(/^[a-f0-9]{64}$/),
-    refreshToken: refreshGrantSchema,
-  }),
-  z.strictObject({ kind: z.literal('revoking'), refreshToken: refreshGrantSchema }),
-]);
+type StoredRecord = Infer<typeof mobileGrantRecordSchema>;
+type StoredGrant = Exclude<StoredRecord, { kind: 'retired' }>;
 
 export type MobileUtsSession = {
   key: string;
@@ -49,7 +43,7 @@ export function setMobileGrantRefusedHandler(
 }
 
 function storeKey(): string {
-  return `mobile.uts.credentials.v1.${mobileUtsConfig().environment}`;
+  return mobileUtsRecordKey(mobileUtsConfig().environment);
 }
 
 async function readRecord() {
@@ -59,7 +53,7 @@ async function readRecord() {
   }
   try {
     const value: unknown = JSON.parse(raw);
-    const parsed = recordSchema.safeParse(value);
+    const parsed = mobileGrantRecordSchema.safeParse(value);
     if (parsed.success) {
       return parsed.data;
     }
@@ -69,9 +63,17 @@ async function readRecord() {
   throw new MobileUtsError('stored_grant_invalid');
 }
 
-async function clearRevokedRecord(refreshToken: string): Promise<void> {
-  await revokeMobileGrant(refreshToken);
-  await deleteStoredValue(storeKey(), storageOptions);
+async function writeRecord(record: StoredRecord): Promise<void> {
+  await writeStoredValue(storeKey(), JSON.stringify(record), storageOptions);
+}
+
+async function clearRevokedRecord(record: StoredGrant): Promise<void> {
+  await revokeMobileGrant(record.refreshToken);
+  if (record.kind === 'revoking' && record.legacyAllowed === true) {
+    await deleteStoredValue(storeKey(), storageOptions);
+    return;
+  }
+  await writeRecord({ kind: 'retired' });
 }
 
 async function refresh(key: string, refreshToken: string, scope: string) {
@@ -98,19 +100,33 @@ function isScopeRefusal(error: unknown): error is MobileUtsError {
   );
 }
 
+export type GrantRestore =
+  | { kind: 'grant'; session: MobileUtsSession }
+  | { kind: 'absent' }
+  | { kind: 'retired' };
+
 export async function restoreMobileGrant(
   epoch: number,
   isRestoreCurrent: () => boolean
-): Promise<MobileUtsSession | null> {
+): Promise<GrantRestore> {
   const owner = active;
   const record = await readRecord();
-  if (record === null || record.kind === 'revoking') {
-    return null;
+  if (record === null) {
+    return { kind: 'absent' };
+  }
+  if (record.kind === 'revoking' && record.legacyAllowed === true) {
+    return { kind: 'absent' };
+  }
+  if (record.kind !== 'grant') {
+    return { kind: 'retired' };
   }
   const { key, refreshToken } = record;
   try {
     const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE);
-    return { key, refreshToken, subject, tokens };
+    if (record.boundUserId !== undefined && subject.userId !== record.boundUserId) {
+      throw new MobileUtsError('invalid_grant');
+    }
+    return { kind: 'grant', session: { key, refreshToken, subject, tokens } };
   } catch (error) {
     if (
       isScopeRefusal(error) &&
@@ -132,6 +148,29 @@ function assertSignInNotCancelled(signal: AbortSignal): void {
   }
 }
 
+// One durable write is the cutover: until it succeeds there is no managed owner
+// or local record that can hide the detected legacy credential on restart.
+export async function persistReconnectedMobileGrant(
+  session: MobileUtsSession,
+  boundUserId: string,
+  assertIncumbent: () => void
+): Promise<void> {
+  const previous = await readRecord();
+  if (active || session.subject.userId !== boundUserId) {
+    throw new MobileUtsError('superseded');
+  }
+  assertIncumbent();
+  if (previous !== null) {
+    if (previous.kind !== 'revoking' || previous.legacyAllowed !== true) {
+      throw new MobileUtsError('superseded');
+    }
+    await clearRevokedRecord(previous);
+    assertIncumbent();
+  }
+  const { key, refreshToken } = session;
+  await writeRecord({ kind: 'grant', key, refreshToken, boundUserId, legacyRetired: true });
+}
+
 export async function persistMobileGrant(
   session: MobileUtsSession,
   signal: AbortSignal,
@@ -144,56 +183,57 @@ export async function persistMobileGrant(
   await prepareAccount?.();
   assertSignInNotCancelled(signal);
   const previous = await readRecord();
-  if (previous !== null) {
-    await clearRevokedRecord(previous.refreshToken);
+  const retirement = { legacyRetired: true as const };
+  if (previous !== null && previous.kind !== 'retired') {
+    await clearRevokedRecord(previous);
   }
   const { key, refreshToken } = session;
   // An abandoned staged record only carries a revocation obligation.
-  await writeStoredValue(
-    storeKey(),
-    JSON.stringify({ kind: 'revoking', refreshToken }),
-    storageOptions
-  );
+  await writeRecord({ kind: 'revoking', refreshToken, ...retirement });
   assertSignInNotCancelled(signal);
   // The final native write cannot be interrupted. Once it starts, the auth
   // transition owns completion even if the form unmounts. A remount waits
   // for that transition before restoring the account.
-  await writeStoredValue(
-    storeKey(),
-    JSON.stringify({ kind: 'grant', key, refreshToken }),
-    storageOptions
-  );
+  await writeRecord({ kind: 'grant', key, refreshToken, ...retirement });
 }
 
 export function publishMobileGrant(session: MobileUtsSession, epoch: number): void {
   active = { session, epoch, renewals: new Map() };
 }
 
-export async function retireMobileGrant(): Promise<void> {
-  let record: z.infer<typeof recordSchema> | null = null;
+export async function retireMobileGrant(allowLegacy = false): Promise<void> {
+  let record: StoredRecord | null = null;
   try {
     record = await readRecord();
   } catch (error) {
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
     }
-    await deleteStoredValue(storeKey(), storageOptions);
+    await (!allowLegacy
+      ? writeRecord({ kind: 'retired' })
+      : deleteStoredValue(storeKey(), storageOptions));
     active = undefined;
     return;
   }
-  const refreshToken = record?.refreshToken;
-  if (!refreshToken) {
+  if (record === null || record.kind === 'retired') {
+    if (allowLegacy && record?.kind === 'retired') {
+      await deleteStoredValue(storeKey(), storageOptions);
+    } else if (record === null && !allowLegacy) {
+      await writeRecord({ kind: 'retired' });
+    }
     return;
   }
-  await writeStoredValue(
-    storeKey(),
-    JSON.stringify({ kind: 'revoking', refreshToken }),
-    storageOptions
-  );
+  const marker = { legacyRetired: true as const };
+  const retiring: StoredGrant = {
+    kind: 'revoking',
+    refreshToken: record.refreshToken,
+    ...(allowLegacy ? { legacyAllowed: true } : marker),
+  };
+  await writeRecord(retiring);
   active = undefined;
   // If the network is down, the durable retirement cannot restore the account.
   // The next sign-in retries revocation before it can replace this record.
-  await clearRevokedRecord(refreshToken).catch(() => undefined);
+  await clearRevokedRecord(retiring).catch(() => undefined);
 }
 
 async function renewAccess(owner: Active, scope: string): Promise<string> {

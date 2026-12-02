@@ -9,6 +9,7 @@ import {
   resourceOriginOf,
   UTS_ENDPOINTS,
   UTS_MAX_TOKENS_PER_CALL,
+  type UtsEnvironment,
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -62,12 +63,20 @@ function scopesNameIssuerServices(): boolean {
   });
 }
 
-export function mobileUtsConfig() {
-  const environment = UtsEnvironmentSchema.options.find(
+export function mobileUtsEnvironment() {
+  return UtsEnvironmentSchema.options.find(
     candidate =>
       (__DEV__ || candidate !== 'development') &&
       resourceOriginOf(candidate, KILO_API_AUDIENCE) === WEB_BASE_URL
   );
+}
+
+export function mobileUtsRecordKey(environment: UtsEnvironment): string {
+  return `mobile.uts.credentials.v1.${environment}`;
+}
+
+export function mobileUtsConfig() {
+  const environment = mobileUtsEnvironment();
   if (
     !environment ||
     !scopesNameIssuerServices() ||

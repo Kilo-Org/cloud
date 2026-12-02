@@ -86,3 +86,11 @@ export const remoteChatFetch: FetchLike = async (url, request) => {
     ...(body === null ? {} : { stream: () => decoded(body) }),
   };
 };
+
+export const managedChatFetch: FetchLike = async (url, request) => {
+  const response = await remoteChatFetch(url, {
+    ...request,
+    headers: { ...request.headers, [FEATURE_HEADER]: FEATURE },
+  });
+  return response;
+};

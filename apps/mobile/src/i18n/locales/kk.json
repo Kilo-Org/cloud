@@ -232,6 +232,8 @@
     "signInCode": "Кіру кодыңыз:",
     "signInCodeAccessibility": "Кіру коды: {{code}}",
     "openSignInPageInBrowser": "Кіру бетін браузерде ашу",
+    "reconnectThisAccount": "Осы есептік жазбаны қайта қосу",
+    "reconnectWrongAccount": "Бұл браузерде басқа Kilo есептік жазбасымен кіріп тұрсыз. Браузерде Kilo жүйесіне кіру сайтының cookie файлдарын өшіріп, қайталап көріңіз.",
     "copySignInLink": "Кіру сілтемесін көшіру",
     "cancelSignIn": "Кіруден бас тарту",
     "startingSignIn": "Кіру басталуда…",

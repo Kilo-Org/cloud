@@ -231,6 +231,8 @@
     "signInCode": "로그인 코드:",
     "signInCodeAccessibility": "로그인 코드: {{code}}",
     "openSignInPageInBrowser": "브라우저에서 로그인 페이지 열기",
+    "reconnectThisAccount": "이 계정 다시 연결",
+    "reconnectWrongAccount": "이 브라우저에는 다른 Kilo 계정으로 로그인되어 있습니다. 브라우저에서 Kilo 로그인 사이트의 쿠키만 삭제한 후 다시 시도하세요.",
     "copySignInLink": "로그인 링크 복사",
     "cancelSignIn": "로그인 취소",
     "startingSignIn": "로그인 시작 중…",

@@ -232,6 +232,8 @@
     "signInCode": "Kirjautumiskoodisi:",
     "signInCodeAccessibility": "Kirjautumiskoodi: {{code}}",
     "openSignInPageInBrowser": "Avaa kirjautumissivu selaimessa",
+    "reconnectThisAccount": "Yhdistä tämä tili uudelleen",
+    "reconnectWrongAccount": "Olet kirjautunut tässä selaimessa toiselle Kilo-tilille. Poista selaimesta vain Kilon kirjautumissivuston evästeet ja yritä sitten uudelleen.",
     "copySignInLink": "Kopioi kirjautumislinkki",
     "cancelSignIn": "Peruuta kirjautuminen",
     "startingSignIn": "Aloitetaan kirjautumista…",

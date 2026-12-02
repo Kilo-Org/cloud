@@ -231,6 +231,8 @@
     "signInCode": "ລະຫັດເຂົ້າສູ່ລະບົບຂອງທ່ານ:",
     "signInCodeAccessibility": "ລະຫັດເຂົ້າສູ່ລະບົບ: {{code}}",
     "openSignInPageInBrowser": "ເປີດໜ້າເຂົ້າສູ່ລະບົບໃນບຣາວເຊີ",
+    "reconnectThisAccount": "ເຊື່ອມຕໍ່ບັນຊີນີ້ຄືນໃໝ່",
+    "reconnectWrongAccount": "ໃນບຣາວເຊີນີ້ ທ່ານໄດ້ເຂົ້າສູ່ລະບົບດ້ວຍບັນຊີ Kilo ອື່ນ. ລຶບສະເພາະຄຸກກີຂອງເວັບໄຊເຂົ້າສູ່ລະບົບ Kilo ໃນບຣາວເຊີຂອງທ່ານ ແລ້ວລອງໃໝ່.",
     "copySignInLink": "ສຳເນົາລິ້ງເຂົ້າສູ່ລະບົບ",
     "cancelSignIn": "ຍົກເລີກການເຂົ້າສູ່ລະບົບ",
     "startingSignIn": "ກຳລັງເລີ່ມເຂົ້າສູ່ລະບົບ…",

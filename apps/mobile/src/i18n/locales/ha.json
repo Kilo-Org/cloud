@@ -232,6 +232,8 @@
     "signInCode": "Lambar shigarka:",
     "signInCodeAccessibility": "Lambar shiga: {{code}}",
     "openSignInPageInBrowser": "Buɗe shafin shiga a burauza",
+    "reconnectThisAccount": "Sake haɗa wannan asusu",
+    "reconnectWrongAccount": "A wannan burauzar, ka shiga wani asusun Kilo na daban. A burauzarka, goge kukis na shafin shiga Kilo kawai, sannan ka sake gwadawa.",
     "copySignInLink": "Kwafi hanyar haɗin shiga",
     "cancelSignIn": "Soke shiga",
     "startingSignIn": "Ana fara shiga…",

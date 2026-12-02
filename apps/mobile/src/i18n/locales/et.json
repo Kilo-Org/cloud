@@ -232,6 +232,8 @@
     "signInCode": "Sinu sisselogimiskood:",
     "signInCodeAccessibility": "Sisselogimiskood: {{code}}",
     "openSignInPageInBrowser": "Ava sisselogimisleht brauseris",
+    "reconnectThisAccount": "Ühenda see konto uuesti",
+    "reconnectWrongAccount": "Oled selles brauseris sisse logitud teise Kilo kontoga. Kustuta brauserist ainult Kilo sisselogimissaidi küpsised ja proovi siis uuesti.",
     "copySignInLink": "Kopeeri sisselogimislink",
     "cancelSignIn": "Tühista sisselogimine",
     "startingSignIn": "Sisselogimise alustamine…",

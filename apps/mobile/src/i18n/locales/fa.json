@@ -232,6 +232,8 @@
     "signInCode": "کد ورود شما:",
     "signInCodeAccessibility": "کد ورود: {{code}}",
     "openSignInPageInBrowser": "باز کردن صفحهٔ ورود در مرورگر",
+    "reconnectThisAccount": "اتصال دوبارهٔ این حساب",
+    "reconnectWrongAccount": "در این مرورگر با حساب دیگری در Kilo وارد شده‌اید. در مرورگر فقط کوکی‌های وب‌سایت ورود به Kilo را پاک کنید و سپس دوباره تلاش کنید.",
     "copySignInLink": "کپی پیوند ورود",
     "cancelSignIn": "لغو ورود",
     "startingSignIn": "در حال شروع ورود…",

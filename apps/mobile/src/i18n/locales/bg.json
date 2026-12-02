@@ -232,6 +232,8 @@
     "signInCode": "Твоят код за влизане:",
     "signInCodeAccessibility": "Код за влизане: {{code}}",
     "openSignInPageInBrowser": "Отвори страницата за влизане в браузъра",
+    "reconnectThisAccount": "Свържи отново този акаунт",
+    "reconnectWrongAccount": "В този браузър си влязъл в друг акаунт в Kilo. Изтрий от браузъра си само бисквитките за сайта за вход в Kilo и опитай отново.",
     "copySignInLink": "Копирай връзката за влизане",
     "cancelSignIn": "Отмени влизането",
     "startingSignIn": "Започва влизане…",

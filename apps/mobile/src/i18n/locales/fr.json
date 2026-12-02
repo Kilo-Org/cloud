@@ -233,6 +233,8 @@
     "signInCode": "Votre code de connexion :",
     "signInCodeAccessibility": "Code de connexion : {{code}}",
     "openSignInPageInBrowser": "Ouvrir la page de connexion dans le navigateur",
+    "reconnectThisAccount": "Reconnecter ce compte",
+    "reconnectWrongAccount": "Ce navigateur est connecté à un autre compte Kilo. Dans votre navigateur, effacez uniquement les cookies du site de connexion à Kilo, puis réessayez.",
     "copySignInLink": "Copier le lien de connexion",
     "cancelSignIn": "Annuler la connexion",
     "startingSignIn": "Connexion en cours…",

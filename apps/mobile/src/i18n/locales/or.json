@@ -232,6 +232,8 @@
     "signInCode": "ଆପଣଙ୍କ ସାଇନ୍ ଇନ୍ କୋଡ୍:",
     "signInCodeAccessibility": "ସାଇନ୍ ଇନ୍ କୋଡ୍: {{code}}",
     "openSignInPageInBrowser": "ବ୍ରାଉଜରରେ ସାଇନ୍ ଇନ୍ ପୃଷ୍ଠା ଖୋଲନ୍ତୁ",
+    "reconnectThisAccount": "ଏହି ଆକାଉଣ୍ଟକୁ ପୁଣି ଯୋଡ଼ନ୍ତୁ",
+    "reconnectWrongAccount": "ଆପଣ ଏହି ବ୍ରାଉଜରରେ ଅନ୍ୟ ଏକ Kilo ଆକାଉଣ୍ଟରେ ସାଇନ୍ ଇନ୍ ଅଛନ୍ତି। ଆପଣଙ୍କ ବ୍ରାଉଜରରୁ କେବଳ Kilo ସାଇନ୍ ଇନ୍ ୱେବସାଇଟ୍‌ର କୁକିଜ୍ ହଟାନ୍ତୁ, ତା’ପରେ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
     "copySignInLink": "ସାଇନ୍ ଇନ୍ ଲିଙ୍କ୍ କପି କରନ୍ତୁ",
     "cancelSignIn": "ସାଇନ୍ ଇନ୍ ବାତିଲ କରନ୍ତୁ",
     "startingSignIn": "ସାଇନ୍ ଇନ୍ ଆରମ୍ଭ ହେଉଛି…",

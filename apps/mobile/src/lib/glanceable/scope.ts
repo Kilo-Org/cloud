@@ -1,3 +1,4 @@
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   type GatedReadStore,
   readGatedValueForUpdate,
@@ -55,6 +56,22 @@ export function _setScopeStoreForTests(next: GatedReadStore | null): void {
 export async function getSelectedOrganizationId(): Promise<string | null> {
   const organizationId = await readHint(ORGANIZATION_STORAGE_KEY);
   return organizationId;
+}
+
+let publishedSelection: { epoch: number; organizationId: string | null } | undefined = undefined;
+
+export function recordOrganizationForReconnect(organizationId: string | null): void {
+  publishedSelection = { epoch: currentAuthEpoch(), organizationId };
+}
+
+export async function readOrganizationForReconnect() {
+  const epoch = currentAuthEpoch();
+  const selection = publishedSelection;
+  const read =
+    selection?.epoch === epoch
+      ? { status: 'value' as const, value: selection.organizationId }
+      : await readGatedValueForUpdate(readStore, ORGANIZATION_STORAGE_KEY);
+  return { ...read, isCurrent: () => publishedSelection === selection };
 }
 
 /**

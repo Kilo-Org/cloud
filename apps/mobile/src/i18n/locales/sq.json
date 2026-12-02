@@ -232,6 +232,8 @@
     "signInCode": "Kodi yt i hyrjes:",
     "signInCodeAccessibility": "Kodi i hyrjes: {{code}}",
     "openSignInPageInBrowser": "Hap faqen e hyrjes në shfletues",
+    "reconnectThisAccount": "Rilidh këtë llogari",
+    "reconnectWrongAccount": "Në këtë shfletues je i kyçur në një llogari tjetër Kilo. Fshi nga shfletuesi vetëm kukit e faqes së hyrjes në Kilo dhe provo përsëri.",
     "copySignInLink": "Kopjo lidhjen e hyrjes",
     "cancelSignIn": "Anulo hyrjen",
     "startingSignIn": "Po fillon hyrja…",

@@ -44,7 +44,7 @@ const URLS = {
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test.example.com',
   MODEL_EVAL_INGEST_URL: 'https://model-eval-ingest.test.example.com',
   WEBHOOK_AGENT_URL: 'https://hooks.test.example.com',
-  NOTIFICATIONS_WORKER_URL: 'https://notifications.test.example.com',
+  NOTIFICATIONS_WORKER_URL: 'https://notifications.kiloapps.io',
   SESSION_INGEST_WORKER_URL: 'https://session-ingest.test.example.com',
 };
 const SESSION_SYNC_WORKER_URL = 'https://session-sync.test.example.com';
@@ -607,6 +607,21 @@ describe.each(EDGES.filter(edge => edge.variable === 'SECURITY_SYNC_SENDER_AUTH'
       expect(mockMint).toHaveBeenCalledTimes(1);
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(String(mockFetch.mock.calls[0]?.[0])).toBe(edge.url);
+    });
+  }
+);
+
+describe.each(EDGES.filter(edge => edge.variable === 'NOTIFICATIONS_SENDER_AUTH'))(
+  '$name production origin',
+  edge => {
+    test('refuses an unexpected origin before mint or fetch', async () => {
+      const call = await load(edge, 'sts', SECRET, {
+        NOTIFICATIONS_WORKER_URL: 'https://notifications.example.test',
+      });
+      await edge.expectFailure(call(), 'refused');
+
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
     });
   }
 );

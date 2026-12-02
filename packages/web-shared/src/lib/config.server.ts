@@ -400,8 +400,8 @@ export const WEBHOOK_AGENT_INGEST_SENDER_AUTH = getEnvVariable('WEBHOOK_AGENT_IN
 export const SESSION_SYNC_SENDER_AUTH = getEnvVariable('SESSION_SYNC_SENDER_AUTH');
 export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AUTH');
 // The AI gateway's own edge to the same dispatch route: the low-balance push only, under its
-// registered `notifications:low-balance.dispatch` scope. Absent, empty or `legacy` sends the
-// internal API secret; `sts` only in the ai-gateway build.
+// registered `notifications:low-balance.dispatch` scope. Absent or empty keeps the existing
+// NOTIFICATIONS_SENDER_AUTH behavior; `sts` is only used in the ai-gateway build.
 export const NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH = getEnvVariable(
   'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH'
 );

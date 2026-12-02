@@ -74,9 +74,13 @@ type InternalWorkerEndpoint = {
   credentialIsSts: boolean;
 };
 
+// Production custom domain and STS resource origin in services/notifications/wrangler.jsonc.
+const NOTIFICATIONS_PRODUCTION_ORIGIN = 'https://notifications.kiloapps.io';
+
 const resolvedNotificationsSender = resolveServiceSenderAuth({
   auth: NOTIFICATIONS_SENDER_AUTH,
   url: NOTIFICATIONS_WORKER_URL,
+  productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
 
@@ -85,30 +89,13 @@ const resolvedNotificationsSender = resolveServiceSenderAuth({
  * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
  * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
  * The Worker admits only the `web` workload, so an ai-gateway build (`next.config.mjs` inlines
- * `KILO_STS_WORKLOAD`) refuses `sts` here and sends nothing: the gateway's low-balance push uses
- * its own edge below, and its other kinds under this variable stay `legacy`.
+ * `KILO_STS_WORKLOAD`) refuses `sts` here. Only an explicitly configured gateway low-balance
+ * switch selects the separate edge below.
  */
 const notificationsSender: ServiceSenderAuth =
   resolvedNotificationsSender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
     ? { kind: 'refused', reason: 'not_web_workload' }
     : resolvedNotificationsSender;
-
-/**
- * `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH`, the AI gateway's own edge to the same dispatch route:
- * its organization low-balance push carries `notifications:low-balance.dispatch`, a scope STS
- * grants only to `ai-gateway`. The web build sends nothing while this switch asks for a token;
- * the gateway's other dispatch kinds stay on `NOTIFICATIONS_SENDER_AUTH`.
- */
-const lowBalanceSender: ServiceSenderAuth = (() => {
-  const resolved = resolveServiceSenderAuth({
-    auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
-    url: NOTIFICATIONS_WORKER_URL,
-    runtime: process.env,
-  });
-  return resolved.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== 'ai-gateway'
-    ? ({ kind: 'refused', reason: 'not_ai_gateway_workload' } as const)
-    : resolved;
-})();
 
 /** One dispatch edge: its switch, the variable that names it in logs, and its scope. */
 type DispatchEdge = {
@@ -123,19 +110,23 @@ const WEB_DISPATCH_EDGE: DispatchEdge = {
   request: STS_NOTIFICATIONS_INTERNAL_CALL,
 };
 
-const LOW_BALANCE_DISPATCH_EDGE: DispatchEdge = {
-  sender: lowBalanceSender,
-  variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
-  request: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
-};
+const LOW_BALANCE_DISPATCH_EDGE: DispatchEdge | undefined =
+  process.env.KILO_STS_WORKLOAD === 'ai-gateway' && NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH
+    ? {
+        sender: resolveServiceSenderAuth({
+          auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
+          url: NOTIFICATIONS_WORKER_URL,
+          productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
+          runtime: process.env,
+        }),
+        variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+        request: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+      }
+    : undefined;
 
-/**
- * The edge one dispatch uses. Only the AI gateway sends the `low_balance` kind under its own
- * scope; every other dispatch kind keeps the web edge, so a gateway build still sends its other
- * kinds under `NOTIFICATIONS_SENDER_AUTH` exactly as before.
- */
+// With no gateway override, preserve NOTIFICATIONS_SENDER_AUTH for every kind, including low_balance.
 function dispatchEdgeFor(body: InternalDispatchRequest): DispatchEdge {
-  return body.kind === 'low_balance' && process.env.KILO_STS_WORKLOAD === 'ai-gateway'
+  return body.kind === 'low_balance' && LOW_BALANCE_DISPATCH_EDGE
     ? LOW_BALANCE_DISPATCH_EDGE
     : WEB_DISPATCH_EDGE;
 }

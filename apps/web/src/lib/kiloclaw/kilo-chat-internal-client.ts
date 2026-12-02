@@ -23,9 +23,7 @@ const POST_MESSAGE_AS_USER_TIMEOUT_MS = 5_000;
  *
  * The cloud Next.js app runs on Vercel (not Cloudflare), so it can't reach
  * kilo-chat's `WorkerEntrypoint` RPC via service binding the way other
- * Workers do. This client POSTs over plain HTTPS instead, gated by an
- * `x-internal-api-key` header that kilo-chat's `internalApiMiddleware`
- * timing-safe compares against `INTERNAL_API_SECRET`.
+ * Workers do. This client POSTs over HTTPS using the selected service credential.
  *
  * Two env vars are required at runtime:
  * - `KILO_CHAT_INTERNAL_URL` — server-only destination for the internal
@@ -37,14 +35,9 @@ const POST_MESSAGE_AS_USER_TIMEOUT_MS = 5_000;
  *   binding. Already used by other cloud → service integrations.
  */
 
-// Origins the internal API key may be sent to. The destination comes from
-// deploy config (KILO_CHAT_INTERNAL_URL, or the NEXT_PUBLIC_KILO_CHAT_URL
-// fallback), so this is defense in depth: a misconfigured or tampered value
-// must not be able to forward the key (and the prompt) to an unexpected host.
-// `chat.kiloapps.io` is the single deployed
-// kilo-chat origin (services/kilo-chat/wrangler.jsonc). Loopback covers local
-// dev on any port (KILO_PORT_OFFSET can shift it). Add new deployed origins
-// here if kilo-chat ever gains a staging domain.
+// Production custom domain in services/kilo-chat/wrangler.jsonc.
+const KILO_CHAT_PRODUCTION_ORIGIN = 'https://chat.kiloapps.io';
+
 function isAllowedKiloChatOrigin(url: URL): boolean {
   if (url.protocol === 'https:' && url.hostname === 'chat.kiloapps.io') return true;
   if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return true;
@@ -81,31 +74,32 @@ function getKiloChatBaseUrl(): string {
   try {
     parsed = new URL(raw);
   } catch {
-    throw new Error(`${source} is not a valid URL: ${raw}`);
+    throw new Error(`${source} is not a valid URL`);
   }
   if (!isAllowedKiloChatOrigin(parsed)) {
     throw new Error(
       `Refusing to send the internal API key: ${parsed.origin} is not an allowed kilo-chat origin`
     );
   }
-  return raw.replace(/\/$/, '');
+  return raw;
 }
 
 export async function postMessageAsUser(
   params: PostMessageAsUserParams
 ): Promise<PostMessageAsUserResult> {
-  const url = `${getKiloChatBaseUrl()}/internal/v1/post-message-as-user`;
-  // `KILO_CHAT_SENDER_AUTH` (`service-sender-auth.ts`): absent, empty or `legacy` presents the
-  // internal API secret in `x-internal-api-key`, as before; `sts` presents only a
-  // `kilo-chat:messages.post-as-user` STS token, sent to an https origin (loopback in local
-  // development) and never along a redirect.
+  const baseUrl = getKiloChatBaseUrl();
   const sender = resolveServiceSenderAuth({
     auth: KILO_CHAT_SENDER_AUTH,
-    url,
+    url: baseUrl,
+    productionOrigin: KILO_CHAT_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
+  const url = `${baseUrl.replace(/\/$/, '')}/internal/v1/post-message-as-user`;
   const headers = await serviceSenderHeaders({
-    sender,
+    sender:
+      sender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
+        ? { kind: 'refused', reason: 'not_web_workload' }
+        : sender,
     variable: 'KILO_CHAT_SENDER_AUTH',
     label: 'kilo-chat internal client',
     request: STS_KILO_CHAT_MESSAGES_POST_AS_USER,
@@ -131,10 +125,7 @@ export async function postMessageAsUser(
       body: JSON.stringify(params),
       // Internal-only call between services; no caching.
       cache: 'no-store',
-      // Never follow redirects on a request that carries the internal API key:
-      // a misconfigured or redirecting destination must not be able to forward
-      // the secret (and the prompt) to another origin. A redirect fails here
-      // and surfaces as a typed `internal` result below.
+      // Never forward the credential or the prompt, even on a same-origin redirect.
       redirect: 'error',
       signal: AbortSignal.timeout(POST_MESSAGE_AS_USER_TIMEOUT_MS),
     });

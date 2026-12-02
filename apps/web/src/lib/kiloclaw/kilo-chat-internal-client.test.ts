@@ -233,6 +233,21 @@ describe('postMessageAsUser (cloud → kilo-chat internal HTTP)', () => {
 
 describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
   const originalEnv = { ...process.env };
+  const mint = jest.fn();
+
+  // Import the client only after setting the switch read at module load.
+  beforeEach(() => {
+    jest.resetModules();
+    mint.mockReset().mockResolvedValue({ kind: 'token', token: 'chat-token' });
+    jest.doMock('@kilocode/web-shared/lib/service-sender-sts', () => ({
+      serviceSenderToken: mint,
+    }));
+    process.env.KILO_CHAT_SENDER_AUTH = 'sts';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    delete process.env.KILO_STS_WORKLOAD;
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
 
   afterEach(() => {
     process.env = { ...originalEnv };
@@ -241,13 +256,6 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
   });
 
   it('presents only the post-as-user STS token', async () => {
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/service-sender-sts', () => ({
-      serviceSenderToken: jest.fn(async () => ({ kind: 'token', token: 'chat-token' })),
-    }));
-    process.env.KILO_CHAT_SENDER_AUTH = 'sts';
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
 
     const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
@@ -261,19 +269,62 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
 
     await expect(send(VALID_PARAMS)).resolves.toMatchObject({ ok: true });
 
-    const [, init] = fetchSpy.mock.calls[0]!;
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'kilo-chat',
+      scope: 'kilo-chat:messages.post-as-user',
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe('https://chat.kiloapps.io/internal/v1/post-message-as-user');
+    expect(init?.body).toBe(JSON.stringify(VALID_PARAMS));
     const headers = init?.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer chat-token');
     expect(headers['x-internal-api-key']).toBeUndefined();
     expect(init?.redirect).toBe('error');
   });
 
+  it.each([
+    'https://not-chat.example.test',
+    'https://chat.kiloapps.io:8443',
+    'https://localhost:8801',
+    'https://chat.kiloapps.io?not-a-base=1',
+  ])('refuses production STS to %s before mint or fetch', async url => {
+    process.env.KILO_CHAT_INTERNAL_URL = url;
+    const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
+    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+
+    await expect(send(VALID_PARAMS)).rejects.toThrow(
+      /not an allowed kilo-chat origin|allowed https receiver URL/
+    );
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['KILO_STS_WORKLOAD', 'ai-gateway', 'for the web app only'],
+    ['VERCEL_TARGET_ENV', 'staging', 'for Vercel production and local development only'],
+  ])('refuses %s=%s before mint or fetch', async (name, value, message) => {
+    process.env[name] = value;
+    const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
+    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+
+    await expect(send(VALID_PARAMS)).rejects.toThrow(message);
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to the configured secret when minting fails', async () => {
+    mint.mockResolvedValueOnce({ kind: 'failed', failure: { reason: 'unavailable' } });
+    const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
+    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+
+    await expect(send(VALID_PARAMS)).rejects.toThrow('No STS service token');
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('does not mint a token while the switch is legacy', async () => {
-    jest.resetModules();
-    const mint = jest.fn(async () => ({ kind: 'token' as const, token: 'unused' }));
-    jest.doMock('@kilocode/web-shared/lib/service-sender-sts', () => ({
-      serviceSenderToken: mint,
-    }));
     delete process.env.KILO_CHAT_SENDER_AUTH;
     const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
 
@@ -292,6 +343,7 @@ describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
     const [, init] = fetchSpy.mock.calls[0]!;
     const headers = init?.headers as Record<string, string>;
     expect(headers['x-internal-api-key']).toBe('test-internal-secret');
+    expect(init?.redirect).toBe('error');
     expect(headers.Authorization).toBeUndefined();
   });
 });

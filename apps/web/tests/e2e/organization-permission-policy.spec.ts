@@ -204,6 +204,7 @@ async function createMemberPolicyClient(params: {
   email: string;
   pagePath: string;
   organization: { id: string };
+  mintAccountBearer: () => Promise<string>;
 }): Promise<MemberPolicyClient> {
   if (!params.baseURL) throw new Error('Playwright baseURL is required.');
   const baseURL = params.baseURL;
@@ -213,18 +214,7 @@ async function createMemberPolicyClient(params: {
   await expect(contextPage.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
 
   const organizationApi = new URL(`/api/organizations/${params.organization.id}/`, baseURL);
-  const tokenUrl = new URL('user-tokens', organizationApi);
-  const cookies = await context.cookies(tokenUrl.href);
-  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
-  // Keep the short-lived bearer out of Playwright's HTTP traces.
-  const credential = await fetch(tokenUrl, {
-    method: 'POST',
-    headers: { Cookie: cookie },
-    redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
-  });
-  expect(credential.status).toBe(200);
-  const { token } = z.object({ token: z.string().min(1) }).parse(await credential.json());
+  const token = await params.mintAccountBearer();
 
   function getPolicy(os?: PermissionPolicyExecutionOs, etag?: string) {
     const url = new URL('policy/permission', organizationApi);
@@ -1485,6 +1475,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             email: member.email,
             pagePath: managedPath,
             organization: managed,
+            mintAccountBearer: permissionFixture.mintMemberAccountBearer,
           });
           try {
             await expect(button(client.contextPage, 'Inspect member policy')).toHaveCount(0);
@@ -1640,6 +1631,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             email: member.email,
             pagePath: managedPath,
             organization: managed,
+            mintAccountBearer: permissionFixture.mintMemberAccountBearer,
           });
           try {
             await expectMemberPolicyResponse({

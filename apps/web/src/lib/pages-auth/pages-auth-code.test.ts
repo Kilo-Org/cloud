@@ -1,7 +1,3 @@
-import {
-  createDeviceAuthViewerToken,
-  verifyDeviceAuthViewerToken,
-} from '@/lib/device-auth/device-auth-viewer-token';
 import { createSignedToken } from '@/lib/signed-token';
 import { createPagesAuthCode, verifyPagesAuthCode } from './pages-auth-code';
 
@@ -48,16 +44,12 @@ describe('pages-auth-code', () => {
 
   test('a signed token minted for another purpose is not a Pages code', async () => {
     expect(
-      await verifyPagesAuthCode(await createDeviceAuthViewerToken('ABCD-EFGH', 'user-1'))
+      await verifyPagesAuthCode(await createSignedToken({ code: 'ABCD-EFGH', userId: 'user-1' }))
     ).toBeNull();
     expect(await verifyPagesAuthCode(await createSignedToken({ ...grant }))).toBeNull();
     expect(
       await verifyPagesAuthCode(await createSignedToken({ ...grant, purpose: 'other' }))
     ).toBeNull();
-  });
-
-  test('a Pages code is not accepted as a device-auth viewer token', async () => {
-    expect(await verifyDeviceAuthViewerToken(await createPagesAuthCode(grant))).toBeNull();
   });
 
   test.each([

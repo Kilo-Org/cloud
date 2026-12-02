@@ -105,10 +105,7 @@ import {
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_EXCHANGE_SAFE_CLAIM_NAMES,
-  isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
-  type KiloCredentialExchangeEligibilityPolicy,
-  type KiloTokenPolicyClaims,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { waitUntil } from '@vercel/functions';
 import {
@@ -1234,48 +1231,9 @@ async function verifyKiloApiBearer(requestHeaders: Headers) {
   }
 }
 
-export async function getUserFromBearerForCredentialExchange(
-  requestHeaders: Headers,
-  policy: KiloCredentialExchangeEligibilityPolicy
-): Promise<GetAuthResponse> {
-  const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
-  if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
-  if (!auth) return authError(401, 'Unauthorized', '?');
-
-  if (auth.claims.env !== process.env.NODE_ENV) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
-
-  const user = await findUserById(auth.userId, db);
-  if (!user || !isKiloUserCredentialPepperCurrent(auth.claims, user.api_token_pepper)) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
-
-  const result = await validateUserAuthorization({
-    kiloUserId: auth.userId,
-    user,
-    opts: { adminOnly: false },
-    isNewUser: false,
-    deviceSessionId: auth.claims.deviceSessionId,
-  });
-  if (!result.user) return result;
-  if (!isKiloCredentialExchangeEligible(auth, policy)) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
-  return result;
-}
-
-// Spreading the shared `ReadonlySet<string>` widens the literal array to `string[]`, so the
-// `satisfies` that used to type-check the whole allow-list sits on the account-only claims.
-const accountOnlyClaimNames = [
-  'deviceSessionId',
-  'organizationId',
-  'organizationRole',
-] satisfies (keyof KiloTokenPolicyClaims)[];
-
 const accountBearerClaimNames: ReadonlySet<string> = new Set([
   ...KILO_EXCHANGE_SAFE_CLAIM_NAMES,
-  ...accountOnlyClaimNames,
+  'deviceSessionId',
 ]);
 
 export async function getUserFromAccountBearer(requestHeaders: Headers): Promise<GetAuthResponse> {
@@ -1284,7 +1242,7 @@ export async function getUserFromAccountBearer(requestHeaders: Headers): Promise
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   const { userId, claims, claimNames } = auth;
-  const { tokenPurpose, deviceSessionId, organizationId, credentialExchange } = claims;
+  const { tokenPurpose, deviceSessionId, credentialExchange } = claims;
   if (
     claims.env !== process.env.NODE_ENV ||
     claims.apiTokenPepper === undefined ||
@@ -1323,9 +1281,7 @@ export async function getUserFromAccountBearer(requestHeaders: Headers): Promise
       return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, userId);
     }
   }
-
-  // The caller authorizes the requested organization against this signed binding, not a header.
-  return { ...result, organizationId };
+  return result;
 }
 
 const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false };

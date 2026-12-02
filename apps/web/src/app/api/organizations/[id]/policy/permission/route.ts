@@ -29,12 +29,6 @@ export async function GET(
     const id = uuidSchema.safeParse((await params).id);
     if (!id.success) return errorResponse(400, 'Invalid organization ID');
     const organizationId = id.data.toLowerCase();
-    if (auth.organizationId !== undefined && auth.organizationId.toLowerCase() !== organizationId) {
-      return errorResponse(
-        403,
-        'Organization credential does not match the requested organization'
-      );
-    }
 
     const query = new URL(request.url).searchParams;
     const os = PermissionPolicyExecutionOsSchema.optional().safeParse(query.get('os') ?? undefined);

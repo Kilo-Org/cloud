@@ -3,10 +3,7 @@ import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
-import {
-  getUserFromAuth,
-  getUserFromBearerForCredentialExchange,
-} from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   baseProcedure,
   createTRPCContext,
@@ -291,10 +288,7 @@ describe('verified scoped web authentication', () => {
     expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
     expect(mockGetServerSession).toHaveBeenCalled();
   });
-  it('rejects scoped general credential exchange and missing trusted path in lower-level validation', async () => {
-    expect(
-      (await getUserFromBearerForCredentialExchange(bearer(), { legacy: 'five-year-api' })).user
-    ).toBeNull();
+  it('rejects scoped credentials without a trusted path in lower-level validation', async () => {
     const headers = bearer();
     headers.set('x-pathname', '/api/user');
     await expect(validateAuthorizationHeader(headers)).resolves.toHaveProperty(

@@ -165,12 +165,12 @@ test('returns a disabled envelope and matches only the exact opaque tag', async 
   }
 });
 
-test('rejects missing bearer, wrong organization binding, and non-members', async () => {
+test('rejects missing bearers, retired organization-scoped bearers, and non-members', async () => {
   expect((await request()).status).toBe(401);
   const outsider = await createUser();
   expect((await request({ token: await accountToken(outsider) })).status).toBe(403);
-  const bound = await accountToken(member, crypto.randomUUID());
-  expect((await request({ token: bound })).status).toBe(403);
+  const bound = await accountToken(member, organizationId);
+  expect((await request({ token: bound })).status).toBe(401);
 });
 
 test('does not match validators across accounts or organizations', async () => {

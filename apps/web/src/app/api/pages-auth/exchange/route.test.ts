@@ -14,7 +14,7 @@ import {
   type UtsFixture,
   type UtsFixtureFeed,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
-import { createDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewer-token';
+import { createSignedToken } from '@/lib/signed-token';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
 import { isPagesMemberSearchProofFor } from '@/lib/pages-auth/pages-member-search-proof';
 import { getUserAuthProviders } from '@/lib/user';
@@ -349,7 +349,10 @@ describe('POST /api/pages-auth/exchange', () => {
     const code = await codeFor();
     const tampered = code.slice(0, -1) + (code.at(-1) === 'a' ? 'b' : 'a');
 
-    for (const candidate of [tampered, await createDeviceAuthViewerToken('ABCD-EFGH', 'user-1')]) {
+    for (const candidate of [
+      tampered,
+      await createSignedToken({ code: 'ABCD-EFGH', userId: 'user-1' }),
+    ]) {
       const response = await exchange({
         code: candidate,
         audience: PAGES,
@@ -531,7 +534,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
     test('refuses a device-auth viewer token and a sign-in code', async () => {
       for (const candidate of [
-        await createDeviceAuthViewerToken('ABCD-EFGH', 'user-1'),
+        await createSignedToken({ code: 'ABCD-EFGH', userId: 'user-1' }),
         await codeFor(),
       ]) {
         const response = await exchange({ token: candidate, audience: PAGES });

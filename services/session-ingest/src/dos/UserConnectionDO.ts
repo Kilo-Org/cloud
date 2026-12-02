@@ -3000,14 +3000,14 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.closeWebGrant(ws, 'unavailable');
       return;
     }
-    if (now < (current.grantRetryAt ?? 0)) return;
+    const backingOff = now < (current.grantRetryAt ?? 0);
     const requireFresh = now >= this.webGrantRefreshAt(current);
     const { sub, sid, issuedAt } = grant;
     const result = await checkUtsSession(
       this.env,
       { sub, sid, issuedAt },
       promise => this.ctx.waitUntil(promise),
-      requireFresh
+      backingOff ? 'held-only' : requireFresh ? 'refresh' : undefined
     );
     const latest = this.currentWebGrant(ws, grant);
     if (!latest) return;

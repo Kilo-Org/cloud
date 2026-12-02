@@ -142,6 +142,8 @@ export type RevocationFeed = {
    * is over 30 s old.
    */
   read(maxHeadAgeMs: number, scope: CallScope, requireFresh?: boolean): Promise<FeedRead>;
+  /** Reads the held verified list without starting or waiting for a refresh. */
+  held(maxHeadAgeMs: number): FeedRead;
   /** Whether no copy was ever held. */
   cold(): boolean;
   /** Takes a head and list loaded elsewhere (the UTS bootstrap); false when the head does not count. */
@@ -229,6 +231,18 @@ export function createRevocationFeed(
     return started;
   }
 
+  function unavailable(now: number): FeedRead {
+    return {
+      status: 'unavailable',
+      retryAfterSeconds: retryAfterSeconds(failure?.retryAt ?? now, now),
+    };
+  }
+
+  function held(maxHeadAgeMs: number, now = Date.now()): FeedRead {
+    if (copy === null || now - copy.headAt > maxHeadAgeMs) return unavailable(now);
+    return { status: 'ok', list: copy.list, headAt: copy.headAt };
+  }
+
   async function read(
     maxHeadAgeMs: number,
     scope: CallScope,
@@ -266,18 +280,13 @@ export function createRevocationFeed(
         start(scope, now);
       }
 
-      if (needsRefresh || copy === null || headAge > maxHeadAgeMs) {
-        return {
-          status: 'unavailable',
-          retryAfterSeconds: retryAfterSeconds(failure?.retryAt ?? now, now),
-        };
-      }
-      return { status: 'ok', list: copy.list, headAt: copy.headAt };
+      return needsRefresh ? unavailable(now) : held(maxHeadAgeMs, now);
     }
   }
 
   return {
     read,
+    held,
     cold: () => copy === null,
     install(opened, at) {
       if (!adopt(opened, at)) return false;

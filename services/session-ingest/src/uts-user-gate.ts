@@ -3,7 +3,11 @@ import {
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
 } from '@kilocode/uts-contracts';
-import type { BrowserSessionRecord, RecordCheckResult } from '@kilocode/verify';
+import type {
+  BrowserSessionCheckContext,
+  BrowserSessionRecord,
+  RecordCheckResult,
+} from '@kilocode/verify';
 
 import type { Env } from './env';
 
@@ -49,7 +53,7 @@ export function checkUtsSession(
   env: Env,
   record: BrowserSessionRecord,
   waitUntil: (promise: Promise<unknown>) => void,
-  requireFreshFeed = false
+  feed?: BrowserSessionCheckContext['feed']
 ): Promise<RecordCheckResult> {
-  return userGate.checkSession(record, userBearerEnv(env), { waitUntil, requireFreshFeed });
+  return userGate.checkSession(record, userBearerEnv(env), { waitUntil, feed });
 }

@@ -206,6 +206,11 @@ export type RecordCheckResult =
     }
   | { ok: false; status: 503; reason: 'revocation_unavailable'; retryAfterSeconds?: number };
 
+export type BrowserSessionCheckContext = {
+  waitUntil: WaitUntil;
+  feed?: 'refresh' | 'held-only';
+};
+
 export type Verifier<RequireAddress extends boolean = true> = {
   /**
    * Checks the bearer credential of `input` (a request or its `Authorization` header value)
@@ -225,12 +230,12 @@ export type Verifier<RequireAddress extends boolean = true> = {
    */
   warm(ctx: { waitUntil: WaitUntil }): void;
   /**
-   * Checks a browser session against the revocation feed. A caller with a fixed freshness
-   * deadline can require a successful refresh instead of accepting a cached list.
+   * Checks a browser session against the revocation feed. A caller can require a refresh or
+   * inspect only the held verified list without touching the network.
    */
   checkBrowserSession(
     record: BrowserSessionRecord,
-    ctx: { waitUntil: WaitUntil; requireFreshFeed?: boolean }
+    ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult>;
   /**
    * Checks a UTS token record, as `checkBrowserSession` does, plus its signing key. Never feed it a
@@ -702,33 +707,58 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     );
   }
 
+  function checkRecordAgainstFeed(
+    read: FeedRead,
+    record: BrowserSessionRecord,
+    kid: string | null,
+    reportHead = false
+  ): RecordCheckResult {
+    if (read.status === 'unavailable') {
+      return {
+        ok: false,
+        status: 503,
+        reason: 'revocation_unavailable',
+        retryAfterSeconds: read.retryAfterSeconds,
+      };
+    }
+    const list = read.list;
+    if (kid !== null && list.revokedKids.has(kid)) return refused('revoked_key');
+    if (list.revokedSids.has(record.sid)) return refused('revoked_session');
+    const revokedBefore = list.revokedBefore.get(record.sub);
+    if (revokedBefore !== undefined && revokedBefore >= record.issuedAt) {
+      return refused('revoked_session');
+    }
+    if (list.blockedAccounts.has(record.sub)) return refused('account_blocked');
+    return reportHead ? { ok: true, feedHeadAt: read.headAt } : { ok: true };
+  }
+
   /** A validated record against the feed: its key when it has one, then the session rule. */
   async function checkRecord(
     issuer: UtsIssuer,
     record: BrowserSessionRecord,
     kid: string | null,
-    ctx: { waitUntil: WaitUntil; requireFreshFeed?: boolean }
+    ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult> {
+    if (ctx.feed === 'held-only') {
+      return checkRecordAgainstFeed(
+        issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
+        record,
+        kid
+      );
+    }
+    const requireFresh = ctx.feed === 'refresh';
     const scope = newCallScope();
     try {
-      const read = await recordFeed(issuer, scope, ctx.requireFreshFeed);
-      if (read.status === 'unavailable') {
-        return {
-          ok: false,
-          status: 503,
-          reason: 'revocation_unavailable',
-          retryAfterSeconds: read.retryAfterSeconds,
-        };
+      const read = await recordFeed(issuer, scope, requireFresh);
+      if (requireFresh && read.status === 'unavailable') {
+        const held = checkRecordAgainstFeed(
+          issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
+          record,
+          kid
+        );
+        if (!held.ok && held.status === 401) return held;
       }
-      const list = read.list;
-      if (kid !== null && list.revokedKids.has(kid)) return refused('revoked_key');
-      if (list.revokedSids.has(record.sid)) return refused('revoked_session');
-      const revokedBefore = list.revokedBefore.get(record.sub);
-      if (revokedBefore !== undefined && revokedBefore >= record.issuedAt) {
-        return refused('revoked_session');
-      }
-      if (list.blockedAccounts.has(record.sub)) return refused('account_blocked');
-      return ctx.requireFreshFeed ? { ok: true, feedHeadAt: read.headAt } : { ok: true };
+      return checkRecordAgainstFeed(read, record, kid, requireFresh);
     } finally {
       handOff(scope, ctx.waitUntil);
     }

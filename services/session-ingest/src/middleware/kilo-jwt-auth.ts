@@ -169,7 +169,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
           issuedAt: consumed.session.issuedAt,
         },
         promise => ctx?.waitUntil(promise),
-        true
+        'refresh'
       );
       if (!check.ok) {
         console.warn({ event: 'session_ingest_relay_ticket_refused', reason: check.reason });

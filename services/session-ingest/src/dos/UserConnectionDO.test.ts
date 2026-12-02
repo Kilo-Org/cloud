@@ -681,17 +681,18 @@ describe('UserConnectionDO', () => {
           WORKER_ENV: 'production',
           UTS_FEED: fixture.feed,
         });
+        const sid = crypto.randomUUID();
         const viewer = createMockWs(['web'], {
           role: 'web',
           connectionId: 'scoped-viewer',
           subscribedSessions: [],
           kiloUserId: 'usr_1',
-          grant: { sub: 'usr_1', sid: crypto.randomUUID(), issuedAt, expiresAt },
+          grant: { sub: 'usr_1', sid, issuedAt, expiresAt },
           grantCheckBy: start + 30_000,
         });
         socket.mockCtx.addSocket(viewer);
         const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
-        return { ...socket, viewer, fixture, start, expiresAt, clock };
+        return { ...socket, viewer, fixture, start, sid, expiresAt, clock };
       }
 
       it('does not restore a subscription whose grant ends during its database read', async () => {
@@ -799,6 +800,49 @@ describe('UserConnectionDO', () => {
           expect(viewer.close).toHaveBeenCalledWith(1013, 'Sign-in unavailable');
         } finally {
           fixture.setHeadAgeSeconds(0);
+        }
+      });
+
+      it('refuses a command during refresh backoff after another viewer loads its revocation', async () => {
+        const { doInstance, mockCtx, viewer, fixture, start, sid, clock } = await openViewer(90);
+        const cli = addCliSocket(mockCtx, 'cli-1');
+        clock.mockReturnValue(start + 20_000);
+        fixture.setHeadAgeSeconds(20);
+        try {
+          await doInstance.alarm();
+          expect(viewer.deserializeAttachment()).toMatchObject({ grantRetryAt: start + 25_000 });
+
+          clock.mockReturnValue(start + 21_000);
+          fixture.setHeadAgeSeconds(0);
+          await fixture.setRevokedSessions([sid]);
+          const other = createMockWs(['web'], {
+            role: 'web',
+            connectionId: 'other-viewer',
+            subscribedSessions: [],
+            kiloUserId: 'usr_1',
+            grant: {
+              sub: 'usr_1',
+              sid: crypto.randomUUID(),
+              issuedAt: start / 1000,
+              expiresAt: start / 1000 + 90,
+            },
+            grantCheckBy: start + 31_000,
+          });
+          mockCtx.addSocket(other);
+          await doInstance.webSocketMessage(
+            other as never,
+            JSON.stringify({ type: 'ping', nonce: 'refresh-feed' })
+          );
+          expect(other.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 51_000 });
+
+          const calls = fixture.calls.head;
+          await sendCommand(doInstance, viewer, { id: 'list', command: 'list_models' });
+          expect(viewer.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+          expect(allSent(cli).some(frame => frame.type === 'command')).toBe(false);
+          expect(fixture.calls.head).toBe(calls);
+        } finally {
+          fixture.setHeadAgeSeconds(0);
+          await fixture.setRevokedSessions([]);
         }
       });
 

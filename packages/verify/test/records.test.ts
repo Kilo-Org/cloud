@@ -243,7 +243,7 @@ describe('checkBrowserSession', () => {
     list(h, { revokedSids: new Set([SID]) });
 
     await expect(
-      h.verifier.checkBrowserSession(record, { ...h.ctx, requireFreshFeed: true })
+      h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'refresh' })
     ).resolves.toEqual({ ok: false, status: 401, reason: 'revoked_session' });
   });
 
@@ -254,7 +254,7 @@ describe('checkBrowserSession', () => {
     await expect(h.verifier.checkBrowserSession(record, h.ctx)).resolves.toEqual({ ok: true });
 
     await expect(
-      h.verifier.checkBrowserSession(record, { ...h.ctx, requireFreshFeed: true })
+      h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'refresh' })
     ).resolves.toEqual({ ok: true, feedHeadAt: headAt });
   });
 
@@ -264,8 +264,21 @@ describe('checkBrowserSession', () => {
     h.feed.mode = 'fail';
 
     await expect(
-      h.verifier.checkBrowserSession(record, { ...h.ctx, requireFreshFeed: true })
+      h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'refresh' })
     ).resolves.toMatchObject({ ok: false, status: 503, reason: 'revocation_unavailable' });
+  });
+
+  it('preserves a held revocation when a required refresh fails', async () => {
+    const record = { sub: SUB, sid: SID, issuedAt: nowSeconds() - 10 };
+    list(h, { revokedSids: new Set([SID]) });
+    await expect(
+      h.verifier.checkBrowserSession({ ...record, sid: OTHER_SID }, h.ctx)
+    ).resolves.toEqual({ ok: true });
+    h.feed.mode = 'fail';
+
+    await expect(
+      h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'refresh' })
+    ).resolves.toEqual({ ok: false, status: 401, reason: 'revoked_session' });
   });
 });
 

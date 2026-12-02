@@ -13,6 +13,7 @@ import {
   PAT_PREFIX,
   createVerifier,
   failureResponse,
+  type BrowserSessionCheckContext,
   type BrowserSessionRecord,
   type RecordCheckResult,
   type UtsScopeRegistry,
@@ -181,7 +182,7 @@ export type UtsUserGate<Route extends string> = {
   checkSession(
     record: BrowserSessionRecord,
     env: UserBearerEnv,
-    ctx: { waitUntil: WaitUntil; requireFreshFeed?: boolean }
+    ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult>;
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;

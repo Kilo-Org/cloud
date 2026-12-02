@@ -59,6 +59,8 @@ import {
   restoreDestroyedInstance,
   workerInstanceId,
 } from '@/lib/kiloclaw/instance-registry';
+import { requireClawBrowserGrant } from '@/lib/kiloclaw/browser-grant';
+import { CLAW_STATUS_READ_SCOPE } from '@kilocode/uts-contracts';
 import { clearSubscriptionLifecycleAfterInstanceDestroy } from '@/lib/kiloclaw/instance-lifecycle';
 import { encryptProvisionSecretsForWorker } from '@/lib/kiloclaw/provision-secrets';
 import { handleProvisionError } from '@/lib/kiloclaw/provision-error-handler';
@@ -431,6 +433,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
       } satisfies KiloClawDashboardStatus;
     }
 
+    await requireClawBrowserGrant(ctx.user.id, instance, input.organizationId, CLAW_STATUS_READ_SCOPE);
     const client = new KiloClawInternalClient();
     const [status, inboundEmailAddress] = await Promise.all([
       client.getStatus(ctx.user.id, workerInstanceId(instance)),

@@ -1,4 +1,10 @@
 import {
+  CLAW_BROWSER_GRANT_PATH,
+  CLAW_BROWSER_GRANT_TTL_SECONDS,
+  ClawBrowserGrantClaimsSchema,
+  ClawBrowserGrantTargetSchema,
+  KILO_WEB_CLIENT_ID,
+  LEGACY_SESSION_AMR,
   SessionHandleSchema,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_PATH,
@@ -43,6 +49,7 @@ import type { HandleInput } from './store';
  */
 
 const BROWSER_SESSION_PATHS = [
+  CLAW_BROWSER_GRANT_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_BROWSER_SESSION_END_PATH,
@@ -137,6 +144,56 @@ async function mintSessionToken(
   );
 }
 
+async function mintClawBrowserGrant(
+  params: Params,
+  deps: WebClientDeps,
+  caller: Caller
+): Promise<Response> {
+  if (!deps.clawBrowserGrants) return oauthError('invalid_scope', 400, 'grant unavailable');
+  const scope = params.one('scope');
+  const instance = params.one('claw_instance');
+  const org = params.one('org');
+  if (scope.status !== 'present' || instance.status !== 'present' || org.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'invalid KiloClaw target');
+  }
+  const target = ClawBrowserGrantTargetSchema.safeParse({
+    scope: scope.value,
+    claw_instance: instance.value,
+    ...(org.status === 'present' ? { org: org.value } : {}),
+  });
+  if (!target.success) return oauthError('invalid_request', 400, 'invalid KiloClaw target');
+
+  // The authenticated Web BFF owns the instance registry and checks access to the target.
+  // Only the issuer session determines the actor, session ID and expiration.
+  const result = await deps.sessions(sessions => sessions.read(caller));
+  if (result.outcome !== 'active') return refusal(result.outcome);
+  const session = result.session;
+  if (session.amr.includes(LEGACY_SESSION_AMR)) return invalidSession();
+  const iat = Math.floor(deps.now() / 1000);
+  const exp = Math.min(
+    iat + CLAW_BROWSER_GRANT_TTL_SECONDS,
+    Math.floor(session.idleExpiresAt.getTime() / 1000),
+    Math.floor(session.expiresAt.getTime() / 1000)
+  );
+  if (exp <= iat) return invalidSession();
+  const claims = ClawBrowserGrantClaimsSchema.parse({
+    ...target.data,
+    iss: deps.config.endpoints.issuer,
+    aud: 'kilo-api',
+    client_id: KILO_WEB_CLIENT_ID,
+    sub: session.subject,
+    sid: session.sessionId,
+    jti: crypto.randomUUID(),
+    iat,
+    exp,
+    env: deps.config.environment,
+  });
+  const signed = await deps.sign(session.sessionId, [claims]);
+  if (signed.status !== 'signed') return temporarilyUnavailable();
+  if (exp <= Math.floor(deps.now() / 1000)) return invalidSession();
+  return jsonResponse({ access_token: signed.tokens[0] }, 200, { Pragma: 'no-cache' });
+}
+
 async function serve(
   path: BrowserSessionPath,
   params: Params,
@@ -145,6 +202,8 @@ async function serve(
 ): Promise<Response> {
   const input: HandleInput = { environment: deps.config.environment, ...caller };
   switch (path) {
+    case CLAW_BROWSER_GRANT_PATH:
+      return await mintClawBrowserGrant(params, deps, caller);
     case UTS_BROWSER_SESSION_READ_PATH: {
       const result = await deps.sessions(sessions => sessions.read(caller));
       if (result.outcome !== 'active') return refusal(result.outcome);

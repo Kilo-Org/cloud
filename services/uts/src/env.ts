@@ -230,6 +230,7 @@ export type Env = {
   KILO_WEB_BRIDGE_JWKS?: string;
   /** `true` turns on the `kilo-web` legacy bridge (src/bff/token.ts); anything else keeps it off. */
   LEGACY_BRIDGE_ENABLED?: string;
+  UTS_CLAW_BROWSER_GRANTS?: string;
   /**
    * `true` offers the home-widget exchange at the token endpoint (src/home-widget/exchange.ts);
    * absent keeps it off, and any other value keeps it off and is logged.

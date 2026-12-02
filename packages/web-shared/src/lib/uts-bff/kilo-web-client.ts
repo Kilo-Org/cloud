@@ -1,5 +1,7 @@
 import 'server-only';
 import {
+  CLAW_BROWSER_GRANT_PATH,
+  type ClawBrowserGrantTarget,
   BrowserSessionEndSchema,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
@@ -130,6 +132,7 @@ export type KiloWebClient = {
   }): Promise<KiloWebOutcome<{ handle: string; session: BrowserSession }>>;
   /** The live session a handle names. It moves no clock. */
   readSession(handle: string): Promise<KiloWebOutcome<BrowserSession>>;
+  mintClawGrant(handle: string, target: ClawBrowserGrantTarget): Promise<KiloWebOutcome<{ access_token: string }>>;
   /** Mints the bootstrap scope and drops the token; UTS moves the idle clock at most every 5 min. */
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
   /** An account API bearer for server-to-server use only. */
@@ -371,6 +374,15 @@ export function createKiloWebClient(config: {
         value: { handle: answer.value.session_handle, session: sessionOf(answer.value) },
       };
     },
+
+    mintClawGrant: (handle, target) =>
+      onHandle(handle, () =>
+        call(
+          CLAW_BROWSER_GRANT_PATH,
+          { session_handle: handle, ...target },
+          z.strictObject({ access_token: z.string().min(1) })
+        )
+      ),
 
     readSession: handle =>
       onHandle(handle, async () => {

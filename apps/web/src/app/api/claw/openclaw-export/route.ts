@@ -9,6 +9,8 @@ import {
   getActiveOrgInstance,
   workerInstanceId,
 } from '@/lib/kiloclaw/instance-registry';
+import { requireClawBrowserGrant } from '@/lib/kiloclaw/browser-grant';
+import { CLAW_WORKSPACE_EXPORT_SCOPE } from '@kilocode/uts-contracts';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
@@ -84,6 +86,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       await requireKiloClawAccess(user.id);
       instance = await getActiveInstance(user.id);
     }
+    if (instance) await requireClawBrowserGrant(user.id, instance, organizationId ?? null, CLAW_WORKSPACE_EXPORT_SCOPE);
   } catch (err) {
     if (err instanceof TRPCError) {
       if (err.code === 'FORBIDDEN' || err.code === 'UNAUTHORIZED') {
@@ -91,6 +94,9 @@ export async function POST(request: NextRequest): Promise<Response> {
       }
       if (err.code === 'NOT_FOUND') {
         return jsonError(err.message, 404);
+      }
+      if (err.code === 'SERVICE_UNAVAILABLE') {
+        return jsonError('KiloClaw authorization unavailable', 503);
       }
     }
     console.error('[openclaw-export] failed to resolve instance access:', err);

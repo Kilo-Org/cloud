@@ -4,6 +4,7 @@ export * from './account-operator';
 export * from './attestation';
 export * from './bot-token';
 export * from './browser-sessions';
+export * from './claw-browser-grant';
 export * from './ci';
 export * from './clients';
 export * from './environment';

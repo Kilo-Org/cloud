@@ -1,6 +1,10 @@
 import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
+  ClawBrowserGrantClaimsSchema,
+  type ClawBrowserGrantTarget,
+  LEGACY_SESSION_AMR,
+  UTS_ACCESS_TOKEN_TYPE,
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
@@ -9,6 +13,7 @@ import {
   firstPartyClient,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -751,6 +756,58 @@ export async function readBoundBrowserSubject(
     return { status: 'ended', wellFormedHandle: true };
   }
   return { status: 'admitted', userId: admission.userId };
+}
+
+const clawGrantKeys = new Map<UtsEnvironment, JWTVerifyGetKey>();
+
+/** Keep the exact resource grant inside the BFF; never return it to the browser. */
+export async function admitClawBrowserGrant(
+  setup: BrowserSessionSetup,
+  cookieHeader: string | null,
+  userId: string,
+  target: ClawBrowserGrantTarget
+): Promise<'admitted' | 'denied' | 'unavailable'> {
+  const live = await readBrowserSession(setup, cookieHeader);
+  if (live.status === 'unavailable') return 'unavailable';
+  if (live.status !== 'active' || live.session.amr.includes(LEGACY_SESSION_AMR)) return 'denied';
+  const admission = await admitSubject(live.session);
+  if (
+    admission.decision !== 'admit' ||
+    admission.userId !== userId ||
+    !isBrowserSessionBindingCurrent(live.binding, admission.pepper)
+  ) return 'denied';
+
+  const minted = await setup.client.mintClawGrant(live.handle, target);
+  if (minted.kind === 'retryable') return 'unavailable';
+  if (minted.kind !== 'ok') return 'denied';
+
+  let keys = clawGrantKeys.get(setup.environment);
+  if (!keys) {
+    keys = createRemoteJWKSet(new URL(UTS_ENDPOINTS[setup.environment].jwksUri));
+    clawGrantKeys.set(setup.environment, keys);
+  }
+  let payload: unknown;
+  try {
+    ({ payload } = await jwtVerify(minted.value.access_token, keys, {
+      algorithms: ['EdDSA'],
+      typ: UTS_ACCESS_TOKEN_TYPE,
+      issuer: setup.issuer,
+      audience: 'kilo-api',
+      maxTokenAge: 30,
+    }));
+  } catch (error) {
+    return error instanceof errors.JWKSTimeout || !(error instanceof errors.JOSEError)
+      ? 'unavailable'
+      : 'denied';
+  }
+  const grant = ClawBrowserGrantClaimsSchema.safeParse(payload);
+  if (!grant.success) return 'denied';
+  const claims = grant.data;
+  return claims.env === setup.environment && claims.sub === userId &&
+    claims.sid === live.session.session_id && claims.scope === target.scope &&
+    claims.claw_instance === target.claw_instance && claims.org === target.org
+    ? 'admitted'
+    : 'denied';
 }
 
 /**

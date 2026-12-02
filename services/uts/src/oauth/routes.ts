@@ -286,6 +286,7 @@ export function oauthService(
             ? { status: 'on', authority: noSsoAuthority, keys: () => legacyBridgeKeys(env) }
             : { status: 'off' },
         windows: handleWindows,
+        clawBrowserGrants: env.UTS_CLAW_BROWSER_GRANTS === 'on',
         now: Date.now,
       },
       clients: thirdPartyClients({

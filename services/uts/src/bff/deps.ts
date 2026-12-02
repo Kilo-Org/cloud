@@ -53,6 +53,7 @@ export type WebClientDeps = {
   bridge: LegacyBridge;
   /** Per-isolate call windows of each session handle (src/bff/limits.ts). */
   windows: HandleWindows;
+  clawBrowserGrants?: boolean;
   /** Milliseconds since the epoch. */
   now: () => number;
 };

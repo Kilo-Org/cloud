@@ -70,6 +70,7 @@ export const UtsAccessTokenClaimsSchema = z
     jti: z.uuid(),
     scope: UtsScopeSchema,
     org: z.uuid().optional(),
+    claw_instance: z.uuid().optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
     sid: z.uuid().optional(),

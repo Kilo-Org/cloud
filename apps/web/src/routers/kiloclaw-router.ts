@@ -98,6 +98,8 @@ import {
   workerInstanceId,
   type ActiveKiloClawInstance,
 } from '@/lib/kiloclaw/instance-registry';
+import { requireClawBrowserGrant } from '@/lib/kiloclaw/browser-grant';
+import { CLAW_STATUS_READ_SCOPE } from '@kilocode/uts-contracts';
 import { encryptProvisionSecretsForWorker } from '@/lib/kiloclaw/provision-secrets';
 import { handleProvisionError } from '@/lib/kiloclaw/provision-error-handler';
 import {
@@ -3155,6 +3157,7 @@ export const kiloclawRouter = createTRPCRouter({
         let botName: string | null = null;
         let botEmoji: string | null = null;
         try {
+          await requireClawBrowserGrant(ctx.user.id, instance, instance.organizationId, CLAW_STATUS_READ_SCOPE);
           const workerStatus = await client.getStatus(ctx.user.id, workerInstanceId(instance));
           status = workerStatus.status;
           botName = workerStatus.botName;
@@ -3192,6 +3195,7 @@ export const kiloclawRouter = createTRPCRouter({
       return createNoInstanceStatus(ctx.user.id, legacyWorkerUrl);
     }
 
+    await requireClawBrowserGrant(ctx.user.id, instance, null, CLAW_STATUS_READ_SCOPE);
     if (isFakeSeedInstance(instance)) {
       return createFakeSeedInstanceStatus(instance, legacyWorkerUrl);
     }

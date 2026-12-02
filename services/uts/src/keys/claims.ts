@@ -50,6 +50,7 @@ export const SignableClaimsSchema = z
     scope: ScopeSchema,
     nbf: NumericDateSchema.optional(),
     org: z.string().min(1).optional(),
+    claw_instance: z.uuid().optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
     sid: z.string().min(1).optional(),

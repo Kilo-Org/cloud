@@ -158,6 +158,7 @@ describe('request parameters', () => {
   );
 
   it.each([
+    ['https://auto-routing.kiloapps.io', 'auto-routing'],
     ['https://ai-attribution.kiloapps.io', 'ai-attribution'],
     ['https://session-sync.kiloapps.io', 'session-sync'],
     ['https://notifications.kiloapps.io', 'notifications'],
@@ -176,6 +177,7 @@ describe('request parameters', () => {
   it.each([
     ['http://localhost:3000', 'kilo-api'],
     ['http://localhost:8800', 'uts'],
+    ['http://localhost:8810', 'auto-routing'],
     ['http://localhost:8787', 'ai-attribution'],
     ['http://localhost:8817', 'session-sync'],
     ['http://localhost:8804', 'notifications'],
@@ -228,6 +230,7 @@ describe('request parameters', () => {
       production: {
         'https://app.kilo.ai': 'kilo-api',
         'https://uts.kiloapps.io': 'uts',
+        'https://auto-routing.kiloapps.io': 'auto-routing',
         'https://ai-attribution.kiloapps.io': 'ai-attribution',
         'https://session-sync.kiloapps.io': 'session-sync',
         'https://notifications.kiloapps.io': 'notifications',
@@ -250,6 +253,7 @@ describe('request parameters', () => {
         'http://localhost:3000': 'kilo-api',
         'http://localhost:3010': 'kilo-gateway',
         'http://localhost:8800': 'uts',
+        'http://localhost:8810': 'auto-routing',
         'http://localhost:8787': 'ai-attribution',
         'http://localhost:8817': 'session-sync',
         'http://localhost:8804': 'notifications',

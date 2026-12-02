@@ -58,10 +58,12 @@ test('a mutable tag, missing digest, or non-plain setting blocks the deploy', as
 });
 
 test('a pinned Worker version must match every serving image field', async () => {
-  const get = (bindings = imageBindings) => url => {
-    if (url.endsWith(`/versions/${pinnedId}`)) return { id: pinnedId, resources: { bindings } };
-    return readDeployment()(url);
-  };
+  const get =
+    (bindings = imageBindings) =>
+    url => {
+      if (url.endsWith(`/versions/${pinnedId}`)) return { id: pinnedId, resources: { bindings } };
+      return readDeployment()(url);
+    };
   await verifyKiloClawPinnedImage(config, get(), pinnedId);
   for (const [name, changed] of Object.entries({
     FLY_IMAGE_TAG: 'img-123456789abc',

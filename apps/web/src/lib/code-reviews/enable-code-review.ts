@@ -29,7 +29,11 @@ export async function setCodeReviewEnabled(params: {
 
   if (existingConfig) {
     await setAgentEnabledForOwner(
-      params.owner, 'code_review', params.platform, params.isEnabled, params.workGrantConsent
+      params.owner,
+      'code_review',
+      params.platform,
+      params.isEnabled,
+      params.workGrantConsent
     );
     return { changed: existingConfig.is_enabled !== params.isEnabled };
   }

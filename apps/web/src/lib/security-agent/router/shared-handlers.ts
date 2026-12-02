@@ -1245,7 +1245,8 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             enroll: enrollWorkGrant,
             integration: async (tx, config) => {
               const selected = await deps.getIntegration(ctx, input);
-              const integration = selected && await lockWorkGrantIntegration(tx, selected.id, owner, 'github');
+              const integration =
+                selected && (await lockWorkGrantIntegration(tx, selected.id, owner, 'github'));
               if (
                 !integration ||
                 !hasSecurityReviewPermissions(integration) ||
@@ -1484,19 +1485,32 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             isEnabled: true,
             createdBy: ctx.user.id,
             expectedRevision: existingConfig?.configRevision ?? null,
-            workGrant: enrollWorkGrant && integration
-              ? {
-                  enroll: enrollWorkGrant,
-                  integration: async (tx, config) => {
-                    const locked = await lockWorkGrantIntegration(tx, integration.id, owner, 'github');
-                    if (!locked || !hasSecurityReviewPermissions(locked) ||
-                      getRepoFullNamesInScope(owner, locked, config).length === 0) {
-                      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Select an accessible repository before enabling automatic analysis.' });
-                    }
-                    return locked.id;
-                  },
-                }
-              : undefined,
+            workGrant:
+              enrollWorkGrant && integration
+                ? {
+                    enroll: enrollWorkGrant,
+                    integration: async (tx, config) => {
+                      const locked = await lockWorkGrantIntegration(
+                        tx,
+                        integration.id,
+                        owner,
+                        'github'
+                      );
+                      if (
+                        !locked ||
+                        !hasSecurityReviewPermissions(locked) ||
+                        getRepoFullNamesInScope(owner, locked, config).length === 0
+                      ) {
+                        throw new TRPCError({
+                          code: 'PRECONDITION_FAILED',
+                          message:
+                            'Select an accessible repository before enabling automatic analysis.',
+                        });
+                      }
+                      return locked.id;
+                    },
+                  }
+                : undefined,
           });
 
           if (

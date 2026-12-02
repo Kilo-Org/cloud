@@ -246,10 +246,12 @@ export async function saveSecurityAgentConfigWithRevision(params: {
 
   const outcome = await db.transaction(async tx => {
     if (platform === 'github') await assertGitHubAutomationCanBeEnabled(params.owner, tx);
-    const workGrant = platform === 'github' &&
-      (params.isEnabled ?? existingConfig?.isEnabled) && isNowAutoAnalysisEnabled
-      ? params.workGrant
-      : undefined;
+    const workGrant =
+      platform === 'github' &&
+      (params.isEnabled ?? existingConfig?.isEnabled) &&
+      isNowAutoAnalysisEnabled
+        ? params.workGrant
+        : undefined;
     const integrationId = await workGrant?.integration(tx, fullConfig);
     const { row, revision: newRevision } = await writeSecurityAgentConfigWithRevision(tx, {
       owner: params.owner,
@@ -336,21 +338,28 @@ export async function setSecurityAgentEnabled(
 ): Promise<void> {
   if (!isEnabled) {
     const configId = await db.transaction(async tx => {
-      const [row] = await tx.update(agent_configs).set({
-        is_enabled: false,
-        updated_at: new Date().toISOString(),
-      }).where(and(
-        owner.type === 'org'
-          ? eq(agent_configs.owned_by_organization_id, owner.id)
-          : eq(agent_configs.owned_by_user_id, owner.id),
-        eq(agent_configs.agent_type, AGENT_TYPE),
-        eq(agent_configs.platform, platform),
-      )).returning(workGrantColumns);
+      const [row] = await tx
+        .update(agent_configs)
+        .set({
+          is_enabled: false,
+          updated_at: new Date().toISOString(),
+        })
+        .where(
+          and(
+            owner.type === 'org'
+              ? eq(agent_configs.owned_by_organization_id, owner.id)
+              : eq(agent_configs.owned_by_user_id, owner.id),
+            eq(agent_configs.agent_type, AGENT_TYPE),
+            eq(agent_configs.platform, platform)
+          )
+        )
+        .returning(workGrantColumns);
       if (!row) return null;
       if (row.runtimeState?.uts_work_grants) {
         await reconcileWorkGrants(tx, row.id, 'security-config:', null);
       }
-      return row.runtimeState?.uts_work_grants || row.runtimeState?.uts_pending_work_grant_revocations
+      return row.runtimeState?.uts_work_grants ||
+        row.runtimeState?.uts_pending_work_grant_revocations
         ? row.id
         : null;
     });

@@ -723,7 +723,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
-          workGrantConsent: reviewWorkGrantConsent(ctx, { type: 'org', id: input.organizationId }, platform),
+          workGrantConsent: reviewWorkGrantConsent(
+            ctx,
+            { type: 'org', id: input.organizationId },
+            platform
+          ),
           config: {
             review_style: input.reviewStyle,
             focus_areas: input.focusAreas,
@@ -1075,7 +1079,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
-          workGrantConsent: reviewWorkGrantConsent(ctx, { type: 'org', id: input.organizationId }, platform),
+          workGrantConsent: reviewWorkGrantConsent(
+            ctx,
+            { type: 'org', id: input.organizationId },
+            platform
+          ),
           config: {
             review_style: merged.reviewStyle ?? 'balanced',
             focus_areas: merged.focusAreas ?? [],
@@ -1304,7 +1312,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           );
 
           await setAgentEnabled(
-            input.organizationId, 'code_review', platform, true,
+            input.organizationId,
+            'code_review',
+            platform,
+            true,
             reviewWorkGrantConsent(ctx, owner, platform)
           );
           didChange = config.is_enabled !== true;
@@ -1328,7 +1339,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             platform,
             isEnabled: input.isEnabled,
             createdBy: ctx.user.id,
-            workGrantConsent: input.isEnabled ? reviewWorkGrantConsent(ctx, owner, platform) : undefined,
+            workGrantConsent: input.isEnabled
+              ? reviewWorkGrantConsent(ctx, owner, platform)
+              : undefined,
           });
           // Re-toggling to the same value is a no-op and must not be audited.
           didChange = toggle.changed;

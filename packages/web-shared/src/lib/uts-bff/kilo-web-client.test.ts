@@ -36,9 +36,10 @@ it('signs the exact local grant endpoint and preserves both fixed work scopes', 
   const target = 'security-config:7bf2d16d-3d8e-4e31-b0a2-7483db33d1e1';
   const org = '2b08af10-b705-4a89-8b05-2f423b497ab5';
   const grant = '414c4c0a-f89f-4e37-b545-3ef644a4d144';
-  const { privateKey, publicKey } = await crypto.subtle.generateKey(
-    { name: 'Ed25519' }, false, ['sign', 'verify']
-  );
+  const { privateKey, publicKey } = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, [
+    'sign',
+    'verify',
+  ]);
   const scopes = [
     'cloud-agent-next:security-analysis.control',
     'kilo-gateway:security-analysis.inference',
@@ -68,12 +69,14 @@ it('signs the exact local grant endpoint and preserves both fixed work scopes', 
       return Response.json({ grant_id: grant }, { headers: { 'Cache-Control': 'no-store' } });
     },
   });
-  await expect(client.createWorkflowGrant(HANDLE, {
-    purpose: 'security-auto-analysis',
-    scopes: [...scopes],
-    target,
-    org,
-  })).resolves.toEqual({ kind: 'ok', value: grant });
+  await expect(
+    client.createWorkflowGrant(HANDLE, {
+      purpose: 'security-auto-analysis',
+      scopes: [...scopes],
+      target,
+      org,
+    })
+  ).resolves.toEqual({ kind: 'ok', value: grant });
 });
 
 it('names the canonical Kilo Chat origin for its one chat target in production', async () => {

@@ -15,7 +15,10 @@ import {
   microdollar_usage_metadata,
 } from '@kilocode/db/schema';
 import { admitOperation, type LedgerDatabase } from '@kilocode/db/operation-ledger';
-import { reconcileWorkGrants, revokePendingWorkGrants } from '@/lib/agent-config/db/unattended-work-grants';
+import {
+  reconcileWorkGrants,
+  revokePendingWorkGrants,
+} from '@/lib/agent-config/db/unattended-work-grants';
 import {
   eq,
   and,
@@ -2446,9 +2449,10 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
       );
       return {
         cancelled,
-        revokeConfigId: config?.state?.uts_work_grants || config?.state?.uts_pending_work_grant_revocations
-          ? config.id
-          : null,
+        revokeConfigId:
+          config?.state?.uts_work_grants || config?.state?.uts_pending_work_grant_revocations
+            ? config.id
+            : null,
       };
     });
     // Settle best-effort after commit: a settle failure must not roll back the

@@ -218,6 +218,45 @@ describe('security sync owner lease in PostgreSQL', () => {
     await client.pool.end();
   });
 
+  it('does not restore old consent after a provider auth-invalid marker clears', async () => {
+    const repository = `acme/revoke-${randomUUID()}`;
+    const integration = await insertSyncIntegration(repository);
+    const otherIntegration = randomUUID();
+    const root = `security-config:${agentConfigId}`;
+    const otherRoot = `review-installation:${otherIntegration}`;
+    const grant = randomUUID();
+    const otherGrant = randomUUID();
+    try {
+      await resetRuntimeState({
+        uts_work_grants: { [root]: grant, [otherRoot]: otherGrant },
+        uts_work_grant_integrations: { [root]: integration, [otherRoot]: otherIntegration },
+      });
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
+      const deps = createSyncOwnerDeps();
+      await expect(syncOwner({ ...deps, runId: 'revoke-auth', chunkIndex: 0 }))
+        .resolves.toMatchObject({ authInvalid: 1 });
+      expect(await readRuntimeState()).toMatchObject({
+        uts_work_grants: { [otherRoot]: otherGrant },
+        uts_pending_work_grant_revocations: { [grant]: root },
+      });
+      expect((await readRuntimeState()).uts_work_grants).not.toHaveProperty(root);
+
+      await client.db.update(platform_integrations)
+        .set({ auth_invalid_at: '2000-01-01T00:00:00Z' })
+        .where(eq(platform_integrations.id, integration));
+      stubRelinkFetch([]);
+      await expect(syncOwner({ ...deps, runId: 'recovered-auth', chunkIndex: 0 }))
+        .resolves.toMatchObject({ authInvalid: 0 });
+      const [recovered] = await client.db.select({ at: platform_integrations.auth_invalid_at })
+        .from(platform_integrations).where(eq(platform_integrations.id, integration));
+      expect(recovered?.at).toBeNull();
+      expect((await readRuntimeState()).uts_work_grants).toEqual({ [otherRoot]: otherGrant });
+      expect((await readRuntimeState()).uts_pending_work_grant_revocations).toEqual({ [grant]: root });
+    } finally {
+      await cleanupRelink(repository, [integration]);
+    }
+  });
+
   it('denies a claim while another run holds the lease', async () => {
     const before = Date.now();
     const claimed = await claimOwnerSyncLease(client.db as never, owner, 'holder-run', 0);

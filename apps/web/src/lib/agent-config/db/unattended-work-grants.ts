@@ -1,10 +1,11 @@
 import 'server-only';
 
-import { agent_configs, github_app_installations, platform_integrations } from '@kilocode/db/schema';
 import {
-  workGrantRuntimeKeys,
-  workGrantRuntimeSchema,
-} from '@kilocode/db/unattended-work-grants';
+  agent_configs,
+  github_app_installations,
+  platform_integrations,
+} from '@kilocode/db/schema';
+import { workGrantRuntimeKeys, workGrantRuntimeSchema } from '@kilocode/db/unattended-work-grants';
 import {
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
@@ -34,10 +35,13 @@ const {
 type Purpose = 'security-auto-analysis' | 'code-review';
 const workScopes = {
   'security-auto-analysis': [
-  'cloud-agent-next:security-analysis.control',
-  'kilo-gateway:security-analysis.inference',
+    'cloud-agent-next:security-analysis.control',
+    'kilo-gateway:security-analysis.inference',
   ],
-  'code-review': ['cloud-agent-next:review-session.start', 'cloud-agent-next:review-session.resume'],
+  'code-review': [
+    'cloud-agent-next:review-session.start',
+    'cloud-agent-next:review-session.resume',
+  ],
 } satisfies Record<Purpose, WorkflowGrantRequest['scopes']>;
 
 type Target = z.infer<typeof WorkGrantRevokeSchema>['target'];
@@ -59,20 +63,26 @@ export function workGrantEnrollment(
   purpose: Purpose,
   orgId?: string
 ): EnrollWorkGrant | undefined {
-  const selector = purpose === 'security-auto-analysis'
-    ? process.env.SECURITY_ANALYSIS_WORK_GRANT_ISSUER
-    : process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+  const selector =
+    purpose === 'security-auto-analysis'
+      ? process.env.SECURITY_ANALYSIS_WORK_GRANT_ISSUER
+      : process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
   if (selector !== 'uts') return undefined;
 
   return async target => {
     const cookie = ctx.headersList?.get('cookie');
-    if (!cookie || ctx.interactiveUtsBrowser !== true || !ctx.webSessionPepper) throw unauthorized();
+    if (!cookie || ctx.interactiveUtsBrowser !== true || !ctx.webSessionPepper)
+      throw unauthorized();
     const setup = browserSessionSetup(undefined, undefined, 'existing');
     if (!setup) throw unavailable();
     const authority = await readBrowserAuthority(cookie, setup.appOrigin.startsWith('https://'));
     if (authority.kind === 'unavailable') throw unavailable();
-    if (authority.kind !== 'current' || authority.authority.family !== 'uts' ||
-      authority.authority.user_id !== ctx.user.id) throw unauthorized();
+    if (
+      authority.kind !== 'current' ||
+      authority.authority.family !== 'uts' ||
+      authority.authority.user_id !== ctx.user.id
+    )
+      throw unauthorized();
     const credential = decodeBrowserSessionCookie(authority.credential);
     if (!credential || !isBrowserSessionBindingCurrent(credential.binding, ctx.webSessionPepper)) {
       throw unauthorized();
@@ -98,28 +108,43 @@ export async function lockWorkGrantIntegration(
   owner: { type: 'user' | 'org'; id: string },
   platform: string
 ) {
-  const [integration] = await tx.select().from(platform_integrations).where(and(
-    eq(platform_integrations.id, integrationId),
-    eq(platform_integrations.platform, platform),
-    eq(platform_integrations.integration_status, 'active'),
-    isNull(platform_integrations.suspended_at),
-    isNull(platform_integrations.auth_invalid_at),
-    isNull(platform_integrations.github_disconnected_at),
-    owner.type === 'org'
-      ? eq(platform_integrations.owned_by_organization_id, owner.id)
-      : eq(platform_integrations.owned_by_user_id, owner.id)
-  )).for('update');
+  const [integration] = await tx
+    .select()
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.id, integrationId),
+        eq(platform_integrations.platform, platform),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
+        isNull(platform_integrations.auth_invalid_at),
+        isNull(platform_integrations.github_disconnected_at),
+        owner.type === 'org'
+          ? eq(platform_integrations.owned_by_organization_id, owner.id)
+          : eq(platform_integrations.owned_by_user_id, owner.id)
+      )
+    )
+    .for('update');
   if (!integration) return null;
   if (platform !== 'github') return integration;
-  if (!integration.github_installation_id || !integration.platform_installation_id ||
-    integration.github_connection_role !== 'workflow') return null;
-  const [canonical] = await tx.select().from(github_app_installations).where(and(
-    eq(github_app_installations.id, integration.github_installation_id),
-    eq(github_app_installations.installation_id, integration.platform_installation_id),
-    eq(github_app_installations.lifecycle_state, 'active'),
-    isNull(github_app_installations.auth_invalid_at),
-    isNull(github_app_installations.deleted_at)
-  ));
+  if (
+    !integration.github_installation_id ||
+    !integration.platform_installation_id ||
+    integration.github_connection_role !== 'workflow'
+  )
+    return null;
+  const [canonical] = await tx
+    .select()
+    .from(github_app_installations)
+    .where(
+      and(
+        eq(github_app_installations.id, integration.github_installation_id),
+        eq(github_app_installations.installation_id, integration.platform_installation_id),
+        eq(github_app_installations.lifecycle_state, 'active'),
+        isNull(github_app_installations.auth_invalid_at),
+        isNull(github_app_installations.deleted_at)
+      )
+    );
   if (!canonical) return null;
   return { ...integration, repositories: canonical.repositories };
 }
@@ -133,8 +158,11 @@ export async function reconcileWorkGrants(
   enroll?: EnrollWorkGrant,
   replace = false
 ): Promise<void> {
-  const [row] = await tx.select({ state: agent_configs.runtime_state })
-    .from(agent_configs).where(eq(agent_configs.id, configId)).for('update');
+  const [row] = await tx
+    .select({ state: agent_configs.runtime_state })
+    .from(agent_configs)
+    .where(eq(agent_configs.id, configId))
+    .for('update');
   if (!row) throw unavailable();
   const state = workGrantRuntimeSchema.parse(row.state ?? {});
   const active = state[activeKey];
@@ -145,8 +173,10 @@ export async function reconcileWorkGrants(
     if (
       !replace &&
       desired?.target === target &&
-      (desired.integrationId === undefined || state[integrationsKey][target] === desired.integrationId)
-    ) continue;
+      (desired.integrationId === undefined ||
+        state[integrationsKey][target] === desired.integrationId)
+    )
+      continue;
     pending[uuid] = WorkGrantRevokeSchema.shape.target.parse(target);
     delete active[target];
     delete state[integrationsKey][target];
@@ -161,14 +191,19 @@ export async function reconcileWorkGrants(
     changed = true;
   }
   if (changed) {
-    await tx.update(agent_configs).set({
-      runtime_state: sql`coalesce(${agent_configs.runtime_state}, '{}'::jsonb) || ${JSON.stringify(state)}::jsonb`,
-    }).where(eq(agent_configs.id, configId));
+    await tx
+      .update(agent_configs)
+      .set({
+        runtime_state: sql`coalesce(${agent_configs.runtime_state}, '{}'::jsonb) || ${JSON.stringify(state)}::jsonb`,
+      })
+      .where(eq(agent_configs.id, configId));
   }
 }
 
 export async function drainPendingWorkGrantRevocations() {
-  const rows = await db.select({ id: agent_configs.id }).from(agent_configs)
+  const rows = await db
+    .select({ id: agent_configs.id })
+    .from(agent_configs)
     .where(sql`${agent_configs.runtime_state} -> ${pendingKey} <> '{}'::jsonb`)
     .orderBy(agent_configs.updated_at, agent_configs.id)
     .limit(12);
@@ -180,8 +215,10 @@ export async function drainPendingWorkGrantRevocations() {
 }
 
 export async function revokePendingWorkGrants(configId: string): Promise<void> {
-  const [row] = await db.select({ state: agent_configs.runtime_state })
-    .from(agent_configs).where(eq(agent_configs.id, configId));
+  const [row] = await db
+    .select({ state: agent_configs.runtime_state })
+    .from(agent_configs)
+    .where(eq(agent_configs.id, configId));
   if (!row) return;
   const pending = Object.entries(workGrantRuntimeSchema.parse(row.state ?? {})[pendingKey]);
   if (pending.length === 0) return;
@@ -190,9 +227,10 @@ export async function revokePendingWorkGrants(configId: string): Promise<void> {
   if (!setup) throw unavailable();
   const request = { audience: 'uts', scope: UTS_WORK_GRANT_REVOKE_SCOPE } as const;
   try {
-    const token = setup.environment === 'development' && process.env.STS_URL
-      ? await stsServiceTokenFrom(process.env.STS_URL, request)
-      : await stsServiceToken(setup.environment, request);
+    const token =
+      setup.environment === 'development' && process.env.STS_URL
+        ? await stsServiceTokenFrom(process.env.STS_URL, request)
+        : await stsServiceToken(setup.environment, request);
     for (const [grantId, target] of pending) {
       const response = await fetch(`${setup.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
         method: 'POST',
@@ -204,12 +242,17 @@ export async function revokePendingWorkGrants(configId: string): Promise<void> {
       });
       void response.body?.cancel().catch(() => undefined);
       if (response.status !== 204) throw unavailable();
-      await db.update(agent_configs).set({
-        runtime_state: sql`jsonb_set(${agent_configs.runtime_state}, ARRAY[${pendingKey}], (${agent_configs.runtime_state} -> ${pendingKey}) - ${grantId})`,
-      }).where(and(
-        eq(agent_configs.id, configId),
-        sql`${agent_configs.runtime_state} -> ${pendingKey} ->> ${grantId} = ${target}`,
-      ));
+      await db
+        .update(agent_configs)
+        .set({
+          runtime_state: sql`jsonb_set(${agent_configs.runtime_state}, ARRAY[${pendingKey}], (${agent_configs.runtime_state} -> ${pendingKey}) - ${grantId})`,
+        })
+        .where(
+          and(
+            eq(agent_configs.id, configId),
+            sql`${agent_configs.runtime_state} -> ${pendingKey} ->> ${grantId} = ${target}`
+          )
+        );
     }
   } catch {
     throw unavailable();

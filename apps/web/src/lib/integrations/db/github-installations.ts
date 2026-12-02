@@ -343,7 +343,10 @@ export async function connectVerifiedGitHubInstallation(
     ) {
       return { ok: false, reason: 'installation_unavailable' };
     }
-    const removedRepositories = removedWorkGrantRepositories(canonical.repositories, data.repositories);
+    const removedRepositories = removedWorkGrantRepositories(
+      canonical.repositories,
+      data.repositories
+    );
     if (removedRepositories.length > 0) {
       await fenceInstallationWorkGrants(
         tx,
@@ -844,7 +847,10 @@ export async function observeGitHubInstallationLifecycle(
           )
         )
         .returning({ id: platform_integrations.id });
-      await fenceInstallationWorkGrants(tx, affected.map(row => row.id));
+      await fenceInstallationWorkGrants(
+        tx,
+        affected.map(row => row.id)
+      );
     } else {
       await tx
         .update(platform_integrations)

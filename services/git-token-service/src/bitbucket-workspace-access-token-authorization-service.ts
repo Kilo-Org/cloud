@@ -374,7 +374,10 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
           reason,
           at
         );
-        await fenceInstallationWorkGrants(tx, updated.map(row => row.id));
+        await fenceInstallationWorkGrants(
+          tx,
+          updated.map(row => row.id)
+        );
         return updated.length === 1;
       }
     );

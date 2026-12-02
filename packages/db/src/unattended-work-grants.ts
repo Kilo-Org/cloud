@@ -39,7 +39,10 @@ export async function fenceInstallationWorkGrants(
   removedRepositories?: readonly string[]
 ): Promise<void> {
   if (!integrationIds.length || removedRepositories?.length === 0) return;
-  const ids = sql.join(integrationIds.map(id => sql`${id}`), sql`, `);
+  const ids = sql.join(
+    integrationIds.map(id => sql`${id}`),
+    sql`, `
+  );
   const rows = await tx
     .select({ id: agent_configs.id, state: agent_configs.runtime_state })
     .from(agent_configs)
@@ -69,7 +72,9 @@ export async function fenceInstallationWorkGrants(
     }
     await tx
       .update(agent_configs)
-      .set({ runtime_state: sql`${agent_configs.runtime_state} || ${JSON.stringify(state)}::jsonb` })
+      .set({
+        runtime_state: sql`${agent_configs.runtime_state} || ${JSON.stringify(state)}::jsonb`,
+      })
       .where(eq(agent_configs.id, row.id));
   }
 }

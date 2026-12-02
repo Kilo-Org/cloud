@@ -960,20 +960,23 @@ async function markIntegrationAuthInvalid(
     const now = new Date().toISOString();
     await db.transaction(async tx => {
       const affected = await tx
-      .update(platform_integrations)
-      .set({
-        auth_invalid_at: now,
-        auth_invalid_reason: 'github_dependabot_401',
-        updated_at: now,
-      })
-      .where(
-        and(
-          eq(platform_integrations.id, platformIntegrationId),
-          sql`(${platform_integrations.auth_invalid_at} IS NULL OR ${platform_integrations.auth_invalid_at} < now() - ${AUTH_INVALID_WRITE_THROTTLE_MS} * interval '1 millisecond')`
+        .update(platform_integrations)
+        .set({
+          auth_invalid_at: now,
+          auth_invalid_reason: 'github_dependabot_401',
+          updated_at: now,
+        })
+        .where(
+          and(
+            eq(platform_integrations.id, platformIntegrationId),
+            sql`(${platform_integrations.auth_invalid_at} IS NULL OR ${platform_integrations.auth_invalid_at} < now() - ${AUTH_INVALID_WRITE_THROTTLE_MS} * interval '1 millisecond')`
+          )
         )
-      )
-      .returning({ id: platform_integrations.id });
-      await fenceInstallationWorkGrants(tx, affected.map(row => row.id));
+        .returning({ id: platform_integrations.id });
+      await fenceInstallationWorkGrants(
+        tx,
+        affected.map(row => row.id)
+      );
     });
   } catch (error) {
     console.error('Failed to mark GitHub integration auth invalid', {

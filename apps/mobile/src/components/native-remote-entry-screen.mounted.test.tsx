@@ -23,8 +23,12 @@ const mocks = vi.hoisted(() => ({
   param: undefined as string | undefined,
   hosted: false,
 }));
-vi.mock('@/lib/auth/uts-session-sync', () => ({ sessionSyncResourceOrigin: () => 'https://session-sync.kiloapps.io' }));
-vi.mock('@/components/hosted-feature-unavailable', () => ({ HostedFeatureUnavailable: mocks.unavailable }));
+vi.mock('@/lib/auth/uts-session-sync', () => ({
+  sessionSyncResourceOrigin: () => 'https://session-sync.kiloapps.io',
+}));
+vi.mock('@/components/hosted-feature-unavailable', () => ({
+  HostedFeatureUnavailable: mocks.unavailable,
+}));
 vi.mock('@kilocode/cloud-agent-sdk', () => ({ NativeSyncClient: mocks.client }));
 vi.mock('expo-router', () => ({
   Redirect: mocks.redirect,
@@ -108,9 +112,12 @@ it('opens Changes for the selected personal session from managed Agents in a rel
   const demo = renderer.root.findByType(mocks.demo);
   act(() => demo.props.onViewChanges('ses-fixture'));
   expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith({
-    pathname: '/(app)/session-changes/[session-id]', params: { 'session-id': 'ses-fixture' },
+    pathname: '/(app)/session-changes/[session-id]',
+    params: { 'session-id': 'ses-fixture' },
   });
-  expect(mocks.client).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'https://session-sync.kiloapps.io' }));
+  expect(mocks.client).toHaveBeenCalledWith(
+    expect.objectContaining({ baseUrl: 'https://session-sync.kiloapps.io' })
+  );
   mocks.organizationId = 'other-org';
   act(() => renderer.update(createElement(ManagedPersonalAgents)));
   expect(renderer.root.findAllByType(mocks.demo)).toHaveLength(0);

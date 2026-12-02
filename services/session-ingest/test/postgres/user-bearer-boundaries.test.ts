@@ -20,7 +20,16 @@ vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class WorkerEntrypoint {},
 }));
 
-const { cache, getAccess, putValidated, consumeTicket, readDiff, readPersonalDiff, ingest, ingestScoped } = vi.hoisted(() => {
+const {
+  cache,
+  getAccess,
+  putValidated,
+  consumeTicket,
+  readDiff,
+  readPersonalDiff,
+  ingest,
+  ingestScoped,
+} = vi.hoisted(() => {
   type CacheEntry = {
     sessionId: string;
     organizationId: string | null;
@@ -30,7 +39,9 @@ const { cache, getAccess, putValidated, consumeTicket, readDiff, readPersonalDif
   return {
     cache,
     getAccess: vi.fn(async (id: string) => cache.get(id) ?? null),
-    putValidated: vi.fn(async (entry: CacheEntry) => { cache.set(entry.sessionId, entry); }),
+    putValidated: vi.fn(async (entry: CacheEntry) => {
+      cache.set(entry.sessionId, entry);
+    }),
     consumeTicket: vi.fn(),
     readDiff: vi.fn(),
     readPersonalDiff: vi.fn(),
@@ -388,7 +399,16 @@ describe('Session Ingest user bearer boundaries', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true });
-    expect(ingestScoped).toHaveBeenCalledWith([diffItem], userId, id, 0, expect.any(Number), null, undefined, true);
+    expect(ingestScoped).toHaveBeenCalledWith(
+      [diffItem],
+      userId,
+      id,
+      0,
+      expect.any(Number),
+      null,
+      undefined,
+      true
+    );
   });
 
   it('refuses a read bearer, a revoked grant and a different owner before ingest', async () => {

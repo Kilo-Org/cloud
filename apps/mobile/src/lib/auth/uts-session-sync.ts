@@ -27,7 +27,10 @@ function originOf(value: string): string | null {
  * that is not that exact origin gets a typed refusal rather than a token for a service the build
  * is not registered with.
  */
-export async function mobileSessionSyncCredential(epoch: number, baseUrl = SESSION_SYNC_URL): Promise<string> {
+export async function mobileSessionSyncCredential(
+  epoch: number,
+  baseUrl = SESSION_SYNC_URL
+): Promise<string> {
   const origin = sessionSyncResourceOrigin();
   if (origin === null || baseUrl === undefined || originOf(baseUrl) !== origin) {
     throw new MobileUtsError('resource_not_available');

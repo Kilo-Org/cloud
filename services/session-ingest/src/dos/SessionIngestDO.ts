@@ -729,7 +729,12 @@ export class SessionIngestDO extends DurableObject<Env> {
 
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const published = await db.transaction(async tx => {
-      const authorization = await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId);
+      const authorization = await lockScopedUploadAccess(
+        tx,
+        kiloUserId,
+        sessionId,
+        expectedOrganizationId
+      );
       if (!authorization) return false;
       const manifest = {
         publication_id: crypto.randomUUID(),
@@ -794,7 +799,16 @@ export class SessionIngestDO extends DurableObject<Env> {
     r2References?: Record<string, string>,
     personalUpload?: true | { uploadKey: string }
   ): Promise<IngestResult> {
-    return this.ingestBatch(payload, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References, undefined, personalUpload);
+    return this.ingestBatch(
+      payload,
+      kiloUserId,
+      sessionId,
+      ingestVersion,
+      ingestedAt,
+      r2References,
+      undefined,
+      personalUpload
+    );
   }
 
   private async ingestBatch(
@@ -815,8 +829,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     const candidateBody =
       diffCandidate && !candidateR2Key ? JSON.stringify(diffCandidate.data) : undefined;
     const provenVersion =
-      diffCandidate && ingestedAt !== undefined &&
-        (expectedOrganizationId === null || (expectedOrganizationId === undefined && diffCandidate.orgId === null))
+      diffCandidate &&
+      ingestedAt !== undefined &&
+      (expectedOrganizationId === null ||
+        (expectedOrganizationId === undefined && diffCandidate.orgId === null))
         ? await personalDiffVersion(ingestedAt, candidateBody ?? '{}', candidateR2Key)
         : null;
     let personalDiff: { receipt: string; version: string } | undefined;
@@ -1093,7 +1109,12 @@ export class SessionIngestDO extends DurableObject<Env> {
               transitionId: incomingByKey.statusTransitionId ?? null,
             }
           );
-        if (item.type === 'session_diff' && (expectedOrganizationId === undefined ? item.orgId != null : expectedOrganizationId !== null)) {
+        if (
+          item.type === 'session_diff' &&
+          (expectedOrganizationId === undefined
+            ? item.orgId != null
+            : expectedOrganizationId !== null)
+        ) {
           sawOrgHint = true;
         }
         for (const extractor of INGEST_META_EXTRACTORS) {
@@ -2333,7 +2354,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
     const metrics = metricsAlarmAt ?? readIngestMetaNumber(this.db, 'metricsAlarmAt');
     const cleanup = readIngestMetaNumber(this.db, 'replayCleanupAt');
-    const dueAt = metrics === null ? cleanup : cleanup === null ? metrics : Math.min(metrics, cleanup);
+    const dueAt =
+      metrics === null ? cleanup : cleanup === null ? metrics : Math.min(metrics, cleanup);
     if (dueAt === null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(dueAt);
   }
@@ -2447,11 +2469,13 @@ export class SessionIngestDO extends DurableObject<Env> {
 
   private replayableDiffRecord(key: string): string | undefined {
     if (!key.includes('/session_diff/replayable/')) return undefined;
-    return this.db
-      .select({ value: ingestMeta.value })
-      .from(ingestMeta)
-      .where(eq(ingestMeta.key, `${REPLAY_PREFIX}${key}`))
-      .get()?.value ?? undefined;
+    return (
+      this.db
+        .select({ value: ingestMeta.value })
+        .from(ingestMeta)
+        .where(eq(ingestMeta.key, `${REPLAY_PREFIX}${key}`))
+        .get()?.value ?? undefined
+    );
   }
 
   private isReplayableDiffObject(key: string): boolean {
@@ -2461,33 +2485,63 @@ export class SessionIngestDO extends DurableObject<Env> {
 
   markStagedUploadProcessed(uploadKey: string): void {
     const now = Date.now();
-    this.db.delete(ingestMeta).where(and(
-      like(ingestMeta.key, `${QUEUE_TERMINAL_PREFIX}%`),
-      sql`CAST(${ingestMeta.value} AS INTEGER) <= ${now}`
-    )).run();
-    this.db.insert(ingestMeta)
-      .values({ key: `${QUEUE_TERMINAL_PREFIX}${uploadKey}`, value: String(now + QUEUE_TERMINAL_TTL_MS) })
+    this.db
+      .delete(ingestMeta)
+      .where(
+        and(
+          like(ingestMeta.key, `${QUEUE_TERMINAL_PREFIX}%`),
+          sql`CAST(${ingestMeta.value} AS INTEGER) <= ${now}`
+        )
+      )
+      .run();
+    this.db
+      .insert(ingestMeta)
+      .values({
+        key: `${QUEUE_TERMINAL_PREFIX}${uploadKey}`,
+        value: String(now + QUEUE_TERMINAL_TTL_MS),
+      })
       .onConflictDoNothing()
       .run();
   }
 
   wasStagedUploadProcessed(uploadKey: string): boolean {
-    const marker = this.db.select({ value: ingestMeta.value }).from(ingestMeta)
-      .where(eq(ingestMeta.key, `${QUEUE_TERMINAL_PREFIX}${uploadKey}`)).get();
+    const marker = this.db
+      .select({ value: ingestMeta.value })
+      .from(ingestMeta)
+      .where(eq(ingestMeta.key, `${QUEUE_TERMINAL_PREFIX}${uploadKey}`))
+      .get();
     return Number(marker?.value) > Date.now();
   }
 
   private async reclaimRetiredDiffs(): Promise<void> {
-    const current = this.db.select({ key: ingestItems.item_data_r2_key }).from(ingestItems)
-      .where(eq(ingestItems.item_id, 'session_diff')).get()?.key;
-    const rows = this.db.select({ key: ingestMeta.key }).from(ingestMeta).where(and(
-      like(ingestMeta.key, `${REPLAY_PREFIX}%`),
-      like(ingestMeta.value, `${RETIRED_PREFIX}%`),
-      ne(ingestMeta.key, `${REPLAY_PREFIX}${current ?? ''}`)
-    )).limit(1000).all();
+    const current = this.db
+      .select({ key: ingestItems.item_data_r2_key })
+      .from(ingestItems)
+      .where(eq(ingestItems.item_id, 'session_diff'))
+      .get()?.key;
+    const rows = this.db
+      .select({ key: ingestMeta.key })
+      .from(ingestMeta)
+      .where(
+        and(
+          like(ingestMeta.key, `${REPLAY_PREFIX}%`),
+          like(ingestMeta.value, `${RETIRED_PREFIX}%`),
+          ne(ingestMeta.key, `${REPLAY_PREFIX}${current ?? ''}`)
+        )
+      )
+      .limit(1000)
+      .all();
     if (rows.length > 0) {
       await this.env.SESSION_INGEST_R2.delete(rows.map(row => row.key.slice(REPLAY_PREFIX.length)));
-      this.db.delete(ingestMeta).where(inArray(ingestMeta.key, rows.map(row => row.key))).run();
+      this.db
+        .delete(ingestMeta)
+        .where(
+          inArray(
+            ingestMeta.key,
+            rows.map(row => row.key)
+          )
+        )
+        .run();
     } else {
       this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'replayCleanupAt')).run();
     }

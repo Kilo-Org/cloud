@@ -37,10 +37,20 @@ function OwnedNativeRemoteDemo({
   onViewChanges?: (sessionId: string) => void;
 }) {
   const client = useMemo(
-    () => new NativeSyncClient({ baseUrl, getCredential: () => nativeRemoteCredential(epoch, baseUrl) }),
+    () =>
+      new NativeSyncClient({
+        baseUrl,
+        getCredential: () => nativeRemoteCredential(epoch, baseUrl),
+      }),
     [baseUrl, epoch]
   );
-  return <NativeRemoteDemo client={client} organizationID={organizationID} onViewChanges={onViewChanges} />;
+  return (
+    <NativeRemoteDemo
+      client={client}
+      organizationID={organizationID}
+      onViewChanges={onViewChanges}
+    />
+  );
 }
 
 function FixtureNativeRemote({ fixture }: { fixture: NativeRemoteFixtureName }) {
@@ -104,7 +114,12 @@ export function ManagedPersonalAgents() {
       epoch={authEpoch}
       baseUrl={baseUrl}
       organizationID={undefined}
-      onViewChanges={sessionId => router.push({ pathname: '/(app)/session-changes/[session-id]', params: { 'session-id': sessionId } })}
+      onViewChanges={sessionId =>
+        router.push({
+          pathname: '/(app)/session-changes/[session-id]',
+          params: { 'session-id': sessionId },
+        })
+      }
     />
   );
 }

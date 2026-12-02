@@ -18,7 +18,10 @@ import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/meta
 export { createItemExtractor } from './ingest/item-extractor';
 import { createItemExtractor } from './ingest/item-extractor';
 import { toRpcBody } from './ingest/stage-and-enqueue';
-import { markStagedUploadProcessed, wasStagedUploadProcessed } from './ingest/staged-upload-completion';
+import {
+  markStagedUploadProcessed,
+  wasStagedUploadProcessed,
+} from './ingest/staged-upload-completion';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import type { AttentionSignal } from './dos/session-ingest-attention';
 import {
@@ -133,7 +136,8 @@ async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSes
       kiloSessionId: sessionId,
       expectedOrganizationId,
     }))
-  ) return null;
+  )
+    return null;
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const sessionRows = await db
@@ -362,11 +366,22 @@ function createIngestChunker(
       async stub =>
         msg.expectedOrganizationId === undefined
           ? stub.ingest(
-              items, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References,
+              items,
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              r2References,
               diff?.orgId === null ? { uploadKey: r2Key } : undefined
             )
           : stub.ingestScoped(
-              items, kiloUserId, sessionId, ingestVersion, ingestedAt, msg.expectedOrganizationId, r2References,
+              items,
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              msg.expectedOrganizationId,
+              r2References,
               diff && msg.expectedOrganizationId === null ? { uploadKey: r2Key } : undefined
             ),
       'SessionIngestDO.ingest',

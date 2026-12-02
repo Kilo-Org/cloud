@@ -27,7 +27,12 @@ export function NativeRemoteDemo({ client, organizationID, onViewChanges }: Nati
     setOwner({ client, organizationID, generation: owner.generation + 1 });
   }
   return (
-    <NativeRemoteScreen key={owner.generation} client={client} organizationID={organizationID} onViewChanges={onViewChanges} />
+    <NativeRemoteScreen
+      key={owner.generation}
+      client={client}
+      organizationID={organizationID}
+      onViewChanges={onViewChanges}
+    />
   );
 }
 

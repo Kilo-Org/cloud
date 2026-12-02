@@ -320,7 +320,8 @@ export async function handleDirectIngestRequest(
       validation.uniqueDataArray && validation.skippedItemCount === 0
         ? request.expectedOrganizationId === undefined
           ? await provePersonalDiffUpload(env, kiloUserId, sessionId, validation.items)
-          : request.expectedOrganizationId === null && validation.items.some(item => item.type === 'session_diff')
+          : request.expectedOrganizationId === null &&
+              validation.items.some(item => item.type === 'session_diff')
             ? true
             : undefined
         : undefined;
@@ -329,11 +330,25 @@ export async function handleDirectIngestRequest(
       async stub =>
         request.expectedOrganizationId !== undefined
           ? stub.ingestScoped(
-              validation.items, kiloUserId, sessionId, ingestVersion, ingestedAt,
-              request.expectedOrganizationId, undefined, personalUpload
+              validation.items,
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              request.expectedOrganizationId,
+              undefined,
+              personalUpload
             )
           : personalUpload
-            ? stub.ingest(validation.items, kiloUserId, sessionId, ingestVersion, ingestedAt, undefined, personalUpload)
+            ? stub.ingest(
+                validation.items,
+                kiloUserId,
+                sessionId,
+                ingestVersion,
+                ingestedAt,
+                undefined,
+                personalUpload
+              )
             : stub.ingest(validation.items, kiloUserId, sessionId, ingestVersion, ingestedAt),
       'SessionIngestDO.ingest.direct',
       { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }

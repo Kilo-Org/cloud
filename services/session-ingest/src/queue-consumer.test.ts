@@ -23,7 +23,10 @@ vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
 }));
 
-const completion = vi.hoisted(() => ({ mark: vi.fn(async () => {}), wasProcessed: vi.fn(async () => false) }));
+const completion = vi.hoisted(() => ({
+  mark: vi.fn(async () => {}),
+  wasProcessed: vi.fn(async () => false),
+}));
 vi.mock('./ingest/staged-upload-completion', () => ({
   markStagedUploadProcessed: completion.mark,
   wasStagedUploadProcessed: completion.wasProcessed,
@@ -296,7 +299,9 @@ describe('queue', () => {
     } as never);
     let source = true;
     let terminal = false;
-    completion.mark.mockImplementationOnce(async () => { terminal = true; });
+    completion.mark.mockImplementationOnce(async () => {
+      terminal = true;
+    });
     completion.wasProcessed.mockImplementationOnce(async () => terminal);
     const wire = JSON.stringify({
       data: [{ type: 'session_diff', data: [{ file: 'a.ts', patch: 'x'.repeat(150) }] }],

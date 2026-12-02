@@ -4431,6 +4431,58 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
   }
 });
 
+test('an opted-in Pages upload waits for a successful sync without blocking other Workers', () => {
+  const sync = workers.jobs['sync-pages-secrets'];
+  assert.match(sync.if, /inputs\.worker == 'services\/pages'/);
+  assert.match(sync.if, /PAGES_SECRETS_SOURCE/);
+  const check = sync.steps.find(step => step.name === 'Check Pages secret source');
+  assert.ok(check, 'the sync has the case-sensitive source gate');
+  assert.deepEqual(check.env, {
+    PAGES_SECRETS_SOURCE: '${{ vars.PAGES_SECRETS_SOURCE }}',
+    DEPLOY_TOKEN_SOURCE:
+      '${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}',
+  });
+  assert.match(check.run, /\$\{PAGES_SECRETS_SOURCE-\}" != sts/);
+  assert.match(check.run, /\$\{DEPLOY_TOKEN_SOURCE-\}" != sts/);
+  const mint = sync.steps.find(step => step.id === 'sts');
+  const write = sync.steps.find(step => step.name === 'Sync Pages Worker secrets from STS');
+  assert.equal(mint.if, "steps.pages_source.outputs.enabled == 'true'");
+  assert.equal(write.if, "steps.pages_source.outputs.enabled == 'true'");
+
+  for (const id of [
+    'deploy-manual',
+    'deploy-changed',
+    'deploy-manual-sts',
+    'deploy-changed-sts',
+  ]) {
+    const job = workers.jobs[id];
+    assert.deepEqual([job.needs].flat(), ['sync-pages-secrets'], id);
+    assert.match(job.if, /^always\(\)/, id);
+    assert.match(job.if, /needs\.sync-pages-secrets\.result == 'success'/, id);
+    assert.match(job.if, /needs\.sync-pages-secrets\.result == 'skipped'/, id);
+  }
+
+  const context = {
+    github: { repository: 'Kilo-Org/cloud' },
+    inputs: { worker: 'services/pages', worker_matrix: '', target_environment: 'production' },
+    needs: { 'sync-pages-secrets': { result: 'failure' } },
+    vars: { PAGES_SECRETS_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' },
+  };
+  const manual = workers.jobs['deploy-manual'];
+  assert.equal(evaluateExpression(manual.if, context), false, 'a failed sync blocks the upload');
+  context.needs['sync-pages-secrets'].result = 'skipped';
+  assert.equal(evaluateExpression(manual.if, context), true, 'an unrelated Worker is not blocked');
+  context.needs['sync-pages-secrets'].result = 'success';
+  assert.equal(evaluateExpression(manual.if, context), true);
+  context.vars.DEPLOY_TOKEN_SOURCE_PRODUCTION = 'secret';
+  assert.equal(evaluateExpression(manual.if, context), true, 'the legacy deploy still runs');
+  assert.equal(
+    evaluateExpression(workers.jobs['deploy-manual-sts'].if, context),
+    false,
+    'a legacy rollback never selects the STS twin'
+  );
+});
+
 test('cloud-agent-next mints its deploy token after the runtime handoff wait', () => {
   for (const id of [
     'deploy-manual-sts',
@@ -4682,7 +4734,7 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
         workflow_ref: `Kilo-Org/cloud/.github/workflows/${workflow}.yml@refs/heads/main`,
       },
       inputs: { ...defaults, ...inputs },
-      needs: { [pinned]: { result: pinResult } },
+      needs: { [pinned]: { result: pinResult }, 'sync-pages-secrets': { result: 'skipped' } },
       vars: { DEPLOY_TOKEN_SOURCE_PRODUCTION: tokenSource, SENTRY_CI_SECRET_SOURCE: 'sts' },
       cancelled: false,
     };

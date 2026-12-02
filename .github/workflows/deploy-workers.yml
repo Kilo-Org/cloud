@@ -247,11 +247,12 @@ jobs:
   # job below. A job-level `if` cannot read a GitHub environment's variables, which is why these are
   # repository variables that carry the environment in their name.
   deploy-manual:
+    needs: sync-pages-secrets
     # Guard: this workflow_dispatch is reachable from a fork, and it deploys
     # Cloudflare Workers using repo secrets. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-staging.yml, whose
     # caller job is itself guarded.)
-    if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
+    if: always() && inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (needs.sync-pages-secrets.result == 'success' || needs.sync-pages-secrets.result == 'skipped') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
@@ -693,8 +694,9 @@ jobs:
         id: pages_source
         env:
           PAGES_SECRETS_SOURCE: ${{ vars.PAGES_SECRETS_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}
         run: |
-          if [ "${PAGES_SECRETS_SOURCE-}" != sts ]; then
+          if [ "${PAGES_SECRETS_SOURCE-}" != sts ] || [ "${DEPLOY_TOKEN_SOURCE-}" != sts ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -724,7 +726,8 @@ jobs:
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
   deploy-changed:
-    if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
+    needs: sync-pages-secrets
+    if: always() && inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (needs.sync-pages-secrets.result == 'success' || needs.sync-pages-secrets.result == 'skipped') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 90 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
@@ -1432,11 +1435,12 @@ jobs:
   # their limits per run), deploys Secrets Store bindings as inherited ones, takes temporary R2
   # credentials from the token for the Cloud Agent runtime, and revokes the token at the end.
   deploy-manual-sts:
+    needs: sync-pages-secrets
     # Guard: this workflow_dispatch is reachable from a fork, and it deploys
     # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-staging.yml, whose
     # caller job is itself guarded.)
-    if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
+    if: always() && inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (needs.sync-pages-secrets.result == 'success' || needs.sync-pages-secrets.result == 'skipped') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
@@ -1744,7 +1748,8 @@ jobs:
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
   deploy-changed-sts:
-    if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
+    needs: sync-pages-secrets
+    if: always() && inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (needs.sync-pages-secrets.result == 'success' || needs.sync-pages-secrets.result == 'skipped') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 90 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}

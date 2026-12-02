@@ -17,10 +17,12 @@ export const SECRET_NAMES = Object.freeze([
 const STS_ORIGINS = new Set(['https://sts.kiloapps.io', 'https://sts-staging.kiloapps.io']);
 const DEFAULT_WORKLOAD = 'ci-deploy-pages-dev';
 const OIDC_TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
-// Wrangler prints these after a finished bulk upload. Require both; an exit 0 with no receipt is
-// a failure, and the captured output itself is never printed.
+// Wrangler 4.135 emits these at log level. The run captures both streams and never prints them;
+// disk logging is off. A finished bulk upload names every key it created and prints the summary
+// count; "No secrets were created or deleted" is an empty change list, not an acknowledgement.
 const BULK_FINISHED = /Finished processing secrets file:/;
-const BULK_OUTCOME = /(?:secrets? successfully created|No secrets were created or deleted)/;
+const BULK_KEY = /Successfully created secret for key: ([A-Z][A-Z0-9_]{0,127})/g;
+const BULK_SUMMARY = /(\d+) secrets? successfully created/;
 
 function requireString(value, label) {
   if (typeof value !== 'string' || value.length === 0) throw new Error(`${label} is missing`);
@@ -105,7 +107,8 @@ export function runBulk(
 ) {
   const childEnv = {
     ...env,
-    WRANGLER_LOG: 'none',
+    // The receipt is a log-level line; no disk logs, and both streams stay captured below.
+    WRANGLER_LOG: 'log',
     WRANGLER_WRITE_LOGS: 'false',
     WRANGLER_LOG_SANITIZE: 'true',
     WRANGLER_SEND_METRICS: 'false',
@@ -121,8 +124,15 @@ export function runBulk(
   if (result.error) throw new Error('wrangler could not start');
   if (result.status !== 0) throw new Error(`wrangler secret bulk exited ${result.status}`);
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
-  if (!BULK_FINISHED.test(output) || !BULK_OUTCOME.test(output)) {
-    throw new Error('wrangler secret bulk returned no completion receipt');
+  const created = new Set(Array.from(output.matchAll(BULK_KEY), match => match[1]));
+  const summary = BULK_SUMMARY.exec(output);
+  if (
+    !BULK_FINISHED.test(output) ||
+    !SECRET_NAMES.every(name => created.has(name)) ||
+    summary === null ||
+    Number(summary[1]) !== SECRET_NAMES.length
+  ) {
+    throw new Error('wrangler secret bulk returned no complete acknowledgement');
   }
   return SECRET_NAMES;
 }

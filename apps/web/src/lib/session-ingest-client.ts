@@ -33,6 +33,7 @@ import {
   WORKSPACE_REQUIRES_ROOT_SESSION,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
+  SESSION_DELETE_RETRY,
   type SessionShareOptions,
   type KiloSdkMessageHistory,
   type SessionDiffRead,
@@ -794,6 +795,7 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
           WORKSPACE_REQUIRES_ROOT_SESSION,
           WORKSPACE_DELETING,
           WORKSPACE_IDENTITY_CONFLICT,
+          SESSION_DELETE_RETRY,
           'worktree_deleting',
         ]),
       })
@@ -804,6 +806,11 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
           .catch(() => null)
       );
     if (parsed.success) {
+      // A repeated write-write race is an upstream condition, not a workspace
+      // conflict: the caller retries the same delete.
+      if (parsed.data.error === SESSION_DELETE_RETRY) {
+        throw new SessionIngestUnavailableError(null);
+      }
       throw new TRPCError({ code: 'CONFLICT', message: parsed.data.error });
     }
   }

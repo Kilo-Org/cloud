@@ -594,7 +594,7 @@ apps/web/src/lib/security-agent/db/security-audit-report.test.ts	2e000137edd6b6c
 apps/web/src/lib/security-agent/router/audit-report-staff-guard.test.ts	29a53a5b538a176289ced22d0e0f14f1662f4abe42c89ec6cac8ba20d540fc49	none
 apps/web/src/lib/security-agent/router/shared-handlers.ts	a3a3fc56f30b4fed383d17bd72aa74c459e8838f6cc672c83721252b20c470e8	none
 apps/web/src/lib/security-agent/services/audit-log-service.ts	62eabbb52205fb3af00a9172df96f8ae4079279a43cc62aac6c3f4a5cb176a06	none
-apps/web/src/lib/session-ingest-client.ts	ec95be78d9c90dd4ccb36a48a3e34bb8c31bdb5e0e044895d16155e8ad60a4b9	none
+apps/web/src/lib/session-ingest-client.ts	d9fe2f4bfb188231bba97195a2fdaf928656b92112f9e623cd6ae4bca2f381ba	none
 apps/web/src/lib/signup-source.test.ts	3a2b4b3206985ecd85716d2dcc8d79e2a51f9217ad7dcfbe539c07e337d890a4	none
 apps/web/src/lib/signup-source.ts	932299bb2ae98c6bda64f38def8053a20f54f9ef923beb92d7c2ae0e17301068	none
 apps/web/src/lib/slack-bot/model-allow-list.test.ts	f47eccb19269c6e7de7fe2d2a0c38bbe013fc9c546a80442e1468590be1e9265	none
@@ -918,7 +918,7 @@ packages/worker-utils/src/github-task-lfs.ts	9f899eaa3d93fb56a4fa73757feb1ffe408
 packages/worker-utils/src/internal-service-receiver.ts	2d2a09a5247bf1e2ead3711a6457094b84bf8c2d3b3c4a7b6cfa641da1100401	none
 packages/worker-utils/src/scm-capability-contract.ts	b2d9629d3ee38cdbda51f7e033da2911e5061cd7b551b6380887e71ce91b2f05	none
 packages/worker-utils/src/web-internal-credential.ts	67dd32a8ff07af4fd59adccf68200db2b407541fcd15b88f78bc62fae72663a7	none
-packages/worker-uts-auth/src/testing.ts	337acc0572902a77c4a11a7c04af36f6b8167ab1f1a83d9a91175e364f4aeab3	none
+packages/worker-uts-auth/src/testing.ts	a744e652ac4801117681faa60dbb088173310e587c9d15a548e0db2dbfb421de	none
 patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d468a5ff6db8259fbfce383	none
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none

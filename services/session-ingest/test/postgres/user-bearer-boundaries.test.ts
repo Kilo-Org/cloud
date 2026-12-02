@@ -3,7 +3,7 @@ import { cli_sessions_v2, kilocode_users, organizations } from '@kilocode/db/sch
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { SESSION_INGEST_DELETE_SCOPE } from '@kilocode/uts-contracts';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { app } from '../../src/app';
@@ -311,6 +311,52 @@ describe('Session Ingest personal browser deletion', () => {
     expect(
       (await request(`/api/session/${root}/ingest`, deleteBearer, { method: 'POST' }, env)).status
     ).toBe(401);
+  });
+
+  it.each([
+    { label: 'a request-bound claim', claims: { req: 'req_fixture' } },
+    { label: 'a bot claim', claims: { bot_user: true as const } },
+  ])('refuses %s on an otherwise valid delete bearer', async ({ claims }) => {
+    const id = await seedSession();
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const token = await fixture.mint({
+      aud: 'session-ingest',
+      scope: SESSION_INGEST_DELETE_SCOPE,
+      client_id: 'kilo-web',
+      sub: userId,
+      ...claims,
+    });
+    expect((await request(`/api/session/${id}`, token, deletion, env)).status).toBe(401);
+    expect(await publicIdOf(id)).toBeNull();
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it('refuses a cyclic parent chain without deleting or cleaning it', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ parent_session_id: child })
+      .where(and(eq(cli_sessions_v2.session_id, root), eq(cli_sessions_v2.kilo_user_id, userId)));
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    expect((await request(`/api/session/${root}`, deleteBearer, deletion, env)).status).toBe(404);
+    expect(clear).not.toHaveBeenCalled();
+    expect(clearSession).not.toHaveBeenCalled();
+    expect(await publicIdOf(root)).toBeNull();
+    expect(await publicIdOf(child)).toBeNull();
+  });
+
+  it('deletes only the caller’s row when another owner holds the same session ID', async () => {
+    const id = await seedSession();
+    await client.db.insert(cli_sessions_v2).values({ session_id: id, kilo_user_id: otherUserId });
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    expect((await request(`/api/session/${id}`, deleteBearer, deletion, env)).status).toBe(200);
+    const remaining = await client.db
+      .select({ owner: cli_sessions_v2.kilo_user_id })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, id));
+    expect(remaining).toEqual([{ owner: otherUserId }]);
+    expect(clearSession.mock.calls).toEqual([[id]]);
   });
 });
 

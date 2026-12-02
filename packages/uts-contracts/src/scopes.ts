@@ -158,6 +158,15 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
  */
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
 
+/** User operations on the auto-routing Worker, separate from its STS and Web API scopes. */
+export const AUTO_ROUTING_UTS_AUDIENCE = 'auto-routing';
+export const AUTO_ROUTING_UTS_SCOPES = {
+  decide: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.decide`,
+  evalPlan: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-plan`,
+  evalCase: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-case`,
+  evalResult: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-result`,
+} as const;
+
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
 
@@ -290,6 +299,19 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
   'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
+  // Only the CLI calls the Worker directly; Web CRUD and internal routing have separate paths.
+  [AUTO_ROUTING_UTS_SCOPES.decide]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [AUTO_ROUTING_UTS_SCOPES.evalPlan]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [AUTO_ROUTING_UTS_SCOPES.evalCase]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [AUTO_ROUTING_UTS_SCOPES.evalResult]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
   // Phase 4 Batch B (2026-11-26): the caller's own sessions in session ingest. Each token comes
   // from a CLI or web grant, so it names its session in `sid`.
   'session-ingest:sessions.read': firstPartyScope('session-ingest', [CLI, BFF], {
@@ -306,6 +328,15 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
+  }),
+  'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // The sandbox allocation offers one tenant is shown before saving a choice. The grant names
+  // that tenant: it is a preview read only, so it never reaches a build or a cost operation.
+  'cloud-agent-next:allocation-offers.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    orgRoles: 'any',
   }),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,

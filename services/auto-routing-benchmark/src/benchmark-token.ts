@@ -3,6 +3,7 @@ import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
 } from '@kilocode/auto-routing-contracts';
+import { STS_WEB_BENCHMARK_BOT_TOKEN_MINT } from '@kilocode/sts-contracts';
 import {
   BotTokenResponseSchema,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
@@ -13,11 +14,12 @@ import {
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
 import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
+import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readAutoRoutingBenchmarkSecret, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
@@ -41,9 +43,13 @@ export type BenchmarkTokenAudience = typeof KILO_API_AUDIENCE | typeof KILO_GATE
  */
 export const UNSPLIT_CLI_TOKEN = 'unsplit-cli';
 
-export type BenchmarkBotTokenEnv = Pick<Env, 'KILO_CLI_API_URL' | 'KILO_WEB_API_BASE_URL'> &
-  Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> &
-  Pick<WebInternalAuthEnv, 'STS'> & { BENCHMARK_BOT_TOKEN_SOURCE?: string };
+export type BenchmarkBotTokenEnv = Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> &
+  Pick<WebInternalAuthEnv, 'STS'> & {
+    KILO_CLI_API_URL: string;
+    KILO_WEB_API_BASE_URL: string;
+    BENCHMARK_BOT_TOKEN_SOURCE?: string;
+    BENCHMARK_BOT_MINT_SENDER_AUTH?: string;
+  };
 
 const CATALOG_SCOPE = {
   [KILO_API_AUDIENCE]: KILO_API_BENCHMARK_CATALOG_SCOPE,
@@ -173,13 +179,26 @@ export async function fetchBenchmarkUserToken(
         throw new Error('Benchmark bot token source is not configured');
     }
   }
-  const secret = await readAutoRoutingBenchmarkSecret(env, 'BOT_TOKEN_MINT_SECRET', ctx);
-  const response = await fetchImpl(new URL('/api/internal/bot-token', env.KILO_WEB_API_BASE_URL), {
+  const mode = senderAuth(env.BENCHMARK_BOT_MINT_SENDER_AUTH);
+  if (!mode) throw new Error('Benchmark bot mint authentication is not configured');
+  const url = new URL('/api/internal/bot-token', env.KILO_WEB_API_BASE_URL);
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (mode === 'sts') {
+    if (url.origin !== 'https://app.kilo.ai' || url.username || url.password) {
+      throw new Error('Benchmark bot mint destination is not configured');
+    }
+    const proof = await readStsToken(env.STS, STS_WEB_BENCHMARK_BOT_TOKEN_MINT, ctx);
+    if (proof.kind !== 'token') throw new Error(`Benchmark bot mint unavailable: ${proof.reason}`);
+    headers.authorization = `Bearer ${proof.token}`;
+    headers[INTERNAL_CALLER_HEADER] = 'auto-routing-benchmark';
+  } else {
+    const secret = await readAutoRoutingBenchmarkSecret(env, 'BOT_TOKEN_MINT_SECRET', ctx);
+    headers.authorization = `Bearer ${secret}`;
+  }
+  const response = await fetchImpl(url, {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${secret}`,
-    },
+    headers,
+    ...(mode === 'sts' ? { redirect: 'manual' } : {}),
     body: JSON.stringify(
       audience === UNSPLIT_CLI_TOKEN
         ? { userId, organizationId }

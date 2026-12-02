@@ -503,8 +503,13 @@ export type Env = {
    * production with the top-level config and development with `env.dev`.
    */
   ENVIRONMENT?: string;
-  /** Only for GET /trpc/getSession. Unset is legacy-only; UTS needs the matching environment's feed. */
+  /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
   USER_BEARER_ACCEPT?: string;
+  /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
+  UTS_PREPARATION_READ_ACCEPT?: string;
+  UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
+  /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
+  UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
    * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
@@ -710,6 +715,10 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   utsSessionReaderUserId?: string;
+  /** Set only by the opted-in organization-scoped allocation-offers read. */
+  utsAllocationOffersUserId?: string;
+  /** The organization that scope names; `null` never reaches this procedure. */
+  utsAllocationOffersOrganizationId?: string;
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`

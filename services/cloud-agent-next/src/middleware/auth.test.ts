@@ -324,6 +324,70 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
+  it('opts in only an exact pending-interactions GET with its own personal scope', async () => {
+    const path = '/trpc/getPendingInteractions';
+    const overrides = { UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' };
+    const token = await mint({ scope: 'cloud-agent-next:pending-interactions.read' });
+    expect((await request(token, { path })).response.status).toBe(401);
+    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
+      401
+    );
+    vi.mocked(validateKiloToken).mockClear();
+    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    const orgToken = await mint({
+      scope: 'cloud-agent-next:pending-interactions.read',
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(token)).response.status).toBe(403);
+    const { response, secret } = await request(token, { path, overrides });
+    expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+
+    vi.mocked(validateKiloToken).mockResolvedValueOnce({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const legacy = await request('legacy', { path, overrides });
+    expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
+  });
+
+  it('adds only the opted-in preparation GET using the same live personal reader policy', async () => {
+    const path = '/trpc/getPreparationAttempts';
+    const token = await mint();
+    const overrides = { UTS_PREPARATION_READ_ACCEPT: 'true' };
+    expect((await request(token, { path })).response.status).toBe(401);
+    const { response, secret } = await request(token, { path, overrides });
+    expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+    expect(secret.get).not.toHaveBeenCalled();
+    vi.mocked(validateKiloToken).mockClear();
+
+    for (const claims of [
+      { sid: undefined },
+      { aud: 'kilo-api' },
+      { org: '11111111-1111-4111-8111-111111111111' },
+      { client_id: 'kilo-cli' },
+    ]) {
+      const { response } = await request(await mint(claims), { path, overrides });
+      expect([401, 403]).toContain(response.status);
+      expect(await response.json()).toMatchObject({
+        error: { data: { path: 'getPreparationAttempts' } },
+      });
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
+
+    for (const options of [
+      { path, method: 'POST' },
+      { path: `${path}/` },
+      { path: `${path},getSession?batch=1` },
+    ]) {
+      expect((await request(token, { ...options, overrides })).response.status).toBe(401);
+    }
+  });
+
   it('does not offer UTS admission to other procedures, non-GET requests, or mixed batches', async () => {
     const token = await mint();
     const { calls } = await fixture;

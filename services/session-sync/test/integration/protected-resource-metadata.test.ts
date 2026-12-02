@@ -89,4 +89,33 @@ describe('protected-resource metadata', () => {
     const defaults = { ...stsOnly, INTERNAL_CREDENTIAL_ACCEPT: undefined };
     expect((await app.request(INTERNAL_METADATA_URL, {}, defaults)).status).toBe(404);
   });
+
+  it('publishes only the static internal document under the production switches', async () => {
+    const legacy = testEnv.INTERNAL_API_SECRET_PROD;
+    if (legacy === undefined) {
+      throw new Error('INTERNAL_API_SECRET_PROD is not configured for tests');
+    }
+    const secret = typeof legacy === 'string' ? legacy : await legacy.get();
+    const response = await app.request(
+      'https://session-sync.kiloapps.io/.well-known/oauth-protected-resource/internal',
+      {},
+      {
+        ...testEnv,
+        ENVIRONMENT: 'development',
+        USER_BEARER_ACCEPT: undefined,
+        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+        STS_RESOURCE_ORIGIN: 'https://session-sync.kiloapps.io',
+      }
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(Object.keys(JSON.parse(text) as Record<string, unknown>).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(text).not.toContain(secret);
+  });
 });

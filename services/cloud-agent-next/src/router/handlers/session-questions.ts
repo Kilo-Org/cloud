@@ -4,7 +4,11 @@ import { logger, withLogTags } from '../../logger.js';
 import type { SessionId, Env } from '../../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { fetchSessionMetadata } from '../../session/metadata.js';
-import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
+import {
+  cloudAgentManagedProcedure,
+  cloudAgentPendingInteractionsReadProcedure,
+  protectedProcedure,
+} from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { answerWithAdmission } from '../../session/answer-admission.js';
@@ -247,7 +251,7 @@ export function createSessionQuestionHandlers() {
      * session: an unauthorized read fails rather than reporting an empty pending
      * set.
      */
-    getPendingInteractions: cloudAgentManagedProcedure
+    getPendingInteractions: cloudAgentPendingInteractionsReadProcedure
       .input(
         z.object({ cloudAgentSessionId: sessionIdSchema, organizationId: z.string().optional() })
       )
@@ -258,12 +262,14 @@ export function createSessionQuestionHandlers() {
         })
       )
       .query(async ({ input, ctx }) => {
-        const { userId, env } = ctx;
+        const { env, utsSessionReaderUserId } = ctx;
+        const userId = utsSessionReaderUserId ?? ctx.userId;
         const sessionId = input.cloudAgentSessionId as SessionId;
         await requireCurrentSessionAccess({
           env,
           kiloUserId: userId,
           cloudAgentSessionId: sessionId,
+          ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
         });
         const pending = await withDORetry(
           () => getSandboxSessionStub(env, userId, sessionId),

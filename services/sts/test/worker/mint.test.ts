@@ -14,6 +14,18 @@ import {
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_SIGNUP_HISTORY,
   STS_BOUNCER_USAGE_WRITE,
+  STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
+  STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
+  STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ,
+  STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ,
+  STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
+  STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
+  STS_CLOUD_AGENT_NEXT_SESSION_UPDATE,
+  STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
+  STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
   STS_CODE_REVIEW_CANCEL,
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
@@ -704,7 +716,7 @@ describe('UTS grants of the shipped web policy', () => {
     claims: { provider: 'vercel' },
   };
 
-  it.each(UTS_GRANTS)('issues the feed in staging and denies $scope in production', async entry => {
+  it.each(UTS_GRANTS)('allows only the feed among these Web requests for $scope', async entry => {
     const request = { tokens: [entry] };
     const staging = await serveMint(env, config, {
       caller: web,
@@ -723,23 +735,19 @@ describe('UTS grants of the shipped web policy', () => {
         tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
       });
     }
-    const denied = await serveMint(
-      env,
-      { ...config, environment: 'production' },
-      { caller: web, request, waitUntil, authority: defaultMintAuthority }
-    );
-    expect(denied).toEqual({
-      status: 'ok',
-      tokens: [
-        {
-          status: 'denied',
-          ...entry,
-          // Production holds the uts audience for the D151 account scopes alone, so these are
-          // refused as scopes rather than as an audience.
-          reason: entry.audience === 'uts' ? 'scope_not_allowed' : 'audience_not_allowed',
-        },
-      ],
-    });
+    const production = await mintAsShipped('production', 'web', entry);
+    if (entry.audience === 'uts-feed') {
+      expect(production).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+    } else {
+      // Production holds the uts audience for account scopes, not for revocation writes.
+      expect(production).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+      });
+    }
   });
 
   it('issues a custom-staging web function the UTS feed over HTTP', async () => {
@@ -916,7 +924,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   });
 });
 
-describe('UTS feed grant of the shipped ai-gateway policy', () => {
+describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
   const FEED = { audience: 'uts-feed', scope: 'uts-feed:revocation.read' };
   const GATEWAY_PROJECT_ID = 'prj_cFtsRYRBCm4qa8D35LC2j183FohC';
   const GATEWAY_STAGING_ID = 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV';
@@ -980,6 +988,17 @@ describe('UTS feed grant of the shipped ai-gateway policy', () => {
     });
     expect(await issuedRows()).toEqual([]);
     expect(await flushedDenials()).toEqual([]);
+  });
+
+  it.each([
+    ['a kilocode-app preview function', WEB_PROJECT_ID, undefined],
+    ['a function from another project id', 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hS', WEB_STAGING_ID],
+  ] as const)('refuses the feed to %s over HTTP', async (_name, projectId, customEnvironmentId) => {
+    const token = await kilocodeToken('kilocode-app', projectId, customEnvironmentId);
+    const response = await postShipped(token, { tokens: [FEED] });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'identity_rejected' });
+    expect(await issuedRows()).toEqual([]);
   });
 
   it('refuses a kilocode-ai-gateway token from another project id', async () => {
@@ -1112,9 +1131,7 @@ function refusalReason(
 }
 
 describe('phase 4 service scopes and CI scopes under the shipped policies', () => {
-  // The O11y scopes, the Security Sync scopes and the web scopes each share one audience, and a
-  // mint holds one token per audience, so each scope is asked for in a request of its own. No
-  // shipped policy grants a CI scope yet, its GitHub Actions sender included.
+  // A mint holds one token per audience, so each scope is asked for in a request of its own.
   const SERVICE_SCOPES = [
     STS_SECURE_PROXY_FORWARD,
     STS_USAGE_PUBLISH,
@@ -1127,6 +1144,11 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
     STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
     STS_WEB_MCP_CATALOG_TOKEN_MINT,
     STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
+  ];
+  const CATALOG_MINT_SENDERS = [
+    'ci-cloud-catalog-merge',
+    'ci-kilo-app-changelog-history',
+    'ci-kilo-app-release-notes',
   ];
   /**
    * The dual-accept grants, each the caller its receiver admits: usage-ingest's queue consumer
@@ -1145,12 +1167,14 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
     ],
   };
   /**
-   * The phase 2 C1 grants of phase 4 scopes, production only: the web app's manual sync and finding
-   * dismissal enqueues at Security Sync.
+   * Production-only phase 4 scope grants for the Web and Security Sync callers.
    */
   const PRODUCTION_GRANTED: Readonly<
     Record<string, readonly { audience: string; scope: string }[]>
-  > = { web: [STS_SECURITY_SYNC_MANUAL_SYNC, STS_SECURITY_SYNC_DISMISS_FINDING] };
+  > = {
+    web: [STS_SECURITY_SYNC_MANUAL_SYNC, STS_SECURITY_SYNC_DISMISS_FINDING],
+    'cloudflare-security-sync': [STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
+  };
   const shipped = STS_ENVIRONMENTS.flatMap(environment =>
     defaultMintAuthority.policies
       .forEnvironment(environment)
@@ -1168,14 +1192,22 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
     }
   });
 
-  it('covers the opencode sync sender in production', () => {
-    expect(shipped).toContainEqual(
-      expect.objectContaining({
-        environment: 'production',
-        workload: 'ci-kilocode-opencode-watch',
-      })
-    );
-  });
+  it.each(CATALOG_MINT_SENDERS)(
+    'admits %s to mint the catalog scope only in production',
+    async workload => {
+      const entry = STS_WEB_MCP_CATALOG_TOKEN_MINT;
+      // Production reaches the signer; the local signer only serves staging.
+      expect(await mintAsShipped('production', workload, entry)).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+      expect(await flushedDenials()).toEqual([]);
+      expect(await mintAsShipped('staging', workload, entry)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'unknown_workload' }],
+      });
+    }
+  );
 
   it('issues each dual-accept scope to exactly its caller in staging', async () => {
     for (const [workload, granted] of Object.entries(GRANTED)) {
@@ -1240,6 +1272,9 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
         ...(GRANTED[workload] ?? []),
         ...(environment === 'production' ? (PRODUCTION_GRANTED[workload] ?? []) : []),
       ];
+      if (environment === 'production' && CATALOG_MINT_SENDERS.includes(workload)) {
+        granted.push(STS_WEB_MCP_CATALOG_TOKEN_MINT);
+      }
       for (const entry of SERVICE_SCOPES.filter(scope => !granted.includes(scope))) {
         // A policy holding the audience for another scope is refused the scope; otherwise the audience.
         const reason = policy.audiences.includes(entry.audience)
@@ -1290,17 +1325,15 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
   );
 
   it.each(STS_ENVIRONMENTS)(
-    'refuses Security Sync its own scopes and the web dispatch in %s: production knows the workload but grants no audience',
+    'limits Security Sync to the Web notification dispatch grant in %s',
     async environment => {
-      // cloudflare-security-sync.yaml declares only production, with no audience or grant:
-      // production refuses each audience, and every other environment answers as for a name with
-      // no file.
-      const reason = environment === 'production' ? 'audience_not_allowed' : 'unknown_workload';
-      for (const entry of [
-        STS_SECURITY_SYNC_MANUAL_SYNC,
-        STS_SECURITY_SYNC_DISMISS_FINDING,
-        STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
-      ]) {
+      const refusals = [
+        [STS_SECURITY_SYNC_MANUAL_SYNC, 'audience_not_allowed'],
+        [STS_SECURITY_SYNC_DISMISS_FINDING, 'audience_not_allowed'],
+        [STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE, 'scope_not_allowed'],
+      ] as const;
+      for (const [entry, productionReason] of refusals) {
+        const reason = environment === 'production' ? productionReason : 'unknown_workload';
         expect(await mintAsShipped(environment, 'cloudflare-security-sync', entry)).toEqual({
           status: 'ok',
           tokens: [{ status: 'denied', ...entry, reason }],
@@ -1312,13 +1345,14 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
 
 describe('phase 2 C1 grants under the shipped policies', () => {
   /**
-   * Each phase 2 C1 scope and its sender, the workload its docblock in scopes.ts names. Only
-   * auto-routing-benchmark:routing-tables.read has more than one sender, one row each.
+   * Each phase 2 C1 scope and its sender, the workload its docblock in scopes.ts names.
+   * Scopes with multiple senders have one row per sender.
    */
   const SENDERS = [
     [STS_WEB_COMPUTE_BALANCE_ALERT, 'container-usage-meter'],
     [STS_WEB_SCIM_SYNC, 'cloudflare-scim-sync'],
     [STS_WEB_USER_DATA_EXPORT_READY, 'user-data-export'],
+    [STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH, 'cloudflare-security-sync'],
     [STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE, 'security-auto-analysis'],
     [STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE, 'auto-routing-benchmark'],
     [STS_WEB_USAGE_RECEIPTS_READ, 'auto-routing-benchmark'],
@@ -1338,6 +1372,20 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK, 'cloud-agent-next'],
     [STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK, 'cloud-agent-next'],
     [STS_WEB_CODE_REVIEW_STATUS_CALLBACK, 'kilo-code-review-worker'],
+    [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'web'],
+    [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'kilo-code-review-worker'],
+    [STS_CLOUD_AGENT_NEXT_SESSION_UPDATE, 'kilo-code-review-worker'],
+    [STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP, 'web'],
+    [STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, 'web'],
+    [STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, 'kilo-code-review-worker'],
+    [STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ, 'web'],
+    [STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ, 'web'],
+    [STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ, 'web'],
+    [STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ, 'web'],
+    [STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START, 'web'],
+    [STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP, 'web'],
+    [STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE, 'web'],
+    [STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, 'web'],
     [STS_CODE_REVIEW_DISPATCH, 'web'],
     [STS_CODE_REVIEW_STATUS_READ, 'web'],
     [STS_CODE_REVIEW_CANCEL, 'web'],

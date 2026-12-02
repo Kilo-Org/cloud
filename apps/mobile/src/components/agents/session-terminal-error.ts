@@ -1,3 +1,4 @@
+import { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import {
   type SdkStatusMessageCode,
   type SessionSnapshotFailureKind,
@@ -24,6 +25,7 @@ export type TerminalErrorClass =
   | 'model'
   | 'gone'
   | 'unavailable'
+  | 'sandbox-connection'
   | 'transient'
   | 'unknown';
 
@@ -47,6 +49,9 @@ export type TerminalErrorClass =
  * a moment." satisfies both the unavailable and the transient test.
  */
 export function classifyTerminalError(message: string): TerminalErrorClass {
+  if (message === 'sandbox_unreachable' || message === SANDBOX_UNREACHABLE_MESSAGE) {
+    return 'sandbox-connection';
+  }
   if (message.includes('not authorized')) {
     return 'permission';
   }
@@ -91,30 +96,20 @@ function titleForClass(cls: TerminalErrorClass): string {
   return i18n.t('agentChat.session.couldNotLoadThisSession');
 }
 
-/** The reader's own copy for a class. The English original goes to Copy only. */
+const TERMINAL_ERROR_COPY = {
+  permission: 'queryError.permissionDescription',
+  credits: 'agentChat.session.notEnoughCredits',
+  busy: 'agentChat.session.previousTaskFinishing',
+  model: 'agentChat.session.modelUnavailable',
+  gone: 'queryError.notFoundDescription',
+  unavailable: 'agentChat.session.serviceUnavailable',
+  'sandbox-connection': 'agentChat.preparation.errorConnectionLost',
+  transient: 'agentChat.session.connectionTrouble',
+  unknown: 'agentChat.session.failedToLoadDetails',
+} satisfies Record<TerminalErrorClass, string>;
+
 function messageForClass(cls: TerminalErrorClass): string {
-  if (cls === 'permission') {
-    return i18n.t('queryError.permissionDescription');
-  }
-  if (cls === 'credits') {
-    return i18n.t('agentChat.session.notEnoughCredits');
-  }
-  if (cls === 'busy') {
-    return i18n.t('agentChat.session.previousTaskFinishing');
-  }
-  if (cls === 'model') {
-    return i18n.t('agentChat.session.modelUnavailable');
-  }
-  if (cls === 'gone') {
-    return i18n.t('queryError.notFoundDescription');
-  }
-  if (cls === 'unavailable') {
-    return i18n.t('agentChat.session.serviceUnavailable');
-  }
-  if (cls === 'transient') {
-    return i18n.t('agentChat.session.connectionTrouble');
-  }
-  return i18n.t('agentChat.session.failedToLoadDetails');
+  return i18n.t(TERMINAL_ERROR_COPY[cls]);
 }
 
 /**
@@ -123,7 +118,9 @@ function messageForClass(cls: TerminalErrorClass): string {
  * change something first, so they get no Retry.
  */
 function retryableClass(cls: TerminalErrorClass): boolean {
-  return cls === 'transient' || cls === 'busy' || cls === 'unavailable';
+  return (
+    cls === 'transient' || cls === 'busy' || cls === 'unavailable' || cls === 'sandbox-connection'
+  );
 }
 
 /**

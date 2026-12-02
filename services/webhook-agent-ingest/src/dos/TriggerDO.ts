@@ -16,7 +16,7 @@ import {
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { and, eq, inArray, ne, notInArray, or, sql, desc } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, or, sql, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import { timingSafeEqual } from '@kilocode/encryption';
 import migrations from '../../drizzle/migrations';
@@ -50,6 +50,8 @@ import {
 import { computeNextCronTime } from '../util/cron';
 
 export type { ProcessStatus, RequestUpdates } from '../db/types';
+
+const terminalRequestStatuses = ['success', 'failed'] as const;
 
 export const TriggerConfig = z.object({
   triggerId: z.string(),
@@ -745,15 +747,21 @@ export class TriggerDO extends DurableObject<Env> {
       })
       .run();
 
-    this.db.run(sql`
-      DELETE FROM ${requestsTable}
-      WHERE ${requestsTable.id} IN (
-        SELECT ${requestsTable.id} FROM ${requestsTable}
-        WHERE ${requestsTable.process_status} NOT IN ('inprogress')
-        ORDER BY ${requestsTable.created_at} DESC
-        LIMIT -1 OFFSET ${MAX_REQUESTS}
+    this.db
+      .delete(requestsTable)
+      .where(
+        inArray(
+          requestsTable.id,
+          this.db
+            .select({ id: requestsTable.id })
+            .from(requestsTable)
+            .where(inArray(requestsTable.process_status, terminalRequestStatuses))
+            .orderBy(desc(requestsTable.created_at))
+            .limit(sql.placeholder('unboundedLimit'))
+            .offset(MAX_REQUESTS)
+        )
       )
-    `);
+      .run({ unboundedLimit: -1 });
 
     const message: WebhookDeliveryMessage = {
       namespace: config.namespace,
@@ -852,6 +860,51 @@ export class TriggerDO extends DurableObject<Env> {
     });
 
     return { success: true };
+  }
+
+  async settleExecutionCallback(
+    requestId: string,
+    cloudAgentSessionId: string,
+    updates: {
+      process_status: 'success' | 'failed';
+      completed_at: string;
+      error_message?: string;
+    },
+    sts = false
+  ): Promise<'settled' | 'already-completed' | 'missing' | 'session-mismatch' | 'wrong-target'> {
+    // Existing-chat triggers cannot change type without deleting their requests. Only their
+    // deliveries and new Cloud Agent executions store a Cloud Agent session ID on the request.
+    if (
+      sts &&
+      this.db.select({ type: triggerConfigTable.target_type }).from(triggerConfigTable).get()
+        ?.type === 'cloud_agent_chat'
+    ) {
+      return 'wrong-target';
+    }
+    const id = eq(requestsTable.id, requestId);
+    const updated = this.db
+      .update(requestsTable)
+      .set(updates)
+      .where(
+        and(
+          id,
+          eq(requestsTable.process_status, 'inprogress'),
+          eq(requestsTable.cloud_agent_session_id, cloudAgentSessionId)
+        )
+      )
+      .returning({ id: requestsTable.id })
+      .get();
+    if (updated) {
+      logger.info('Request updated', { requestId, updates });
+      return 'settled';
+    }
+    const row = this.db
+      .select({ status: requestsTable.process_status })
+      .from(requestsTable)
+      .where(id)
+      .get();
+    if (!row) return 'missing';
+    return row.status === 'inprogress' ? 'session-mismatch' : 'already-completed';
   }
 
   /**
@@ -1047,13 +1100,13 @@ export class TriggerDO extends DurableObject<Env> {
       .delete(requestsTable)
       .where(
         and(
-          ne(requestsTable.process_status, 'inprogress'),
+          inArray(requestsTable.process_status, terminalRequestStatuses),
           notInArray(
             requestsTable.id,
             this.db
               .select({ id: requestsTable.id })
               .from(requestsTable)
-              .where(ne(requestsTable.process_status, 'inprogress'))
+              .where(inArray(requestsTable.process_status, terminalRequestStatuses))
               .orderBy(desc(requestsTable.created_at))
               .limit(MAX_REQUESTS)
           )

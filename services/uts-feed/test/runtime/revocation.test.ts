@@ -367,8 +367,10 @@ describe('FeedReader entrypoint', () => {
     'cloud-agent-next',
     'event-service',
     'kilo-chat',
+    'notifications',
     'session-ingest',
     'session-sync',
+    'user-data-export',
   ];
 
   it.each([

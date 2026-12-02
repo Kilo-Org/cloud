@@ -2,6 +2,7 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
   type StsEnvironment,
@@ -300,6 +301,11 @@ const RECEIVER_EDGES = {
         caller: 'bouncer-watch',
       },
     ],
+  },
+  benchmark_bot_mint: {
+    switch: 'BENCHMARK_BOT_MINT_RECEIVER_AUTH',
+    legacyHeaders: [],
+    grants: [{ scope: STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope, ...BENCHMARK }],
   },
   auto_routing_pool_pins: {
     switch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',

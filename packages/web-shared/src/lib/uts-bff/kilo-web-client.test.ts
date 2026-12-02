@@ -1,5 +1,5 @@
 import { KILO_CHAT_USE_SCOPE, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
-import { createKiloWebClient } from './kilo-web-client';
+import { createKiloWebClient, USER_DATA_EXPORT_DOWNLOAD_SCOPE } from './kilo-web-client';
 
 const HANDLE = 'A'.repeat(43);
 const PRODUCTION_ISSUER = 'https://uts.kiloapps.io';
@@ -73,5 +73,98 @@ it('refuses the chat target where the environment table names no Kilo Chat origi
     scope: KILO_CHAT_USE_SCOPE,
   });
   expect(outcome).toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+describe.each(['session-ingest:sessions.read', 'session-ingest:sessions.share'] as const)(
+  'Session Ingest target %s',
+  scope => {
+    it.each([
+      ['production', 'https://ingest.kilosessions.ai'],
+      ['development', 'http://localhost:8821'],
+    ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
+      const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+        const form = init.body;
+        if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
+        expect(form.get('scope')).toBe(scope);
+        expect(form.get('resource')).toBe(origin);
+        expect(form.has('org')).toBe(false);
+        return answer(scope);
+      });
+      await expect(
+        clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+      ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+    });
+
+    it('refuses before calling the issuer where no resource is registered', async () => {
+      const fetchImpl = jest.fn();
+      await expect(
+        clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+      ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+  }
+);
+
+it.each([
+  ['production', 'https://user-data-export.kilosessions.ai'],
+  ['development', 'http://localhost:8818'],
+] as const)('mints the personal export-download scope at its %s origin', async (env, origin) => {
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    const form = new URLSearchParams(init.body instanceof URLSearchParams ? init.body : undefined);
+    expect(form.get('scope')).toBe('user-data-export:exports.download');
+    expect(form.get('resource')).toBe(origin);
+    expect(form.has('org')).toBe(false);
+    expect(init.redirect).toBe('manual');
+    return answer(USER_DATA_EXPORT_DOWNLOAD_SCOPE);
+  });
+  await expect(
+    clientWith(env, fetchImpl).mintAccountToken(HANDLE, { scope: USER_DATA_EXPORT_DOWNLOAD_SCOPE })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
+it('refuses the export-download target where the origin is not registered', async () => {
+  const fetchImpl = jest.fn();
+  await expect(
+    clientWith('staging', fetchImpl).mintAccountToken(HANDLE, {
+      scope: USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+    })
+  ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['production', 'https://cloud-agent-next.kilosessions.ai'],
+  ['development', 'http://localhost:8794'],
+] as const)(
+  'names only the personal Cloud Agent read scope and canonical %s resource',
+  async (environment, resource) => {
+    const scope = 'cloud-agent-next:sessions.read';
+    const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+      expect(body).toBeInstanceOf(URLSearchParams);
+      if (body instanceof URLSearchParams) {
+        expect(body.get('scope')).toBe(scope);
+        expect(body.get('resource')).toBe(resource);
+        expect(body.has('org')).toBe(false);
+      }
+      return answer(scope);
+    });
+    await expect(
+      clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({
+      kind: 'ok',
+      value: 'minted-token',
+    });
+  }
+);
+
+it('does not mint a Cloud Agent read token without a canonical resource', async () => {
+  const fetchImpl = jest.fn();
+  await expect(
+    clientWith('staging', fetchImpl).mintAccountToken(HANDLE, {
+      scope: 'cloud-agent-next:sessions.read',
+    })
+  ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
 });

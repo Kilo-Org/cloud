@@ -328,13 +328,15 @@ export function UtsApp({
    */
   const runBarrier = useCallback(
     async (intent: CleanupIntent, next: AccountState | null): Promise<boolean> => {
-      let active: CleanupIntent;
-      try {
-        active = (await readPendingCleanup(storage)) ?? intent;
-      } catch {
+      const read = await readPendingCleanup(storage).then(
+        (stored): CleanupIntent | 'unreadable' => stored ?? intent,
+        (): 'unreadable' => 'unreadable'
+      );
+      if (read === 'unreadable') {
         update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
         return false;
       }
+      const active = read;
       update({ intent: active, kind: 'cleaning', retry: next });
       try {
         await markCleanup(storage, active);

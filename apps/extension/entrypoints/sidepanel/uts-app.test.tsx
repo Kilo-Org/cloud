@@ -32,11 +32,11 @@ const opaqueToken = (): string => {
 const state = vi.hoisted(() => ({
   channel: undefined as EventTarget | undefined,
   clearAccountScopedState: vi.fn<() => Promise<void>>(),
-  failingRemovals: new Set<string>(),
-  lockNames: [] as string[],
   clearStoredAuth: vi.fn<() => Promise<void>>(),
+  failingRemovals: new Set<string>(),
   isolate: vi.fn<() => Promise<void>>(),
   loadStoredAuth: vi.fn<() => Promise<unknown>>(),
+  lockNames: [] as string[],
   nextChecks: [] as unknown[],
   session: undefined as unknown,
   signOutUts: vi.fn<(grant: string | null) => Promise<unknown>>(),
@@ -395,7 +395,8 @@ describe('UTS panel account lifecycle', () => {
     renderApp();
 
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
-    expect(state.isolate.mock.calls).toHaveLength(0);
+    const isolations = state.isolate.mock.calls.length;
+    expect(isolations).toBe(0);
     expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(false);
   });
 

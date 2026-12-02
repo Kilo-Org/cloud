@@ -42,7 +42,10 @@ const mockBrowserSetup = jest.fn();
 const mockBrowserAuthority = jest.fn();
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
-  decodeBrowserSessionCookie: () => ({ handle: 'fixture-browser-handle', binding: 'fixture-binding' }),
+  decodeBrowserSessionCookie: () => ({
+    handle: 'fixture-browser-handle',
+    binding: 'fixture-binding',
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   isBrowserSessionBindingCurrent: (binding: string, current: string) => binding === current,
@@ -562,7 +565,9 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
     authority: { family: 'uts', user_id: 'other-user' },
     credential: 'fixture-cookie',
   });
-  await expect(disconnectStoredGitHubUserAuthorization(userId, expected, session)).rejects.toThrow();
+  await expect(
+    disconnectStoredGitHubUserAuthorization(userId, expected, session)
+  ).rejects.toThrow();
   expect(sent).toHaveLength(1);
   expect(mockDisconnect).not.toHaveBeenCalled();
 });

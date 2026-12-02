@@ -154,6 +154,7 @@ it.each([
       );
     };
     const env = {
+      KILO_CLI_API_URL: 'http://127.0.0.1:9',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       BOT_TOKEN_MINT_SECRET: { get: legacyGet },
       STS: { mintTokens },

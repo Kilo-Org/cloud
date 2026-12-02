@@ -28,6 +28,7 @@ function fixture() {
   const get = vi.fn(async () => 'fixture-legacy-key');
   const env = {
     BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts',
+    KILO_CLI_API_URL: 'http://127.0.0.1:9',
     KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     BOT_TOKEN_MINT_SECRET: { get },
     STS: { mintTokens },

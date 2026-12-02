@@ -120,7 +120,7 @@ describe('UTS endpoints', () => {
 });
 
 describe('the AI gateway resource', () => {
-  it('has one fixed origin per environment, naming kilo-gateway and its one scope', () => {
+  it('has one fixed origin per environment for kilo-gateway', () => {
     const origins = {
       production: 'https://ai-gateway.kilo.ai',
       staging: 'https://staging-ai-gateway.kilo.ai',

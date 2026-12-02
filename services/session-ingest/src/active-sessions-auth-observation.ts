@@ -1,9 +1,11 @@
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import type { KiloBearerRefusal } from '@kilocode/worker-utils/kilo-token-auth';
+import type { InternalServiceRefusalReason } from '@kilocode/worker-utils/internal-service-receiver';
 
 type ActiveSessionsRefusal =
   | KiloBearerRefusal
-  | 'service_credential_refused'
+  | InternalServiceRefusalReason
+  | 'service_credential_not_supported'
   | 'unscoped_uts_bearer'
   | 'deletion_credential_not_allowed'
   | 'verification_unavailable'

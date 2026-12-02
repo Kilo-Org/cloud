@@ -199,12 +199,96 @@ const routes = [
   },
 ] as const;
 
+it('correlates service refusals to their deciding reason without exposing it in the response', async () => {
+  const warn = vi.spyOn(console, 'warn');
+  const error = vi.spyOn(console, 'error');
+  try {
+    const valid = await serviceBearer(ACTIVE_SCOPE);
+    const cases = [
+      { mode: 'sts-only', service: 'Bearer malformed', status: 401, reason: 'malformed_token' },
+      { mode: 'disabled', service: valid, status: 401, reason: 'receiver_disabled' },
+      {
+        mode: 'legacy-only',
+        service: valid,
+        status: 401,
+        reason: 'service_credential_not_supported',
+      },
+      {
+        mode: 'sts-only',
+        service: await serviceBearer(RENAME_SCOPE),
+        status: 403,
+        reason: 'scope_mismatch',
+      },
+      {
+        mode: 'sts-only',
+        service: await serviceBearer(ACTIVE_SCOPE, 'cloud-agent-next'),
+        status: 403,
+        reason: 'workload_not_allowed',
+      },
+      {
+        mode: 'legacy-and-sts',
+        service: valid,
+        headers: { 'x-internal-secret': 'fixture-secret' },
+        status: 400,
+        reason: 'mixed_credentials',
+      },
+      { mode: 'unsupported-mode', service: valid, status: 500, reason: 'accept_mode' },
+      {
+        mode: 'sts-only',
+        service: valid,
+        env: { STS_ENVIRONMENT: undefined },
+        status: 500,
+        reason: 'sts_environment',
+      },
+      {
+        mode: 'sts-only',
+        service: valid,
+        env: { STS_ENVIRONMENT: 'staging' },
+        status: 500,
+        reason: 'resource_origin',
+      },
+    ];
+    const refusalIds = new Set<string>();
+    for (const { status, reason, ...options } of cases) {
+      const response = await request(ACTIVE_PATH, {
+        ...options,
+        bearer: userBearer,
+        headers: { ...options.headers, [ACTIVE_SESSIONS_REFUSAL_ID_HEADER]: 'caller-supplied' },
+      });
+      expect(response.status).toBe(status);
+      const refusalId = response.headers.get(ACTIVE_SESSIONS_REFUSAL_ID_HEADER);
+      expect(refusalId).toMatch(/^[0-9a-f-]{36}$/);
+      if (!refusalId) throw new Error('Missing refusal ID');
+      refusalIds.add(refusalId);
+      expect(await response.text()).not.toContain(reason);
+      expect(JSON.stringify([...response.headers])).not.toContain(reason);
+      const records = [...warn.mock.calls, ...error.mock.calls].filter(
+        ([line]) => typeof line === 'string' && line.includes(refusalId)
+      );
+      expect(records).toEqual([
+        [
+          JSON.stringify({
+            event: 'session_ingest_active_sessions_auth_refusal',
+            reason,
+            status,
+            refusalId,
+          }),
+        ],
+      ]);
+    }
+    expect(refusalIds.size).toBe(cases.length);
+    expect(getActiveSessions).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+  }
+});
+
 it.each([
-  ['service_credential_refused', 'configured', 'malformed'],
-  ['missing_token', 'none', 'valid'],
-  ['token_verification_failed', 'malformed', 'valid'],
-  ['account_blocked', 'blocked', 'valid'],
-] as const)('reports one safe active read refusal for %s', async (reason, bearer, service) => {
+  ['missing_token', 'none'],
+  ['token_verification_failed', 'malformed'],
+  ['account_blocked', 'blocked'],
+] as const)('reports one safe active read refusal for %s', async (reason, bearer) => {
   const warn = vi.spyOn(console, 'warn');
   try {
     accountBlocked = bearer === 'blocked';
@@ -212,7 +296,7 @@ it.each([
       mode: 'sts-only',
       bearer:
         bearer === 'none' ? undefined : bearer === 'malformed' ? 'Bearer malformed' : userBearer,
-      service: service === 'valid' ? await serviceBearer(ACTIVE_SCOPE) : 'Bearer malformed',
+      service: await serviceBearer(ACTIVE_SCOPE),
       headers: { [ACTIVE_SESSIONS_REFUSAL_ID_HEADER]: 'caller-supplied' },
     });
     expect(response.status).toBe(401);

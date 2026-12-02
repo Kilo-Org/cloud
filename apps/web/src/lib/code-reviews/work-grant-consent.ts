@@ -67,7 +67,7 @@ async function reviewInstallations(tx: DrizzleTransaction, owner: Owner, platfor
       .orderBy(platform_integrations.id);
     const installations = [];
     for (const { id } of candidates) {
-      const integration = await lockWorkGrantIntegration(tx, id, owner, platform);
+      const integration = await lockWorkGrantIntegration(tx, id, owner, platform, 'code-review');
       if (integration) installations.push(integration);
     }
     return installations;
@@ -78,7 +78,8 @@ async function reviewInstallations(tx: DrizzleTransaction, owner: Owner, platfor
           result.ready ? result.integrationId : null
         )
       : (await getIntegrationForOwner(owner, platform, 'active', tx))?.id;
-  const integration = selected && (await lockWorkGrantIntegration(tx, selected, owner, platform));
+  const integration =
+    selected && (await lockWorkGrantIntegration(tx, selected, owner, platform, 'code-review'));
   return integration ? [integration] : [];
 }
 
@@ -138,7 +139,7 @@ export function reviewWorkGrantConsent(
         desired.push({
           target: `review-installation:${integration.id}`,
           integrationId: integration.id,
-          replace:
+          authorize:
             intent === 'enable' ||
             !before ||
             !next ||

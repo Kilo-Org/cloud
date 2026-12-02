@@ -936,7 +936,14 @@ function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
     ) => {
       const selected = await getIntegrationForOwner(owner, 'github', undefined, tx);
       const integration =
-        selected && (await lockWorkGrantIntegration(tx, selected.id, owner, 'github'));
+        selected &&
+        (await lockWorkGrantIntegration(
+          tx,
+          selected.id,
+          owner,
+          'github',
+          'security-auto-analysis'
+        ));
       if (
         !integration ||
         !hasSecurityReviewPermissions(integration) ||

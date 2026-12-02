@@ -727,7 +727,7 @@ it('denies a removed and re-added GitLab project under old consent without fenci
         tx,
         gitlabConfigId,
         'review-installation:',
-        [{ target: gitlabRoot, integrationId: gitlabIntegrationId, replace: true }],
+        [{ target: gitlabRoot, integrationId: gitlabIntegrationId, authorize: true }],
         async () => ({ id: newGrant, authorizer: userId })
       )
     );

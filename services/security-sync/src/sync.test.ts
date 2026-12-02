@@ -53,7 +53,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
           {
             id: 'agent-config',
             config: {},
-            is_enabled: true,
+            revision: 1,
             runtime_state: options.runtimeState ?? {},
           },
         ];

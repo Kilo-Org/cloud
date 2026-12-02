@@ -1,5 +1,9 @@
 import 'server-only';
 
+import {
+  activeCanonicalGitHubInstallation,
+  reviewWorkflowGitHubConnection,
+} from '@/lib/integrations/db/predicates';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
   agent_configs,
@@ -60,7 +64,7 @@ export type EnrollWorkGrant = (
   target: Target,
   tx: DrizzleTransaction
 ) => Promise<{ id: string; authorizer: string }>;
-export type DesiredWorkGrant = { target: Target; integrationId: string; replace?: boolean };
+export type DesiredWorkGrant = { target: Target; integrationId: string; authorize: boolean };
 
 function unavailable() {
   return new TRPCError({
@@ -137,11 +141,19 @@ export async function lockWorkGrantIntegration(
   tx: DrizzleTransaction,
   integrationId: string,
   owner: { type: 'user' | 'org'; id: string },
-  platform: string
+  platform: string,
+  purpose: Purpose
 ) {
-  const [integration] = await tx
-    .select()
+  const [match] = await tx
+    .select({
+      integration: platform_integrations,
+      repositories: github_app_installations.repositories,
+    })
     .from(platform_integrations)
+    .leftJoin(
+      github_app_installations,
+      eq(github_app_installations.id, platform_integrations.github_installation_id)
+    )
     .where(
       and(
         eq(platform_integrations.id, integrationId),
@@ -150,35 +162,26 @@ export async function lockWorkGrantIntegration(
         isNull(platform_integrations.suspended_at),
         isNull(platform_integrations.auth_invalid_at),
         isNull(platform_integrations.github_disconnected_at),
-        platform === 'github'
-          ? owner.type === 'org'
-            ? organizationWorkflowGitHubConnectionSql()
-            : eq(platform_integrations.github_connection_role, 'workflow')
-          : undefined,
         owner.type === 'org'
           ? eq(platform_integrations.owned_by_organization_id, owner.id)
-          : eq(platform_integrations.owned_by_user_id, owner.id)
+          : eq(platform_integrations.owned_by_user_id, owner.id),
+        platform !== 'github'
+          ? undefined
+          : purpose === 'code-review'
+            ? reviewWorkflowGitHubConnection()
+            : and(
+                activeCanonicalGitHubInstallation(),
+                owner.type === 'org'
+                  ? organizationWorkflowGitHubConnectionSql()
+                  : eq(platform_integrations.github_connection_role, 'workflow')
+              )
       )
     )
-    .for('update');
-  if (!integration) return null;
-  if (platform !== 'github') return integration;
-  if (!integration.github_installation_id || !integration.platform_installation_id) return null;
-  const [canonical] = await tx
-    .select()
-    .from(github_app_installations)
-    .where(
-      and(
-        eq(github_app_installations.id, integration.github_installation_id),
-        eq(github_app_installations.installation_id, integration.platform_installation_id),
-        eq(github_app_installations.lifecycle_state, 'active'),
-        isNull(github_app_installations.suspended_at),
-        isNull(github_app_installations.auth_invalid_at),
-        isNull(github_app_installations.deleted_at)
-      )
-    );
-  if (!canonical) return null;
-  return { ...integration, repositories: canonical.repositories };
+    .for('update', { of: platform_integrations });
+  if (!match) return null;
+  return platform === 'github'
+    ? { ...match.integration, repositories: match.repositories }
+    : match.integration;
 }
 
 /** Reconcile only the caller's root family while holding the row lock. */
@@ -203,14 +206,14 @@ export async function reconcileWorkGrants(
   for (const [target, grantId] of Object.entries(active)) {
     if (!target.startsWith(family)) continue;
     const root = targets.get(target);
-    if (root && !root.replace && state[integrationsKey][target] === root.integrationId) continue;
+    if (root && !root.authorize && state[integrationsKey][target] === root.integrationId) continue;
     const exactTarget = WorkGrantRootRevokeSchema.shape.target.parse(target);
     retirements.push(retireWorkGrant(state, exactTarget, grantId));
     changed = true;
   }
   if (enroll) {
     for (const root of desired) {
-      if (Object.hasOwn(active, root.target)) continue;
+      if (!root.authorize) continue;
       const opened = await enroll(root.target, tx);
       active[root.target] = opened.id;
       state[integrationsKey][root.target] = root.integrationId;

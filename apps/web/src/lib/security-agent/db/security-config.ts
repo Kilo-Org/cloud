@@ -280,7 +280,7 @@ export async function saveSecurityAgentConfigWithRevision(params: {
             tx,
             row.id,
             'security-config:',
-            [{ target: `security-config:${row.id}`, integrationId, replace: true }],
+            [{ target: `security-config:${row.id}`, integrationId, authorize: true }],
             workGrant.enroll
           )
         : (!shouldAuthorize || selectionChanged) && row.runtimeState?.uts_work_grants

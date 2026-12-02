@@ -8,7 +8,11 @@ import {
   web_browser_authorities,
   work_grant_root_retirements,
 } from '@kilocode/db/schema';
-import { workGrantRuntimeKeys, workGrantRuntimeSchema } from '@kilocode/db/unattended-work-grants';
+import {
+  fenceInstallationWorkGrants,
+  workGrantRuntimeKeys,
+  workGrantRuntimeSchema,
+} from '@kilocode/db/unattended-work-grants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type * as BrowserSession from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -34,7 +38,10 @@ function repository(id: number) {
   return { id, name: `repo-${id}`, full_name: `fixture/repo-${id}`, private: true };
 }
 
-it('enrolls the primary and secondary workflows from the transaction and keeps unrelated consent on a scope change', async () => {
+it.each([
+  { title: 'preserves unrelated active consent', disconnected: false },
+  { title: 'does not restore missing consent on the unchanged installation', disconnected: true },
+])('$title when another installation changes scope', async ({ disconnected }) => {
   // Import the enrollment boundary after Jest replaces its browser issuer client.
   const { reviewWorkGrantConsent } = await import('./work-grant-consent');
   const user = await insertTestUser();
@@ -89,7 +96,7 @@ it('enrolls the primary and secondary workflows from the transaction and keeps u
     ...process.env,
     CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
   });
-  let retiredGrant: string | undefined;
+  const retiredGrants: string[] = [];
   try {
     const authorize = reviewWorkGrantConsent(ctx, owner, 'github', 'enable');
     if (!authorize) throw new Error('Missing consent fixture');
@@ -146,6 +153,11 @@ it('enrolls the primary and secondary workflows from the transaction and keeps u
       [primaryTarget]: expect.any(String),
       [secondaryTarget]: expect.any(String),
     });
+    if (disconnected) {
+      // Disconnect retires the grant; the installation is eligible again after reconnect.
+      await db.transaction(tx => fenceInstallationWorkGrants(tx, [secondary]));
+      retiredGrants.push(before[secondaryTarget]);
+    }
     const update = reviewWorkGrantConsent(ctx, owner, 'github', 'scope');
     if (!update) throw new Error('Missing scope consent fixture');
     const [retirement] = await db.transaction(async tx => {
@@ -162,11 +174,11 @@ it('enrolls the primary and secondary workflows from the transaction and keeps u
         .returning();
       return apply(next, previous);
     });
-    retiredGrant = retirement?.grant_id;
+    if (retirement) retiredGrants.push(retirement.grant_id);
     const after = workGrantRuntimeSchema.parse(await runtime())[workGrantRuntimeKeys.active];
     expect(after[primaryTarget]).toEqual(expect.any(String));
     expect(after[primaryTarget]).not.toBe(before[primaryTarget]);
-    expect(after[secondaryTarget]).toBe(before[secondaryTarget]);
+    expect(after[secondaryTarget]).toBe(disconnected ? undefined : before[secondaryTarget]);
     expect(retirement).toEqual({
       target: primaryTarget,
       grant_id: before[primaryTarget],
@@ -174,10 +186,10 @@ it('enrolls the primary and secondary workflows from the transaction and keeps u
     });
   } finally {
     env.restore();
-    if (retiredGrant)
+    if (retiredGrants.length)
       await db
         .delete(work_grant_root_retirements)
-        .where(eq(work_grant_root_retirements.grant_id, retiredGrant));
+        .where(inArray(work_grant_root_retirements.grant_id, retiredGrants));
     await db.delete(agent_configs).where(eq(agent_configs.id, configId));
     await db
       .delete(platform_integrations)
@@ -189,5 +201,66 @@ it('enrolls the primary and secondary workflows from the transaction and keeps u
     await db
       .delete(web_browser_authorities)
       .where(eq(web_browser_authorities.binding_hash, initial.authority.binding_hash));
+  }
+});
+
+it('refuses Review consent for a canonically bound roleless organization installation', async () => {
+  // Import the enrollment boundary after Jest replaces its browser issuer client.
+  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
+  const user = await insertTestUser();
+  const orgId = randomUUID();
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  try {
+    const prepare = reviewWorkGrantConsent(
+      { user },
+      { type: 'org', id: orgId },
+      'github',
+      'enable'
+    );
+    if (!prepare) throw new Error('Missing Review consent fixture');
+    await expect(
+      db.transaction(async tx => {
+        await tx.insert(organizations).values({ id: orgId, name: 'Roleless consent fixture' });
+        const [installation] = await tx
+          .insert(github_app_installations)
+          .values({
+            installation_id: '876500301',
+            github_app_type: 'standard',
+            lifecycle_state: 'active',
+            repositories: [repository(301)],
+          })
+          .returning();
+        await tx.insert(platform_integrations).values({
+          owned_by_organization_id: orgId,
+          platform: 'github',
+          integration_type: 'app',
+          integration_status: 'active',
+          github_installation_id: installation.id,
+          platform_installation_id: installation.installation_id,
+          github_app_type: 'standard',
+          github_connection_role: null,
+        });
+        const [config] = await tx
+          .insert(agent_configs)
+          .values({
+            owned_by_organization_id: orgId,
+            platform: 'github',
+            agent_type: 'code_review',
+            created_by: user.id,
+            is_enabled: true,
+            config: { repository_selection_mode: 'selected', selected_repository_ids: [301] },
+          })
+          .returning();
+        const apply = await prepare(tx);
+        await apply(config);
+        // Keep the test transaction isolated even if an ineligible root is admitted.
+        throw new Error('Roleless Review consent was unexpectedly accepted');
+      })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  } finally {
+    env.restore();
   }
 });

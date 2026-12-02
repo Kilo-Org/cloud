@@ -874,7 +874,8 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         actionClass: attribution.actionClass,
         proof,
       });
-      const deniedCredential = isBearer || (isUts && !result.ok && result.refusal.kind !== 'step_up');
+      const deniedCredential =
+        isBearer || (isUts && !result.ok && result.refusal.kind !== 'step_up');
 
       if (!result.ok && result.refusal.kind === 'not_staff') {
         if (deniedCredential) emitDenied();

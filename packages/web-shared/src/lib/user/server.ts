@@ -891,7 +891,8 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
       });
     }
 
-    const deniedCredential = isBearer || (isUts && !admitted.ok && admitted.refusal.kind !== 'step_up');
+    const deniedCredential =
+      isBearer || (isUts && !admitted.ok && admitted.refusal.kind !== 'step_up');
 
     if (!admitted.ok && admitted.refusal.kind === 'network') {
       // The network decision's address, never `x-forwarded-for`.

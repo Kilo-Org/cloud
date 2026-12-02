@@ -8,6 +8,7 @@ import type { JtiUse } from '../../src/bff/client-auth';
 import { browserRecoveryCodeChallenge } from '../../src/bff/client-auth';
 import {
   type WebCodeInput,
+  type WebCodeResult,
   type WebSessionStore,
   identityStoreWebSessions,
 } from '../../src/bff/store';
@@ -261,7 +262,7 @@ describe('kilo-web code exchange', () => {
     expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'active' });
   });
 
-  it('replaces a staff browser handle only after fresh SSO through the pinned pair', async () => {
+  it('rechecks the staff SSO pin after a concurrent deactivation before replacing a handle', async () => {
     const { accountId, sessionId, handle } = await webSession();
     const staffCompany = {
       organizationId: randomUUID(),
@@ -305,6 +306,35 @@ describe('kilo-web code exchange', () => {
     await expect(sessions.read(handleInput(handle))).resolves.toMatchObject({ outcome: 'active' });
     await ssoFrom(staffCompany.connection);
     const pinnedCode = await issueWebCode(accountId, sessionId, { authTime, method: 'sso' });
+    const observer = await db.connect();
+    let pending: Promise<WebCodeResult> | undefined;
+    let blocked = false;
+    await owner.query('BEGIN');
+    try {
+      await owner.query(
+        `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
+        [staffCompany.connection]
+      );
+      const { rows } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      pending = exchange(pinnedCode, replacement, { recovery });
+      for (let attempt = 0; attempt < 2_000 && !blocked; attempt += 1) {
+        const result = await observer.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+           AND $1 = ANY(pg_blocking_pids(pid))`,
+          [rows[0].pid]
+        );
+        blocked = result.rows.length > 0;
+      }
+    } finally {
+      await owner.query('COMMIT');
+    }
+    await expect(pending).resolves.toEqual({ outcome: 'invalid_grant' });
+    expect(blocked).toBe(true);
+    await expect(sessions.read(handleInput(handle))).resolves.toMatchObject({ outcome: 'active' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'active' WHERE workos_connection_id = $1`,
+      [staffCompany.connection]
+    );
     await expect(exchange(pinnedCode, replacement, { recovery })).resolves.toMatchObject({
       outcome: 'issued',
       session: {

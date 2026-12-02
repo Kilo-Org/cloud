@@ -75,8 +75,15 @@ BEGIN
   IF NOT FOUND OR 'sso' <> ALL(live.amr) OR 'legacy_session' = ANY(live.amr)
     OR live.sso_connection_id IS DISTINCT FROM p_company_connection
     OR live.sso_organization_id IS DISTINCT FROM p_company_organization
-    OR NOT uts.staff_sso_matches(p_company_org_id, p_company_connection, p_company_organization)
   THEN
+    outcome := 'invalid_grant'; RETURN NEXT; RETURN;
+  END IF;
+  PERFORM 1 FROM uts.sso_connections AS c
+  WHERE c.org_id = p_company_org_id AND c.status = 'active'
+    AND c.workos_connection_id = p_company_connection
+    AND c.workos_organization_id = p_company_organization
+  FOR SHARE;
+  IF NOT FOUND THEN
     outcome := 'invalid_grant'; RETURN NEXT; RETURN;
   END IF;
   RETURN QUERY SELECT * FROM uts.exchange_web_recovery_code(

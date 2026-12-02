@@ -192,5 +192,9 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     return (await ctx.storage.get(STOP)) !== undefined;
   }
 
-  return { read, reserve, getToken, matches, stop, isStopped };
+  async function hasReservation(): Promise<boolean> {
+    return (await ctx.storage.get(RESERVATION)) !== undefined;
+  }
+
+  return { read, reserve, getToken, matches, stop, isStopped, hasReservation };
 }

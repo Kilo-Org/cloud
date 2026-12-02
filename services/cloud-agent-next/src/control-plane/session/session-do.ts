@@ -1466,6 +1466,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
   }
 
+  async hasBotReservation(): Promise<boolean> {
+    await this.initialized;
+    return this.enqueue(() => this.botRuntime.hasReservation());
+  }
+
   async hasLiveBotRuntime(binding: BotGrantBinding): Promise<boolean> {
     await this.initialized;
     if (
@@ -3772,16 +3777,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /**
    * Delete the session (legacy `deleteSession`): remove its sandbox route (spec
-   * §6 `release (session deleted)`), then tear the session down. Idempotent: a
-   * second call finds no registration and does nothing. `release` is retried and
-   * a persistent failure aborts before the wipe, so deletion stays retryable.
+   * §6 `release (session deleted)`), then tear the session down. A reserved bot
+   * launch must be revoked even if registration never committed.
    */
   async deleteSession(): Promise<'deleted' | 'revocation-pending'> {
     await this.initialized;
     return this.enqueue(async () => {
-      if (this.registration === null) return 'deleted';
-      if (this.metadata?.auth.botRuntime && !(await this.botRuntime.stop())) {
+      const botLaunch =
+        this.metadata?.auth.botRuntime === true ||
+        (this.registration === null && (await this.botRuntime.hasReservation()));
+      if (botLaunch && !(await this.botRuntime.stop())) {
         return 'revocation-pending';
+      }
+      if (this.registration === null) {
+        if (botLaunch) await this.resetSessionStorage(true);
+        return 'deleted';
       }
       const peer = this.sandboxPeer();
       if (peer !== null) {
@@ -3970,9 +3980,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * Retain a locator for an accepted shared handle and a consumed-launch
    * marker for a bot workspace; other sessions use the original wipe.
    */
-  private async resetSessionStorage(): Promise<void> {
+  private async resetSessionStorage(
+    consumedBotLaunch = this.metadata?.auth.botRuntime === true
+  ): Promise<void> {
     const locator = await this.acceptedHandleLocatorForWipe();
-    const consumedBotLaunch = this.metadata?.auth.botRuntime === true;
     // A later flush must not write buffered text back into wiped storage.
     this.partText.clear();
     if (locator === null && !consumedBotLaunch) {

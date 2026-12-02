@@ -203,14 +203,17 @@ async function deleteSessionResources(
     const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 
     const metadata = await fetchSessionMetadata(env, userId, sessionId);
-    if (!metadata) {
+    if (
+      !metadata &&
+      !(await withDORetry(getStub, stub => stub.hasBotReservation(), 'hasBotReservation'))
+    ) {
       logger.info('Session not found or already deleted');
       return { success: true, message: 'Session not found or already deleted' };
     }
 
     await authorizeExistingSession?.();
 
-    if (authorizeExistingSession && metadata.workspace?.worktreeId) {
+    if (authorizeExistingSession && metadata?.workspace?.worktreeId) {
       await assertHostedRootSessionDeletable(env, userId, sessionId, metadata.auth.kiloSessionId);
     }
 

@@ -1430,9 +1430,11 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
     await runInDurableObject(stub, async (instance, state) => {
       const { STS, ENVIRONMENT, SESSION_INGEST } = instance.env;
+      const rows = new Set(issued ? [] : [ownership.sessionId]);
       Object.assign(instance.env, {
         SESSION_INGEST: {
           async createSessionForCloudAgent() {
+            rows.add(ownership.sessionId);
             return {
               status: 'ready',
               clone: { sessionId: ownership.sessionId, copiedItemCount: 0 },
@@ -1486,41 +1488,56 @@ describe('SandboxSessionV2 worker RPC surface', () => {
             success: true,
           });
         }
+        if (!issued) {
+          const resumeRegistration = Promise.withResolvers<void>();
+          const lateRegistration = resumeRegistration.promise.then(() =>
+            instance.registerSessionFromMetadata(input, ownership)
+          );
+          expect(await instance.getMetadata()).toBeNull();
+          expect(await instance.hasBotReservation()).toBe(true);
+          await expect(instance.deleteSession()).resolves.toBe('revocation-pending');
+          expect(await instance.hasBotReservation()).toBe(true);
+          expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
+          expect(rows.has(ownership.sessionId)).toBe(true);
+          await expect(instance.deleteSession()).resolves.toBe('deleted');
+          rows.delete(ownership.sessionId);
+          resumeRegistration.resolve();
+          await expect(lateRegistration).resolves.toMatchObject({ success: false });
+          expect(await instance.getMetadata()).toBeNull();
+          expect(rows.has(ownership.sessionId)).toBe(false);
+          expect(await instance.hasBotReservation()).toBe(false);
+          expect(await state.storage.get('bot_launch_consumed')).toBe(true);
+          await expect(instance.deleteSession()).resolves.toBe('deleted');
+          expect(stopRequest).toHaveBeenCalledTimes(2);
+          return;
+        }
         const lateMessage = promptPayload(messageId());
         const releaseSend = Promise.withResolvers<void>();
-        const delayedSend = issued
-          ? releaseSend.promise.then(() => instance.send(lateMessage))
-          : null;
+        const delayedSend = releaseSend.promise.then(() => instance.send(lateMessage));
         await expect(instance.stop()).resolves.toEqual({ state: 'workspace-stop-retry' });
-        if (issued) {
-          await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
-            state: 'revoked',
-          });
-          stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
-          await expect(instance.deleteSession()).resolves.toBe('revocation-pending');
-          await expect(instance.send(lateMessage)).resolves.toEqual({
-            type: 'bot-runtime-stopped',
-          });
-          expect((await instance.getMetadata())?.identity.sessionId).toBe(sessionId);
-          expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
-          expect(await state.storage.get('bot_launch_consumed')).toBeUndefined();
-        }
+        await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
+          state: 'revoked',
+        });
+        stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+        await expect(instance.deleteSession()).resolves.toBe('revocation-pending');
+        await expect(instance.send(lateMessage)).resolves.toEqual({ type: 'bot-runtime-stopped' });
+        expect((await instance.getMetadata())?.identity.sessionId).toBe(sessionId);
+        expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
+        expect(await state.storage.get('bot_launch_consumed')).toBeUndefined();
         await expect(instance.stop()).resolves.toEqual({ interrupted: false });
         await expect(instance.stop()).resolves.toEqual({ interrupted: false });
-        if (delayedSend !== null) {
-          releaseSend.resolve();
-          await expect(delayedSend).resolves.toEqual({ type: 'bot-runtime-stopped' });
-          await expect(instance.getMessageResult(lateMessage.messageId)).resolves.toEqual({
-            type: 'message-not-found',
-          });
-        }
+        releaseSend.resolve();
+        await expect(delayedSend).resolves.toEqual({ type: 'bot-runtime-stopped' });
+        await expect(instance.getMessageResult(lateMessage.messageId)).resolves.toEqual({
+          type: 'message-not-found',
+        });
         await expect(instance.registerSessionFromMetadata(input, ownership)).resolves.toMatchObject(
           {
             success: false,
             rejectionReason: 'invalid_input',
           }
         );
-        expect(stopRequest).toHaveBeenCalledTimes(issued ? 3 : 2);
+        expect(stopRequest).toHaveBeenCalledTimes(3);
       } finally {
         Object.assign(instance.env, { STS, ENVIRONMENT, SESSION_INGEST });
       }

@@ -344,7 +344,8 @@ describe('POST /api/exa/[...path]', () => {
         );
         await flushAfterCallbacks();
         expect(mockedRecordExaUsage).toHaveBeenCalledWith(
-          expect.objectContaining({ organizationId: organization.id })
+          expect.objectContaining({ organizationId: organization.id }),
+          expect.anything()
         );
       });
 

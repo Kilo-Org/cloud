@@ -46,6 +46,10 @@ vi.mock('../logger.js', () => {
 });
 
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
+
+// One fixture for the whole file: the module-scope gates cache the verifier for an environment,
+// and a second fixture would sign with keys that verifier never learned.
+const utsFixture = createUtsFixture();
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 const { logger } = await import('../logger.js');
 
@@ -196,7 +200,7 @@ describe('authMiddleware', () => {
 });
 
 describe('UTS session-reader admission', () => {
-  const fixture = createUtsFixture();
+  const fixture = utsFixture;
   const claims = {
     aud: 'cloud-agent-next',
     scope: 'cloud-agent-next:sessions.read',
@@ -530,7 +534,7 @@ describe('UTS session-reader admission', () => {
 });
 
 describe('UTS kilo-api forwarded-grant admission', () => {
-  const fixture = createUtsFixture();
+  const fixture = utsFixture;
   const readClaims = {
     aud: 'kilo-api',
     scope: 'kilo-api:cloud-agent.sessions.read',

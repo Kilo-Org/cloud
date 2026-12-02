@@ -1739,7 +1739,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       if (workload === 'kilo-code-review-worker' || workload === 'security-auto-analysis') {
         own.push('uts:work-grant.derive');
       }
-      if (workload === 'cloud-agent-next') own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime');
+      if (workload === 'cloud-agent-next')
+        own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });

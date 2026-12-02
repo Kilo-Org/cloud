@@ -80,6 +80,11 @@ BEGIN
     RETURN;
   END IF;
   PERFORM uts.lock_subject(live.account_id);
+  IF NOT uts.organization_authority_unheld(p_org) THEN
+    outcome := 'org_denied';
+    RETURN NEXT;
+    RETURN;
+  END IF;
   IF p_purpose = 'webhook-trigger' THEN
     target_prefix := CASE WHEN p_org IS NULL THEN 'user/' || live.account_id || '/'
       ELSE 'org/' || p_org::text || '/' END;
@@ -131,10 +136,17 @@ $$;
 CREATE FUNCTION uts.find_work_source_root(
   p_environment text, p_grant uuid, p_actor text, p_purpose text, p_scope text
 ) RETURNS TABLE (target text, org_id uuid)
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  source_org uuid;
+BEGIN
+  SELECT g.org_id INTO source_org FROM uts.workflow_grants AS g
+  WHERE g.id = p_grant AND g.requesting_workload = p_actor AND g.status = 'active';
+  IF NOT FOUND OR NOT uts.organization_authority_unheld(source_org) THEN RETURN; END IF;
+  RETURN QUERY
   SELECT s.target, g.org_id
   FROM uts.work_sources AS s
   JOIN uts.workflow_grants AS g ON g.id = s.grant_id
@@ -156,6 +168,7 @@ AS $$
       ))
     ))
   FOR SHARE OF g;
+END
 $$;
 
 CREATE FUNCTION uts.derive_work_source(
@@ -253,7 +266,15 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   source record;
+  source_org uuid;
 BEGIN
+  SELECT g.org_id INTO source_org FROM uts.workflow_grants AS g
+  WHERE g.id = p_grant AND g.requesting_workload = p_actor AND g.status = 'active';
+  IF NOT FOUND OR NOT uts.organization_authority_unheld(source_org) THEN
+    outcome := 'invalid_grant';
+    RETURN NEXT;
+    RETURN;
+  END IF;
   SELECT g.account_id, g.org_id, g.created_at, s.principal, s.parent_grant_id, parent.target AS root_target INTO source
   FROM uts.work_sources AS s
   LEFT JOIN uts.work_sources AS parent ON parent.grant_id = s.parent_grant_id

@@ -105,7 +105,14 @@ export function botRuntimeLinkValidator(
 ): ValidateBotRuntimeLink {
   return async input => {
     try {
-      const response = await requestWorkGrantWeb(binding, config, ctx, UTS_BOT_LINK_PATH, UTS_BOT_LINK_SCOPE, input);
+      const response = await requestWorkGrantWeb(
+        binding,
+        config,
+        ctx,
+        UTS_BOT_LINK_PATH,
+        UTS_BOT_LINK_SCOPE,
+        input
+      );
       if (response === null) return 'unavailable';
       if (response.status !== 200) {
         await response.body?.cancel();

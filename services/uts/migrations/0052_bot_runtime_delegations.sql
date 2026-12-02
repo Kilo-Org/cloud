@@ -18,9 +18,16 @@ CREATE INDEX bot_runtime_delegations_deadline_idx ON uts.bot_runtime_delegations
 
 CREATE FUNCTION uts.bot_runtime_source(p_environment text, p_grant uuid, p_launch_scope text)
 RETURNS TABLE (subject text, organization_id uuid, purpose text, target text)
-LANGUAGE sql
+LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  source_org uuid;
+BEGIN
+  SELECT g.org_id INTO source_org FROM uts.workflow_grants AS g
+  WHERE g.id = p_grant AND g.requesting_workload = 'web' AND g.status = 'active';
+  IF NOT FOUND OR NOT uts.organization_authority_unheld(source_org) THEN RETURN; END IF;
+  RETURN QUERY
   SELECT g.account_id, g.org_id, g.purpose, s.target
   FROM uts.workflow_grants AS g
   JOIN uts.work_sources AS s ON s.grant_id = g.id
@@ -47,6 +54,7 @@ AS $$
       ))
     ))
   FOR SHARE OF g;
+END
 $$;
 
 CREATE FUNCTION uts.register_bot_runtime_delegation(
@@ -65,7 +73,7 @@ BEGIN
   IF NOT FOUND THEN
     RETURN 'pepper_unavailable';
   END IF;
-  IF p_deadline <= clock_timestamp() OR uts.subject_revoked_since(p_subject, p_issued_at)
+  IF p_id = p_grant OR p_deadline <= clock_timestamp() OR uts.subject_revoked_since(p_subject, p_issued_at)
     OR EXISTS (SELECT FROM uts.runtime_delegation_revoked_keys WHERE kid = p_kid)
     OR NOT EXISTS (
       SELECT FROM uts.bot_runtime_source(p_environment, p_grant, p_scope) AS source

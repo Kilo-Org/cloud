@@ -91,7 +91,11 @@ export async function handleRuntimeDelegation(
       await deps.runtime.store.revoke(input);
       if (deps.botRuntime !== undefined) {
         const revoked = await deps.botRuntime.store.revoke(input);
-        if (revoked === null || (revoked.entries.length !== 0 && (await deps.botRuntime.publish(revoked.entries)) !== 'published')) {
+        if (
+          revoked === null ||
+          (revoked.entries.length !== 0 &&
+            (await deps.botRuntime.publish(revoked.entries)) !== 'published')
+        ) {
           return temporarilyUnavailable();
         }
       }

@@ -68,7 +68,11 @@ function internalAdmission(
   webAuthorityEnabled: boolean
 ): boolean {
   if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
-    return tokenScope === routeScope && workload === UTS_RUNTIME_DELEGATION_ACTOR && environment !== 'staging';
+    return (
+      tokenScope === routeScope &&
+      workload === UTS_RUNTIME_DELEGATION_ACTOR &&
+      environment !== 'staging'
+    );
   }
   if (routeScope === UTS_WORK_GRANT_DERIVE_SCOPE) {
     return (

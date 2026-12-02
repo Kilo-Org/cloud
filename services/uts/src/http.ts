@@ -74,7 +74,10 @@ import {
 import { workflowGrantAccess } from './workflow-grants/store';
 import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grants/work-source';
 import { workSources } from './workflow-grants/work-source-store';
-import { botRuntimeLinkValidator, workGrantLinkValidator } from './workflow-grants/security-principal';
+import {
+  botRuntimeLinkValidator,
+  workGrantLinkValidator,
+} from './workflow-grants/security-principal';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -115,7 +118,11 @@ const probeWindows: AddressWindows = new Map();
 /** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
 const workflowWindows: HandleWindows = new Map();
 
-const delegationWindows = { issue: newExchangeWindows(), renew: newExchangeWindows(), revoke: newExchangeWindows() };
+const delegationWindows = {
+  issue: newExchangeWindows(),
+  renew: newExchangeWindows(),
+  revoke: newExchangeWindows(),
+};
 
 /**
  * The bot-token mint of this environment's `BOT_TOKEN_POLICIES` (src/bot-token/). Its store
@@ -284,23 +291,28 @@ export async function handleRequest(
         : null;
   const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
   if (botIssue || delegationOperation !== null) {
-    const botEnabled = env.UTS_WORK_SOURCES === 'on' && env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && config.environment !== 'staging';
+    const botEnabled =
+      env.UTS_WORK_SOURCES === 'on' &&
+      env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' &&
+      config.environment !== 'staging';
     if (botIssue && !botEnabled) return jsonResponse({ error: 'not_found' }, 404);
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
     const binding = botEnabled ? identityStoreBinding(env) : null;
-    const botRuntime = binding?.kind === 'ready'
-      ? {
-        config,
-        store: botRuntimeDelegations(binding.connectionString, ctx),
-        validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
-        publish: feedPublisher(env, config, ctx),
-        sign: oauth.deps.sign,
-      }
-      : undefined;
+    const botRuntime =
+      binding?.kind === 'ready'
+        ? {
+            config,
+            store: botRuntimeDelegations(binding.connectionString, ctx),
+            validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
+            publish: feedPublisher(env, config, ctx),
+            sign: oauth.deps.sign,
+          }
+        : undefined;
     const runtime = oauth.deps.exchange?.runtime;
     if (botIssue) {
       const keys = oauth.deps.exchange?.keys;
-      if (botRuntime === undefined || runtime === undefined || keys === undefined) return temporarilyUnavailable();
+      if (botRuntime === undefined || runtime === undefined || keys === undefined)
+        return temporarilyUnavailable();
       return await issueBotRuntime(request, botRuntime, {
         callers: mint.serviceTokens,
         keys,

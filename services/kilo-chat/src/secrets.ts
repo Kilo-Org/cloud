@@ -18,7 +18,10 @@ export type KiloChatSecretName =
   | 'R2_SECRET_ACCESS_KEY'
   | 'INTERNAL_API_SECRET';
 
-export type KiloChatSecretsEnv = {
+type LocalSecretBinding = string | { get(): Promise<string> };
+
+export type KiloChatSecretsEnv = Partial<Record<KiloChatSecretName, LocalSecretBinding>> & {
+  KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
   STS?: BundleBinding;
 };
 
@@ -26,16 +29,20 @@ export type KiloChatSecretsEnv = {
 const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /**
- * Reads one secret from the bundle and returns it as stored, empty included, so every caller
- * keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the Worker
- * request or Durable Object): a bundle revalidation it starts runs under that invocation's
- * `waitUntil`.
+ * The raw local profile uses its existing bindings. Every other profile reads STS and never
+ * falls back. `ctx` belongs to the invocation doing the read: revalidation uses its `waitUntil`.
  */
 export async function readKiloChatSecret(
   env: KiloChatSecretsEnv,
   name: KiloChatSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
+  if (env.KILO_CHAT_LOCAL_SECRET_BINDINGS === 'true') {
+    const value = env[name];
+    if (value === undefined) throw new Error(`${name} is not configured`);
+    return typeof value === 'string' ? value : value.get();
+  }
+
   const binding = env.STS;
   if (binding === undefined) {
     throw new Error('the STS service binding is missing');

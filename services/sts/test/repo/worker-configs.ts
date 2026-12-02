@@ -3,7 +3,6 @@ import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import localWorkloads from '../../../../dev/local/auth/workloads.json';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
 
@@ -862,14 +861,7 @@ function stsBindingProblems(
     problems.push(`${block.where}: a config with no top-level name binds STS`);
     return problems;
   }
-  const localCaller = `${caller}-local`;
-  const hasLocalPolicy =
-    block.env === 'local' &&
-    block.name === localCaller &&
-    block.routes.length === 0 &&
-    binding.service === 'sts-local' &&
-    Object.hasOwn(localWorkloads, localCaller);
-  const expectedCaller = hasLocalPolicy ? localCaller : stsCallerFor(caller, binding.binding);
+  const expectedCaller = stsCallerFor(caller, binding.binding);
   if (expectedCaller === undefined) {
     problems.push(`${where}: ${caller} is a reserved STS caller, not a Worker name`);
     return problems;
@@ -879,7 +871,6 @@ function stsBindingProblems(
       `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the ${expectedCaller === caller ? 'top-level name ' : 'dedicated caller '}${expectedCaller}`
     );
   }
-  if (hasLocalPolicy) return problems;
   const policy = workerBindingPolicies.get(expectedCaller);
   const served = STS_DEPLOYMENTS.get(binding.service);
   if (policy === undefined) {

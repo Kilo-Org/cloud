@@ -17,6 +17,7 @@ export default defineConfig({
       wrangler: { configPath: './wrangler.jsonc', environment: 'local' },
       remoteBindings: false,
       miniflare: {
+        bindings: { KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false' },
         // Point the KILOCLAW service binding at the stub worker below.
         // It must be a named worker reference (not a plain Response function)
         // because the queue handler calls KILOCLAW.deliverChatWebhook() via

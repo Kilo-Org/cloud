@@ -19,6 +19,7 @@ import type { BundleBinding } from '@kilocode/secrets-client';
 declare global {
   interface Env {
     STS?: BundleBinding;
+    KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
     KILOCLAW: Fetcher & {
       deliverChatWebhook(payload: z.infer<typeof chatWebhookRpcSchema>): Promise<void>;
     };

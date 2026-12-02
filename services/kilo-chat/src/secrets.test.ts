@@ -47,9 +47,9 @@ describe('readKiloChatSecret', () => {
   });
 
   it('fails closed without the STS binding', async () => {
-    await expect(readKiloChatSecret({}, 'NEXTAUTH_SECRET')).rejects.toThrow(
-      /STS service binding is missing/
-    );
+    await expect(
+      readKiloChatSecret({ NEXTAUTH_SECRET: 'unused-local-value' }, 'NEXTAUTH_SECRET')
+    ).rejects.toThrow(/STS service binding is missing/);
   });
 
   it('serves every read in an isolate from one bundle call', async () => {

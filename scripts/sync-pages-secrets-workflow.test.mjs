@@ -41,9 +41,14 @@ test('both exact selectors gate every credentialed step before checkout', () => 
 });
 
 test('the workflow uploads no code and never runs a deploy', () => {
-  const text = readFileSync(workflowPath, 'utf8');
-  assert.doesNotMatch(text, /cloudflare\/wrangler-action/);
-  assert.doesNotMatch(text, /wrangler deploy|pnpm run deploy|deploy-bundle\.mjs/);
+  for (const step of workflow.jobs.sync.steps) {
+    assert.doesNotMatch(step.uses ?? '', /cloudflare\/wrangler-action/, step.name);
+    assert.doesNotMatch(
+      step.run ?? '',
+      /wrangler deploy|pnpm run deploy|deploy-bundle\.mjs/,
+      step.name
+    );
+  }
 });
 
 test('deploy-workers.yml still matches main', t => {

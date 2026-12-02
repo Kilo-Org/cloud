@@ -150,6 +150,54 @@ const handleInput = (handle: string) => ({
   assertion: assertion(),
 });
 
+it('denies an acknowledged authority hold at token mint and code exchange', async () => {
+  const { accountId: subject, sessionId, handle } = await webSession();
+  const pendingCode = await issueWebCode(subject, sessionId);
+  const mint = () =>
+    sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null });
+  expect((await mint()).outcome).toBe('issued');
+  const workload = 'web';
+  const held = await subjects.authorityHold({
+    environment,
+    workload,
+    action: 'prepare',
+    request: {
+      intent_id: randomUUID(),
+      subject,
+      predecessor_version: 0,
+      mutation_digest: 'a'.repeat(64),
+      effects: [
+        {
+          kind: 'email',
+          body: {
+            operation_id: randomUUID(),
+            subject,
+            actor: 'system:test',
+            primary_email: 'new@example.test',
+            source_version: 1,
+          },
+        },
+      ],
+    },
+  });
+  if (held.outcome !== 'prepared') throw new Error('expected an accepted hold');
+  expect((await mint()).outcome).toBe('invalid_session');
+  expect((await exchange(pendingCode, token())).outcome).toBe('invalid_grant');
+  expect(
+    await subjects.authorityHold({
+      environment,
+      workload,
+      action: 'abort',
+      request: {
+        intent_id: held.intent_id,
+        subject,
+        batch_digest: held.batch_digest,
+      },
+    })
+  ).toMatchObject({ outcome: 'aborted' });
+  expect((await mint()).outcome).toBe('issued');
+});
+
 async function firstPartyGrant(accountId: string, clientClass: 'desktop' | 'mobile') {
   const device = await owner.query<{ id: string }>(
     `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)

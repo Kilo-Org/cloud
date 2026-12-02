@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT арқылы кіру)",
         "xiaomi": "Xiaomi (пайдаланғанына қарай төлеу)",
-        "zai": "Z.ai (пайдаланғанына қарай төлеу)",
-        "bedrockByok": "Amazon Bedrock (тікелей)",
-        "vertexByok": "Google Vertex AI (тікелей)"
+        "zai": "Z.ai (пайдаланғанына қарай төлеу)"
       },
       "modelMappings": "Модель сәйкестіктері",
       "modelMappingsDescription": "Шлюз моделін теңшелген deployment атауына бағыттаңыз.",

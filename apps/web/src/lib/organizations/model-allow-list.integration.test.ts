@@ -1,10 +1,11 @@
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelsByProvider, organizations } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import {
   classifyModelAccessLists,
   computeModelAllowList,
@@ -408,7 +409,9 @@ describe('reconcileModelAllowLists', () => {
       for (let attempt = 0; attempt < 100 && !waited; attempt++) {
         const { rows } = await db.execute<{ waiting: number }>(
           sql`SELECT count(*)::int AS waiting FROM pg_stat_activity
-              WHERE wait_event_type = 'Lock' AND query LIKE '%UPDATE "organizations"%'`
+              WHERE wait_event_type = 'Lock'
+                AND (query LIKE '%UPDATE "organizations"%'
+                  OR query LIKE '%FROM "organizations"%')`
         );
         waited = rows[0].waiting > 0;
         if (!waited) await new Promise(resolve => setTimeout(resolve, 20));
@@ -444,65 +447,63 @@ describe('reconcileModelAllowLists', () => {
       model_allow_list_version: 1,
     });
 
-    // A writer holds the row, so the batch's UPDATE starts and then waits for it.
-    let releaseRow = () => {};
-    const rowReleased = new Promise<void>(resolve => {
-      releaseRow = resolve;
-    });
-    let signalRowLocked = () => {};
-    const rowLocked = new Promise<void>(resolve => {
-      signalRowLocked = resolve;
-    });
-    const writer = db.transaction(async tx => {
-      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${org.id} FOR UPDATE`);
-      signalRowLocked();
-      await rowReleased;
-    });
-    await rowLocked;
+    const batchReady = Promise.withResolvers<number>();
+    const commitBatch = Promise.withResolvers<void>();
+    const publisherReady = Promise.withResolvers<number>();
+    const transaction = db.transaction.bind(db);
+    // Keep the real batch transaction open after its UPDATE and before commit.
+    // A row-lock fixture would put the batch's own timeout on the observation.
+    const intercept = jest.spyOn(db, 'transaction').mockImplementationOnce((run, config) =>
+      transaction(async tx => {
+        const result = await run(tx);
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        batchReady.resolve(rows[0].pid);
+        await commitBatch.promise;
+        return result;
+      }, config)
+    );
     const reconciling = reconcile(snapshotId);
-
-    async function waitingOn(lock: 'transactionid' | 'advisory') {
-      for (let attempt = 0; attempt < 100; attempt++) {
-        const { rows } = await db.execute<{ waiting: number }>(
-          sql`SELECT count(*)::int AS waiting FROM pg_stat_activity
-              WHERE wait_event_type = 'Lock' AND wait_event = ${lock}`
-        );
-        if (rows[0].waiting > 0) return true;
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-      return false;
-    }
-
-    let published = false;
     let publishing: Promise<void> | undefined;
     try {
-      expect(await waitingOn('transactionid')).toBe(true);
-      publishing = db
-        .transaction(async tx => {
-          await lockSnapshotPublication(tx);
-          await tx.insert(modelsByProvider).values({
-            data: {
-              providers: [],
-              total_providers: 0,
-              total_models: 0,
-              generated_at: '2026-01-02T00:00:00Z',
-            },
-          });
-        })
-        .then(() => {
-          published = true;
+      const batchPid = await Promise.race([batchReady.promise, reconciling.then(() => null)]);
+      expect(batchPid).not.toBeNull();
+      publishing = transaction(async tx => {
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        publisherReady.resolve(rows[0].pid);
+        await lockSnapshotPublication(tx);
+        await tx.insert(modelsByProvider).values({
+          data: {
+            providers: [],
+            total_providers: 0,
+            total_models: 0,
+            generated_at: '2026-01-02T00:00:00Z',
+          },
         });
-      expect(await waitingOn('advisory')).toBe(true);
-      expect(published).toBe(false);
-    } finally {
-      releaseRow();
-    }
-    await writer;
+      });
+      const publisherPid = await Promise.race([
+        publisherReady.promise,
+        publishing.then(() => null),
+      ]);
+      expect(publisherPid).not.toBeNull();
 
-    // The batch commits against its own snapshot first; only then does the newer one publish.
+      const observerDeadline = performance.now() + 2_000;
+      let waited: boolean;
+      do {
+        const { rows } = await db.execute<{ waiting: boolean }>(
+          sql`SELECT ${batchPid}::int = ANY(pg_blocking_pids(${publisherPid}::int)) AS waiting`
+        );
+        waited = rows[0].waiting;
+      } while (!waited && performance.now() < observerDeadline);
+      expect(waited).toBe(true);
+    } finally {
+      intercept.mockRestore();
+      commitBatch.resolve();
+      await Promise.allSettled([reconciling, publishing]);
+    }
+
     expect(await reconciling).toEqual({ updatedCount: 1, status: 'complete' });
     await publishing;
-    expect(published).toBe(true);
+    expect(await db.select({ id: modelsByProvider.id }).from(modelsByProvider)).toHaveLength(2);
     expect((await settingsOf(org.id)).model_allow_list).toEqual(fullList);
   }, 30_000);
 
@@ -552,4 +553,61 @@ describe('reconcileModelAllowLists', () => {
     });
     expect(await settingsOf(org.id)).toEqual(markedSettings);
   });
+
+  test('locks a batch in ascending organization id order while it waits on a row', async () => {
+    const snapshotId = await storeSnapshot();
+    const lowId = '00000000-0000-4000-8000-0000000000a1';
+    const middleId = '00000000-0000-4000-8000-0000000000b1';
+    const highId = '00000000-0000-4000-8000-0000000000c1';
+    // Insert out of UUID order so heap order cannot stand in for the ordering.
+    await db.insert(organizations).values([
+      { id: highId, name: 'Order high', plan: 'enterprise' },
+      { id: lowId, name: 'Order low', plan: 'enterprise' },
+      { id: middleId, name: 'Order middle', plan: 'enterprise' },
+    ]);
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: release, resolve: allowRelease } = Promise.withResolvers<void>();
+    let holderPid = 0;
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${middleId} FOR UPDATE`);
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      holderPid = rows[0].pid;
+      signalLocked();
+      await release;
+    });
+    await locked;
+
+    const reconciling = reconcile(snapshotId);
+    try {
+      let blocked = false;
+      for (let attempt = 0; attempt < 2000 && !blocked; attempt++) {
+        const { rows } = await db.execute<{ pid: number }>(sql`
+          SELECT pid FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        `);
+        blocked = rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+      // The batch already holds the lower row, or it could not be queued on
+      // the middle one, and it has not taken the higher row.
+      const code = await db
+        .transaction(async tx => {
+          await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${lowId} FOR UPDATE NOWAIT`);
+        })
+        .then(
+          () => null,
+          (error: unknown) => getPostgresErrorCode(error)
+        );
+      expect(code).toBe('55P03');
+      await db.transaction(async tx => {
+        await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${highId} FOR UPDATE NOWAIT`);
+      });
+    } finally {
+      allowRelease();
+      await holder;
+    }
+    await expect(reconciling).resolves.toEqual({ updatedCount: 3, status: 'complete' });
+  }, 30_000);
 });

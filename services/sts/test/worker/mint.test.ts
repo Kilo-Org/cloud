@@ -1,11 +1,13 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_BUNDLE_HTTP_PATH,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
@@ -702,7 +704,7 @@ describe('UTS grants of the shipped web policy', () => {
     claims: { provider: 'vercel' },
   };
 
-  it.each(UTS_GRANTS)('issues the feed in staging and denies $scope in production', async entry => {
+  it.each(UTS_GRANTS)('allows only the feed among these Web requests for $scope', async entry => {
     const request = { tokens: [entry] };
     const staging = await serveMint(env, config, {
       caller: web,
@@ -721,23 +723,19 @@ describe('UTS grants of the shipped web policy', () => {
         tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
       });
     }
-    const denied = await serveMint(
-      env,
-      { ...config, environment: 'production' },
-      { caller: web, request, waitUntil, authority: defaultMintAuthority }
-    );
-    expect(denied).toEqual({
-      status: 'ok',
-      tokens: [
-        {
-          status: 'denied',
-          ...entry,
-          // Production holds the uts audience for the D151 account scopes alone, so these are
-          // refused as scopes rather than as an audience.
-          reason: entry.audience === 'uts' ? 'scope_not_allowed' : 'audience_not_allowed',
-        },
-      ],
-    });
+    const production = await mintAsShipped('production', 'web', entry);
+    if (entry.audience === 'uts-feed') {
+      expect(production).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+    } else {
+      // Production holds the uts audience for account scopes, not for revocation writes.
+      expect(production).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+      });
+    }
   });
 
   it('issues a custom-staging web function the UTS feed over HTTP', async () => {
@@ -914,7 +912,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   });
 });
 
-describe('UTS feed grant of the shipped ai-gateway policy', () => {
+describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
   const FEED = { audience: 'uts-feed', scope: 'uts-feed:revocation.read' };
   const GATEWAY_PROJECT_ID = 'prj_cFtsRYRBCm4qa8D35LC2j183FohC';
   const GATEWAY_STAGING_ID = 'env_t9p3Xr8paMqpucgHbz0gg1Xrd4PV';
@@ -969,31 +967,25 @@ describe('UTS feed grant of the shipped ai-gateway policy', () => {
     expect(await issuedRows()).toEqual([]);
   });
 
-  it('denies an ai-gateway caller the UTS feed at the staging and production mint', async () => {
-    const gateway: MintCaller = {
-      channel: 'http',
-      workload: 'ai-gateway',
-      identity: 'vercel',
-      attestationExp: null,
-      claims: { provider: 'vercel' },
-    };
-    for (const environment of ['staging', 'production'] as const) {
-      expect(
-        await serveMint(
-          env,
-          { ...config, environment },
-          {
-            caller: gateway,
-            request: { tokens: [FEED] },
-            waitUntil,
-            authority: defaultMintAuthority,
-          }
-        )
-      ).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...FEED, reason: 'audience_not_allowed' }],
-      });
-    }
+  it('allows the production ai-gateway feed request to reach the signer', async () => {
+    // The fixture's signer belongs to staging. A production request that passes policy reaches
+    // that signer and returns unavailable, while the staging policy rejects the scope above.
+    expect(await mintAsShipped('production', 'ai-gateway', FEED)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
+
+  it.each([
+    ['a kilocode-app preview function', WEB_PROJECT_ID, undefined],
+    ['a function from another project id', 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hS', WEB_STAGING_ID],
+  ] as const)('refuses the feed to %s over HTTP', async (_name, projectId, customEnvironmentId) => {
+    const token = await kilocodeToken('kilocode-app', projectId, customEnvironmentId);
+    const response = await postShipped(token, { tokens: [FEED] });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'identity_rejected' });
     expect(await issuedRows()).toEqual([]);
   });
 
@@ -1376,6 +1368,8 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'ai-gateway'],
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'auto-routing'],
     [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE, 'ai-gateway'],
+    [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL, 'auto-routing'],
+    [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ, 'auto-routing'],
   ] as const;
   const production = defaultMintAuthority.policies
     .forEnvironment('production')

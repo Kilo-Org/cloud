@@ -47,7 +47,6 @@ function setup(overrides: Partial<Env> = {}) {
     USAGE_INGEST_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
     USAGE_INGEST_ENKRYPT_QUEUE: { send: tagged, sendBatch: vi.fn(), metrics: vi.fn() },
     USAGE_INGEST_ENKRYPT_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
-    USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED: 'true',
     INTERNAL_AUTH_COUNTER: { writeDataPoint },
     STS_URL,
     STS_ENVIRONMENT: 'production',

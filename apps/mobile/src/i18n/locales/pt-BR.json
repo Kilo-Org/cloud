@@ -462,9 +462,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Entrar com o ChatGPT)",
         "xiaomi": "Xiaomi (pagamento conforme o uso)",
-        "zai": "Z.ai (pagamento conforme o uso)",
-        "bedrockByok": "Amazon Bedrock (direto)",
-        "vertexByok": "Google Vertex AI (direto)"
+        "zai": "Z.ai (pagamento conforme o uso)"
       },
       "modelMappings": "Mapeamentos de modelos",
       "modelMappingsDescription": "Encaminhe um modelo do gateway para um nome de implantação personalizado.",

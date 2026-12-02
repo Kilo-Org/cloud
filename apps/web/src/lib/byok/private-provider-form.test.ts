@@ -9,12 +9,17 @@ import {
   applyModelsDevProposal,
   buildPrivateProviderCredentials,
   buildPrivateProviderDefinition,
+  countNewModels,
+  describeImportAction,
+  findUnlistedRows,
   getCatalogModeModelIds,
   getImportCapacity,
   isPrivateModelInCatalogMode,
   getReasoningOptionEfforts,
   hasReasoningOptionChoice,
   mergeImportedModels,
+  removalLeavesNoModel,
+  settingsForRequestFormat,
   setReasoningOptionEffort,
   setReasoningToggleOption,
   suggestCredentialsType,
@@ -94,6 +99,133 @@ describe('buildPrivateProviderDefinition', () => {
     });
   });
 
+  test('leaves request_format out of a definition without one', () => {
+    const definition = {
+      name: 'Gateway',
+      base_url: 'https://api.example.com/v1',
+      api_kinds: ['chat_completions' as const],
+      client_provider: 'openrouter' as const,
+      reasoning_format: 'reasoning-details' as const,
+      models: [MODEL],
+    };
+
+    const form = toPrivateProviderForm(definition);
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(form.request_format).toBe('standard');
+    expect(result).toEqual({ success: true, data: definition });
+    expect(result.success && Object.keys(result.data)).not.toContain('request_format');
+    expect(result.success && Object.keys(result.data.models[0])).not.toContain('request_format');
+  });
+
+  test('round-trips provider-level and per-model request formats', () => {
+    const definition = {
+      name: 'Vertex',
+      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      request_format: 'vertex-anthropic' as const,
+      api_kinds: ['messages' as const],
+      client_provider: 'anthropic' as const,
+      reasoning_format: 'reasoning-details' as const,
+      models: [
+        { ...MODEL, id: 'claude', internal_id: 'claude-sonnet-4-5@20250929' },
+        {
+          ...MODEL,
+          id: 'mistral',
+          internal_id: 'mistral-medium-3',
+          base_url:
+            'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1',
+          request_format: 'vertex-mistral' as const,
+          api_kinds: ['chat_completions' as const],
+          client_provider: 'openrouter' as const,
+        },
+      ],
+    };
+
+    const form = toPrivateProviderForm(definition);
+
+    expect(form.request_format).toBe('vertex-anthropic');
+    expect(form.models.map(row => row.request_format)).toEqual([null, 'vertex-mistral']);
+    expect(buildPrivateProviderDefinition(form)).toEqual({ success: true, data: definition });
+  });
+
+  test('saves the APIs a Vertex AI format decides and none of the settings it does not use', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      name: 'Vertex',
+      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      send_prompt_cache_key: true,
+      models: [
+        {
+          ...toPrivateModelRow({ ...MODEL, internal_id: 'claude-sonnet-4-5@20250929' }),
+          request_format: 'vertex-anthropic' as const,
+          // Hidden for a Vertex AI format, kept for when the model leaves it.
+          api_kinds: ['responses' as const],
+          client_provider: 'openai' as const,
+          reasoning_format: 'reasoning-content' as const,
+          send_prompt_cache_key: true,
+          disable_url_suffix: true,
+        },
+      ],
+    };
+
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(result.success && result.data.models[0]).toEqual({
+      ...MODEL,
+      internal_id: 'claude-sonnet-4-5@20250929',
+      request_format: 'vertex-anthropic',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+    });
+    expect(form.models[0].api_kinds).toEqual(['responses']);
+    expect(
+      buildPrivateProviderDefinition({
+        ...form,
+        models: [{ ...form.models[0], request_format: null }],
+      })
+    ).toMatchObject({
+      success: true,
+      data: {
+        models: [
+          {
+            api_kinds: ['responses'],
+            client_provider: 'openai',
+            reasoning_format: 'reasoning-content',
+            send_prompt_cache_key: true,
+          },
+        ],
+      },
+    });
+  });
+
+  test('saves the APIs of a provider-level Vertex AI format, without a prompt cache key', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      name: 'Vertex',
+      base_url: 'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1',
+      request_format: 'vertex-mistral' as const,
+      api_kinds: ['chat_completions' as const, 'messages' as const],
+      reasoning_format: 'gemini-thought' as const,
+      send_prompt_cache_key: true,
+      models: [toPrivateModelRow({ ...MODEL, internal_id: 'mistral-medium-3' })],
+    };
+
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(result).toEqual({
+      success: true,
+      data: {
+        name: 'Vertex',
+        base_url: form.base_url,
+        request_format: 'vertex-mistral',
+        api_kinds: ['chat_completions'],
+        client_provider: 'openrouter',
+        reasoning_format: 'reasoning-details',
+        models: [{ ...MODEL, internal_id: 'mistral-medium-3' }],
+      },
+    });
+  });
+
   test('names the model and field of each problem', () => {
     const form = {
       ...toPrivateProviderForm(null),
@@ -115,6 +247,14 @@ describe('buildPrivateProviderDefinition', () => {
       ])
     );
   });
+});
+
+test('treats a row whose only change is a request format as touched', () => {
+  const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
+
+  expect(
+    mergeImportedModels([{ ...toPrivateModelRow(), request_format: 'vertex-mistral' }], imported)
+  ).toHaveLength(2);
 });
 
 describe('request options', () => {
@@ -411,6 +551,34 @@ test('treats a row whose only change is a model base URL or catalog mode as touc
   expect(mergeImportedModels([toPrivateModelRow()], imported)).toHaveLength(1);
 });
 
+describe('settingsForRequestFormat', () => {
+  test('gives the APIs a Vertex AI format needs and nothing for standard', () => {
+    expect(settingsForRequestFormat('standard')).toBeNull();
+    expect(settingsForRequestFormat('vertex-anthropic')).toEqual({
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+    });
+    expect(settingsForRequestFormat('vertex-mistral')).toEqual({
+      api_kinds: ['chat_completions'],
+      client_provider: 'openrouter',
+    });
+  });
+
+  test('keeps a form valid when its request format is chosen', () => {
+    const base = {
+      ...toPrivateProviderForm(null),
+      name: 'Vertex',
+      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      models: [toPrivateModelRow({ ...MODEL, internal_id: 'claude-sonnet-4-5@20250929' })],
+    };
+
+    for (const format of ['vertex-anthropic', 'vertex-mistral'] as const) {
+      const form = { ...base, request_format: format, ...settingsForRequestFormat(format) };
+      expect(buildPrivateProviderDefinition(form).success).toBe(true);
+    }
+  });
+});
+
 describe('setPrivateModelFlag', () => {
   test('sets and clears one flag and keeps the others', () => {
     expect(setPrivateModelFlag(['recommended'], 'reasoning', true)).toEqual([
@@ -540,6 +708,228 @@ describe('mergeImportedModels', () => {
   });
 });
 
+describe('updating models with an import', () => {
+  const stored = {
+    ...MODEL,
+    name: 'Old name',
+    flags: ['recommended' as const, 'vision' as const],
+    serve_catalog_models: true,
+    send_prompt_cache_key: true,
+    base_url: 'https://own.example.com/v1',
+    api_kinds: ['messages' as const],
+    client_provider: 'anthropic' as const,
+  };
+
+  test('takes the imported values and keeps the id, flags it does not set, and route settings', () => {
+    const existing = [toPrivateModelRow(stored)];
+
+    const [row] = mergeImportedModels(existing, [
+      {
+        ...MODEL,
+        id: 'renamed-upstream',
+        name: 'New name',
+        context_length: 200000,
+        max_completion_tokens: 16000,
+        flags: ['reasoning'],
+        base_url: 'https://ignored.example.com/v1',
+        api_kinds: ['responses'],
+      },
+    ]);
+
+    expect(row).toMatchObject({
+      rowKey: existing[0].rowKey,
+      id: 'my-model',
+      internal_id: 'My-Model',
+      name: 'New name',
+      context_length: '200000',
+      max_completion_tokens: '16000',
+      serve_catalog_models: true,
+      send_prompt_cache_key: true,
+      base_url: 'https://own.example.com/v1',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+    });
+    expect([...row.flags].sort()).toEqual(['reasoning', 'recommended']);
+  });
+
+  test('keeps the current value of everything the import guessed', () => {
+    const existing = [toPrivateModelRow(stored)];
+    const imported = {
+      ...MODEL,
+      name: 'Guessed name',
+      context_length: 200000,
+      max_completion_tokens: 16000,
+      flags: ['reasoning' as const],
+    };
+
+    const [row] = mergeImportedModels(existing, [
+      {
+        ...imported,
+        guessed: ['name', 'context_length', 'max_completion_tokens', 'vision', 'reasoning'],
+      },
+    ]);
+
+    expect(row).toMatchObject({
+      name: 'Old name',
+      context_length: '100000',
+      max_completion_tokens: '8000',
+    });
+    expect(row.flags).toEqual(['recommended', 'vision']);
+
+    const [partial] = mergeImportedModels(existing, [
+      { ...imported, guessed: ['context_length', 'vision'] },
+    ]);
+
+    expect(partial).toMatchObject({
+      name: 'Guessed name',
+      context_length: '100000',
+      max_completion_tokens: '16000',
+    });
+    expect([...partial.flags].sort()).toEqual(['reasoning', 'recommended', 'vision']);
+  });
+
+  test('gives new rows the guessed values, without the guess list', () => {
+    const [row] = mergeImportedModels(
+      [toPrivateModelRow()],
+      [{ ...MODEL, name: 'Default', flags: ['reasoning'], guessed: ['name', 'reasoning'] }]
+    );
+
+    expect(row).toMatchObject({ name: 'Default', flags: ['reasoning'] });
+    expect(row).not.toHaveProperty('guessed');
+  });
+
+  test('keeps the guessed values when a models.dev proposal updates a row', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      models: [toPrivateModelRow(stored)],
+    };
+
+    const applied = applyModelsDevProposal(
+      form,
+      {
+        name: 'P',
+        base_url: 'https://p.example.com/v1',
+        api_kinds: ['chat_completions'],
+        client_provider: 'openrouter',
+        reasoning_format: 'reasoning-details',
+      },
+      [{ ...MODEL, context_length: 1, max_completion_tokens: 1, guessed: ['context_length'] }]
+    );
+
+    expect(applied.models[0]).toMatchObject({
+      context_length: '100000',
+      max_completion_tokens: '1',
+    });
+    expect(applied.models[0]).not.toHaveProperty('guessed');
+  });
+
+  test('keeps the name when the import has none, and matches the trimmed upstream id', () => {
+    const [row] = mergeImportedModels(
+      [toPrivateModelRow({ ...stored, internal_id: ' My-Model ' })],
+      [{ ...MODEL, context_length: 5 }]
+    );
+
+    expect(row).toMatchObject({ name: 'Old name', context_length: '5' });
+    expect(row.flags).toEqual(['recommended']);
+  });
+
+  test('updates and adds in one merge, without renaming the updated id', () => {
+    const merged = mergeImportedModels(
+      [toPrivateModelRow(stored), toPrivateModelRow()],
+      [
+        { ...MODEL, id: 'my-model-2', context_length: 1 },
+        { ...MODEL, id: 'my-model', internal_id: 'Other' },
+      ]
+    );
+
+    expect(merged.map(row => [row.id, row.internal_id, row.context_length])).toEqual([
+      ['my-model', 'My-Model', '1'],
+      ['my-model-2', 'Other', '100000'],
+    ]);
+  });
+
+  test('counts only new models against the capacity', () => {
+    const listed = new Set(['a', 'b', 'c']);
+
+    expect(countNewModels(new Set(['a', 'b', 'x']), listed)).toBe(1);
+    expect([...addToImportSelection(new Set(), ['a', 'x', 'b', 'y', 'c', 'z'], 1, listed)]).toEqual(
+      ['a', 'x', 'b', 'c']
+    );
+    expect([...addToImportSelection(new Set(['x']), ['a', 'y'], 1, listed)]).toEqual(['x', 'a']);
+  });
+});
+
+describe('removing models the source no longer lists', () => {
+  const rows = () => [
+    toPrivateModelRow({ ...MODEL, id: 'a', internal_id: 'a' }),
+    toPrivateModelRow({ ...MODEL, id: 'b', internal_id: 'b' }),
+    toPrivateModelRow(),
+  ];
+
+  test('finds the rows with content that the source lacks', () => {
+    expect(findUnlistedRows(rows(), new Set(['a'])).map(row => row.internal_id)).toEqual(['b']);
+    expect(findUnlistedRows(rows(), new Set(['a', 'b']))).toEqual([]);
+  });
+
+  test('removes them on request, whatever was selected', () => {
+    const merged = mergeImportedModels(rows(), [{ ...MODEL, id: 'c', internal_id: 'c' }], {
+      removeUnlistedFrom: new Set(['a', 'c']),
+    });
+
+    expect(merged.map(row => row.internal_id)).toEqual(['a', 'c']);
+  });
+
+  test('keeps them by default', () => {
+    const merged = mergeImportedModels(rows(), [{ ...MODEL, id: 'c', internal_id: 'c' }]);
+
+    expect(merged.map(row => row.internal_id)).toEqual(['a', 'b', 'c']);
+  });
+
+  test('never removes the last model', () => {
+    const existing = rows();
+
+    expect(removalLeavesNoModel(existing, findUnlistedRows(existing, new Set(['z'])), 0)).toBe(
+      true
+    );
+    expect(removalLeavesNoModel(existing, findUnlistedRows(existing, new Set(['z'])), 1)).toBe(
+      false
+    );
+    expect(removalLeavesNoModel(existing, findUnlistedRows(existing, new Set(['a'])), 0)).toBe(
+      false
+    );
+    expect(
+      mergeImportedModels(existing, [], { removeUnlistedFrom: new Set(['z']) }).map(
+        row => row.internal_id
+      )
+    ).toEqual(['a', 'b']);
+    expect(
+      mergeImportedModels(existing, [{ ...MODEL, id: 'z', internal_id: 'z' }], {
+        removeUnlistedFrom: new Set(['z']),
+      }).map(row => row.internal_id)
+    ).toEqual(['z']);
+  });
+
+  test('ignores untouched empty rows', () => {
+    expect(removalLeavesNoModel([toPrivateModelRow()], [], 0)).toBe(false);
+    expect(findUnlistedRows([toPrivateModelRow()], new Set())).toEqual([]);
+  });
+});
+
+describe('describeImportAction', () => {
+  test.each([
+    [{ added: 3, updated: 12, removed: 0 }, 'Add 3 and update 12 models'],
+    [{ added: 1, updated: 0, removed: 0 }, 'Add 1 model'],
+    [{ added: 0, updated: 1, removed: 0 }, 'Update 1 model'],
+    [{ added: 0, updated: 2, removed: 0 }, 'Update 2 models'],
+    [{ added: 1, updated: 1, removed: 0 }, 'Add 1 and update 1 model'],
+    [{ added: 2, updated: 3, removed: 4 }, 'Add 2, update 3 and remove 4 models'],
+    [{ added: 0, updated: 0, removed: 1 }, 'Remove 1 model'],
+    [{ added: 0, updated: 0, removed: 0 }, 'Import models'],
+  ])('describes %j', (counts, label) => {
+    expect(describeImportAction(counts)).toBe(label);
+  });
+});
+
 describe('import capacity', () => {
   test('counts only the rows with content against the model limit', () => {
     expect(getImportCapacity([toPrivateModelRow()])).toBe(BYOK_PRIVATE_PROVIDER_MAX_MODELS);
@@ -623,6 +1013,66 @@ describe('applyModelsDevProposal', () => {
       api_kinds: ['responses'],
       client_provider: 'openai',
     });
+  });
+
+  test('carries the request format of the proposal and its models', () => {
+    const applied = applyModelsDevProposal(
+      toPrivateProviderForm(null),
+      { ...proposal, request_format: 'vertex-anthropic', api_kinds: ['messages'] },
+      [
+        {
+          ...MODEL,
+          request_format: 'vertex-mistral',
+          api_kinds: ['chat_completions'],
+          client_provider: 'openrouter',
+        },
+      ]
+    );
+
+    expect(applied.request_format).toBe('vertex-anthropic');
+    expect(applied.models[0]).toMatchObject({ request_format: 'vertex-mistral' });
+    expect(applyModelsDevProposal(applied, proposal, []).request_format).toBe('standard');
+  });
+
+  test('pins the request format of the models that follow the provider', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Vertex',
+      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      request_format: 'vertex-anthropic',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning-details',
+      models: [
+        { ...MODEL, id: 'plain', internal_id: 'claude-sonnet-4-5@20250929' },
+        {
+          ...MODEL,
+          id: 'own',
+          internal_id: 'mistral-medium-3',
+          request_format: 'vertex-mistral',
+          api_kinds: ['chat_completions'],
+          client_provider: 'openrouter',
+        },
+      ],
+    });
+
+    const applied = applyModelsDevProposal(stored, proposal, []);
+
+    expect(applied.request_format).toBe('standard');
+    expect(applied.models[0]).toMatchObject({ request_format: 'vertex-anthropic' });
+    expect(applied.models[1]).toMatchObject({ request_format: 'vertex-mistral' });
+  });
+
+  test('does not pin a request format that does not change', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Gateway',
+      base_url: proposal.base_url,
+      api_kinds: proposal.api_kinds,
+      client_provider: proposal.client_provider,
+      reasoning_format: proposal.reasoning_format,
+      models: [{ ...MODEL, id: 'plain', internal_id: 'plain' }],
+    });
+
+    expect(applyModelsDevProposal(stored, proposal, []).models[0].request_format).toBeNull();
   });
 
   test('keeps the name the user entered', () => {
@@ -772,6 +1222,99 @@ describe('applyModelsDevProposal', () => {
     const applied = applyModelsDevProposal(form, proposal, []);
 
     expect(applied.models).toEqual([]);
+  });
+
+  describe('refreshing a provider', () => {
+    const stored = () =>
+      toPrivateProviderForm({
+        name: 'Gateway',
+        base_url: 'https://gateway.example.com/v1',
+        api_kinds: ['responses'],
+        client_provider: 'openai',
+        reasoning_format: 'reasoning',
+        models: [
+          { ...MODEL, id: 'plain', internal_id: 'plain', name: 'Plain' },
+          {
+            ...MODEL,
+            id: 'selected',
+            internal_id: 'selected',
+            base_url: 'https://old.example.com/v1',
+            api_kinds: ['messages'],
+            reasoning_format: 'reasoning-details',
+            send_prompt_cache_key: false,
+          },
+          { ...MODEL, id: 'gone', internal_id: 'gone' },
+        ],
+      });
+
+    test('gives a selected model the proposal route settings and does not pin it', () => {
+      const applied = applyModelsDevProposal(stored(), proposal, [
+        {
+          ...MODEL,
+          id: 'selected',
+          internal_id: 'selected',
+          context_length: 7,
+          base_url: 'https://new.example.com/v1',
+          request_format: 'vertex-mistral',
+          api_kinds: ['chat_completions'],
+          client_provider: 'openrouter',
+        },
+      ]);
+
+      const [, selected] = applied.models;
+      expect(selected).toMatchObject({
+        id: 'selected',
+        context_length: '7',
+        base_url: 'https://new.example.com/v1',
+        request_format: 'vertex-mistral',
+        api_kinds: ['chat_completions'],
+        client_provider: 'openrouter',
+        reasoning_format: null,
+        send_prompt_cache_key: false,
+      });
+    });
+
+    test('clears overrides the proposal does not set instead of pinning the old settings', () => {
+      const applied = applyModelsDevProposal(stored(), proposal, [
+        { ...MODEL, id: 'selected', internal_id: 'selected' },
+      ]);
+
+      expect(applied.models[1]).toMatchObject({
+        base_url: '',
+        request_format: null,
+        api_kinds: null,
+        client_provider: null,
+        reasoning_format: null,
+      });
+    });
+
+    test('pins the models that are not selected', () => {
+      const applied = applyModelsDevProposal(stored(), proposal, [
+        { ...MODEL, id: 'selected', internal_id: 'selected' },
+      ]);
+
+      expect(applied.models[0]).toMatchObject({
+        id: 'plain',
+        base_url: 'https://gateway.example.com/v1',
+        api_kinds: ['responses'],
+        client_provider: 'openai',
+        reasoning_format: 'reasoning',
+      });
+    });
+
+    test('removes the models the proposal no longer lists on request', () => {
+      const applied = applyModelsDevProposal(
+        stored(),
+        proposal,
+        [
+          { ...MODEL, id: 'selected', internal_id: 'selected' },
+          { ...MODEL, id: 'new', internal_id: 'new' },
+        ],
+        { removeUnlistedFrom: new Set(['selected', 'new', 'unselected']) }
+      );
+
+      expect(applied.models.map(row => row.id)).toEqual(['selected', 'new']);
+    });
   });
 
   test('merges into existing models without duplicating upstream ids', () => {

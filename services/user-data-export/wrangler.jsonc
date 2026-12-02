@@ -38,6 +38,13 @@
     "R2_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "R2_BUCKET_NAME": "user-data-export",
     "USER_DATA_EXPORT_WEB_URL": "https://api.kilo.ai",
+    // The deployment's environment, which fixes the UTS issuer and the key one
+    // `env` claim may carry (src/index.ts).
+    "WORKER_ENV": "production",
+    // The bearer families the user routes accept. `legacy-and-uts` keeps every
+    // legacy assertion admitted and adds UTS access tokens for the dispatch and
+    // download routes (src/uts-route.ts). The feed binding below verifies them.
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
     // Where every runtime secret read goes: `secrets-store` (the Worker secrets set with
     // `wrangler secret put`) or `sts` (the bundle over the `STS` binding). An absent value means
     // `secrets-store`; any other value refuses every read. The `sts` source never falls back to
@@ -46,6 +53,9 @@
     // When using the legacy source, compare each admitted export read against the STS bundle
     // once per isolate and secret. Only `true` enables comparison; it never changes the response.
     "SECRETS_COMPARE_ENABLED": "true",
+    // Inbound dispatch/download use the shared key while INTERNAL_CREDENTIAL_ACCEPT is unset.
+    // Set legacy-and-sts with STS_ENVIRONMENT and STS_RESOURCE_ORIGIN before switching Web.
+    // Authorization always carries the independent export owner assertion.
     // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the `/api/internal/user-data-exports/ready`
     // callback sends `INTERNAL_API_SECRET` as `x-internal-api-key`. `"sts"` sends a
     // `web:user-data-exports.ready` STS service token over the `STS` binding instead; set it only
@@ -62,6 +72,14 @@
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "user-data-export" },
+    },
+    // The UTS revocation feed and key set. `props.caller` is the Worker's own
+    // deployed name; services/uts-feed/src/reader.ts admits it in production.
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "user-data-export" },
     },
   ],

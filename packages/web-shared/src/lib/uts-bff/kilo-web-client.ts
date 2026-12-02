@@ -14,10 +14,18 @@ import {
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
+  KILO_CHAT_USE_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
+  type UtsEnvironment,
+  resourceOriginOf,
 } from '@kilocode/uts-contracts';
+import {
+  CLOUD_AGENT_NEXT_AUDIENCE,
+  KILO_CHAT_AUDIENCE,
+  USER_DATA_EXPORT_AUDIENCE,
+} from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
 import {
   signClientAssertion,
@@ -86,9 +94,19 @@ export type KiloWebOutcome<T> =
       httpStatus: number | null;
     };
 
+export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
+  `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
+
 type AccountTokenTarget =
   | { scope: typeof UTS_PATS_MANAGE_SCOPE; org?: never }
-  | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string };
+  | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
+  /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
+  | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
+  | {
+      scope: 'cloud-agent-next:sessions.read' | 'cloud-agent-next:pending-interactions.read';
+      org?: never;
+    }
+  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -160,6 +178,7 @@ async function readBounded(response: Response, limit: number): Promise<string | 
 }
 
 export function createKiloWebClient(config: {
+  environment: UtsEnvironment;
   issuer: string;
   signingKey: KiloWebSigningKeyProvider;
   fetch?: typeof fetch;
@@ -377,12 +396,28 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
+        let resource: string | null = config.issuer;
+        switch (target.scope) {
+          case KILO_CHAT_USE_SCOPE:
+            resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
+            break;
+          case 'cloud-agent-next:sessions.read':
+          case 'cloud-agent-next:pending-interactions.read':
+            resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
+            break;
+          case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
+            resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
+            break;
+        }
+        if (resource === null) {
+          return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
+        }
         const answer = await call(
           UTS_BROWSER_SESSION_TOKEN_PATH,
           {
             session_handle: handle,
             scope: target.scope,
-            resource: config.issuer,
+            resource,
             ...(target.org === undefined ? {} : { org: target.org }),
           },
           BrowserSessionTokenSchema

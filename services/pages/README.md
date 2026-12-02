@@ -95,7 +95,10 @@ up the deployment's address from the audience and sends the browser back to
 holds no Kilo token. A session lasts 8 hours and is not renewed: the browser
 goes through Kilo again. The account is named `user:kilo:<id>`.
 
-The deployment has no API keys. A bearer that Pages did not issue gets 401
+The deployment has no API keys. A bearer token Kilo minted for one of its
+agents is checked with Kilo, through the same exchange the browser sign-in
+uses: a `delegated-workload` JWT for this deployment, or a UTS `at+jwt` with
+`pages-dev:tools.use`. Any other bearer that Pages did not issue gets 401
 `api_keys_unsupported`, and the Worker makes no outbound request for it.
 
 An email invitation is claimed with a verified address. The exchange answers
@@ -216,6 +219,10 @@ A rollback changes code only:
   document formats a build reads and writes; when a bump changes them, say in
   the pull request whether the previous build can still open the documents.
   The data is people's work: there is no "empty it and deploy again".
+- A document stamped with a schema feature the older build doesn't know
+  (`model/features.json` in the Pages source) opens read-only in that build.
+  When a bump adds a feature that ordinary edits or comments stamp, roll
+  forward with a fix instead of rolling back.
 - Cloudflare refuses a rollback to a version from before a Durable Object
   migration.
 - A version runs with the secret values it was deployed with. Before a
@@ -259,4 +266,6 @@ Plain variables, set in `vars` in `wrangler.jsonc`.
 | `PAGES_SOCIAL_CARD` | Key of the link-preview card in the `pages-dev-assets` bucket, `brand/social-card-<12 hex>.png`. Pages serves it at `/social-card.png?v=<12 hex>` in the tags of `/`, `/connect`, every app route and Page links with no published preview. Without it, Pages serves the card in its package |
 | `NOTEBOOK_CLOUD_OIDC_FLOW` | `server`. Structural: the package names it, and the build checks it |
 | `PAGES_OAUTH_METADATA_EGRESS` | `public-https`. Structural: the package names it, and the build checks it. Tells Pages the Worker fetches client metadata as public Internet traffic, which the `global_fetch_strictly_public` compatibility flag provides. Without it, new metadata authorizations get a 503 |
+| `PAGES_SEARCH_INDEX` | Body-text search epoch label. `false` turns search off. Each account's index lives in its `Catalog` object's SQLite storage. Turning search back on, or deploying again after a rollback, needs a label this deployment has not used, so every index re-checks its Pages |
+| `PAGES_COMMENT_INBOX` | Per-account comment inbox behind `/inbox`. `false` turns it off. Each account's inbox lives in its `Catalog` object's SQLite storage and fills as Page hosts load or their comments change. A Page deleted while it is off still leaves the inboxes it reached |
 | `NOTEBOOK_CLOUD_ANACONDA_API_KEY_*` | Not read while `PAGES_KILO_APP_URL` is set |

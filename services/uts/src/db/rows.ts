@@ -49,6 +49,8 @@ export const AccountRowSchema = z.strictObject({
   revoked_before: timestamp.nullable(),
   status_version: z.bigint(),
   email_version: z.bigint(),
+  credential_import_version: z.bigint().nullable(),
+  credential_recovery_required: z.boolean(),
 });
 
 export const SsoConnectionRowSchema = z.strictObject({
@@ -99,6 +101,7 @@ export const SignInMethodRowSchema = z.strictObject({
   last_used_at: timestamp.nullable(),
   gate_pass_id: uuid.nullable(),
   gate_pass_action: z.enum(enums.GATED_ACTIONS),
+  legacy_credential_ref: sha256.nullable(),
 });
 
 export const PasskeyCredentialRowSchema = z.strictObject({
@@ -393,6 +396,45 @@ export const SignInFlowRowSchema = z.strictObject({
   consumed_at: timestamp.nullable(),
 });
 
+const GuidedProviderAttemptRowSchema = z.strictObject({
+  environment: z.string(),
+  intent_id: uuid,
+  provider: z.enum(enums.SIGN_IN_PROVIDERS),
+  registration: z.string(),
+  launch_hash: sha256,
+  state_hash: sha256.nullable(),
+  binder_hash: sha256.nullable(),
+  expires_at: timestamp,
+  callback_started_at: timestamp.nullable(),
+  settled_at: timestamp.nullable(),
+  subject: z.string().nullable(),
+  issuer: z.string().nullable(),
+  verified_email: z.string().nullable(),
+  app_organization_id: uuid.nullable(),
+  workos_organization_id: z.string().nullable(),
+  workos_connection_id: z.string().nullable(),
+  sso_verified_domain: z.string().nullable(),
+  completion_hash: sha256.nullable(),
+  claimed_at: timestamp.nullable(),
+  flow_id: uuid.nullable(),
+});
+
+const GuidedSigninContinuationRowSchema = z.strictObject({
+  environment: z.string(),
+  flow_id: uuid,
+  binder_hash: sha256,
+  return_to: z.string(),
+  expires_at: timestamp,
+});
+
+const GuidedResumeGrantRowSchema = z.strictObject({
+  environment: z.string(),
+  intent_id: uuid,
+  flow_id: uuid,
+  account_id: z.string(),
+  resume_hash: sha256,
+});
+
 export const AccountUserCodeFailureRowSchema = z.strictObject({
   account_id: z.string(),
   failures: z.number().int(),
@@ -503,6 +545,8 @@ export const SubjectOperationRowSchema = z.strictObject({
   feed_entries: z.array(z.unknown()),
   created_at: timestamp,
   expires_at: timestamp,
+  credential_target_ref: sha256.nullable(),
+  credential_recovery_required: z.boolean(),
 });
 
 export const SubjectTombstoneRowSchema = z.strictObject({
@@ -513,6 +557,37 @@ export const SubjectTombstoneRowSchema = z.strictObject({
   source_version: z.bigint(),
   operation_id: uuid,
   created_at: timestamp,
+});
+
+export const CredentialRemovalFenceRowSchema = z.strictObject({
+  subject: z.string(),
+  target_ref: sha256,
+  effective_ref: sha256.nullable(),
+  source_version: z.bigint(),
+  legacy_class: z.enum(['passkey', 'sso']).nullable(),
+});
+
+export const AuthorityHoldRowSchema = z.strictObject({
+  intent_id: uuid,
+  subject: z.string(),
+  predecessor_version: z.bigint(),
+  last_version: z.bigint(),
+  batch_digest: sha256,
+  state: z.enum(['prepared', 'committed', 'aborted']),
+  applied_count: z.number().int().nonnegative(),
+  saved_status: z.enum(enums.ACCOUNT_STATUSES).nullable(),
+  saved_blocked_at: timestamp.nullable(),
+  created_at: timestamp,
+  resolved_at: timestamp.nullable(),
+});
+
+export const AuthorityHoldEffectRowSchema = z.strictObject({
+  operation_id: uuid,
+  intent_id: uuid,
+  position: z.number().int().positive(),
+  effect_kind: z.string(),
+  effect_digest: sha256,
+  settled_result: z.json().nullable(),
 });
 
 export const AppAccountEventRowSchema = z.strictObject({
@@ -650,6 +725,9 @@ export const IDENTITY_STORE_TABLES = {
   tickets: TicketRowSchema,
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
+  guided_provider_attempts: GuidedProviderAttemptRowSchema,
+  guided_signin_continuations: GuidedSigninContinuationRowSchema,
+  guided_resume_grants: GuidedResumeGrantRowSchema,
   account_user_code_failures: AccountUserCodeFailureRowSchema,
   network_user_code_failures: NetworkUserCodeFailureRowSchema,
   network_email_code_failures: NetworkEmailCodeFailureRowSchema,
@@ -666,6 +744,46 @@ export const IDENTITY_STORE_TABLES = {
   sign_ins: SignInRowSchema,
   subject_operations: SubjectOperationRowSchema,
   subject_tombstones: SubjectTombstoneRowSchema,
+  credential_removal_fences: CredentialRemovalFenceRowSchema,
+  authority_holds: AuthorityHoldRowSchema,
+  authority_hold_effects: AuthorityHoldEffectRowSchema,
+  pending_mailbox_moves: z.strictObject({
+    subject: z.string(),
+    primary_email: z.string(),
+    source_version: z.bigint(),
+  }),
+  guided_mailbox_import_proofs: z.strictObject({
+    account_id: z.string(),
+    mailbox_fingerprint: sha256,
+    email_version: z.bigint(),
+  }),
+  unconfirmed_mailbox_receipts: z.strictObject({
+    operation_id: uuid,
+    subject: z.string(),
+    effect_digest: sha256,
+    outcome: z.enum(['applied', 'already_applied', 'no_subject', 'refused']),
+    mailbox_action: z.enum(['confirm_with_existing_method', 'assisted_recovery']).nullable(),
+    expires_at: timestamp,
+  }),
+  absent_membership_receipts: z.strictObject({
+    operation_id: uuid,
+    subject: z.string(),
+    effect_digest: sha256,
+  }),
+  web_authority_readiness: z.strictObject({
+    environment: z.enum(['development', 'staging', 'production']),
+    fresh_until: timestamp,
+  }),
+  web_organization_authority_holds: z.strictObject({
+    intent_id: uuid,
+    org_id: uuid,
+    predecessor_version: z.bigint(),
+    operation_id: uuid,
+    effect: z.json().nullable(),
+    batch_digest: sha256,
+    state: z.enum(['prepared', 'committed', 'aborted']),
+  }),
+  web_organization_authority_domains: z.strictObject({ domain: z.string(), intent_id: uuid }),
   app_account_events: AppAccountEventRowSchema,
   audit_events: AuditEventRowSchema,
   audit_relay_watermarks: AuditRelayWatermarkRowSchema,

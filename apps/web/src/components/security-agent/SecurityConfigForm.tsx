@@ -212,6 +212,7 @@ type LocalConfigState = {
   draft: SecurityConfigFormState;
   serverBaseline: SecurityConfigFormState;
   serverBaselineFingerprint: string;
+  serverEnabled: boolean;
 };
 
 export function SecurityConfigForm({
@@ -234,10 +235,22 @@ export function SecurityConfigForm({
     draft: initialConfig,
     serverBaseline: initialConfig,
     serverBaselineFingerprint: initialConfigFingerprint,
+    serverEnabled: enabled,
   }));
-  const serverBaselineChanged = localConfig.serverBaselineFingerprint !== initialConfigFingerprint;
+  const serverBaselineChanged =
+    localConfig.serverBaselineFingerprint !== initialConfigFingerprint ||
+    localConfig.serverEnabled !== enabled;
+  const enabledWithDraftSelection =
+    enabled &&
+    !localConfig.serverEnabled &&
+    configsMatch(localConfig.draft, {
+      ...localConfig.serverBaseline,
+      repositorySelectionMode: initialConfig.repositorySelectionMode,
+      selectedRepositoryIds: initialConfig.selectedRepositoryIds,
+    });
   const state =
-    serverBaselineChanged && configsMatch(localConfig.draft, localConfig.serverBaseline)
+    serverBaselineChanged &&
+    (configsMatch(localConfig.draft, localConfig.serverBaseline) || enabledWithDraftSelection)
       ? initialConfig
       : localConfig.draft;
 
@@ -246,6 +259,7 @@ export function SecurityConfigForm({
       draft: state,
       serverBaseline: initialConfig,
       serverBaselineFingerprint: initialConfigFingerprint,
+      serverEnabled: enabled,
     });
   }
 
@@ -283,6 +297,7 @@ export function SecurityConfigForm({
       draft: initialConfig,
       serverBaseline: initialConfig,
       serverBaselineFingerprint: initialConfigFingerprint,
+      serverEnabled: enabled,
     });
     clearPendingNavigation();
     router.push(href);
@@ -447,13 +462,13 @@ export function SecurityConfigForm({
               })
             }
           />
+          <RepositorySection
+            {...stateProps}
+            repositories={repositories}
+            isLoading={isLoadingRepositories}
+          />
           {enabled && (
             <>
-              <RepositorySection
-                {...stateProps}
-                repositories={repositories}
-                isLoading={isLoadingRepositories}
-              />
               <ModelSection
                 {...stateProps}
                 models={securityAgentModelOptions}

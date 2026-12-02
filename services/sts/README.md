@@ -581,8 +581,8 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | staging, production |
 | `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | custom staging, production |
 | `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | custom staging, production |
-| `web` | `uts-feed`: `uts-feed:revocation.read` | | custom staging only |
-| `web` | | `UTS_KILO_WEB_CLIENT_KEY` | custom staging only |
+| `web` | `uts-feed`: `uts-feed:revocation.read` | | custom staging, production |
+| `web` | | `UTS_BROWSER_COHORT_KEY`, `UTS_KILO_WEB_CLIENT_KEY` | custom staging and production only |
 | `web` | | `INTERNAL_API_SECRET` | custom staging and production only |
 | `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
 | `web` | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide` | | production only (`environmentGrants`) |
@@ -662,9 +662,8 @@ Secure Proxy's `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT`). Each receiver 
 workload check, so a grant alone opens no route to another caller.
 
 `ai-gateway` (Vercel project `kilocode-ai-gateway`, see [Vercel callers](#vercel-callers)) has grants
-for production and its custom staging target. It holds no UTS feed read in either environment.
-Bouncer's `bouncer:decide` and `bouncer:usage.write` are production grants; the gateway sends no
-signup call.
+for production and its custom staging target. Only production holds `uts-feed:revocation.read`,
+`bouncer:decide` and `bouncer:usage.write`. The gateway sends no signup call.
 
 `web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle only when the deployment's
 `SECRETS_SOURCE` is `sts` (`packages/web-shared/src/lib/sts-secret-reader.ts`), from
@@ -778,7 +777,6 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
 | `ci-kilo-mcp-release` | production | `release-kilo-mcp` | `kilo-mcp-release.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `ci-auto-docs` | production | `production` | `auto-docs.yml` | `push`, `workflow_dispatch` | `DOC_WEBHOOK_URL`, `DOC_WEBHOOK_SECRET` |
-| `ci-kiloclaw-dev-push` | staging | none | `push-dev-kiloclaw.yml` | `workflow_dispatch` | `FLY_DEV_API_TOKEN` |
 
 The stage job runs in one GitHub environment per Vercel environment and project, and each of those
 environments has its own policy holding that project's token alone: every caller of the file
@@ -1827,7 +1825,7 @@ repo-wide fallback.
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
 | `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
-| `ci-deploy-cloud-staging` | staging | `staging` | `deploy-workers.yml` | same | Workers Scripts, Queues Write | 1 h, 2 runs, 12 runs/h, 16 per run |
+| `ci-deploy-cloud-staging` | staging | `staging` | `deploy-workers.yml` | same | Workers Scripts and Queues Write; Workers Routes Read and Zone Read on `kiloapps.io` | 1 h, 2 runs, 12 runs/h, 16 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 

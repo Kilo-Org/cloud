@@ -286,6 +286,22 @@ describe('head-age limits while the feed is down', () => {
     expect(h.feed.calls).toBe(calls);
   });
 
+  it('extends the warm feed retry interval when the HTTPS source is throttled', async () => {
+    await verify(3600);
+    const head = vi.spyOn(h.feed.source, 'head');
+    head.mockRejectedValueOnce(
+      Object.assign(new Error('feed answered HTTP 503'), { retryAfterSeconds: 10 })
+    );
+    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '10' } });
+    advance(FEED_RETRY_MS);
+    expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '5' } });
+    expect(head).toHaveBeenCalledTimes(1);
+    advance(5_000);
+    expect(await verify(3600)).toMatchObject({ ok: true });
+    expect(head).toHaveBeenCalledTimes(2);
+  });
+
   it('doubles the retry wait per failure while the copy serves short tokens, up to 30 s', async () => {
     await verify();
     h.feed.mode = 'fail';

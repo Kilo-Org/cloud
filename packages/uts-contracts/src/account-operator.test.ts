@@ -1,0 +1,100 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createUtsAccountOperator } from './account-operator';
+import type { AccountImportRequest } from './subjects';
+
+const snapshot: AccountImportRequest = {
+  app_user_id: 'fixture',
+  primary_email: 'fixture@example.test',
+  source_version: 42,
+  status: 'active',
+  verified_identities: [],
+  passkeys: [],
+  sso_authority: null,
+};
+const issuer = 'http://127.0.0.1:5151/';
+
+function operator(answer: () => Response) {
+  const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => answer());
+  const mint = vi.fn().mockResolvedValue('synthetic-token');
+  return { ...createUtsAccountOperator({ issuer, mint, fetchImpl }), fetchImpl, mint };
+}
+
+describe('account import delivery', () => {
+  it('authenticates the exact contract and keeps the manual response unchanged', async () => {
+    const account = operator(() =>
+      Response.json({ outcome: 'already_imported', account_id: 'fixture' })
+    );
+    expect(await account.importAccount(snapshot)).toEqual({ outcome: 'already_imported' });
+    expect(account.mint).toHaveBeenCalledWith({ audience: 'uts', scope: 'uts:accounts.import' });
+    const [url, init] = account.fetchImpl.mock.calls[0];
+    expect(url).toHaveProperty('href', 'http://127.0.0.1:5151/internal/accounts/import');
+    expect(init).toMatchObject({
+      method: 'POST',
+      redirect: 'error',
+      headers: { Authorization: 'Bearer synthetic-token' },
+    });
+  });
+
+  it('never confirms success for a different account', async () => {
+    const account = operator(() => Response.json({ outcome: 'imported', account_id: 'other' }));
+    expect(await account.deliverAccountImport(snapshot)).toEqual({
+      result: { outcome: 'unavailable' },
+      status: 200,
+      retryAfterMs: 0,
+    });
+  });
+
+  it('preserves throttling instructions even if the error body is not JSON', async () => {
+    const account = operator(
+      () => new Response('busy', { status: 429, headers: { 'Retry-After': '123' } })
+    );
+    expect(await account.deliverAccountImport(snapshot)).toEqual({
+      result: { outcome: 'unavailable' },
+      status: 429,
+      retryAfterMs: 123_000,
+    });
+  });
+
+  it('accepts an HTTP date and rejects malformed Retry-After values', async () => {
+    const later = new Date(Date.now() + 120_000).toUTCString();
+    const account = operator(
+      () => new Response(null, { status: 503, headers: { 'Retry-After': later } })
+    );
+    expect((await account.deliverAccountImport(snapshot)).retryAfterMs).toBeGreaterThan(115_000);
+    const malformed = operator(
+      () => new Response(null, { status: 503, headers: { 'Retry-After': '1.5' } })
+    );
+    expect((await malformed.deliverAccountImport(snapshot)).retryAfterMs).toBe(0);
+  });
+
+  it('never starts HTTP after the work deadline', async () => {
+    const account = operator(() => Response.json({ outcome: 'imported', account_id: 'fixture' }));
+    await account.deliverAccountImport(snapshot, AbortSignal.abort());
+    expect(account.fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+it('separates a temporary registration outage from invalid evidence and authenticated readback', async () => {
+  const busy = operator(() => new Response(null, { status: 503, headers: { 'Retry-After': '2' } }));
+  expect(await busy.readImportContinuity()).toEqual({ status: 'unavailable', retryAfterMs: 2000 });
+  const invalid = operator(() => Response.json({ openai: { status: 'not-a-registration' } }));
+  expect(await invalid.readImportContinuity()).toEqual({ status: 'invalid' });
+  const valid = operator(() => Response.json({ openai: { status: 'mismatch' } }));
+  expect(await valid.readImportContinuity()).toEqual({
+    status: 'read',
+    registrations: { openai: { status: 'mismatch' } },
+  });
+});
+
+it('returns on the scan deadline even while the service token mint is held', async () => {
+  const mint = Promise.withResolvers<string>();
+  const fetchImpl = vi.fn<typeof fetch>();
+  const account = createUtsAccountOperator({ issuer, mint: () => mint.promise, fetchImpl });
+  const deadline = new AbortController();
+  const reading = account.readImportContinuity(deadline.signal);
+  deadline.abort();
+  expect(await reading).toEqual({ status: 'unavailable', retryAfterMs: 0 });
+  mint.resolve('synthetic-token');
+  await mint.promise;
+  expect(fetchImpl).not.toHaveBeenCalled();
+});

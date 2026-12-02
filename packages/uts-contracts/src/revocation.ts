@@ -61,11 +61,11 @@ export const UTS_FEED_READ_SCOPE = 'uts-feed:revocation.read';
  * The STS workloads whose tokens the HTTPS feed admits, per environment: the web app (`web`, the
  * `kilocode-app` Vercel project) and the AI gateway (`ai-gateway`, the `kilocode-ai-gateway`
  * project). The names are the STS policy's workload names (decision Q84): the gateway's workload
- * is `ai-gateway`, while its user audience stays `kilo-gateway`. Production admits none until the
- * HTTPS feed is activated there. A valid token of any other workload is refused with 403.
+ * is `ai-gateway`, while its user audience stays `kilo-gateway`. A valid token of any other
+ * workload is refused with 403.
  */
 export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly string[]>> = {
-  production: [],
+  production: ['web', 'ai-gateway'],
   staging: ['web', 'ai-gateway'],
   development: ['web', 'ai-gateway'],
 };
@@ -340,6 +340,17 @@ export type FeedFetch = (
   init: { signal: AbortSignal; headers: Record<string, string> }
 ) => Promise<Response>;
 
+async function rejectNonOk(response: Response): Promise<never> {
+  const retry =
+    response.status === 429 || response.status === 503 ? response.headers.get('Retry-After') : null;
+  const error = new Error(`feed answered HTTP ${response.status}`);
+  await response.body?.cancel().catch(() => undefined);
+  if (retry !== null && /^\d+$/.test(retry)) {
+    throw Object.assign(error, { retryAfterSeconds: Math.max(1, Math.min(60, Number(retry))) });
+  }
+  throw error;
+}
+
 async function okResponse(
   fetcher: FeedFetch,
   url: string,
@@ -347,10 +358,7 @@ async function okResponse(
   signal: AbortSignal
 ): Promise<Response> {
   const response = await fetcher(url, { signal, headers: { accept } });
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw new Error(`feed answered HTTP ${response.status}`);
-  }
+  if (response.status !== 200) return await rejectNonOk(response);
   return response;
 }
 
@@ -382,10 +390,7 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
           await response.body?.cancel();
           return condition.head;
         }
-        if (response.status !== 200) {
-          await response.body?.cancel();
-          throw new Error(`feed answered HTTP ${response.status}`);
-        }
+        if (response.status !== 200) return await rejectNonOk(response);
         const head = z
           .string()
           .min(1)

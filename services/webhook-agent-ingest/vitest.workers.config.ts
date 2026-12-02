@@ -31,6 +31,11 @@ export default defineConfig({
       wrangler: {
         configPath: './wrangler.test.jsonc',
       },
+      miniflare: {
+        outboundService() {
+          throw new Error('External fetch is disabled for webhook integration tests');
+        },
+      },
     }),
   ],
   test: {

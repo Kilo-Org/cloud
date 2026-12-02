@@ -1,5 +1,6 @@
 import * as SecureStore from '@/lib/auth/secure-store';
 import { readStoredValueRetryingNull } from '@/lib/auth/secure-store-read';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 
 // The adoption hands an update token straight to the delivery, and it runs from
 // the root layout's import. The route group that would otherwise install the
@@ -84,6 +85,9 @@ async function hasStoredCredential(): Promise<boolean | undefined> {
  * live to place, and the adoption when a snapshot can own a card.
  */
 async function readStoredContext(): Promise<SessionRestoreScope> {
+  if (MOBILE_USES_UTS) {
+    return { kind: 'signedOut' };
+  }
   const userId = await readKey(ACTIVE_USER_ID_KEY);
   if (userId === undefined) {
     return { kind: 'unreadable' };

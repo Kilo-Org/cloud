@@ -108,7 +108,7 @@ const issueBody = {
   session_id: 'sess-1',
   authorization_id: 'auth-1',
   allocation_id: 'alloc-1',
-  scopes: [ORG_SCOPE, PERSONAL],
+  scopes: [PERSONAL, 'kilo-api:auto-routing.read'],
   ttl: 3600,
 };
 
@@ -185,7 +185,7 @@ describe('the sandbox grant routes', () => {
         sessionId: 'sess-1',
         authorizationId: 'auth-1',
         allocationId: 'alloc-1',
-        scopes: [PERSONAL, ORG_SCOPE],
+        scopes: ['kilo-api:auto-routing.read', PERSONAL],
         ttlSeconds: 3600,
       },
     ]);
@@ -262,11 +262,23 @@ describe('the sandbox grant routes', () => {
 
   it('answer 503 while the identity store is not bound', async () => {
     const { value } = deps();
-    for (const path of [UTS_SANDBOX_GRANT_PATH, UTS_SANDBOX_TOKEN_PATH]) {
-      const response = await handleSandboxRequest(request(path, body(issueBody)), path, {
-        status: 'on',
-        deps: { ...value, grants: null },
-      });
+    const routes = [
+      { path: UTS_SANDBOX_GRANT_PATH, scope: UTS_SANDBOX_GRANT_ISSUE_SCOPE, body: issueBody },
+      {
+        path: UTS_SANDBOX_TOKEN_PATH,
+        scope: UTS_SANDBOX_TOKEN_MINT_SCOPE,
+        body: { grant_id: GRANT, scope: PERSONAL },
+      },
+    ];
+    for (const route of routes) {
+      const response = await handleSandboxRequest(
+        request(route.path, {
+          ...body(route.body),
+          headers: { Authorization: `Bearer cloud-agent-next ${route.scope}` },
+        }),
+        route.path,
+        { status: 'on', deps: { ...value, grants: null } }
+      );
       expect(response?.status).toBe(503);
     }
   });

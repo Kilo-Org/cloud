@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -9,6 +9,7 @@ import {
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
+  organization_membership_removals,
   organization_memberships,
   organizations,
   user_auth_provider,
@@ -21,6 +22,12 @@ import {
   getOrganizationsAccessRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { parseBenchmarkProjectId } from '@kilocode/auto-routing-contracts';
+import {
+  activeOrganizationJoinCondition,
+  organizationMembershipJoinCondition,
+  parentOrganizationJoinCondition,
+  parentOrganizationsTable,
+} from '@kilocode/worker-utils/organization-membership';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
@@ -371,6 +378,44 @@ const UserListOutputSchema = z.object({
     })
   ),
 });
+
+function orgUserLabelVisibility(organizationIds: string[]) {
+  const currentMembership = readDb
+    .select({ one: sql`1` })
+    .from(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, kilocode_users.id),
+        inArray(organization_memberships.organization_id, organizationIds)
+      )
+    );
+
+  // The removal and the parent membership must belong to the same child-parent pair.
+  // A parent membership alone must not expose someone who never belonged to the child.
+  const formerChildMembership = readDb
+    .select({ one: sql`1` })
+    .from(organization_membership_removals)
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_membership_removals.organization_id)
+    )
+    .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .innerJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        organizationIdColumn: parentOrganizationsTable.id,
+        kiloUserId: organization_membership_removals.kilo_user_id,
+      })
+    )
+    .where(
+      and(
+        eq(organization_membership_removals.kilo_user_id, kilocode_users.id),
+        inArray(organization_membership_removals.organization_id, organizationIds)
+      )
+    );
+
+  return or(exists(currentMembership), exists(formerChildMembership));
+}
 
 // ---------------------------------------------------------------------------
 // Scope organizations (org usage page Scope selector)
@@ -835,8 +880,9 @@ export const usageAnalyticsRouter = createTRPCRouter({
    * table rows — including the multi-org "All Organizations" aggregate view,
    * where a parent owner resolves users across the parent and its children.
    *
-   * Only returns users that are members of one of `organizationIds` to prevent
-   * callers from enumerating arbitrary kilocode_users PII.
+   * Returns current members of the requested orgs, plus former members of a
+   * requested child org who still belong to its parent. Other parent members
+   * are not visible from the child.
    *
    * Callers who are not owner/billing_manager of *every* requested org can only
    * resolve their own id — they have no legitimate need to see other members'
@@ -870,6 +916,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       if (allowedIds.length === 0) return { users: [] };
 
+      const visibility = orgUserLabelVisibility(input.organizationIds);
       const rows = await readDb
         .select({
           id: kilocode_users.id,
@@ -877,14 +924,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
           email: kilocode_users.google_user_email,
         })
         .from(kilocode_users)
-        .innerJoin(
-          organization_memberships,
-          and(
-            eq(organization_memberships.kilo_user_id, kilocode_users.id),
-            inArray(organization_memberships.organization_id, input.organizationIds)
-          )
-        )
-        .where(inArray(kilocode_users.id, allowedIds));
+        .where(and(inArray(kilocode_users.id, allowedIds), visibility));
 
       const usersById = new Map(
         rows.map(r => [
@@ -897,8 +937,9 @@ export const usageAnalyticsRouter = createTRPCRouter({
         ])
       );
 
+      // An alias can map to a different account. Self-only lookups must use the canonical ID.
       const legacyLookups = allowedIds
-        .filter(id => !usersById.has(id))
+        .filter(id => canSeeAllMembers && !usersById.has(id))
         .map(id => ({ id, parsed: parseLegacyOAuthUserId(id) }))
         .filter((lookup): lookup is { id: string; parsed: NonNullable<typeof lookup.parsed> } =>
           Boolean(lookup.parsed)
@@ -929,14 +970,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
             })
             .from(user_auth_provider)
             .innerJoin(kilocode_users, eq(user_auth_provider.kilo_user_id, kilocode_users.id))
-            .innerJoin(
-              organization_memberships,
-              and(
-                eq(organization_memberships.kilo_user_id, user_auth_provider.kilo_user_id),
-                inArray(organization_memberships.organization_id, input.organizationIds)
-              )
-            )
-            .where(legacyWhere);
+            .where(and(legacyWhere, visibility));
 
           for (const row of legacyRows) {
             const id = legacyIdsByProviderKey.get(

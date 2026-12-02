@@ -7,6 +7,7 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: './wrangler.jsonc' },
+      remoteBindings: false,
       miniflare: {
         // Worker unit tests must not inherit the developer-local `.dev.vars`
         // `PUSH_SINK_MODE=log` that the E2E stack enables: the sink would
@@ -21,6 +22,7 @@ export default defineConfig({
           PUSH_SINK_MODE: '',
           WORKER_ENV: 'development',
           INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
+          USER_BEARER_ACCEPT: 'legacy-only',
         },
         // Worker unit tests resolve the STS binding to a local stub, never the
         // deployed broker. The binding mirrors wrangler.jsonc: the named
@@ -32,6 +34,9 @@ export default defineConfig({
             name: 'sts-stub',
             entrypoint: 'SecretsBroker',
             props: { caller: 'notifications' },
+          },
+          UTS_FEED: () => {
+            throw new Error('Tests requiring UTS must install their own feed');
           },
           SELF: kCurrentWorker,
         },

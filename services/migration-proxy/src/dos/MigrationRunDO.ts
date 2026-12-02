@@ -4,6 +4,7 @@ import {
   type InvalidatableServiceTokens,
 } from '@kilocode/service-token-client';
 import {
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   migrationProxyAuditStream,
   type StsEnvironment,
@@ -1179,8 +1180,8 @@ export class MigrationRunDO extends DurableObject<Env> {
   }
 
   private github(config: ProxyConfig): GithubClient {
-    const { appId, installationId, apiUrl, relayUrl } = config.github;
-    const key = `${appId}:${installationId}:${apiUrl}:${relayUrl ?? ''}`;
+    const { appId, installationId, apiUrl, relayUrl, relayMint } = config.github;
+    const key = `${appId}:${installationId}:${apiUrl}:${relayUrl ?? ''}:${relayMint}`;
     if (this.githubClient?.key !== key) {
       this.githubClient = {
         key,
@@ -1190,7 +1191,7 @@ export class MigrationRunDO extends DurableObject<Env> {
             installationId,
             apiUrl,
             privateKey: () => this.secret(GITHUB_APP_KEY),
-            ...(relayUrl === null ? {} : { relay: this.githubRelay(relayUrl) }),
+            ...(relayUrl === null ? {} : { relay: this.githubRelay(relayUrl, relayMint) }),
           },
           (url, init) => fetch(url, init)
         ),
@@ -1199,16 +1200,20 @@ export class MigrationRunDO extends DurableObject<Env> {
     return this.githubClient.client;
   }
 
-  private githubRelay(url: string) {
+  private githubRelay(url: string, mint: boolean) {
     const tokens = (this.serviceTokens ??= createWorkerServiceTokens(this.env.STS));
+    const authorization = (
+      target:
+        | typeof STS_GITHUB_RELAY_MIGRATION_PROXY_READ
+        | typeof STS_GITHUB_RELAY_MIGRATION_PROXY_MINT
+    ) => ({
+      token: () => tokens.get(target, { waitUntil: promise => this.ctx.waitUntil(promise) }),
+      invalidate: (token: string) => tokens.invalidate(target, token),
+    });
     return {
       url,
-      token: () =>
-        tokens.get(STS_GITHUB_RELAY_MIGRATION_PROXY_READ, {
-          waitUntil: promise => this.ctx.waitUntil(promise),
-        }),
-      invalidate: (token: string) =>
-        tokens.invalidate(STS_GITHUB_RELAY_MIGRATION_PROXY_READ, token),
+      ...authorization(STS_GITHUB_RELAY_MIGRATION_PROXY_READ),
+      ...(mint ? { mint: authorization(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT) } : {}),
     };
   }
 

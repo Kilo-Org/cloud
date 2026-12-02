@@ -124,21 +124,16 @@ async function call(
   headers: HeadersInit = {}
 ) {
   const route = typeof family === 'string' ? FAMILY_ROUTE[family] : family;
-  const pending: Promise<unknown>[] = [];
-  const ctx = {
-    waitUntil(promise: Promise<unknown>) {
-      pending.push(promise);
-    },
-    passThroughOnException() {},
-    props: {},
-  };
   const response = await hono.request(
     `https://auto-routing.kiloapps.io${route.path}`,
     { method: route.method, headers },
     env,
-    ctx
+    {
+      waitUntil() {},
+      passThroughOnException() {},
+      props: {},
+    }
   );
-  await Promise.allSettled(pending);
   return response;
 }
 

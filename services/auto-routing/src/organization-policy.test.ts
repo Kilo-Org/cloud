@@ -62,7 +62,7 @@ function gatewayStsEnv() {
     KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai' as const,
     INTERNAL_API_SECRET_PROD: { get: legacy },
     AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
-    STS: { ...env.STS, mintTokens },
+    STS: { ...stsBinding({ INTERNAL_API_SECRET: 'internal-secret' }), mintTokens },
   };
   return { selected, legacy, mintTokens };
 }
@@ -116,7 +116,7 @@ it.each([
     ...env,
     KILO_AI_GATEWAY_BASE_URL: origin as Env['KILO_AI_GATEWAY_BASE_URL'],
     AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'sts',
-    STS: { ...env.STS, mintTokens },
+    STS: { ...stsBinding({ INTERNAL_API_SECRET: 'internal-secret' }), mintTokens },
   };
   await expect(deniedOrganizationModelIds(selected, request)).resolves.toBeNull();
   expect(mintTokens).not.toHaveBeenCalled();

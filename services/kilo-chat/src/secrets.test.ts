@@ -41,9 +41,9 @@ describe('readKiloChatSecret', () => {
 
   it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
-    await expect(readKiloChatSecret({ STS: sts.binding }, 'NEXTAUTH_SECRET')).rejects.toBeInstanceOf(
-      SecretUnavailableError
-    );
+    await expect(
+      readKiloChatSecret({ STS: sts.binding }, 'NEXTAUTH_SECRET')
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
   it('fails closed without the STS binding', async () => {

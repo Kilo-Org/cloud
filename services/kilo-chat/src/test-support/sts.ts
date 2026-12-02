@@ -23,11 +23,9 @@ export function stsBinding(
         etag: '"test-bundle-fixture"',
         stale: false,
         fetchedAt: '2026-12-02T00:00:00.000Z',
-        secrets: Object.fromEntries(
-          present.map(([name, value]) => [name, { value, version: 1 }])
-        ),
+        secrets: Object.fromEntries(present.map(([name, value]) => [name, { value, version: 1 }])),
         missing,
       };
     },
-  } as BundleBinding;
+  };
 }

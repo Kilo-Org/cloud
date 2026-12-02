@@ -2827,7 +2827,7 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
     '${{ jobs.detect-changes.outputs.deploy-uts-feed-after-uts }}'
   );
   const changed = workers.jobs['deploy-changed'];
-  assert.equal(changed.needs, undefined);
+  assert.equal(changed.needs, 'sync-pages-secrets');
   assert.equal(changed.strategy.matrix.worker, '${{ fromJson(inputs.worker_matrix) }}');
   assert.match(changed.if, /inputs\.worker_matrix != '\[\]'/);
   assert.match(changed.if, /inputs\.worker_matrix != ''/);
@@ -4207,6 +4207,7 @@ const satisfiedConditions = {
     'deploy-uts-sts': { result: 'success' },
     admit: { outputs: { needed: 'true' } },
     'catalog-merge': { outputs: { catalog: 'true' } },
+    'sync-pages-secrets': { result: 'skipped' },
   },
 };
 
@@ -4463,18 +4464,23 @@ test('an opted-in Pages upload waits for a successful sync without blocking othe
     vars: { PAGES_SECRETS_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' },
   };
   const manual = workers.jobs['deploy-manual'];
-  assert.equal(evaluateExpression(manual.if, context), false, 'a failed sync blocks the upload');
-  context.needs['sync-pages-secrets'].result = 'skipped';
-  assert.equal(evaluateExpression(manual.if, context), true, 'an unrelated Worker is not blocked');
-  context.needs['sync-pages-secrets'].result = 'success';
-  assert.equal(evaluateExpression(manual.if, context), true);
-  context.vars.DEPLOY_TOKEN_SOURCE_PRODUCTION = 'secret';
-  assert.equal(evaluateExpression(manual.if, context), true, 'the legacy deploy still runs');
+  const twin = workers.jobs['deploy-manual-sts'];
   assert.equal(
-    evaluateExpression(workers.jobs['deploy-manual-sts'].if, context),
+    evaluateExpression(twin.if, context),
+    false,
+    'a failed sync blocks the opted-in Pages upload'
+  );
+  context.needs['sync-pages-secrets'].result = 'skipped';
+  assert.equal(evaluateExpression(twin.if, context), true, 'an unrelated Worker is not blocked');
+  context.needs['sync-pages-secrets'].result = 'success';
+  assert.equal(evaluateExpression(twin.if, context), true);
+  context.vars.DEPLOY_TOKEN_SOURCE_PRODUCTION = 'secret';
+  assert.equal(
+    evaluateExpression(twin.if, context),
     false,
     'a legacy rollback never selects the STS twin'
   );
+  assert.equal(evaluateExpression(manual.if, context), true, 'the legacy deploy still runs');
 });
 
 test('cloud-agent-next mints its deploy token after the runtime handoff wait', () => {

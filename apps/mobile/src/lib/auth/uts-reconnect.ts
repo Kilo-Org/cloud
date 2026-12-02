@@ -23,6 +23,10 @@ const pushRows = z.array(
   })
 );
 type PushRow = z.infer<typeof pushRows>[number];
+type ReconnectDeliveryRecovery = {
+  expo?: PushRow;
+  activity?: (assertOwner: () => void) => Promise<void>;
+};
 const requestUrlSchema = z.string();
 const requestBodySchema = z.string().optional();
 
@@ -87,7 +91,7 @@ export async function verifyReconnectAccount(
   if (userId !== candidateUserId) {
     throw new MobileUtsError('account_mismatch');
   }
-  const recovery: { expo?: PushRow; activity?: (assertOwner: () => void) => Promise<void> } = {};
+  const recovery: ReconnectDeliveryRecovery = {};
   return {
     userId,
     unregisterIncumbentPush: async (assertCurrent: () => void) => {

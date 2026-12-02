@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- activity token publishers and reconnect retirement share one owner and mutation queue */
 import { Platform } from 'react-native';
 
 import { addPushToStartTokenListener } from 'expo-widgets';

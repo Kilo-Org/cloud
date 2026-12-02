@@ -675,8 +675,8 @@ describe('delivery registerTokens', () => {
           userId: 'u1',
           signal: new AbortController().signal,
           assertCurrent: assertOwner,
-          restoreUsing: callback => {
-            recovery.run = callback;
+          restoreUsing: restore => {
+            recovery.run = restore;
           },
           deleteToken: async token => {
             await Promise.resolve();

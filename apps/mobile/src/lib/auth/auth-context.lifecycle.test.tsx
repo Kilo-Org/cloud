@@ -4258,8 +4258,7 @@ describe('guided same-account reconnect', () => {
         locale: 'en',
       };
       const rows = new Set([pushRow]);
-      const startRows = new Set(['push-to-start-fixture']);
-      startRows.add('live-activity-fixture');
+      const startRows = new Set(['push-to-start-fixture', 'live-activity-fixture']);
       identityWire.mockImplementation(async (url, init) => {
         if (
           url.startsWith('https://api.example.com/api/trpc/user.') &&

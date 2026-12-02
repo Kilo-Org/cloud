@@ -1809,6 +1809,7 @@ describe('the shipped kilo-mcp policy', () => {
 
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
+  const CI_BOT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
   const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
 
   it('registers both scopes under the uts audience', () => {
@@ -1817,10 +1818,13 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants exactly the two account scopes to web under uts in production', () => {
+  it('grants exactly the two account scopes plus CI bot provisioning to web under uts in production', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
-    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(ACCOUNT_SCOPES);
+    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
+      ...ACCOUNT_SCOPES,
+      CI_BOT_PROVISION_SCOPE,
+    ]);
   });
 
   it.each(STS_ENVIRONMENTS)('grants them to web alone in %s', environment => {
@@ -1849,7 +1853,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       expect(vercelStsEnvironments(environment)).toEqual(['staging']);
       const staging = policyFor('staging', 'web');
       expect(staging?.audiences ?? []).not.toContain('uts');
-      expect(staging?.scopes ?? []).not.toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
+      expect(staging?.scopes ?? []).not.toEqual(
+        expect.arrayContaining([...ACCOUNT_SCOPES, CI_BOT_PROVISION_SCOPE])
+      );
     }
   });
 });

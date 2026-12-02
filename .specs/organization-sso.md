@@ -104,7 +104,7 @@ Active.
 ### Isolation
 
 1. Parent and child organizations MUST retain independent membership rows, billing, and data. Access inheritance MUST be limited to a live direct child of a live parent: a caller holding `owner`, `admin`, or `billing_manager` (`ORGANIZATION_PARENT_ACCESS_ROLES`) in the parent holds that same effective role in the child without a child membership row, while a parent `member` inherits nothing. A parent owner, admin, or billing manager MAY read the child's usage through that inherited role.
-2. Managing a parent organization's child memberships MUST require a direct `owner`, `admin`, or `billing_manager` membership in that parent; a role inherited from the grandparent organization MUST NOT authorize it.
+2. Managing a parent organization's child memberships MUST require a direct `owner`, `admin`, or `billing_manager` membership row in that parent organization. No other source of access MUST authorize it — including a role inherited from another organization, a support or staff grant, and a role admitted by a billing guard without a direct row — except the audited legacy staff path.
 3. A child owner MUST NOT gain access to the parent's WorkOS configuration or administrative controls.
 4. The API MAY expose a read-only Effective SSO policy to child members for user-interface behavior.
 

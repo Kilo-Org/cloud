@@ -390,6 +390,10 @@ The connection-role migration preserves a sole eligible connection, prefers an u
 - `DATABASE_CA` - CA certificate content (PEM) for TLS connections to Postgres; used by `packages/db/src/database-url.ts` in tests and scripts. When unset, the connection string's `sslmode` parameter decides: `require`/`prefer`/`no-verify` encrypt, `verify-ca`/`verify-full` also verify the server certificate against the system trust store, `disable` or no `sslmode` keeps TLS off for local development. [SERVER]
 - `DATABASE_URL` - Generic/alternate Postgres URL used by E2E tests and some services (`cloud-agent-next`, `kiloclaw`). `[SECRET]`
 - `DATA_EXPORT_POSTGRES_URL` - Connection string for the separate, read-only data export database, loaded out of band and read by `apps/web/src/lib/data-export/db.ts`. Optional: when unset, data export reads are disabled and the application still starts. `[SECRET]`
+- `FACTORY_DATABASE_URL` - Optional limited-role connection to the dedicated `factory` PostgreSQL database. Store it under the production Web workload in STS. No shared DB fallback. `[SECRET]`
+- `FACTORY_MIGRATION_DATABASE_URL` - Direct owner connection to the dedicated `factory` database for the Factory migration and grant/revoke commands. Operator shell only, not deployed. `[SECRET]`
+- `FACTORY_BLOB_STORE_ID` - The dedicated Private Vercel Blob store ID for Factory on `kilocode-app` Production only. Blob requests use Vercel-managed OIDC, not a static read-write token.
+- `FACTORY_ENABLED` - Set to `true` to enable Factory browser access for explicitly granted accounts. Off by default; Vercel deployments must also have both Production environment labels. This does not enable dispatch.
 - `DATA_EXPORT_DATABASE_CA` - Optional CA certificate content (PEM) for the data export database, for when it does not share the primary's CA. Falls back to `DATABASE_CA`; remote connections require TLS either way. [SERVER]
 
 ### Redis & Queue

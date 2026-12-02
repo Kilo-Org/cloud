@@ -57,11 +57,6 @@ const pendingInteractionsReaderRoutes = {
     org: 'forbidden',
   },
 } as const;
-const pendingInteractionsReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: pendingInteractionsReaderRoutes,
-});
-
 const personalEnvironmentBuildRead = {
   scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   requiresSession: true,

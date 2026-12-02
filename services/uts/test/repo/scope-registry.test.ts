@@ -603,8 +603,8 @@ describe('the UTS scope registry', () => {
 describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
     'cloud-agent-next': [
-      'cloud-agent-next:environment-build.read',
       'cloud-agent-next:allocation-offers.read',
+      'cloud-agent-next:environment-build.read',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:sessions.read',
       'cloud-agent-next:worktrees.delete-sole-session',

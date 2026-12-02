@@ -56,16 +56,16 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
       });
     }
     const scopedUserId =
-      path === utsPath
-        ? utsPath === 'deleteWorktree'
-          ? ctx.utsSoleWorktreeDeleteUserId
-          : utsPath === 'getSandboxSelectionOptions'
-            ? ctx.utsAllocationOffersUserId
-            : utsPath === 'environment-build'
-              ? ctx.utsEnvironmentBuildReadUserId &&
-                PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
+      utsPath === 'environment-build'
+        ? ctx.utsEnvironmentBuildReadUserId &&
+          PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
+        : path === utsPath
+          ? utsPath === 'deleteWorktree'
+            ? ctx.utsSoleWorktreeDeleteUserId
+            : utsPath === 'getSandboxSelectionOptions'
+              ? ctx.utsAllocationOffersUserId
               : ctx.utsSessionReaderUserId
-        : undefined;
+          : undefined;
     if (!scopedUserId && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',

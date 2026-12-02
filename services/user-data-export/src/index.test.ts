@@ -530,7 +530,10 @@ describe('export download signing', () => {
       const response = await worker.fetch(request, env, invocationContext());
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({ error: 'Export not found' });
-      expect(log).toHaveBeenCalledWith('export_download_expired', { exportId });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"export_download_expired"')
+      );
+      expect(String(log.mock.calls[0]?.[0])).toContain(exportId);
     } finally {
       log.mockRestore();
     }

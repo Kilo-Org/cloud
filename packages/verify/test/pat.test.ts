@@ -27,6 +27,7 @@ import { newCallScope } from '../src/flight';
 import {
   MAX_INSTANCE_ENTRIES,
   MAX_TRACKED_ADDRESSES,
+  PAT_RETRY_MS,
   createPatResolver,
   type PatRequest,
 } from '../src/pat';
@@ -355,6 +356,32 @@ describe('two cache layers keyed by the full hash', () => {
     expect(shared.puts).toBe(0);
   });
 
+  it('lets the feed revoke a cache-less instance entry, then looks the PAT up again', async () => {
+    const instanceOnly = await harness({
+      pat: { lookup: lookup.lookup, workload: 'session-ingest' },
+    });
+    expect(await verify(pat, {}, instanceOnly)).toMatchObject({ ok: true, credential: 'pat' });
+    await drain(instanceOnly.background);
+    expect(lookup.hashes).toHaveLength(1);
+    // A signed feed head over a list that revokes the PAT, one second past the entry's own head.
+    instanceOnly.feed.list = { ...emptyList(), revokedPatIds: new Set(['pat-1']) };
+    advance(10_000);
+    expect(await verify(pat, {}, instanceOnly)).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'pat_revoked',
+    });
+    // The entry this instance held answered, so the revocation cost no lookup.
+    expect(lookup.hashes).toHaveLength(1);
+    // The feed dropped that entry, so the next use asks again and refuses on the same list.
+    expect(await verify(pat, {}, instanceOnly)).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'pat_revoked',
+    });
+    expect(lookup.hashes).toHaveLength(2);
+  });
+
   it('keys shared entries by workload and hash, never by the PAT', async () => {
     await verify();
     await drain(h.background);
@@ -437,6 +464,28 @@ describe('the feed entry for a PAT id overrides both layers', () => {
     await drain(h.background);
     lookup.gate.release();
     expect(await pending).toMatchObject({ ok: false, status: 401, reason: 'pat_revoked' });
+  });
+
+  it('drops a found answer that arrives after its attempt timed out', async () => {
+    lookup.gate = gate();
+    const timedOut = verify();
+    await vi.waitFor(() => expect(lookup.hashes).toHaveLength(1));
+    advance(PAT_LOOKUP_TIMEOUT_MS);
+    expect(await timedOut).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'pat_lookup_unavailable',
+    });
+    // The late answer changes neither the cache nor the retry record: the retry window still
+    // refuses the hash without another lookup.
+    lookup.gate.release();
+    await drain(h.background);
+    expect(await verify()).toMatchObject({ ok: false, status: 503 });
+    expect(lookup.hashes).toHaveLength(1);
+    // Past the retry window the hash is looked up again, so the late answer left no entry behind.
+    advance(PAT_RETRY_MS);
+    expect(await verify()).toMatchObject({ ok: true, credential: 'pat' });
+    expect(lookup.hashes).toHaveLength(2);
   });
 
   it('refuses a PAT whose feed head passes 60 s while its lookup runs', async () => {

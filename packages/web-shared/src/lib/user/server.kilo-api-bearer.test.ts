@@ -111,10 +111,11 @@ let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
 
 beforeAll(async () => {
-  // `kilo-mcp:catalog.read` is the one scope the owner registry keeps out of a PAT.
+  // The owner registry keeps the session-bound scopes out of a long-lived credential:
+  // `kilo-api:credits.redeem` needs a session and `kilo-api:mcp.read` is delegated only.
   fixture = await createUtsFixture(
     [PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ],
-    [MCP_READ]
+    [CREDITS_REDEEM, MCP_READ]
   );
 });
 
@@ -126,13 +127,14 @@ function bearer(token: string, extra: Record<string, string> = {}): void {
   mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}`, ...extra }));
 }
 
-/** A bearer whose request also carries the platform's client address, as a PAT needs one. */
+/** A bearer whose request also carries the address the platform's edge set, as a PAT needs one. */
 function addressedBearer(token: string, clientAddress: string | null = '203.0.113.7'): void {
-  bearer(token, clientAddress === null ? {} : { 'x-vercel-forwarded-for': clientAddress });
+  bearer(token, clientAddress === null ? {} : { 'x-real-ip': clientAddress });
 }
 
-/** The live PATs this test's lookup answers for, by hash. */
+/** The live PATs this test's lookup answers for, by hash, and the hashes it was asked for. */
 let pats: Map<string, PatRecord>;
+let looked: string[];
 
 /** Rebuilds the verifier and its mocked state after a test changes the feed's lookup. */
 function reloadVerifier(): void {
@@ -165,7 +167,7 @@ async function issuedPat(
   };
   const { pat, hash } = await newFixturePat();
   pats.set(hash, held);
-  feed.patLookup = fixturePatLookup(pats);
+  feed.patLookup = fixturePatLookup(pats, looked);
   reloadVerifier();
   return { pat, record: held };
 }
@@ -187,6 +189,7 @@ beforeEach(() => {
   mockGetServerSession.mockReset();
   feed = { list: emptyRevocationList(), available: true };
   pats = new Map();
+  looked = [];
   mockPrewarm.mockReset();
   mockReadBrowserSession.mockReset();
   mockBrowserSessionSetup.mockReset();
@@ -1619,13 +1622,18 @@ describe('kilo-api bearer acceptance: PAT of a route scope', () => {
     expect(result.authFailedResponse?.status).toBe(403);
   });
 
-  test('a PAT of a scope no long-lived credential may hold is refused', async () => {
-    const { pat } = await issuedPat({ scope: MCP_READ });
+  test('a PAT of a scope no long-lived credential may hold is refused at its own scope', async () => {
+    // The record names the route's scope exactly, so only the registry's PAT eligibility refuses it.
+    const { pat } = await issuedPat({ scope: CREDITS_REDEEM });
     addressedBearer(pat);
 
-    const result = await getUserFromAuth(ROUTE);
+    const result = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: CREDITS_REDEEM },
+    } as RequiredPermissions);
 
     expect(result.user).toBeNull();
+    expect(result.utsRefusal).toEqual({ error: 'insufficient_scope', scope: CREDITS_REDEEM });
     expect(result.authFailedResponse?.status).toBe(403);
   });
 
@@ -1676,16 +1684,25 @@ describe('kilo-api bearer acceptance: PAT of a route scope', () => {
     expect(result.authFailedResponse?.status).toBe(401);
   });
 
-  test('a PAT needs the client address the platform observed', async () => {
+  test('a PAT needs the address the platform set, and a forwarded header is not one', async () => {
     const user = await insertTestUser();
     const { pat } = await issuedPat({ subject: user.id });
     addressedBearer(pat, null);
 
-    const result = await getUserFromAuth(ROUTE);
+    const withoutAddress = await getUserFromAuth(ROUTE);
 
-    expect(result.user).toBeNull();
-    expect(result.utsRefusal).toEqual({ error: 'invalid_request' });
-    expect(result.authFailedResponse?.status).toBe(400);
+    expect(withoutAddress.user).toBeNull();
+    expect(withoutAddress.utsRefusal).toEqual({ error: 'invalid_request' });
+    expect(withoutAddress.authFailedResponse?.status).toBe(400);
+    expect(looked).toEqual([]);
+
+    bearer(pat, { 'x-forwarded-for': '203.0.113.7' });
+    const forwardedOnly = await getUserFromAuth(ROUTE);
+
+    expect(forwardedOnly.user).toBeNull();
+    expect(forwardedOnly.utsRefusal).toEqual({ error: 'invalid_request' });
+    expect(forwardedOnly.authFailedResponse?.status).toBe(400);
+    expect(looked).toEqual([]);
   });
 
   test('an unavailable lookup is a 503 and never falls back to legacy', async () => {
@@ -1706,14 +1723,14 @@ describe('kilo-api bearer acceptance: PAT of a route scope', () => {
     expect(result.authFailedResponse?.headers.get('retry-after')).not.toBeNull();
   });
 
-  test('a session-bound route refuses a PAT', async () => {
+  test('a session-bound route refuses a PAT of an otherwise eligible scope', async () => {
     const user = await insertTestUser();
-    const { pat } = await issuedPat({ subject: user.id, scope: CREDITS_REDEEM });
+    const { pat } = await issuedPat({ subject: user.id, scope: OTHER_READ });
     addressedBearer(pat);
 
     const result = await getUserFromAuth({
       adminOnly: false,
-      uts: { scope: CREDITS_REDEEM, requiresSession: true },
+      uts: { scope: OTHER_READ, requiresSession: true },
     } as RequiredPermissions);
 
     expect(result.user).toBeNull();

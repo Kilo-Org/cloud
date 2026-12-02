@@ -363,6 +363,13 @@ export function createPatResolver(config: PatConfig): PatResolver {
         result = { status: 'unavailable', retryAfterSeconds: 0 };
       }
       const now = Date.now();
+      // An answer from an attempt that timed out, or that a newer attempt for the same hash
+      // superseded, is too late to be a lookup result: it changes neither the cache nor the retry
+      // record. `running` holds only the attempt still owed an answer.
+      if (running.get(hash)?.id !== started.id) {
+        answered();
+        return;
+      }
       if (result.status === 'rate_limited' || result.status === 'unavailable') {
         fail(hash, started, now, result.retryAfterSeconds);
         answered();

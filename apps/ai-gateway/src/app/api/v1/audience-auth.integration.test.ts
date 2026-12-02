@@ -446,7 +446,7 @@ describe('gateway models audience authentication', () => {
     async function patDecision(pat: string): Promise<Decision> {
       const headers = new Headers({
         authorization: `Bearer ${pat}`,
-        'x-vercel-forwarded-for': '203.0.113.7',
+        'x-real-ip': '203.0.113.7',
       });
       const decision: Decision = {
         kind: '',

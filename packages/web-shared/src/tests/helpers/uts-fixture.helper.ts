@@ -60,12 +60,17 @@ export async function newFixturePat(): Promise<{ pat: string; hash: string }> {
 
 /**
  * A `PatLookupBinding` over `pats`, answering as the mint Worker does for one deployment: `found`
- * for a hash it holds, `not_found` for every other. A test that needs another answer assigns
- * `lookup`, and one that needs a feed revocation writes the record's id into the feed list.
+ * for a hash it holds, `not_found` for every other, and each hash it was asked for in `looked`. A
+ * test that needs another answer assigns `lookup`, and one that needs a feed revocation writes the
+ * record's id into the feed list.
  */
-export function fixturePatLookup(pats: Map<string, PatRecord>): PatLookupBinding {
+export function fixturePatLookup(
+  pats: Map<string, PatRecord>,
+  looked: string[] = []
+): PatLookupBinding {
   return {
     lookup: async hash => {
+      looked.push(hash);
       const found = pats.get(hash);
       return found === undefined ? { status: 'not_found' } : { status: 'found', record: found };
     },

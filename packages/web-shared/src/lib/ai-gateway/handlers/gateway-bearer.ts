@@ -6,7 +6,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
-import { clientIpFromHeaders } from '@kilocode/web-shared/lib/admin/admin-access-log';
+import { ipAddress } from '@vercel/functions';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -116,7 +116,9 @@ async function resolveDualBearer(
     return LEGACY_IN_DUAL;
   }
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
-  const result = await verifyGatewayUtsBearer(authorization, clientIpFromHeaders(headers));
+  // Only the address the platform's edge set: a forwarded header is one the client can choose,
+  // and a PAT's lookup limit is keyed by this address.
+  const result = await verifyGatewayUtsBearer(authorization, ipAddress(headers) ?? null);
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 

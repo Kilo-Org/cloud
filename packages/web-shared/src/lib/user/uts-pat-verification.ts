@@ -19,14 +19,31 @@ export const WEB_PAT_WORKLOAD = 'web';
 export const GATEWAY_PAT_WORKLOAD = 'ai-gateway';
 
 /**
+ * `work` bounded by the verifier's own deadline: an answer that arrives after `signal` aborts is
+ * no answer. The losing promise keeps its handlers, so a late rejection never surfaces.
+ */
+async function boundedBy<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([work, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
  * The lookup port of `@kilocode/verify` over a binding. The answer crosses a deploy boundary, so
  * it is parsed against the owner's schema before use: an answer outside it is a rejected lookup,
- * which the verifier answers as unavailable rather than as a refusal of the credential.
+ * which the verifier answers as unavailable rather than as a refusal of the credential. The call
+ * runs under the verifier's deadline, so a hung transport is its 503 and not the platform's limit.
  */
 export function utsPatLookupPort(lookup: PatLookupBinding): PatConfig['lookup'] {
-  return async (hash): Promise<PatLookupResult> => {
-    const answer = UtsPatLookupResultSchema.parse(await lookup.lookup(hash));
-    return answer;
+  return async (hash, signal): Promise<PatLookupResult> => {
+    const answer = await boundedBy(lookup.lookup(hash), signal);
+    return UtsPatLookupResultSchema.parse(answer);
   };
 }
 

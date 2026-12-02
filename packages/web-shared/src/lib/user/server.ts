@@ -36,6 +36,7 @@ import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import jwt from 'jsonwebtoken';
+import { ipAddress } from '@vercel/functions';
 import {
   logExceptInTest,
   sentryLogger,
@@ -1435,7 +1436,9 @@ async function resolveKiloApiBearer(
     authorization,
     { ...uts, ...(routeOrganizationId !== null && { organizationId: routeOrganizationId }) },
     waitUntil,
-    clientIpFromHeaders(headersList)
+    // Only the address the platform's edge set: a forwarded header is one the client can choose,
+    // and a PAT's lookup limit is keyed by this address.
+    ipAddress(headersList) ?? null
   );
   if (!verified.ok) {
     return bearerGateRefusal(

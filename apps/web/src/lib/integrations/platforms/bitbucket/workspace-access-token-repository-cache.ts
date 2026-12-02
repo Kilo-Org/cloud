@@ -526,7 +526,13 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
   // A real refusal (the UTS mint, or an HTTP 400/401/403) is the request's answer: reconciling
   // against a newer credential generation must not turn it into a cached success. A 200 body
   // that reports not_connected/invalid_request is the provider's state and reconciles as before.
-  if (providerOutcome.refusal) return providerOutcome.result;
+  if (
+    providerOutcome.refusal &&
+    (providerOutcome.result.status === 'not_connected' ||
+      providerOutcome.result.status === 'invalid_request')
+  ) {
+    return providerOutcome.result;
+  }
   const providerResult = providerOutcome.result;
   const stillCurrent = await db.transaction(async tx => {
     await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);

@@ -29,6 +29,16 @@ export const STS_SECURE_PROXY_FORWARD = {
   scope: 'ai-gateway-secure-proxy:request.forward',
 } as const;
 
+export const STS_BYOK_KMS_CREATE = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.create',
+} as const;
+
+export const STS_BYOK_KMS_DECRYPT = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.decrypt',
+} as const;
+
 /** A publisher (the AI Gateway or the web app) sends usage to Usage Ingest's publisher routes. */
 export const STS_USAGE_PUBLISH = {
   audience: 'usage-ingest',
@@ -752,6 +762,13 @@ export const STS_WEB_MCP_CATALOG_TOKEN_MINT = {
   scope: 'web:mcp-catalog-token.mint',
 } as const;
 
+export const STS_WEB_MODELS_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:models-health.read',
+} as const;
+
+export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
+
 /** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
 export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   audience: 'web',
@@ -860,6 +877,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+      STS_WEB_MODELS_HEALTH_READ.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
     ],
@@ -883,6 +901,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
+  [STS_BYOK_KMS_CREATE.audience]: {
+    scopes: [STS_BYOK_KMS_CREATE.scope, STS_BYOK_KMS_DECRYPT.scope],
+  },
   o11y: {
     scopes: [
       STS_O11Y_API_METRICS_WRITE.scope,

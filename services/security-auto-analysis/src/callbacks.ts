@@ -15,7 +15,10 @@ import { analysisAttemptState } from './callback-attempt.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { generateTriageToken } from './token.js';
 import { extractSandboxAnalysis as runSandboxExtraction } from './extraction.js';
-import { fetchLatestAssistantText as fetchSessionAssistantText } from './session-result.js';
+import {
+  fetchLatestAssistantText as fetchSessionAssistantText,
+  fetchScopedAnalysisResult,
+} from './session-result.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
 import { trackSecurityAnalysisCompleted } from './posthog.js';
 import {
@@ -205,7 +208,10 @@ export async function finalizeCompletedAnalysisCallback(params: {
   maybeAutoDismissAnalysis?: MaybeAutoDismissAnalysis;
   maybeAutoRemediateAnalysis?: MaybeAutoRemediateAnalysis;
   trackCompletedAnalysis?: TrackCompletedAnalysis;
-  fetchLatestAssistantText?: FetchLatestAssistantText;
+  fetchLatestAssistantText?: (params: {
+    kiloSessionId: string;
+    claim: string;
+  }) => Promise<string | null>;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{
   status: 'missing' | CallbackDisposition | 'completed-finalized' | 'result-missing';
@@ -258,9 +264,11 @@ export async function finalizeCompletedAnalysisCallback(params: {
   }
   if (!attemptToken) return { status: 'stale-attempt' };
 
+  const readResult = params.fetchLatestAssistantText;
   const rawMarkdown = await resolveCompletedCallbackMarkdown({
     payload: params.payload,
-    fetchLatestAssistantText: params.fetchLatestAssistantText,
+    fetchLatestAssistantText:
+      readResult && (({ kiloSessionId }) => readResult({ kiloSessionId, claim: attemptToken })),
     sleep: params.sleep,
   });
   if (!rawMarkdown) {
@@ -463,7 +471,19 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
     findingId: params.findingId,
     attemptToken: params.attemptToken,
     payload: params.payload,
-    fetchLatestAssistantText: async ({ kiloSessionId }) => {
+    fetchLatestAssistantText: async ({ kiloSessionId, claim }) => {
+      const auth = params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
+      if (auth === 'sts') {
+        return fetchScopedAnalysisResult(params.env, {
+          findingId: params.findingId,
+          cloudAgentSessionId: params.payload.cloudAgentSessionId,
+          kiloSessionId,
+          claim,
+        });
+      }
+      if (auth !== undefined && auth !== '' && auth !== 'legacy') {
+        throw new Error('Security analysis result credential mode is invalid');
+      }
       const finding = await getSecurityFindingById(db, params.findingId);
       const userId = finding?.analysis?.triggeredByUserId;
       if (!userId) return null;

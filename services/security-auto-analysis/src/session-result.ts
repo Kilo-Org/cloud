@@ -1,3 +1,8 @@
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+} from '@kilocode/sts-contracts';
+import { resolveWebInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
 import { z } from 'zod';
 import { generateInternalServiceToken } from './token.js';
 
@@ -51,5 +56,35 @@ export async function fetchLatestAssistantText(params: {
   if (!response.ok) {
     throw new Error(`Session ingest export failed with ${response.status}`);
   }
+  return extractLastAssistantText(SessionSnapshotSchema.parse(await response.json()));
+}
+
+export async function fetchScopedAnalysisResult(
+  env: CloudflareEnv,
+  target: {
+    findingId: string;
+    cloudAgentSessionId: string;
+    kiloSessionId: string;
+    claim: string;
+  }
+): Promise<string | null> {
+  if (env.SESSION_INGEST_WORKER_URL !== SESSION_INGEST_PRODUCTION_ORIGIN) {
+    throw new Error('Security analysis result origin is invalid');
+  }
+  const credential = await resolveWebInternalCredential(
+    { ...env, WEB_INTERNAL_AUTH: 'sts' },
+    STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+    async () => undefined
+  );
+  if (credential.kind !== 'sts') throw new Error('Security analysis result credential unavailable');
+  const response = await fetch(`${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(target),
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Session ingest result read failed with ${response.status}`);
   return extractLastAssistantText(SessionSnapshotSchema.parse(await response.json()));
 }

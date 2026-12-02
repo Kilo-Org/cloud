@@ -50,6 +50,7 @@ import {
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
@@ -328,6 +329,7 @@ describe('STS scope registry', () => {
           'session-ingest:session-access.invalidate',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
+          'session-ingest:security-analysis.result.read',
         ],
       },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
@@ -499,6 +501,11 @@ describe('STS scope registry', () => {
       'session-ingest:session-rename.notify',
       'session-ingest',
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+    ],
+    [
+      'session-ingest:security-analysis.result.read',
+      'session-ingest',
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
     ],
     [
       'security-auto-analysis:internal.call',

@@ -16,5 +16,7 @@ secrets:
   - NEXTAUTH_SECRET
 audiences:
   - web
+  - session-ingest
 scopes:
   - web:security-notifications.lifecycle
+  - session-ingest:security-analysis.result.read

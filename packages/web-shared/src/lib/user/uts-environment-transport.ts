@@ -38,11 +38,10 @@ export type UtsEnvironmentTransport = {
   bootstrap: UtsBootstrapSource;
   scopeRegistry: UtsScopeRegistry;
   /**
-   * The mint Worker's hash-only PAT lookup, when this deployment is admitted to it. `UTS_PAT_LOOKUP`
-   * selects the HTTPS source at the mint Worker's issuer, whose one PAT target comes from this
-   * deployment's own STS workload token; a Worker deployment may instead pass the `PatLookup`
-   * entrypoint binding. Unset (the default) leaves both receivers without a PAT port, so a PAT is
-   * refused with 401 `pat_not_accepted` before any key-set, feed or lookup read.
+   * The mint Worker's hash-only PAT lookup: this client always builds the HTTPS source at the mint
+   * Worker's issuer, whose one PAT target comes from this deployment's own STS workload token, and
+   * a Worker deployment may instead pass the `PatLookup` entrypoint binding. The source does no I/O
+   * until a receiver asks it, and the receiver decides whether it accepts PATs at all.
    */
   patLookup: PatLookupBinding | null;
   /**
@@ -57,16 +56,6 @@ export type UtsEnvironmentTransportConfig =
   | { status: 'unconfigured'; reason: string };
 
 const FEED_READ_TOKEN = { audience: UTS_FEED_AUDIENCE, scope: UTS_FEED_READ_SCOPE } as const;
-
-/** The closed set of `UTS_PAT_LOOKUP` values: only `on` builds the lookup source. */
-export const UTS_PAT_LOOKUP_ENV = 'UTS_PAT_LOOKUP';
-
-/** Whether this deployment is admitted to the mint Worker's PAT lookup. Unset means no port. */
-export function utsPatLookupEnabled(
-  env: Readonly<Record<string, string | undefined>> = process.env
-): boolean {
-  return env[UTS_PAT_LOOKUP_ENV] === 'on';
-}
 
 /** A bare loopback `http:` origin: the issuer `sts-local` serves. */
 const LOOPBACK_STS_URL = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
@@ -167,13 +156,11 @@ export function utsEnvironmentTransportFor(
   const patSource =
     patLookup !== undefined
       ? patLookup
-      : utsPatLookupEnabled()
-        ? httpsPatLookup(endpoints.issuer, () =>
-            local
-              ? stsServiceTokenFrom(stsUrl, STS_UTS_PAT_LOOKUP)
-              : stsServiceToken(stsEnvironment, STS_UTS_PAT_LOOKUP)
-          )
-        : null;
+      : httpsPatLookup(endpoints.issuer, () =>
+          local
+            ? stsServiceTokenFrom(stsUrl, STS_UTS_PAT_LOOKUP)
+            : stsServiceToken(stsEnvironment, STS_UTS_PAT_LOOKUP)
+        );
   return {
     status: 'configured',
     transport: {

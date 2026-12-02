@@ -1596,7 +1596,18 @@ describe('the discovery challenge needs a request that presented no session', ()
 });
 
 describe('kilo-api bearer acceptance: PAT of a route scope', () => {
-  beforeEach(() => setMode('legacy-and-uts'));
+  const originalPatAccept = process.env.UTS_PAT_ACCEPT;
+
+  beforeEach(() => {
+    setMode('legacy-and-uts');
+    // The receiver admits PATs only under its own selector; every case here proves what it admits.
+    process.env.UTS_PAT_ACCEPT = 'on';
+  });
+
+  afterEach(() => {
+    if (originalPatAccept === undefined) delete process.env.UTS_PAT_ACCEPT;
+    else process.env.UTS_PAT_ACCEPT = originalPatAccept;
+  });
 
   test('a PAT of the route scope authenticates its subject', async () => {
     const user = await insertTestUser();

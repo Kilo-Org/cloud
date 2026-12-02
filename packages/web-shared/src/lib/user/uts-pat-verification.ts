@@ -7,10 +7,21 @@ import type { PatConfig, PatLookupResult } from '@kilocode/verify';
  * hash-only lookup (`PatLookupBinding`). A receiver builds this at module scope, so one port serves
  * every request of the instance and its PAT cache is the instance's own.
  *
- * The port answers `null` whenever the deployment holds no binding, which is the state of both web
- * receivers while `UTS_PAT_LOOKUP` is unset: the verifier is built without a PAT port and refuses
- * every PAT with 401 `pat_not_accepted` before any key-set, feed or lookup read.
+ * The port answers `null` whenever this receiver does not accept PATs, which is the default of
+ * `UTS_PAT_ACCEPT`: the verifier is built without a PAT port and refuses every PAT with 401
+ * `pat_not_accepted` before any key-set, feed or lookup read. The client that talks to the mint
+ * Worker ships unconditionally; this switch is the server receiver's own admission.
  */
+
+/** The receiver's closed set of `UTS_PAT_ACCEPT` values: only `on` attaches the PAT port. */
+export const UTS_PAT_ACCEPT_ENV = 'UTS_PAT_ACCEPT';
+
+/** Whether this receiver accepts PATs. Unset, empty or any other value keeps it refusing them. */
+export function utsPatAcceptEnabled(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  return env[UTS_PAT_ACCEPT_ENV] === 'on';
+}
 
 /** The name each receiver signs its cache entries under; a PAT cache is per workload. */
 export const WEB_PAT_WORKLOAD = 'web';

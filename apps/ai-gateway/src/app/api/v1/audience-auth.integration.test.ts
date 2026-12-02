@@ -153,6 +153,7 @@ describe('gateway models audience authentication', () => {
 
   afterEach(() => {
     mockReplicaSelectOverride = undefined;
+    delete process.env.UTS_PAT_ACCEPT;
     jest.restoreAllMocks();
     clearEmailBlacklistCache();
     if (originalGatewayMode === undefined) delete process.env.KILO_GATEWAY_BEARER_ACCEPT;
@@ -402,6 +403,8 @@ describe('gateway models audience authentication', () => {
 
   test('dual mode accepts a PAT of the inference scope alone, and answers 503 when the lookup is down', async () => {
     process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
+    // The receiver admits PATs only under its own selector.
+    process.env.UTS_PAT_ACCEPT = 'on';
     const user = await insertTestUser();
     const list = emptyRevocationList();
     const held = new Map<string, PatRecord>();
@@ -518,6 +521,7 @@ describe('gateway models audience authentication', () => {
 
   test('a PAT port that is absent, unaddressed or malformed never admits a PAT', async () => {
     process.env.KILO_GATEWAY_BEARER_ACCEPT = 'legacy-and-uts';
+    process.env.UTS_PAT_ACCEPT = 'on';
     /** What the fresh verifier module answers for one authorization value and address. */
     async function decision(pat: string, clientAddress: string | null) {
       const answer: {

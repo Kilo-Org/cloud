@@ -503,8 +503,10 @@ describe('the feed entry for a PAT id overrides both layers', () => {
     advance(PAT_LOOKUP_TIMEOUT_MS);
     lookup.gate.release();
     await drain(h.background);
-    // It stored nothing: once the stale window ends the hash is looked up again, not served.
-    advance(PAT_MAX_STALE_MS);
+    // Probe past the timeout backoff but well inside the lifetime a stored late answer would have
+    // had: the fixed resolver starts a third lookup, while a resolver that served the late answer
+    // would answer from it without one.
+    advance(PAT_RETRY_MS);
     expect(await verify()).toMatchObject({ ok: true, credential: 'pat' });
     expect(lookup.hashes).toHaveLength(3);
   });

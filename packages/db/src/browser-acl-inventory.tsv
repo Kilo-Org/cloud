@@ -491,7 +491,7 @@ apps/web/src/lib/claude-billing/profile.ts	db1dce0f6e431da4ee26af621f5b1ec001985
 apps/web/src/lib/claude-billing/protocol.ts	bb2b94db67c26d92a9a192d6037bab9c016ca28fa8719ac5a608b6a6f1f394b1	none
 apps/web/src/lib/cloud-agent-next/balance-check-eligibility.test.ts	c243522f79e36dfaf8fdc2fb4a78ee539c5b9de8d4b474d9ee18be1d405e1f16	none
 apps/web/src/lib/cloud-agent-next/balance-check-eligibility.ts	fcafc27005e9bdc34835a16bf8b22b60848e2099161ecf6fb47ebfe44661021a	none
-apps/web/src/lib/cloud-agent-next/cloud-agent-internal-api.ts	47669acb3d0d11b9d72482d43bad8a3f175d16d2885daf70c691f5550aa3912e	none
+apps/web/src/lib/cloud-agent-next/cloud-agent-internal-api.ts	5130bfa5b9dfd1972d75ec10c2e4523b84190d905843ce9a39956548c7b71e74	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.test.ts	ad9eda030cf13a5da75a83fa9ff1858feca6bc545544679656d5a3d79e51bfff	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.ts	2cdf46db737ed814399b80c96560e7e138ce744aaee60300e1cd46ab11078783	none
 apps/web/src/lib/code-reviews/client/code-review-worker-client.ts	9c5b418ddbb266397d73fdb30bcd8ecb15e4b3b1b5300051d79a056fc13d5823	none
@@ -646,7 +646,7 @@ apps/web/src/routers/byok-router.ts	ecc628878e67ec990118cbfc30389c04fc04d1b3d6ce
 apps/web/src/routers/claude-billing-router.test.ts	0922073bf8458b43eabf298366313c9e457426e8a9a0acbe317d1e7fd039e2cd	none
 apps/web/src/routers/claude-billing-router.ts	d7dab20d1e67d85cb1ab8b84d34936ae67010eb130631e4f1894bce597c3eb62	none
 apps/web/src/routers/cli-sessions-router.test.ts	459435c3bad6edd5e39b93bd53e6676bc8f7af73e99c24e6550a209d27da1429	none
-apps/web/src/routers/cloud-agent-next-child-lifecycle.test.ts	358519ab5407e90d6c9e00309df79eb6f16b94b86a91a0d912c468df71a5eb2c	none
+apps/web/src/routers/cloud-agent-next-child-lifecycle.test.ts	8e9bd88197c04f18e343c9f945bd39d486e3305aa9000b795c0bb2e5e9037be0	none
 apps/web/src/routers/cloud-agent-next-router.test.ts	11e091a0e7d304adc58bc6acc3f59eb1ea2d6b2eb1b4ea8b9ecca60e1aaf39f6	none
 apps/web/src/routers/code-indexing/code-indexing-router.ts	6d115f25cff07780492c9c8dd28d772d55e7018f30f9066d3f2fb151de0437a2	none
 apps/web/src/routers/code-reviews-router.test.ts	fcd6637ef309925114ab098ede5cb48c1e31a38619b30eccd36dc0278fd0f31d	none
@@ -1168,7 +1168,7 @@ services/cloud-agent-next/wrapper/src/kilo-api.ts	b44bc976f6544812838a584a77262e
 services/cloud-agent-next/wrapper/src/redact-output.test.ts	9be52ac769395c456b75bd0b57174c53812178b3bdc69857cfd72534f11a0344	none
 services/cloud-agent-next/wrapper/src/redact-output.ts	df2185cd8200c3d21c8a984bb86f5ee39afef6d22173ef53d7da7b162cf27507	none
 services/cloud-agent-next/wrapper/src/sentry.test.ts	e8fc7ccff1807f834da31172a1e124c8aea12ebc36de4051df3f5197694318c2	none
-services/code-review-infra/README.md	75a4042633b41f4d42fc8766635bf8c538d9896ebe2413a92fb4a936be6b20e1	none
+services/code-review-infra/README.md	9cf77e97ac07717b4299adff56a0f9f57cd8e5c1ac69eb3a11e43524c387fe6f	none
 services/code-review-infra/src/backend-auth.ts	de172a771b2ff02e98de21e91a0bd89ac5dd20eb0af80d230ca0c905d7e6050b	none
 services/code-review-infra/src/secrets-compare.test.ts	25dc50586c12bde94221fd11afb780f546264ea0ba1f1cd6d5fb71c9fc3ab383	none
 services/code-review-infra/src/status-callback-auth.ts	b90b1c85337dd98387d1b11dab0faf72f7cabb7d5a78612b9d66da3c94e57a5a	none

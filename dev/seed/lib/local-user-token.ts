@@ -45,8 +45,9 @@ export const LOCAL_STS_ORIGIN = stsOrigin;
 /** The first-party client every seed operation authorizes as. */
 export const LOCAL_UTS_CLIENT_ID = 'kilo-cli';
 
-/** The UTS audience every seed operation acts on. */
-export const LOCAL_UTS_AUDIENCE = 'session-ingest';
+/** The UTS audience every seed operation acts on, derived from its scope. */
+export const LOCAL_UTS_AUDIENCES = ['session-ingest', 'session-sync'] as const;
+export type LocalUtsAudience = (typeof LOCAL_UTS_AUDIENCES)[number];
 
 /** The scopes the seed fixtures use, one access token per scope. */
 export const LOCAL_UTS_SCOPES = [
@@ -54,8 +55,19 @@ export const LOCAL_UTS_SCOPES = [
   'session-ingest:sessions.write',
   'session-ingest:sessions.share',
   'session-ingest:live.connect',
+  'session-sync:grants.exchange',
 ] as const;
 export type LocalUtsScope = (typeof LOCAL_UTS_SCOPES)[number];
+
+/** The audience a local seed scope belongs to. */
+export function audienceOfLocalUtsScope(scope: LocalUtsScope): LocalUtsAudience {
+  const audience = scope.slice(0, scope.indexOf(':'));
+  const known = LOCAL_UTS_AUDIENCES.find(candidate => candidate === audience);
+  if (known === undefined) {
+    throw new Error(`no local UTS audience for ${scope}`);
+  }
+  return known;
+}
 
 /** Env var naming the owner-only file with the local handoff key. Never put the key in argv. */
 export const LOCAL_UTS_TOKEN_FILE_ENV = 'KILO_LOCAL_UTS_ENTRYPOINT_TOKEN_FILE';
@@ -77,7 +89,7 @@ export type LocalUtsAccount = { userId: string; email: string };
 
 export type LocalUtsAccessToken = {
   token: string;
-  audience: typeof LOCAL_UTS_AUDIENCE;
+  audience: LocalUtsAudience;
   scope: LocalUtsScope;
   /** Unix seconds, from the token's own `exp`. */
   expiresAt: number;
@@ -552,22 +564,23 @@ function accessTokenFrom(
   body: z.infer<typeof TokenResponseSchema>,
   requestedScope: LocalUtsScope
 ): LocalUtsAccessToken {
+  const audience = audienceOfLocalUtsScope(requestedScope);
   const [issued] = body.issued_tokens;
   if (
     body.issued_tokens.length !== 1 ||
     issued === undefined ||
     body.scope !== requestedScope ||
     issued.scope !== requestedScope ||
-    issued.audience !== LOCAL_UTS_AUDIENCE
+    issued.audience !== audience
   ) {
     throw new Error(
-      `UTS issued ${body.scope} for ${LOCAL_UTS_AUDIENCE}; the seed requested exactly ${requestedScope}`
+      `UTS issued ${body.scope} for ${body.issued_tokens[0]?.audience ?? 'no audience'}; the seed requested exactly ${requestedScope} for ${audience}`
     );
   }
   const claims = claimsOf(body.access_token);
   return {
     token: body.access_token,
-    audience: LOCAL_UTS_AUDIENCE,
+    audience,
     scope: requestedScope,
     expiresAt: typeof claims?.exp === 'number' ? claims.exp : nowSeconds() + body.expires_in,
     subject: typeof claims?.sub === 'string' ? claims.sub : '',

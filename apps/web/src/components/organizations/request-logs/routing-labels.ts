@@ -98,8 +98,7 @@ const PROMOTIONAL_MODEL_REJECTION_LABELS: Record<string, string> = {
   'country-denied': 'This promotional model is not available in the country the request came from.',
   'not-eligible': 'This promotional model is not available to this user.',
   'invalid-credentials': 'This promotional model is temporarily unavailable.',
-  'unreadable-credential':
-    "This promotional model's credentials could not be decrypted because Kilo's credential encryption service was unavailable.",
+  'unreadable-credential': "This promotional model's credentials could not be decrypted.",
 };
 
 function lookup(labels: Record<string, string>, value: string): string {

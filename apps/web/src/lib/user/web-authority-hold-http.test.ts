@@ -30,6 +30,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
+import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type { blockUser as BlockUser } from './block';
 import type {
   createOrUpdateUser as Signup,
@@ -256,6 +257,10 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     signingKey = createPrivateKey(readFileSync(keyPath));
     jest.isolateModules(() => {
       jest.doMock('@kilocode/web-shared/lib/drizzle', () => sharedDrizzle);
+      jest.doMock('@kilocode/web-shared/lib/bouncer/client', () => ({
+        ...jest.requireActual<typeof BouncerClient>('@kilocode/web-shared/lib/bouncer/client'),
+        signupDecide: async () => ({ enforced: false, flags: [] }),
+      }));
       jest.doMock('@kilocode/web-shared/lib/stripe-client', () => ({
         ...jest.requireActual<typeof StripeClient>('@kilocode/web-shared/lib/stripe-client'),
         createStripeCustomer: async () => ({ id: 'cus_mailbox_race_fixture' }),
@@ -643,7 +648,9 @@ proof('Web hold source adapters with a real UTS receiver', () => {
             provider: 'google',
             provider_account_id: randomUUID(),
           },
-          undefined
+          undefined,
+          false,
+          new Headers({ 'x-forwarded-for': '203.0.113.68' })
         );
         void signup.catch(() => undefined);
         await waitForClaimants(2);

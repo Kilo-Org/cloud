@@ -1,6 +1,7 @@
 import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 import { app } from '../../src/app';
 import type { Env } from '../../src/env';
@@ -81,6 +82,44 @@ describe('CLI websocket authentication rejection', () => {
     expect(response.status).toBe(101);
     await expect(receivedClose(response)).resolves.toEqual({ code: 4401, reason: 'unauthorized' });
     expect(warn).toHaveBeenCalledWith('cli websocket rejected', { reason: 'invalid-token' });
+  });
+
+  it('closes a CLI websocket with a personal UTS live token before entering the account socket', async () => {
+    const fixture = await createUtsFixture();
+    const token = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      scope: 'session-ingest:live.connect',
+    });
+    const response = await app.fetch(
+      new Request(CLI_URL, {
+        headers: { Authorization: `Bearer ${token}`, Upgrade: 'websocket' },
+      }),
+      {
+        ...env,
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        WORKER_ENV: 'development',
+        UTS_FEED: fixture.feed,
+      }
+    );
+
+    await expect(receivedClose(response)).resolves.toEqual({ code: 4401, reason: 'unauthorized' });
+  });
+
+  it('does not close a UTS CLI websocket permanently when the feed binding is missing', async () => {
+    const fixture = await createUtsFixture();
+    const token = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      scope: 'session-ingest:dev-connections.manage',
+    });
+    const response = await app.fetch(
+      new Request(CLI_URL, {
+        headers: { Authorization: `Bearer ${token}`, Upgrade: 'websocket' },
+      }),
+      { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts', WORKER_ENV: 'development' }
+    );
+
+    expect(response.status).toBe(500);
+    expect(response.webSocket).toBeNull();
   });
 
   it('closes a CLI websocket whose token has the wrong signature with 4401', async () => {

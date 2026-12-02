@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { ABUSE_CLASSIFICATION, type KiloOrganizationId } from './schema-types';
 import {
+  RoutingUsageMetadataSchema,
   UsageRecordRequestSchema,
   UsageRecordResponseSchema,
   toUsageRecordWireBody,
@@ -91,6 +92,93 @@ function validRequest() {
 }
 
 describe('UsageRecordRequestSchema', () => {
+  test('optional future routing codes do not reject or change the billing record', () => {
+    const original = validRequest();
+    const parsed = UsageRecordRequestSchema.parse({
+      ...original,
+      metadata: {
+        ...original.metadata,
+        task_type: 32767,
+        subtask_type: 'future',
+        risk_level: 2,
+        model_switched: false,
+      },
+    });
+    expect(parsed.core).toEqual(original.core);
+    expect(parsed.metadata).toMatchObject({
+      task_type: null,
+      subtask_type: null,
+      risk_level: 2,
+      model_switched: false,
+    });
+    expect(UsageRecordRequestSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+    expect(
+      UsageRecordRequestSchema.safeParse({ ...parsed, core: { ...parsed.core, cost: 'invalid' } })
+        .success
+    ).toBe(false);
+  });
+  test('malformed reporting scalars and snapshots preserve the complete billing envelope', () => {
+    const original = validRequest();
+    const invalid = Object.fromEntries(
+      Object.keys(RoutingUsageMetadataSchema.shape).map(key => [key, {}])
+    );
+    const parsed = UsageRecordRequestSchema.parse({
+      ...original,
+      metadata: {
+        ...original.metadata,
+        ...invalid,
+        model_switched: false,
+        routing_candidate_count: 0,
+      },
+    });
+    expect(parsed.core).toEqual(original.core);
+    expect(parsed.metadata).toMatchObject({
+      ...RoutingUsageMetadataSchema.parse({}),
+      model_switched: false,
+      routing_candidate_count: 0,
+    });
+    expect(UsageRecordRequestSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+  });
+  test('preserves additive routing fields through the queue wire body', () => {
+    const request = UsageRecordRequestSchema.parse({
+      ...validRequest(),
+      metadata: {
+        ...validMetadata(),
+        fresh_pick_mode: 2,
+        routing_mode_setting: 3,
+        routing_mode_source: 1,
+        routing_mode_override: 2,
+        fresh_pick_model: 'vendor/fresh',
+        fresh_pick_variant: null,
+        routing_candidates: [
+          {
+            model: 'vendor/fresh',
+            variant: null,
+            accuracy: 0,
+            avgCostUsd: 0,
+            estimatedRequestCostUsd: null,
+          },
+        ],
+        routing_candidate_count: 12,
+        model_switched: false,
+        requires_tools: false,
+        task_type: 2,
+        subtask_type: 4,
+        picked_model: 'vendor/router-pick',
+        picked_variant: 'effort:high',
+        routing_outcome: 2,
+        parent_session_id: 'parent/task',
+      },
+    });
+    expect(
+      UsageRecordRequestSchema.parse(JSON.parse(JSON.stringify(toUsageRecordWireBody(request))))
+    ).toEqual(request);
+    expect(UsageRecordRequestSchema.parse(validRequest()).metadata).toMatchObject({
+      task_type: null,
+      routing_outcome: null,
+      parent_session_id: null,
+    });
+  });
   test('accepts a well-formed payload', () => {
     expect(UsageRecordRequestSchema.safeParse(validRequest()).success).toBe(true);
   });

@@ -4,9 +4,16 @@ import { z } from 'zod';
 import { queryAnalyticsEngine, sqlDateTime, sqlString } from '@/lib/cloudflare/analytics-engine';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import { MODELS_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
 
@@ -20,21 +27,6 @@ type ModelHealthMetrics = {
   absoluteDrop: number;
   uniqueUsersCurrent: number;
   uniqueUsersBaseline: number;
-};
-
-type HealthResponseMetadata = {
-  timestamp: string;
-  queryExecutionTimeMs: number;
-};
-
-type HealthResponse = {
-  healthy: boolean;
-  models: Record<string, ModelHealthMetrics>;
-  metadata: HealthResponseMetadata;
-};
-
-type HealthResponseError = {
-  healthy: boolean;
 };
 
 const HIGH_BASELINE = 300;
@@ -160,13 +152,27 @@ function evaluateModelHealth(stats: ModelStats): ModelHealthMetrics {
   };
 }
 
-export async function GET(
-  request: Request
-): Promise<NextResponse<HealthResponse | HealthResponseError>> {
-  const token = extractBearerToken(request.headers.get('authorization'));
-  const secret = token ? await readServerSecret('MODELS_HEALTH_SECRET').catch(() => '') : '';
-  if (!token || !secret || !timingSafeEqual(token, secret)) {
-    return NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
+export async function GET(request: Request): Promise<Response> {
+  const auth = await authorizeInternalServiceRequest(
+    request,
+    'models_health',
+    'models_health',
+    async () => {
+      const token = extractBearerToken(request.headers.get('authorization'));
+      const secret = token ? await readServerSecret('MODELS_HEALTH_SECRET').catch(() => '') : '';
+      return token && secret && timingSafeEqual(token, secret)
+        ? null
+        : NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
+    }
+  );
+  if (auth instanceof Response) return auth;
+  if (auth.credential === 'legacy') {
+    observeInternalAuth(
+      'web',
+      'models_health',
+      'legacy_shared_secret',
+      callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
+    );
   }
 
   const { searchParams } = new URL(request.url);
@@ -247,7 +253,13 @@ export async function GET(
           queryExecutionTimeMs,
         },
       },
-      { status, headers: NO_STORE_HEADERS }
+      {
+        status,
+        headers: {
+          ...NO_STORE_HEADERS,
+          [MODELS_HEALTH_OUTCOME_HEADER]: hasSignificantDrop ? 'unhealthy' : 'healthy',
+        },
+      }
     );
   } catch (error) {
     captureException(error, {
@@ -265,7 +277,10 @@ export async function GET(
           queryExecutionTimeMs: -1,
         },
       },
-      { status: 200, headers: NO_STORE_HEADERS }
+      {
+        status: 200,
+        headers: { ...NO_STORE_HEADERS, [MODELS_HEALTH_OUTCOME_HEADER]: 'indeterminate' },
+      }
     );
   }
 }

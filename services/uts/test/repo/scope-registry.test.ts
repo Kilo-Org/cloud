@@ -134,15 +134,58 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({ status: 'allowed' });
   });
 
-  it('lets the browser extension request only the profile scope', () => {
+  it('admits the browser extension to the profile, organization, gateway, preference, search and Cloud Agent scopes', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.allowedClients.includes('kilo-extension'))
         .map(([scope]) => scope)
-    ).toEqual([KILO_API_PROFILE_READ_SCOPE]);
+    ).toEqual([
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-api:organizations.read',
+      'kilo-api:model-preferences.read',
+      'kilo-api:model-preferences.write',
+      'kilo-api:exa.search',
+      'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.sessions.write',
+      KILO_GATEWAY_INFERENCE_SCOPE,
+    ]);
+    const extension = { kind: 'first_party', clientId: 'kilo-extension' } as const;
+    expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], extension, utsScopeEntry)).toBeNull();
+    expect(clientScopeRefusal(['kilo-api:sessions.write'], extension, utsScopeEntry)).toBe(
+      'kilo-api:sessions.write'
+    );
   });
 
-  it('limits mobile Kilo API grants to account, delivery, and widget operations', () => {
+  it.each([
+    ['kilo-api:model-preferences.read', ['kilo-extension']],
+    ['kilo-api:model-preferences.write', ['kilo-extension']],
+    ['kilo-api:exa.search', ['kilo-extension']],
+    ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile']],
+    ['kilo-api:cloud-agent.sessions.write', ['kilo-extension']],
+  ] as const)(
+    'lists %s for %j with a session, 10 minutes, and no PAT carries it',
+    (scope, clients) => {
+      expect(utsScopeEntry(scope)).toEqual({
+        audience: 'kilo-api',
+        maxLifetimeSeconds: 600,
+        allowedClients: clients,
+        subjects: { kind: 'any_user' },
+        thirdPartySafe: false,
+        stepUp: false,
+        patEligible: false,
+        privileged: false,
+        requiresSession: true,
+        requiresOrgClaim: false,
+        delegable: false,
+        issuance: 'grant',
+        delegatesTo: [],
+        consentText: null,
+      });
+      expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    }
+  );
+
+  it('limits mobile Kilo API grants to approved operations', () => {
     const mobile = { kind: 'first_party', clientId: 'kilo-mobile' } as const;
     const webApiScopes = Object.keys(UTS_SCOPE_REGISTRY).filter(scope =>
       scope.startsWith('kilo-api:')
@@ -153,6 +196,7 @@ describe('the UTS scope registry', () => {
       KILO_API_PROFILE_READ_SCOPE,
       'kilo-api:delivery.manage',
       'kilo-api:organizations.read',
+      'kilo-api:cloud-agent.sessions.read',
       'kilo-api:home-widget.use',
     ]);
     expect(credentialScopeCheck('kilo-api:organizations.read', null)).toEqual({
@@ -176,13 +220,13 @@ describe('the UTS scope registry', () => {
     }
   );
 
-  it('lists the one AI gateway scope for the CLI and the mobile app, 10 minutes, PAT-eligible', () => {
+  it('lists the one AI gateway scope for the CLI, the mobile app and the browser extension, 10 minutes, PAT-eligible', () => {
     expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe('kilo-gateway:inference');
     const entry = utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-gateway',
       maxLifetimeSeconds: 600,
-      allowedClients: ['kilo-cli', 'kilo-mobile'],
+      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension'],
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
@@ -200,7 +244,7 @@ describe('the UTS scope registry', () => {
         .filter(([, entry]) => entry.audience === 'kilo-gateway' && entry.issuance === 'grant')
         .map(([scope]) => scope)
     ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
-    for (const clientId of ['kilo-cli', 'kilo-mobile']) {
+    for (const clientId of ['kilo-cli', 'kilo-mobile', 'kilo-extension']) {
       expect(
         clientScopeRefusal(
           [KILO_GATEWAY_INFERENCE_SCOPE],
@@ -270,7 +314,14 @@ describe('the UTS scope registry', () => {
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.write', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.preview', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.delete', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:pending-interactions.read', ['kilo-web'], true, 600, false],
+    ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile'], true, 600, false],
+    ['kilo-api:cloud-agent.sessions.write', ['kilo-extension'], true, 600, false],
+    ['cloud-agent-next:worktrees.delete-sole-session', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
@@ -347,7 +398,9 @@ describe('the UTS scope registry', () => {
         audience: 'kilo-api',
         maxLifetimeSeconds: 600,
         allowedClients:
-          scope === 'kilo-api:organizations.read' ? ['kilo-cli', 'kilo-mobile'] : ['kilo-cli'],
+          scope === 'kilo-api:organizations.read'
+            ? ['kilo-cli', 'kilo-mobile', 'kilo-extension']
+            : ['kilo-cli'],
         subjects: orgMembers ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
         thirdPartySafe: false,
         stepUp: false,
@@ -373,11 +426,16 @@ describe('the UTS scope registry', () => {
       'kilo-api:auto-routing.read',
       'kilo-api:auto-routing.write',
       KILO_API_BENCHMARK_CATALOG_SCOPE,
+      'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.sessions.write',
       'kilo-api:credits.redeem',
       'kilo-api:delivery.manage',
+      'kilo-api:exa.search',
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',
       'kilo-api:mcp.read',
+      'kilo-api:model-preferences.read',
+      'kilo-api:model-preferences.write',
       'kilo-api:notifications.read',
       'kilo-api:organizations.read',
       'kilo-api:organizations.write',
@@ -564,11 +622,17 @@ describe('Wave 1 resource and grant closure', () => {
     'cloud-agent-next': [
       'cloud-agent-next:allocation-offers.read',
       'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:sessions.delete',
+      'cloud-agent-next:sessions.preview',
       'cloud-agent-next:sessions.read',
+      'cloud-agent-next:sessions.terminal',
+      'cloud-agent-next:sessions.write',
+      'cloud-agent-next:worktrees.delete-sole-session',
     ],
     'event-service': ['event-service:events.subscribe'],
     'kilo-chat': ['kilo-chat:chat.use'],
     'session-ingest': [
+      'session-ingest:instances.read',
       'session-ingest:live.connect',
       'session-ingest:sessions.read',
       'session-ingest:sessions.share',

@@ -4,7 +4,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
 import { timedUsageQuery } from '@/lib/usage-query';
 
-// Hours are built by a 5-minute cron, so a short cache delays new data by at
+// Hours are built by a 15-minute cron, so a short cache delays new data by at
 // most this much on top of the build lag.
 const COVERAGE_CACHE_MS = 5 * 60 * 1000;
 

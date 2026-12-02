@@ -95,9 +95,9 @@ Transports (`@kilocode/uts-contracts`, the shapes of `@kilocode/verify`'s ports)
 - Workers bind the named entrypoint `FeedReader` (`jwks()`, `head()`, `list(hash)`, `bootstrap()`)
   with their own deployed name as `props.caller`; `services/uts/test/repo` fails any other caller
   value. The production feed admits only `cloud-agent-next`, `event-service`, `kilo-chat`,
-  `notifications`, `session-ingest`, `session-sync`, and `user-data-export`. Staging and local
-  development continue to accept any
-  well-formed caller name. `feedReaderSources(binding)` adapts the answers to the verifier's ports.
+  `kilo-mcp`, `notifications`, `session-ingest`, `session-sync`, and `user-data-export`. Staging
+  and local development continue to accept any well-formed caller name.
+  `feedReaderSources(binding)` adapts the answers to the verifier's ports.
 - HTTPS (`httpsFeedSources(origin, fetcher)`): `GET /revocation/head` (`application/jwt`),
   `GET /revocation/list/<hash>`, `GET /revocation/bootstrap` (`{jwks, key_ages, head, list}`, the
   list as base64url of its exact bytes); 503 with `Retry-After: 5` when no object answers, 500 on

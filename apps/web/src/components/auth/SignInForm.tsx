@@ -289,9 +289,7 @@ export function SignInForm({
                 autoFocus={true}
                 isLoading={flow.showTurnstile || flow.isVerifying}
               />
-              {guidedPreviousSignIn && !ssoMode && (
-                <div className="mt-4">{passkeyButton}</div>
-              )}
+              {guidedPreviousSignIn && !ssoMode && <div className="mt-4">{passkeyButton}</div>}
               <button
                 onClick={flow.handleBack}
                 className="text-muted-foreground mt-6 text-sm hover:underline pointer-coarse:min-h-11 pointer-coarse:content-center"

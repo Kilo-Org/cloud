@@ -587,7 +587,10 @@ async function runLegacyBrowserAttempt(
         if (guidedLegacyIntent(facts.data.returnPath)?.kind !== 'previous') return unavailable();
       } else if (facts.data.mode !== mode) return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
-      if (facts.data.mode === 'link' && (openai ? !facts.data.openAiLink : !facts.data.linkFingerprint)) {
+      if (
+        facts.data.mode === 'link' &&
+        (openai ? !facts.data.openAiLink : !facts.data.linkFingerprint)
+      ) {
         return unavailable();
       }
       oauthAttempt = facts.data;
@@ -614,7 +617,10 @@ async function runLegacyBrowserAttempt(
       if (!isOrigin || request.method !== 'POST') return unavailable();
       if (mode === 'migration') {
         if (provider !== 'email') return unavailable();
-        const form = await request.clone().formData().catch(() => null);
+        const form = await request
+          .clone()
+          .formData()
+          .catch(() => null);
         returnPath = legacyBrowserReturnPath(
           form === null ? undefined : onlyString(form.getAll('callbackUrl')),
           setup.appOrigin

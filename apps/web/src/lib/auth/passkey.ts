@@ -699,7 +699,11 @@ export async function verifyPreviousGuidedPasskey(
   appOrigin: string
 ) {
   const { credential, newCounter } = await verifyAuthenticationAssertion(
-    challengeId, response, undefined, appOrigin, true
+    challengeId,
+    response,
+    undefined,
+    appOrigin,
+    true
   );
   await commitAuthenticationCounter(credential, newCounter, db);
   return { userId: credential.kilo_user_id, credentialId: credential.credential_id };

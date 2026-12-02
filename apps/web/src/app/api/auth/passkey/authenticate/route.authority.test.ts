@@ -185,7 +185,11 @@ test.each(['initial', 'ended'] as const)(
     const prior = { ...authority, state: kind, family: null, user_id: null };
     const cookie = 'kilo-web-binding-fixture=fixture; next-auth.session-token=older';
     jest.mocked(readBrowserAuthority).mockResolvedValue({ kind, authority: prior });
-    for (const body of [{ action: 'options' }, verify, { action: 'continue', receipt: 'x'.repeat(43) }]) {
+    for (const body of [
+      { action: 'options' },
+      verify,
+      { action: 'continue', receipt: 'x'.repeat(43) },
+    ]) {
       const response = await submit(body, cookie);
       expect(response.status).toBe(409);
       expect(response.headers.getSetCookie()).toEqual([]);

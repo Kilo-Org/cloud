@@ -1,6 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
 import { databaseTypeParsers } from '@kilocode/db/client';
-import { createReplicaDatabase } from './databases';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+import { createReplicaDatabase, createStateDb } from './databases';
+
+const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
+vi.mock('@kilocode/db/client', async importOriginal => {
+  const actual = await importOriginal<{ databaseTypeParsers: typeof databaseTypeParsers }>();
+  return { ...actual, getWorkerDb: () => ({ execute }) };
+});
+
+it('uses the signed subject and exact generation in the personal-only dispatch lookup', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  execute
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ id: 'export-id' }] });
+
+  await expect(state.exportGenerationBelongsToUser('export-id', 7, 'owner-id', true)).resolves.toBe(
+    false
+  );
+  await expect(state.exportGenerationBelongsToUser('export-id', 8, 'owner-id', true)).resolves.toBe(
+    true
+  );
+  const dialect = new PgDialect();
+  for (const [index, generation] of [7, 8].entries()) {
+    const query = dialect.sqlToQuery(execute.mock.calls[index]?.[0] as SQL);
+    expect(query.sql).toContain("subject_type = 'user' AND kilo_user_id = $2");
+    expect(query.sql).toContain('dispatch_generation = $3');
+    expect(query.sql).not.toContain('organization');
+    expect(query.params).toEqual(['export-id', 'owner-id', generation]);
+  }
+});
 
 describe('replica database lifecycle', () => {
   it('reuses one max-one pool and closes it once after all queries', async () => {

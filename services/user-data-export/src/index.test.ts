@@ -7,10 +7,12 @@ import {
 } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { ExportEnv } from './worker';
 import worker, { __test__ } from './index';
+import { USER_DATA_EXPORT_UTS_ROUTES } from './uts-route';
 
 const { exportGenerationBelongsToUser, markOutboxGenerationSent, readyObject } = vi.hoisted(() => ({
   exportGenerationBelongsToUser: vi.fn(),
@@ -114,7 +116,8 @@ describe('dispatch authorization', () => {
     expect(state.exportGenerationBelongsToUser).toHaveBeenCalledWith(
       message.exportId,
       message.generation,
-      'other-user'
+      'other-user',
+      undefined
     );
     expect(queue.send).not.toHaveBeenCalled();
     expect(state.markOutboxGenerationSent).not.toHaveBeenCalled();
@@ -383,7 +386,7 @@ describe('export service and user credentials', () => {
       options
     );
     expect(wrong.status).toBe(404);
-    expect(exportGenerationBelongsToUser).toHaveBeenLastCalledWith(exportId, 0, 'other');
+    expect(exportGenerationBelongsToUser).toHaveBeenLastCalledWith(exportId, 0, 'other', undefined);
     expect(enqueue).not.toHaveBeenCalled();
     expect(markOutboxGenerationSent).not.toHaveBeenCalled();
 
@@ -395,7 +398,61 @@ describe('export service and user credentials', () => {
       options
     );
     expect(right.status).toBe(202);
-    expect(exportGenerationBelongsToUser).toHaveBeenLastCalledWith(exportId, 0, 'owner');
+    expect(exportGenerationBelongsToUser).toHaveBeenLastCalledWith(exportId, 0, 'owner', undefined);
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(message);
+    expect(markOutboxGenerationSent).toHaveBeenCalledExactlyOnceWith(exportId, 0);
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('dispatches the signed UTS owner only against a personal export, never with its own grant', async () => {
+    const { send, webDispatch, legacyRead } = await fixture();
+    const uts = await createUtsFixture();
+    const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
+    const message = { version: 1, operation: 'generate', exportId, generation: 0 };
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    markOutboxGenerationSent.mockResolvedValue(undefined);
+    // The personal-only lookup carries the subject kind, owner and generation: an organization
+    // export, another user's export and a stale generation all answer not-found.
+    exportGenerationBelongsToUser.mockImplementation(
+      async (id, generation, userId, personalOnly) =>
+        personalOnly === true && id === exportId && generation === 0 && userId === 'uts-owner'
+    );
+    const options = {
+      body: message,
+      env: {
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        WORKER_ENV: uts.environment,
+        UTS_FEED: uts.feed,
+        EXPORT_QUEUE: { ...exportEnv().EXPORT_QUEUE, send: enqueue },
+      },
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const token = (sub: string) =>
+      uts.mint({
+        aud: USER_DATA_EXPORT_AUDIENCE,
+        scope: USER_DATA_EXPORT_UTS_ROUTES.dispatch.scope,
+        sub,
+        client_id: 'kilo-web',
+        // The route's registered lifetime cap is five minutes.
+        iat: now,
+        exp: now + 300,
+      });
+
+    const wrong = await send('dispatch', 'sts-only', webDispatch, await token('other'), options);
+    expect(wrong.status).toBe(404);
+    expect(exportGenerationBelongsToUser).toHaveBeenLastCalledWith(exportId, 0, 'other', true);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(markOutboxGenerationSent).not.toHaveBeenCalled();
+
+    const right = await send(
+      'dispatch',
+      'sts-only',
+      webDispatch,
+      await token('uts-owner'),
+      options
+    );
+    expect(right.status).toBe(202);
+    expect(exportGenerationBelongsToUser).toHaveBeenLastCalledWith(exportId, 0, 'uts-owner', true);
     expect(enqueue).toHaveBeenCalledExactlyOnceWith(message);
     expect(markOutboxGenerationSent).toHaveBeenCalledExactlyOnceWith(exportId, 0);
     expect(legacyRead).not.toHaveBeenCalled();

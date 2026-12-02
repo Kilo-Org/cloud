@@ -160,6 +160,7 @@ describe('user-data-export authentication', () => {
       await expect(authenticate(request(path, await mint({ scope })))).resolves.toEqual({
         status: 'authenticated',
         userId: 'uts-user',
+        ...(path === DISPATCH ? { personalDispatchOnly: true } : {}),
       });
       expectRefused(
         await authenticate(request(path, await mint({ scope, client_id: CLI_CLIENT }))),
@@ -178,6 +179,7 @@ describe('user-data-export authentication', () => {
     await expect(authenticate(request(DISPATCH, await mint()))).resolves.toEqual({
       status: 'authenticated',
       userId: 'uts-user',
+      personalDispatchOnly: true,
     });
     await expect(authenticate(request(DISPATCH, await legacyAssertion()))).resolves.toEqual({
       status: 'authenticated',

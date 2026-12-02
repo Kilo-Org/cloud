@@ -95,13 +95,18 @@ export type KiloWebOutcome<T> =
 
 export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
+export const USER_DATA_EXPORT_DISPATCH_SCOPE =
+  `${USER_DATA_EXPORT_AUDIENCE}:exports.dispatch` as const;
 
 type AccountTokenTarget =
   | { scope: typeof UTS_PATS_MANAGE_SCOPE; org?: never }
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
-  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
+  | {
+      scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
+      org?: never;
+    };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -394,7 +399,8 @@ export function createKiloWebClient(config: {
         const audience =
           target.scope === KILO_CHAT_USE_SCOPE
             ? KILO_CHAT_AUDIENCE
-            : target.scope === USER_DATA_EXPORT_DOWNLOAD_SCOPE
+            : target.scope === USER_DATA_EXPORT_DOWNLOAD_SCOPE ||
+                target.scope === USER_DATA_EXPORT_DISPATCH_SCOPE
               ? USER_DATA_EXPORT_AUDIENCE
               : null;
         const resource =

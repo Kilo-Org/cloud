@@ -14,7 +14,10 @@ import {
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { USER_DATA_EXPORT_DOWNLOAD_SCOPE } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
+import {
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+} from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
@@ -71,10 +74,11 @@ function exportWorkerUrl(value: string | undefined): URL | null {
   }
 }
 
-async function mintBrowserDownloadAssertion(
+async function mintBrowserExportAssertion(
   worker: URL,
   userId: string,
-  session: ExportBrowserSession
+  session: ExportBrowserSession,
+  scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE
 ): Promise<string | null> {
   if (
     session.browserSessionFamily !== 'uts' ||
@@ -113,7 +117,7 @@ async function mintBrowserDownloadAssertion(
     return null;
   }
   const mint = await setup.client.mintAccountToken(credential.handle, {
-    scope: USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+    scope,
   });
   if (mint.kind !== 'ok') return null;
   try {
@@ -125,7 +129,7 @@ async function mintBrowserDownloadAssertion(
       claims.env !== setup.environment ||
       claims.client_id !== KILO_WEB_CLIENT_ID ||
       claims.aud !== USER_DATA_EXPORT_AUDIENCE ||
-      claims.scope !== USER_DATA_EXPORT_DOWNLOAD_SCOPE ||
+      claims.scope !== scope ||
       claims.sub !== userId ||
       claims.sid !== session.webSessionId ||
       claims.org !== undefined ||
@@ -172,16 +176,31 @@ async function postExportWorker(
   if (credential === null) return null;
 
   const url = new URL(path, baseUrl);
-  const useUts =
-    path === '/internal/exports/download' &&
-    process.env.USER_DATA_EXPORT_DOWNLOAD_TOKEN_ISSUER === 'uts' &&
-    browserSession?.browserSessionFamily === 'uts';
-  const userAssertion = useUts
-    ? await mintBrowserDownloadAssertion(url, kiloUserId, browserSession).catch(() => null)
-    : await generateBoundedInternalServiceToken(kiloUserId, {
-        expiresIn: USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
-        audience: USER_DATA_EXPORT_AUDIENCE,
-      });
+  const dispatch = path === '/internal/exports/dispatch';
+  // Each route has its own issuer switch. The browser family alone selects nothing: with the
+  // switch off the request keeps the legacy service assertion, as it did before the issuer
+  // existed. Once the UTS arm is selected, a refusal never falls back to that assertion.
+  const utsIssuer = dispatch
+    ? process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER
+    : process.env.USER_DATA_EXPORT_DOWNLOAD_TOKEN_ISSUER;
+  let userAssertion: string | null;
+  if (
+    browserSession !== undefined &&
+    browserSession.browserSessionFamily === 'uts' &&
+    utsIssuer === 'uts'
+  ) {
+    userAssertion = await mintBrowserExportAssertion(
+      url,
+      kiloUserId,
+      browserSession,
+      dispatch ? USER_DATA_EXPORT_DISPATCH_SCOPE : USER_DATA_EXPORT_DOWNLOAD_SCOPE
+    ).catch(() => null);
+  } else {
+    userAssertion = await generateBoundedInternalServiceToken(kiloUserId, {
+      expiresIn: USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
+      audience: USER_DATA_EXPORT_AUDIENCE,
+    });
+  }
   if (userAssertion === null) return null;
   try {
     const response = await fetchImpl(url, {
@@ -205,13 +224,15 @@ export async function dispatchUserDataExport(input: {
   exportId: string;
   generation: number;
   kiloUserId: string;
+  browserSession?: ExportBrowserSession;
 }): Promise<DispatchWorkerResponse> {
-  const response = await postExportWorker('/internal/exports/dispatch', input.kiloUserId, {
-    version: 1,
-    operation: 'generate',
-    exportId: input.exportId,
-    generation: input.generation,
-  });
+  const response = await postExportWorker(
+    '/internal/exports/dispatch',
+    input.kiloUserId,
+    { version: 1, operation: 'generate', exportId: input.exportId, generation: input.generation },
+    undefined,
+    input.browserSession
+  );
   return response?.ok
     ? { kind: 'accepted' }
     : {

@@ -263,12 +263,17 @@ export function createStateDb(binding: HyperdriveBinding) {
     async exportGenerationBelongsToUser(
       exportId: string,
       generation: number,
-      kiloUserId: string
+      kiloUserId: string,
+      personalOnly?: true
     ): Promise<boolean> {
       const rows = await db.execute<{ id: string }>(sql`
         SELECT id FROM user_data_exports
         WHERE id = ${exportId}
-          AND ${callerMayAccess(kiloUserId)}
+          AND ${
+            personalOnly
+              ? sql`subject_type = 'user' AND kilo_user_id = ${kiloUserId}`
+              : callerMayAccess(kiloUserId)
+          }
           AND dispatch_generation = ${generation}
           AND status IN ('queued', 'processing', 'finalizing')
         LIMIT 1

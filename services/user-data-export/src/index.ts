@@ -85,7 +85,7 @@ function downloadExpiration(objectExpiresAt: string, now: number = Date.now()) {
  * the feed is down, or 500 for an unknown mode.
  */
 type Authentication =
-  | { status: 'authenticated'; userId: string }
+  | { status: 'authenticated'; userId: string; personalDispatchOnly?: true }
   | { status: 'unauthorized' }
   | { status: 'unavailable' }
   | { status: 'refused'; response: Response };
@@ -211,17 +211,25 @@ async function authenticatedUserId(
       });
     }
   }
-  return { status: 'authenticated', userId };
+  return decision.kind === 'uts' && route === 'dispatch'
+    ? { status: 'authenticated', userId, personalDispatchOnly: true }
+    : { status: 'authenticated', userId };
 }
 
 async function dispatchExport(
   message: ExportQueueMessage,
   kiloUserId: string,
   state: Pick<StateDb, 'exportGenerationBelongsToUser' | 'markOutboxGenerationSent'>,
-  queue: Pick<Queue<ExportQueueMessage>, 'send'>
+  queue: Pick<Queue<ExportQueueMessage>, 'send'>,
+  personalOnly?: true
 ): Promise<'accepted' | 'not_found'> {
   if (
-    !(await state.exportGenerationBelongsToUser(message.exportId, message.generation, kiloUserId))
+    !(await state.exportGenerationBelongsToUser(
+      message.exportId,
+      message.generation,
+      kiloUserId,
+      personalOnly
+    ))
   )
     return 'not_found';
   await queue.send(message);
@@ -309,7 +317,13 @@ export default {
         const { createStateDb } = await import('./databases');
         const state = createStateDb(env.PRIMARY_STATE_DB);
         if (
-          (await dispatchExport(parsed.data, kiloUserId, state, env.EXPORT_QUEUE)) === 'not_found'
+          (await dispatchExport(
+            parsed.data,
+            kiloUserId,
+            state,
+            env.EXPORT_QUEUE,
+            authentication.personalDispatchOnly
+          )) === 'not_found'
         ) {
           logExportEvent('warn', 'export_dispatch_not_found', {
             exportId: parsed.data.exportId,

@@ -300,7 +300,6 @@ const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-ne
 
 const RECEIVER_EDGES = {
   bouncer_watch_bot_mint: {
-    switch: 'WATCH_BOT_MINT_RECEIVER_AUTH',
     legacyHeaders: [],
     grants: [
       {

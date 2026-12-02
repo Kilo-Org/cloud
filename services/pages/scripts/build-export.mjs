@@ -12,11 +12,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'jsonc-parser';
 
 const EXPORT_ENTRY = 'dist/worker/export-wrapper.mjs';
-const EXPORT_MODULES = [
-  'dist/worker/index.js',
-  'dist/worker/secret-export.mjs',
-  'dist/worker/infisical-writer.mjs',
-];
+// No-bundle rule globs resolve against the entry's directory, so these are siblings of the
+// wrapper, not paths from the package root.
+const EXPORT_MODULES = ['index.js', 'secret-export.mjs', 'infisical-writer.mjs'];
 
 /** The normal config with only the export entry, assets path and ESModule rule changed. */
 export function exportConfig(committed) {

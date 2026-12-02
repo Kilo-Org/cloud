@@ -22,11 +22,7 @@ test('the export config keeps the deployment and adds only the no-bundle module 
   assert.deepEqual(config.rules, [
     {
       type: 'ESModule',
-      globs: [
-        'dist/worker/index.js',
-        'dist/worker/secret-export.mjs',
-        'dist/worker/infisical-writer.mjs',
-      ],
+      globs: ['index.js', 'secret-export.mjs', 'infisical-writer.mjs'],
     },
   ]);
   assert.equal(config.name, 'pages-dev');

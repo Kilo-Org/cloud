@@ -15,7 +15,7 @@ import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getResourceDelegationAuthority } from './resource-delegation';
-import { authenticateUtsHomeWidget } from './home-widget-uts-receiver';
+import { authenticateUtsHomeWidget, type HomeWidgetPrincipal } from './home-widget-uts-receiver';
 
 export const HOME_WIDGET_AUDIENCE = 'kilo-home-widget';
 export const HOME_WIDGET_CREDENTIAL_SECONDS = 30 * 24 * 60 * 60;
@@ -36,7 +36,6 @@ const claimsSchema = z
   })
   .strict();
 type WidgetClaims = z.infer<typeof claimsSchema>;
-export type HomeWidgetPrincipal = { userId: string; organizationId: string | null };
 
 function unauthorized(): never {
   throw new TRPCError({

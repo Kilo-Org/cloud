@@ -32,17 +32,32 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
   if (!unattestedLoopback && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
   }
-  const widget = widgetGrantOptedIn();
-  const signer = widget ? await createUtsWidgetKey(environment) : null;
-  const key = signer?.key ?? (await createDpopKey());
+  const signer = widgetGrantOptedIn() ? await createUtsWidgetKey(environment) : null;
   let session: MobileUtsSession | null = null;
   try {
-    const jkt = signer?.thumbprint ?? (await dpopThumbprint(key));
-    session = await authorizeWithKey(signal, { issuer, scopes, key, jkt, widget });
+    const [key, verifier, state] = await Promise.all([
+      signer?.key ?? createDpopKey(),
+      randomOAuthValue(),
+      randomOAuthValue(),
+    ]);
+    const [challenge, jkt] = await Promise.all([
+      sha256Base64url(verifier),
+      signer?.thumbprint ?? dpopThumbprint(key),
+    ]);
+    session = await authorizeWithKey(signal, {
+      issuer,
+      scopes,
+      key,
+      jkt,
+      widget: signer !== null,
+      verifier,
+      state,
+      challenge,
+    });
     return session;
   } finally {
-    if (session === null) {
-      await deleteUtsWidgetKey(signer?.key).catch(() => undefined);
+    if (session === null && signer !== null) {
+      await deleteUtsWidgetKey(signer.key)?.catch(() => undefined);
     }
   }
 }
@@ -55,16 +70,20 @@ async function authorizeWithKey(
     key,
     jkt,
     widget,
+    verifier,
+    state,
+    challenge,
   }: {
     issuer: string;
     scopes: readonly string[];
     key: string;
     jkt: string;
     widget: boolean;
+    verifier: string;
+    state: string;
+    challenge: string;
   }
 ): Promise<MobileUtsSession | null> {
-  const [verifier, state] = await Promise.all([randomOAuthValue(), randomOAuthValue()]);
-  const challenge = await sha256Base64url(verifier);
   if (!isSignInActive(signal)) {
     return null;
   }

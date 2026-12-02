@@ -21,12 +21,17 @@ import { z } from 'zod';
 
 import { mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
-import { appUtsTokenProof } from './uts-widget-key';
 
 const endpointDeadlineMs = 15_000;
 export const refreshGrantSchema = z
   .string()
   .regex(new RegExp(`^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{65}$`));
+
+export const nativeWidgetKeySchema = z
+  .string()
+  .regex(
+    /^native:(development|staging|production):[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+  );
 
 async function requestUtsToken<T>(
   key: string,
@@ -41,7 +46,15 @@ async function requestUtsToken<T>(
     controller.abort();
   }, endpointDeadlineMs);
   try {
-    const proof = await appUtsTokenProof(key, url, environment);
+    // Bootstrap and restore can load the protocol without the platform's device crypto.
+    let proof: string | undefined = undefined;
+    if (nativeWidgetKeySchema.safeParse(key).success) {
+      const { appUtsTokenProof } = await import('./uts-widget-key');
+      proof = await appUtsTokenProof(key, environment);
+    } else {
+      const { dpopProof } = await import('./uts-dpop');
+      proof = dpopProof(key, url);
+    }
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', DPoP: proof },

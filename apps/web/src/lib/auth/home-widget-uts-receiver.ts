@@ -18,7 +18,7 @@ import { waitUntil } from '@vercel/functions';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 
-import type { HomeWidgetPrincipal } from './home-widget-credential';
+export type HomeWidgetPrincipal = { userId: string; organizationId: string | null };
 
 // UTS sign-in grants derive v8 IDs from codes; only the widget exchange creates
 // v4 grants that sign a direct kilo-mobile token for this scope.

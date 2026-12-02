@@ -10,13 +10,13 @@ import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
   exchangeHomeWidgetGrant,
+  nativeWidgetKeySchema,
   readScopedTokens,
   refreshGrantSchema,
   requestUtsTokens,
   revokeMobileGrant,
   tokenSelection,
 } from './uts-protocol';
-import { deleteUtsWidgetKey, nativeWidgetKeySchema } from './uts-widget-key';
 
 const storageOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const recordSchema = z.discriminatedUnion('kind', [
@@ -76,7 +76,12 @@ async function readRecord() {
 }
 
 async function clearRevokedRecord(refreshToken: string, key?: string): Promise<void> {
-  await deleteUtsWidgetKey(key);
+  const nativeKey = nativeWidgetKeySchema.safeParse(key);
+  if (nativeKey.success) {
+    // A software key must not load the native widget bindings at boot or teardown.
+    const { deleteUtsWidgetKey } = await import('./uts-widget-key');
+    await deleteUtsWidgetKey(nativeKey.data);
+  }
   await revokeMobileGrant(refreshToken);
   await deleteStoredValue(storeKey(), storageOptions);
 }

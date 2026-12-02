@@ -222,12 +222,13 @@ enum HomeWidgetRefreshStore {
     defaults.synchronize()
   }
   static func clear() {
-    if locked({ defaults in
+    let cleared: Void? = locked { defaults in
       clearWidgetDataLocked(defaults)
       if let config = context(), HomeWidgetUts.grant(config) != nil {
         try? retireLocked(defaults, config)
       } else { SecItemDelete(keyQuery as CFDictionary) }
-    }) == nil { SecItemDelete(keyQuery as CFDictionary) }
+    }
+    if cleared == nil { SecItemDelete(keyQuery as CFDictionary) }
     WidgetCenter.shared.reloadTimelines(ofKind: widgetName)
   }
   static func fixture(_ enabled: Bool) {

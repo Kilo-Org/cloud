@@ -12,7 +12,7 @@ import type { UtsConfig } from './env';
 /**
  * Every runtime secret the sign-in, device grant, mail and attestation readers use, by its STS
  * bundle name (manager folder `/workloads/uts`, policy `services/sts/policy/uts.yaml`).
- * `UTS_HYPERDRIVE_SWITCH_TOKEN` is not here: only the rotation job reads it (src/rotation/secrets.ts).
+ * Login rotation has its own binding and never uses this bundle.
  */
 export const UTS_SECRET_NAMES = [
   'DEVICE_USER_CODE_KEY',
@@ -40,9 +40,6 @@ export function isUtsSecretName(name: string): name is UtsSecretName {
   return SECRET_NAMES.has(name);
 }
 
-/** The rotation job's one secret in the UTS bundle (src/rotation/secrets.ts). */
-export const SWITCH_TOKEN_NAME = 'UTS_HYPERDRIVE_SWITCH_TOKEN';
-
 /** The values the bundle holds; a name it holds no value for is absent. */
 export type UtsSecretValues = Readonly<Partial<Record<UtsSecretName, string>>>;
 
@@ -59,10 +56,7 @@ export type UtsSecrets =
   | { status: 'unavailable' };
 
 export type SecretsEnv = {
-  /**
-   * The STS secrets broker, bound as caller `uts`. It delivers the UTS bundle: the runtime secrets
-   * and the rotation job's switch token.
-   */
+  /** The STS secrets broker for the `uts` runtime bundle. */
   STS?: BundleBinding;
   /**
    * Development only: the local bundle as a JSON object of secret names to values, read in place
@@ -83,40 +77,28 @@ export function stsSecrets(binding: BundleBinding): Secrets {
   return client;
 }
 
-/** The names a local bundle may hold; any other name refuses it. */
-const LocalSecretsSchema = z.partialRecord(
-  z.enum([...UTS_SECRET_NAMES, SWITCH_TOKEN_NAME]),
-  z.string().min(1)
-);
-
-/** One local stand-in binding per `UTS_LOCAL_SECRETS` value, so one bundle client per isolate. */
-const localBindings = new Map<string, BundleBinding>();
-
-/**
- * A stand-in for the STS binding that always answers the bundle `UTS_LOCAL_SECRETS` holds, so a
- * development run reads its secrets through the same bundle client as staging and production.
- * Unset reads as an empty bundle; a value that is not a JSON object of known names to non-empty
- * strings throws, naming the var.
- */
-function localBinding(json: string): BundleBinding {
-  let binding = localBindings.get(json);
-  if (binding === undefined) {
+/** A development-only stand-in with a separate namespace for each workload's fixture. */
+export function localSecretBundle(setting: string, workload: string, names: readonly string[]) {
+  const schema = z.partialRecord(z.enum(names), z.string().min(1));
+  const bindings = new Map<string, BundleBinding>();
+  return (json: string): BundleBinding => {
+    const held = bindings.get(json);
+    if (held !== undefined) return held;
     let parsed: unknown;
     try {
       parsed = JSON.parse(json);
     } catch {
-      // No cause: the parser's message quotes part of the input, which may be a secret value.
-      throw new Error('UTS_LOCAL_SECRETS is not JSON');
+      // The parser's message can quote a secret value.
+      throw new Error(`${setting} is not JSON`);
     }
-    const result = LocalSecretsSchema.safeParse(parsed);
+    const result = schema.safeParse(parsed);
     if (!result.success) {
-      throw new Error(`UTS_LOCAL_SECRETS is invalid: ${z.prettifyError(result.error)}`);
+      throw new Error(`${setting} is invalid: ${z.prettifyError(result.error)}`);
     }
     const bundle: BundleResult = {
       status: 'ok',
-      workload: 'uts',
+      workload,
       environment: 'staging',
-      // A new version per value, so each local bundle logs its own `uts.secrets.read` line.
       etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
       stale: false,
       fetchedAt: new Date().toISOString(),
@@ -125,17 +107,19 @@ function localBinding(json: string): BundleBinding {
       ),
       missing: [],
     };
-    binding = { getBundle: async () => bundle };
-    localBindings.set(json, binding);
-  }
-  return binding;
+    const binding: BundleBinding = { getBundle: async () => bundle };
+    bindings.set(json, binding);
+    return binding;
+  };
 }
+
+const localBinding = localSecretBundle('UTS_LOCAL_SECRETS', 'uts', UTS_SECRET_NAMES);
 
 /**
  * The binding the UTS bundle comes from: `STS`, or in development without it the local bundle of
  * `UTS_LOCAL_SECRETS`. Undefined only when staging or production has no `STS` binding.
  */
-export function bundleBinding(
+function bundleBinding(
   env: SecretsEnv,
   config: Pick<UtsConfig, 'environment'>
 ): BundleBinding | undefined {

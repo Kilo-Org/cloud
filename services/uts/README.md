@@ -207,14 +207,13 @@ cd services/uts-feed && pnpm exec wrangler dev --env local --persist-to ../../.w
 curl -s http://localhost:8801/.well-known/jwks.json
 ```
 
-A development run reads its runtime secrets (Deploys, "Runtime secrets") and the rotation job's
-`UTS_HYPERDRIVE_SWITCH_TOKEN` from a local bundle in place of STS: `UTS_LOCAL_SECRETS`, a JSON
-object of those names to non-empty values, served through the same bundle client
-(`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file` reads, as the
-end-to-end scripts do. Unset, the run holds no secret, so each method that needs one is `off` or
-`misconfigured`; a value that is not such an object makes every secret read fail with an error that
-names the var and quotes no part of the value. Only development reads it, and only while `STS` is
-not bound; staging and production read `STS` alone. The standalone sign-in run
+A development run reads its runtime secrets (Deploys, "Runtime secrets") from a local bundle in
+place of STS: `UTS_LOCAL_SECRETS`, a JSON object of those names to non-empty values, served through
+the same bundle client (`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file`
+reads, as the end-to-end scripts do. Unset, the run holds no secret, so each method that needs one
+is `off` or `misconfigured`. Invalid JSON fails secret reads with an error that names the variable
+without quoting its value. Only development reads it, and only while `STS` is not bound; staging
+and production read `STS` alone. The standalone sign-in run
 (`scripts/signin-e2e.ts`) needs `DEVICE_USER_CODE_KEY` inside `UTS_LOCAL_SECRETS` for its device
 grant steps.
 
@@ -2099,18 +2098,13 @@ are app (`IDENTITY_STORE`, `uts_app_a/b`), pat (`IDENTITY_STORE_PAT`, `uts_pat_a
   environment) and warns (`uts.login_rotation.retry`); a refusal waits 1 hour and logs an error
   (`uts.login_rotation.refused`).
 
-Secrets (decision Q88; nothing is provisioned before the rotation phase):
-
-| Name | Where | Value | Provisioned by |
-|---|---|---|---|
-| `UTS_HYPERDRIVE_SWITCH_TOKEN` | UTS STS bundle (`/workloads/uts`, policy `services/sts/policy/uts.yaml`, binding `STS` with caller `uts`) | Cloudflare API token of a dedicated account member, Hyperdrive edit only | A secret admin, per environment |
-| `uts_app_a` … `uts_reader_b` | `/db-switch/uts`, one secret per login | The first password of that login | Provisioning, per environment |
-
-Only `uts-rotation-<environment>` reads the seeds, through `ManagerClient.readLoginSeed`, with
-`readValue` on `/db-switch/uts` and nowhere else; the rotation phase grants it. No STS policy reads
-that folder (the `/db-switch` convention of design M8). The switch token stays in the STS bundle:
-the job sends it on every Cloudflare API call, the bundle is how a Worker gets its secrets, and
-moving it would widen the rotation identity's read grant beyond the seeds.
+When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_SEED_APP_A`,
+`UTS_DB_LOGIN_SEED_APP_B`, `UTS_DB_LOGIN_SEED_PAT_A`, `UTS_DB_LOGIN_SEED_PAT_B`,
+`UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
+`UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle. The
+rotation object reads this bundle through `STS_ROTATION` as `uts-login-rotation`, separately from
+the `uts` runtime bundle. The manager login is only for creating rotation copies and checking their
+approval without reading back a value.
 
 The object reads a login's seed only when it holds no password for that login, or for a `lost`
 login. A secret admin deletes each seed once the job has rotated that login (the
@@ -2133,20 +2127,15 @@ rotated that login.
    config under load, with no failed query, must pass first (design trial check 4).
 3. **The switch token.** At provisioning, check the token with `GET /user/tokens/verify` and its
    policies: Hyperdrive edit only. The permission covers every Hyperdrive config in the account,
-   which is why the origins are pinned. With the real `uts-rotation-<environment>` identity, also
-   check the seed read: `GET /api/v4/secrets/<login>?projectId=<project>&environment=<slug>&secretPath=/db-switch/uts&viewSecretValue=true&expandSecretReferences=false&includeImports=false`
-   answers 200 with `secret.secretValue` for a seed that exists and 404 for one that does not, and
-   the same read of any other folder is refused.
+   which is why the origins are pinned. Check that `STS_ROTATION` can read the provisioned names
+   and that the normal `uts` bundle cannot read them. Never log the returned values.
 4. **The origins.** Pin the environment's direct host, port and database for each pool in
    `ORIGIN_PINS`.
 
-The job reads the switch token through the `STS` binding that `wrangler.jsonc` sets in both
-environments (Deploys, "Runtime secrets"); until `services/sts/policy/uts.yaml` lists the token,
-STS refuses the read and a run reports it.
-
 `pnpm exec tsx scripts/rotation-e2e.ts` runs the full a -> b -> a rotation locally: the mint Worker
 under `wrangler dev`, a stand-in manager and Cloudflare API on loopback (`UTS_E2E_PORT`, default
-9560, and +1 to +3), and a local Postgres (`UTS_E2E_ADMIN_URL`). Clients that loop queries must see
+9560, and +1 to +3), and a local Postgres (`UTS_E2E_ADMIN_URL`). It injects a synthetic rotation
+bundle through development-only `UTS_LOCAL_ROTATION_SECRETS`. Clients that loop queries must see
 no failure.
 
 ### Platform roles

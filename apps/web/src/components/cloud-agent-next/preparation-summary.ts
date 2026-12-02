@@ -4,6 +4,7 @@ import {
   type PreparationStepSnapshot,
 } from '@kilocode/cloud-agent-sdk';
 import { formatAttemptDuration, humanizePhaseLabel } from './preparation-phases';
+import { readableSessionError } from './session-error-copy';
 import { formatSnapshotTime } from './snapshot-display';
 
 export { isNoOpCompletedPreparationAttempt } from '@kilocode/cloud-agent-sdk';
@@ -124,5 +125,7 @@ function lastFailedStepError(steps: readonly PreparationStepSnapshot[]): string 
  */
 export function preparationFailureText(error: string | undefined): string | undefined {
   if (error === undefined) return undefined;
-  return isPreparationCancellation(error) ? 'Environment preparation was stopped' : error;
+  return isPreparationCancellation(error)
+    ? 'Environment preparation was stopped'
+    : readableSessionError(error);
 }

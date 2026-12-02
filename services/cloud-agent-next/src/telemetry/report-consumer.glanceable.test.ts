@@ -21,7 +21,11 @@ import type { ExpoPushMessage } from '../../../notifications/src/lib/expo-push';
 const database = vi.hoisted(() => ({ current: undefined as WorkerDb | undefined }));
 vi.mock('../db/pg.js', () => ({ getPgDb: () => database.current }));
 vi.mock('../../../../apps/web/node_modules/server-only/index.js', () => ({}));
-vi.mock('@kilocode/web-shared/lib/config.server', () => ({ SESSION_INGEST_WORKER_URL: undefined }));
+vi.mock('@kilocode/web-shared/lib/config.server', () => ({
+  SESSION_INGEST_WORKER_URL: undefined,
+  SESSION_INGEST_WEB_ROUTES_SENDER_AUTH: undefined,
+}));
+
 vi.mock('@/lib/bounded-service-fetch', () => ({ fetchWithinBudget: vi.fn() }));
 vi.mock('@/lib/auth/kilo-token-signing', () => ({ generateInternalServiceToken: vi.fn() }));
 vi.mock('@kilocode/web-shared/lib/drizzle', () => ({

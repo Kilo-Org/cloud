@@ -40,8 +40,10 @@ function driverField(error: unknown, read: (value: object) => unknown): string |
 }
 
 export function isSerializationFailure(error: unknown): boolean {
-  return driverField(error, value => ('code' in value ? value.code : undefined)) ===
-    SERIALIZATION_FAILURE;
+  return (
+    driverField(error, value => ('code' in value ? value.code : undefined)) ===
+    SERIALIZATION_FAILURE
+  );
 }
 
 /**

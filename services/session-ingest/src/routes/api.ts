@@ -208,9 +208,7 @@ async function loadPersonalSessionTree(
   kiloUserId: string,
   sessionId: string,
   lock: boolean
-): Promise<
-  { kind: 'not_found' } | { kind: 'workspace_conflict' } | { kind: 'ok'; ids: string[] }
-> {
+): Promise<{ kind: 'not_found' } | { kind: 'workspace_conflict' } | { kind: 'ok'; ids: string[] }> {
   const tree = await executor.execute<{ session_id: string; parent_session_id: string | null }>(sql`
     ${ownedSessionTree(kiloUserId, sessionId)}
     SELECT session_id, parent_session_id FROM tree ORDER BY depth DESC, session_id
@@ -230,10 +228,7 @@ async function loadPersonalSessionTree(
     })
     .from(cli_sessions_v2)
     .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-        inArray(cli_sessions_v2.session_id, ids)
-      )
+      and(eq(cli_sessions_v2.kilo_user_id, kiloUserId), inArray(cli_sessions_v2.session_id, ids))
     );
   const rows = lock ? await query.for('update') : await query;
   if (rows.length !== ids.length || rows.some(row => row.organization_id !== null)) {

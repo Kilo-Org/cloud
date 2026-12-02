@@ -150,10 +150,7 @@ export type KiloWebClient = {
     target: AccountTokenTarget,
     signal?: AbortSignal
   ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
-  createWorkflowGrant(
-    handle: string,
-    grant: WorkflowGrantRequest
-  ): Promise<KiloWebOutcome<string>>;
+  createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };

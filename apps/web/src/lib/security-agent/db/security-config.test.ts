@@ -82,20 +82,24 @@ it('rolls back enablement when the issuer refuses enrollment', async () => {
   const enrollWorkGrant = async () => {
     throw new Error('Issuer refused work enrollment');
   };
-  await expect(saveSecurityAgentConfigWithRevision({
-    owner: owner(),
-    config: { auto_analysis_enabled: true },
-    isEnabled: true,
-    createdBy: user.id,
-    expectedRevision: null,
-    workGrant: { enroll: enrollWorkGrant, integration: async () => randomUUID() },
-  })).rejects.toThrow('Issuer refused work enrollment');
+  await expect(
+    saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      config: { auto_analysis_enabled: true },
+      isEnabled: true,
+      createdBy: user.id,
+      expectedRevision: null,
+      workGrant: { enroll: enrollWorkGrant, integration: async () => randomUUID() },
+    })
+  ).rejects.toThrow('Issuer refused work enrollment');
   expect(await readEnabled()).toBeNull();
 });
 
 it('retires old authority before sending revoke, retries failure, and enrolls a fresh root', async () => {
   const read = async () => {
-    const [row] = await db.select().from(agent_configs)
+    const [row] = await db
+      .select()
+      .from(agent_configs)
       .where(eq(agent_configs.owned_by_user_id, user.id));
     if (!row) throw new Error('Missing fixture configuration');
     return row;
@@ -118,24 +122,32 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
 
   const unrelated = `review-installation:${randomUUID()}:42`;
   const unrelatedGrant = randomUUID();
-  await db.update(agent_configs).set({
-    runtime_state: sql`${agent_configs.runtime_state} || ${JSON.stringify({
-      previous_state: 'preserved',
-      uts_work_grants: { [target]: firstGrant, [unrelated]: unrelatedGrant },
-    })}::jsonb`,
-  }).where(eq(agent_configs.id, row.id));
+  await db
+    .update(agent_configs)
+    .set({
+      runtime_state: sql`${agent_configs.runtime_state} || ${JSON.stringify({
+        previous_state: 'preserved',
+        uts_work_grants: { [target]: firstGrant, [unrelated]: unrelatedGrant },
+      })}::jsonb`,
+    })
+    .where(eq(agent_configs.id, row.id));
 
   const requests: unknown[] = [];
   let published = false;
   const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     expect(url).toBe('http://127.0.0.1:9417/internal/work-grants/revoke');
-    expect(init?.headers).toHaveProperty('Authorization', ['Bearer', 'fixture-service-token'].join(' '));
+    expect(init?.headers).toHaveProperty(
+      'Authorization',
+      ['Bearer', 'fixture-service-token'].join(' ')
+    );
     if (typeof init?.body !== 'string') throw new Error('Expected a JSON body');
     requests.push(JSON.parse(init.body));
     const live = await read();
     expect(live.is_enabled).toBe(false);
     expect(live.runtime_state?.uts_work_grants).toEqual({ [unrelated]: unrelatedGrant });
-    expect(live.runtime_state?.uts_pending_work_grant_revocations).toEqual({ [firstGrant]: target });
+    expect(live.runtime_state?.uts_pending_work_grant_revocations).toEqual({
+      [firstGrant]: target,
+    });
     return new Response(null, { status: published ? 204 : 503 });
   });
   try {

@@ -747,7 +747,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
           platform,
           isEnabled: input.isEnabled,
           createdBy: ctx.user.id,
-          workGrantConsent: input.isEnabled ? reviewWorkGrantConsent(ctx, owner, platform) : undefined,
+          workGrantConsent: input.isEnabled
+            ? reviewWorkGrantConsent(ctx, owner, platform)
+            : undefined,
         });
         await clearCodeReviewActionRequiredState({ owner, platform });
 

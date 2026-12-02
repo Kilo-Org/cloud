@@ -1,6 +1,10 @@
 import 'server-only';
 
-import { lockWorkGrantIntegration, reconcileWorkGrants, workGrantEnrollment } from '@/lib/agent-config/db/unattended-work-grants';
+import {
+  lockWorkGrantIntegration,
+  reconcileWorkGrants,
+  workGrantEnrollment,
+} from '@/lib/agent-config/db/unattended-work-grants';
 import type { Owner } from '@/lib/integrations/core/types';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { getBitbucketCodeReviewerReadiness } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
@@ -24,7 +28,8 @@ export type ReviewWorkGrantConsent = (tx: DrizzleTransaction) => Promise<Consent
 function noReviewTarget() {
   return new TRPCError({
     code: 'PRECONDITION_FAILED',
-    message: 'Select accessible repositories on an active installation before enabling Code Reviewer.',
+    message:
+      'Select accessible repositories on an active installation before enabling Code Reviewer.',
   });
 }
 
@@ -41,13 +46,22 @@ export function reviewWorkGrantConsent(
   owner: Owner,
   platform: string
 ): ReviewWorkGrantConsent | undefined {
-  const enroll = workGrantEnrollment(ctx, 'code-review', owner.type === 'org' ? owner.id : undefined);
+  const enroll = workGrantEnrollment(
+    ctx,
+    'code-review',
+    owner.type === 'org' ? owner.id : undefined
+  );
   if (!enroll) return undefined;
   return async tx => {
-    const selected = platform === 'bitbucket' && owner.type === 'org'
-      ? await getBitbucketCodeReviewerReadiness(owner.id).then(result => result.ready ? result.integrationId : null)
-      : (await getIntegrationForOwner(owner, platform, 'active'))?.id;
-    const integration = selected ? await lockWorkGrantIntegration(tx, selected, owner, platform) : null;
+    const selected =
+      platform === 'bitbucket' && owner.type === 'org'
+        ? await getBitbucketCodeReviewerReadiness(owner.id).then(result =>
+            result.ready ? result.integrationId : null
+          )
+        : (await getIntegrationForOwner(owner, platform, 'active'))?.id;
+    const integration = selected
+      ? await lockWorkGrantIntegration(tx, selected, owner, platform)
+      : null;
     return async (row, previous) => {
       if (!row.is_enabled) {
         if (row.runtime_state?.uts_work_grants) {
@@ -62,18 +76,22 @@ export function reviewWorkGrantConsent(
         if (!metadata.success) throw noReviewTarget();
         try {
           for (const id of available) {
-            buildGitLabPlatformRepositoryId({ instanceUrl: metadata.data.gitlab_instance_url, projectId: Number(id) });
+            buildGitLabPlatformRepositoryId({
+              instanceUrl: metadata.data.gitlab_instance_url,
+              projectId: Number(id),
+            });
           }
         } catch {
           throw noReviewTarget();
         }
       }
       const next = selection(row.config, platform);
-      if (next && (next.size === 0 || [...next].some(id => !available.has(id)))) throw noReviewTarget();
+      if (next && (next.size === 0 || [...next].some(id => !available.has(id))))
+        throw noReviewTarget();
       const before = previous?.is_enabled ? selection(previous.config, platform) : null;
-      const scopeChanged = previous?.is_enabled && (
-        before?.size !== next?.size || (before && next && [...before].some(id => !next.has(id)))
-      );
+      const scopeChanged =
+        previous?.is_enabled &&
+        (before?.size !== next?.size || (before && next && [...before].some(id => !next.has(id))));
       await reconcileWorkGrants(
         tx,
         row.id,

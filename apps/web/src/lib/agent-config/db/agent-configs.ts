@@ -244,9 +244,11 @@ export async function upsertAgentConfigForOwner(
     });
     const apply = await data.workGrantConsent?.(tx);
     const [previous] = apply
-      ? await tx.select().from(agent_configs)
-        .where(and(...agentConfigOwnerConditions(data.owner, data.agentType, data.platform)))
-        .for('update')
+      ? await tx
+          .select()
+          .from(agent_configs)
+          .where(and(...agentConfigOwnerConditions(data.owner, data.agentType, data.platform)))
+          .for('update')
       : [];
     const [row] = await tx
       .insert(agent_configs)
@@ -382,19 +384,19 @@ export async function resetCodeReviewConfigForOwner(
 ): Promise<boolean> {
   const updated = await db.transaction(async tx => {
     const [row] = await tx
-    .update(agent_configs)
-    .set({
-      config: configForAtomicMerge({
-        selected_repository_ids: [],
-        manually_added_repositories: [],
-        // repositoryModeForPlatform owns the GitLab-only mode rule.
-        repository_selection_mode: repositoryModeForPlatform(platform, 'all'),
-      }),
-      is_enabled: false,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...agentConfigOwnerConditions(owner, 'code_review', platform)))
-    .returning();
+      .update(agent_configs)
+      .set({
+        config: configForAtomicMerge({
+          selected_repository_ids: [],
+          manually_added_repositories: [],
+          // repositoryModeForPlatform owns the GitLab-only mode rule.
+          repository_selection_mode: repositoryModeForPlatform(platform, 'all'),
+        }),
+        is_enabled: false,
+        updated_at: new Date().toISOString(),
+      })
+      .where(and(...agentConfigOwnerConditions(owner, 'code_review', platform)))
+      .returning();
     const revokeConfigId = await completeReviewConfigWrite(tx, row);
     return row ? { revokeConfigId } : null;
   });

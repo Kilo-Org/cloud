@@ -236,10 +236,7 @@ describe('staging installation mint through the relay', () => {
   it.each([401, 403, 307])('fails closed on relay status %i', async status => {
     const credential = 'fixture-relay-mint';
     const { fetcher, calls } = github(async () =>
-      Response.json(
-        { token: credential },
-        { status, headers: { location: 'http://127.0.0.1:1' } }
-      )
+      Response.json({ token: credential }, { status, headers: { location: 'http://127.0.0.1:1' } })
     );
     const invalidate = vi.fn();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -250,7 +247,9 @@ describe('staging installation mint through the relay', () => {
         invalidate: vi.fn(),
         mint: { token: async () => credential, invalidate },
       });
-      await expect(throughRelay.tree(SHA_A)).rejects.toThrow('github unavailable: relay mint failed');
+      await expect(throughRelay.tree(SHA_A)).rejects.toThrow(
+        'github unavailable: relay mint failed'
+      );
       expect(calls.map(call => [call.method, call.url, call.redirect])).toEqual([
         ['POST', `${GITHUB_RELAY_URL}/mint`, 'manual'],
       ]);

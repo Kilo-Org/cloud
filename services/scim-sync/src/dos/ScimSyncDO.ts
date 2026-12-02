@@ -50,15 +50,14 @@ export class ScimSyncDO extends DurableObject<Env> {
     });
   }
 
-  /**
-   * Reads one of this Worker's secrets through the STS reader.
-   *
-   * The lazy binding keeps `getCachedSecret`'s isolate cache: these values are
-   * read on every poll, so re-fetching them each time would add three round
-   * trips per alarm.
-   */
-  private secret(name: ScimSyncSecretName): Promise<string> {
-    return getCachedSecret({ get: () => readScimSyncSecret(this.env, name, this.ctx) }, name);
+  private async secret(name: ScimSyncSecretName): Promise<string> {
+    if (this.env.ENVIRONMENT === 'staging') {
+      return getCachedSecret({ get: () => readScimSyncSecret(this.env, name, this.ctx) }, name);
+    }
+
+    const secret = await readScimSyncSecret(this.env, name, this.ctx);
+    if (!secret) throw new Error(`Secret '${name}' is not configured`);
+    return secret;
   }
 
   /**

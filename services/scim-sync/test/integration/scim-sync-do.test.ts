@@ -112,6 +112,41 @@ describe('cursor', () => {
     expect(result.cursor).toBeNull();
     expect(result.cursorSource).toBe('none');
   });
+
+  it('uses the rotated WorkOS key on the next poll after the STS bundle expires', async () => {
+    const target = stub('rotated-workos-key');
+    harness({ pages: [[], []] });
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const clock = steppingClock(0);
+    const configured = env as Env;
+    const originalSts = configured.STS;
+    let apiKey = 'first-workos-key';
+    configured.STS = {
+      async getBundle() {
+        return {
+          ...testBundle('cloudflare-scim-sync', { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
+          etag: `"${apiKey}"`,
+        };
+      },
+      async mintTokens() {
+        throw new Error('WorkOS polling does not mint service tokens');
+      },
+    };
+    try {
+      await runInDurableObject(target, async instance => {
+        await instance.poll();
+        apiKey = 'rotated-workos-key';
+        clock.advanceBy(60 * 60_000);
+        await instance.poll();
+      });
+
+      expect(
+        fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))
+      ).toEqual(['Bearer first-workos-key', 'Bearer rotated-workos-key']);
+    } finally {
+      configured.STS = originalSts;
+    }
+  });
 });
 
 describe('drain', () => {

@@ -27,6 +27,10 @@ STS-backed secrets live in Infisical under the service's workload folder and are
 
 Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
 
+### Legacy device sign-in retirement
+
+- `RETIRE_LEGACY_DEVICE_ISSUANCE` - Unset keeps legacy device sign-in unchanged. Set to `on` only after the replacement UTS client sign-ins and credential readers are deployed and verified. New legacy device codes, approvals, native sign-in, refresh, and exchange then return HTTP 410. Existing codes can still be checked or canceled; only codes approved before the cutover can be redeemed until their original expiration. Existing legacy access tokens remain accepted by their API readers under the same rules. Unset and redeploy to restore legacy issuance if rollback is needed. [SERVER]
+
 ### Personal Session Ingest
 
 - `SESSION_INGEST_READ_TOKEN_ISSUER` - Set to `uts` to use `session-ingest:sessions.read` for snapshot and message-page reads of personal sessions through the Web tRPC endpoint with a UTS browser session. Unset or any other value keeps the existing credential. [SERVER]

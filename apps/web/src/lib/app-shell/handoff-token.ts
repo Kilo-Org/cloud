@@ -91,7 +91,7 @@ export async function findAppShellHandoff(token: string) {
     .select({ utsSessionId: app_shell_handoff_tokens.uts_session_id })
     .from(app_shell_handoff_tokens)
     .where(availableHandoff(token));
-  return row;
+  return row ?? null;
 }
 
 /**

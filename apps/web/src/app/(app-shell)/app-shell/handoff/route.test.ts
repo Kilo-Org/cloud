@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type * as HandoffTokenModule from '@/lib/app-shell/handoff-token';
 import type * as SessionModule from '@/lib/app-shell/session';
 import type * as HandoffRouteModule from './route';
+import type * as UserServer from '@kilocode/web-shared/lib/user/server';
 import { NextRequest } from 'next/server';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  readScopedUtsBrowserSession: async () => null,
+  readScopedUtsBrowserSession: jest.fn(),
 }));
 jest.mock('@/lib/app-shell/handoff-token', () => ({
   consumeAppShellHandoff: jest.fn(),
@@ -29,6 +30,9 @@ const {
   loadAppShellUser,
 } = jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
 const { GET } = jest.requireActual<typeof HandoffRouteModule>('./route');
+const { readScopedUtsBrowserSession } = jest.requireMock<typeof UserServer>(
+  '@kilocode/web-shared/lib/user/server'
+);
 
 const mockConsume = jest.mocked(consumeAppShellHandoff);
 const mockLoadUser = jest.mocked(loadAppShellUser);
@@ -36,6 +40,8 @@ const mockLoadUser = jest.mocked(loadAppShellUser);
 beforeEach(() => {
   mockConsume.mockReset();
   jest.mocked(findAppShellHandoff).mockResolvedValue({ utsSessionId: null });
+  jest.mocked(readScopedUtsBrowserSession).mockReset();
+  jest.mocked(readScopedUtsBrowserSession).mockResolvedValue(null);
   mockLoadUser.mockReset();
   mockLoadUser.mockResolvedValue({ status: 'active', user: shellUser('user-1') });
 });
@@ -90,7 +96,7 @@ describe('GET /app-shell/handoff', () => {
   });
 
   test('sends a replayed or expired token to the terminal page instead of a page', async () => {
-    jest.mocked(findAppShellHandoff).mockResolvedValue(undefined);
+    jest.mocked(findAppShellHandoff).mockResolvedValue(null);
 
     const response = await GET(handoffRequest('spent-token'));
 
@@ -150,5 +156,21 @@ describe('GET /app-shell/handoff', () => {
 
     expect(response.headers.get('location')).toBe('/app-shell/expired');
     expect(response.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+  });
+
+  test('redeems a legacy hand-off without resolving a UTS session', async () => {
+    mockConsume.mockResolvedValue({
+      userId: 'user-1',
+      targetPath: '/app-shell/connected-accounts',
+      webSessionPepper: null,
+      utsSessionId: null,
+    });
+    const mockScoped = jest.mocked(readScopedUtsBrowserSession);
+    mockScoped.mockRejectedValue(new Error('UTS is unreachable'));
+
+    const response = await GET(handoffRequest('legacy-token'));
+
+    expect(response.headers.get('location')).toBe('/app-shell/connected-accounts');
+    expect(mockScoped).not.toHaveBeenCalled();
   });
 });

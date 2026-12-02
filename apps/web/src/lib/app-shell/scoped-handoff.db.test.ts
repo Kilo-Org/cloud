@@ -217,13 +217,12 @@ describe('app-shell hand-off with scoped sign-in', () => {
     });
     const legacyPath = `/app-shell/handoff?${new URLSearchParams({ token: legacyToken })}`;
     delete process.env.APP_SHELL_HANDOFF_ISSUER;
-    delete process.env.UTS_BROWSER_SESSIONS;
 
-    uts.failNext('/account/browser-sessions/read', 503, { error: 'temporarily_unavailable' });
     const unknown = await redeem(browserRequest('/app-shell/handoff?token=unknown', browser));
     expect(location(unknown)).toBe(EXPIRED_PATH);
     const legacy = await redeem(browserRequest(legacyPath, browser));
     expect(location(legacy)).toBe('/app-shell/connected-accounts');
+    uts.failNext('/account/browser-sessions/read', 503, { error: 'temporarily_unavailable' });
     const unavailable = await redeem(browserRequest(boundPath, browser));
     expect(location(unavailable)).toBe(EXPIRED_PATH);
     const recovered = await redeem(browserRequest(boundPath, browser));

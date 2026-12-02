@@ -236,7 +236,7 @@ describe('internal-secret middleware', () => {
     expect(res.status).toBe(401);
   });
 
-  it('returns 503 when the Secrets Store cannot resolve the internal secret', async () => {
+  it('returns 503 when STS cannot resolve the internal secret', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const suppliedSecret = 'caller-supplied-secret';
 
@@ -257,13 +257,13 @@ describe('internal-secret middleware', () => {
     const body = await res.json();
     expect(res.status).toBe(503);
     expect(body).toEqual({ success: false, error: 'Service temporarily unavailable' });
-    expect(JSON.stringify(body)).not.toContain('secret store unavailable');
+    expect(JSON.stringify(body)).not.toContain('STS denied');
     expect(JSON.stringify(body)).not.toContain(suppliedSecret);
     expect(error).toHaveBeenCalledWith(
       'Auth infrastructure failure',
       expect.objectContaining({
         operation: 'internal-api-secret-get',
-        errorClass: 'Error',
+        errorClass: 'SecretUnavailableError',
       })
     );
     expect(JSON.stringify(error.mock.calls)).not.toContain(suppliedSecret);

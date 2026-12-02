@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readGitTokenServiceSecret } from '../../../git-token-service/src/secrets';
 import { readKiloChatSecret } from '../../../kilo-chat/src/secrets';
-import { BINDINGS as sessionIngestBindings, readSessionIngestSecret } from '../../../session-ingest/src/secrets';
+import {
+  BINDINGS as sessionIngestBindings,
+  readSessionIngestSecret,
+} from '../../../session-ingest/src/secrets';
 import { testSts as sessionIngestSts } from '../../../session-ingest/src/sts-test-fixture';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
 import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';

@@ -19,6 +19,7 @@ const configSchema = z.looseObject({
   vars: varsSchema.optional(),
   env: z.record(z.string(), varsSchema).optional(),
   services: z.array(z.looseObject({ binding: z.string(), service: z.string() })).optional(),
+  containers: z.array(z.looseObject({ image: z.string(), image_build_context: z.string().optional() })).optional(),
 });
 
 type LocalWorker = {
@@ -181,6 +182,13 @@ export function renderLocalWorker(directory: string, portOffset: number, service
   }
   const generated = {
     ...config,
+    containers: config.containers?.map(container => ({
+      ...container,
+      image: container.image.startsWith('.') ? resolve(directory, container.image) : container.image,
+      image_build_context: container.image_build_context === undefined
+        ? undefined
+        : resolve(directory, container.image_build_context),
+    })),
     name: service === 'uts' ? config.name : local.caller ?? config.name,
     main: resolve(directory, service === 'sts' ? 'src/local.ts' : service === 'fake-llm' ? `test/e2e/${config.main}` : config.main),
     dev: { ...config.dev, port: localPort, ip: '127.0.0.1' },

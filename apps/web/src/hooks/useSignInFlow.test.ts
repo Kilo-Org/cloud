@@ -16,6 +16,7 @@ const mockSignIn =
   >();
 const mockSaveHint = jest.fn<(hint: SignInHint) => void>();
 const mockClearHint = jest.fn();
+const assign = jest.fn<(url: string) => void>();
 const mockSendMagicLink =
   jest.fn<(email: string, callbackUrl?: string) => Promise<{ success: true }>>();
 let mockHint: SignInHint | null = null;
@@ -268,6 +269,11 @@ describe('useSignInFlow discovery cancellation', () => {
           ).click()
         );
       } else {
+        assign.mockClear();
+        Object.defineProperty(globalThis.window, 'location', {
+          configurable: true,
+          value: { assign },
+        });
         act(() => button(mounted!.container, nextAction === 'sso' ? 'sso' : 'google').click());
       }
       await act(async () => {
@@ -280,14 +286,13 @@ describe('useSignInFlow discovery cancellation', () => {
         expect(mounted.container.querySelector('#state')?.textContent).toBe('provider-select');
       } else if (nextAction === 'email') {
         expect(mockSendMagicLink).toHaveBeenCalledWith('old@example.com', expect.any(String));
-      } else if (nextAction === 'sso') {
-        expect(mockSignIn).toHaveBeenCalledWith(
-          'workos',
-          { callbackUrl: '/users/after-sign-in' },
-          { organization: 'org-stale' }
-        );
       } else {
-        expect(mockSignIn).toHaveBeenCalledWith('google', { callbackUrl: '/users/after-sign-in' });
+        // Browser sign-in is UTS: SSO and OAuth choices continue on the issuer flow
+        // instead of starting a legacy NextAuth sign-in.
+        expect(mockSignIn).not.toHaveBeenCalled();
+        expect(assign).toHaveBeenCalledWith(
+          '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in'
+        );
       }
       expect(mounted.container.querySelector('#error')?.textContent).toBe('');
     }

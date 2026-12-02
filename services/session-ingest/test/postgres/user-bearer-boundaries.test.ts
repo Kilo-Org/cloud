@@ -170,14 +170,12 @@ async function seedSession(
   organizationId: string | null = null
 ): Promise<string> {
   const id = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
-  await client.db
-    .insert(cli_sessions_v2)
-    .values({
-      session_id: id,
-      kilo_user_id: owner,
-      public_id: publicId,
-      organization_id: organizationId,
-    });
+  await client.db.insert(cli_sessions_v2).values({
+    session_id: id,
+    kilo_user_id: owner,
+    public_id: publicId,
+    organization_id: organizationId,
+  });
   return id;
 }
 

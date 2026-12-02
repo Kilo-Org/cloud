@@ -4,8 +4,9 @@
  * benchmark. Each workload runs as its own bot user, so it gets its own
  * per-user gateway limits instead of sharing a human's.
  *
- * The general mint uses `Authorization: Bearer <BOT_TOKEN_MINT_SECRET>`. Bouncer Watch can
- * instead authenticate with its own scoped STS bearer to mint only its configured bot token.
+ * The general mint uses `Authorization: Bearer <BOT_TOKEN_MINT_SECRET>`. Bouncer Watch and
+ * Auto Routing Benchmark can instead use their own, separately scoped STS bearers. These
+ * authenticate the caller only; the same eligibility checks and Web token signer run afterwards.
  *
  * Only internal bots are eligible: the `bot-internal-` id prefix, `is_bot`,
  * not blocked, a non-empty API-token pepper, and an owner or member role in
@@ -24,6 +25,11 @@
 
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  INTERNAL_BOT_USER_ID_PREFIX,
+} from '@kilocode/auto-routing-contracts';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
@@ -51,9 +57,16 @@ import {
 } from '@/lib/bot-users/eligibility';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
-const RequestSchema = z.object({
+const IdentitySchema = z.object({
   userId: z.string().min(1),
   organizationId: z.string().uuid(),
+});
+const AdditionalBenchmarkIdentities = z.array(
+  IdentitySchema.extend({
+    userId: z.string().startsWith(INTERNAL_BOT_USER_ID_PREFIX),
+  }).strict()
+);
+const RequestSchema = IdentitySchema.extend({
   audience: z.enum([KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE]).optional(),
 });
 
@@ -61,6 +74,32 @@ const ONE_HOUR_IN_SECONDS = 60 * 60;
 const WATCH_CALLER = 'bouncer-watch';
 const WATCH_USER_ID = 'bot-internal-bouncer-watch';
 const WATCH_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+const BENCHMARK_CALLER = 'auto-routing-benchmark';
+
+function authorizeBenchmarkIdentity(userId: string, organizationId: string): NextResponse | null {
+  const canonicalOrgId = organizationId.toLowerCase();
+  if (userId === DEFAULT_BENCHMARK_USER_ID && canonicalOrgId === DEFAULT_BENCHMARK_ORG_ID) {
+    return null;
+  }
+  // The Worker owns its run configuration; it cannot confer authority to mint for that identity.
+  // Only Web deployment configuration can enroll additional exact pairs.
+  const configured = process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES;
+  if (configured !== undefined && configured !== '') {
+    try {
+      const identities = AdditionalBenchmarkIdentities.parse(JSON.parse(configured));
+      if (
+        identities.some(
+          pair => pair.userId === userId && pair.organizationId.toLowerCase() === canonicalOrgId
+        )
+      ) {
+        return null;
+      }
+    } catch {
+      return NextResponse.json({ error: 'Service unavailable' }, { status: 503 });
+    }
+  }
+  return NextResponse.json({ error: 'Benchmark bot identity does not match' }, { status: 403 });
+}
 
 async function authorizeLegacyMint(req: NextRequest): Promise<NextResponse | null> {
   const secret = extractBearerToken(req.headers.get('authorization'));
@@ -80,15 +119,18 @@ async function authorizeLegacyMint(req: NextRequest): Promise<NextResponse | nul
 export async function POST(req: NextRequest) {
   // The caller label selects the verifier, not the authority. An STS request never reads or
   // falls back to the shared key.
-  const watch = req.headers.get(INTERNAL_CALLER_HEADER) === WATCH_CALLER;
-  const auth = watch
-    ? await authorizeInternalServiceRequest(
-        req,
-        'bouncer_watch_bot_mint',
-        'bot_token_mint_watch',
-        async () => NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      )
-    : await authorizeLegacyMint(req);
+  const caller = req.headers.get(INTERNAL_CALLER_HEADER);
+  const watch = caller === WATCH_CALLER;
+  const benchmark = caller === BENCHMARK_CALLER;
+  const auth =
+    watch || benchmark
+      ? await authorizeInternalServiceRequest(
+          req,
+          watch ? 'bouncer_watch_bot_mint' : 'benchmark_bot_mint',
+          watch ? 'bot_token_mint_watch' : 'bot_token_mint_benchmark',
+          async () => NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        )
+      : await authorizeLegacyMint(req);
   if (auth instanceof Response) return auth;
 
   let body: unknown;
@@ -110,6 +152,10 @@ export async function POST(req: NextRequest) {
     (userId !== WATCH_USER_ID || organizationId !== WATCH_ORG_ID || audience !== undefined)
   ) {
     return NextResponse.json({ error: 'Watch bot identity does not match' }, { status: 403 });
+  }
+  if (benchmark) {
+    const refusal = authorizeBenchmarkIdentity(userId, organizationId);
+    if (refusal) return refusal;
   }
 
   const [user] = await db

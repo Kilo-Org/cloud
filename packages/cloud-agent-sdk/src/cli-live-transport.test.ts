@@ -4346,84 +4346,120 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
-  it('keeps root deltas live and applies child removals after a requeued stale snapshot', async () => {
-    jest.useFakeTimers();
-    try {
-      const child = kiloId(`ses_${'2'.repeat(26)}`);
-      const part = stubTextPart({ id: 'part-omitted', sessionID: child, messageID: 'msg-child' });
-      const childPage = {
-        ...makeLivePage({ id: child }),
-        messages: [
-          { info: stubUserMessage({ id: part.messageID, sessionID: child }), parts: [part] },
-        ],
-      };
-      const held = deferred<SessionSnapshotPageOutcome>();
-      const reconnectRead = deferred<SessionSnapshotPageOutcome>();
-      const { transport, userWebConnection, chatEvents, fetchSnapshotPage } = createPageTransport({
-        fetchSnapshotPage: jest
-          .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
-          .mockResolvedValueOnce(makeLivePage())
-          .mockReturnValueOnce(held.promise)
-          .mockReturnValueOnce(reconnectRead.promise)
-          .mockResolvedValueOnce(childPage),
-      });
-      transport.connect();
-      await Promise.resolve();
-      userWebConnection.emitCli({
-        sessionId: child,
-        parentSessionId: KILO_SESSION_ID,
-        event: 'session.transcript.invalidate',
-        data: null,
-      });
-      await jest.advanceTimersByTimeAsync(5000);
-      expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([KILO_SESSION_ID, child]);
-      userWebConnection.emitCli({
-        sessionId: KILO_SESSION_ID,
-        event: 'message.part.delta',
-        data: {
-          sessionID: KILO_SESSION_ID,
-          messageID: 'msg-root',
-          partID: 'part-root',
-          field: 'text',
-          delta: 'still live',
-        },
-      });
-      expect(chatEvents).toEqual([
-        expect.objectContaining({ type: 'message.part.delta', delta: 'still live' }),
-      ]);
+  it.each(['removal', 'overflow'] as const)(
+    'uses fresh child history after reconnect: %s',
+    async scenario => {
+      jest.useFakeTimers();
+      try {
+        const child = kiloId(`ses_${'2'.repeat(26)}`);
+        const part = stubTextPart({
+          id: 'part-omitted',
+          sessionID: child,
+          messageID: 'msg-child',
+          text: 'fresh history',
+        });
+        const childPage = {
+          ...makeLivePage({ id: child }),
+          messages: [
+            { info: stubUserMessage({ id: part.messageID, sessionID: child }), parts: [part] },
+          ],
+        };
+        const held = deferred<SessionSnapshotPageOutcome>();
+        const reconnectRead = deferred<SessionSnapshotPageOutcome>();
+        const { transport, userWebConnection, chatEvents, fetchSnapshotPage } = createPageTransport(
+          {
+            fetchSnapshotPage: jest
+              .fn<
+                Promise<SessionSnapshotPageOutcome | null>,
+                [KiloSessionId, { cursor?: string }]
+              >()
+              .mockResolvedValueOnce(makeLivePage())
+              .mockReturnValueOnce(held.promise)
+              .mockReturnValueOnce(reconnectRead.promise)
+              .mockResolvedValueOnce(
+                scenario === 'removal' ? makeLivePage({ id: child }) : childPage
+              ),
+          }
+        );
+        transport.connect();
+        await Promise.resolve();
+        userWebConnection.emitCli({
+          sessionId: child,
+          parentSessionId: KILO_SESSION_ID,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+        await jest.advanceTimersByTimeAsync(5000);
+        expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([KILO_SESSION_ID, child]);
+        userWebConnection.emitCli({
+          sessionId: KILO_SESSION_ID,
+          event: 'message.part.delta',
+          data: {
+            sessionID: KILO_SESSION_ID,
+            messageID: 'msg-root',
+            partID: 'part-root',
+            field: 'text',
+            delta: 'still live',
+          },
+        });
+        expect(chatEvents).toEqual([
+          expect.objectContaining({ type: 'message.part.delta', delta: 'still live' }),
+        ]);
 
-      userWebConnection.emitReconnect();
-      userWebConnection.emitCli({
-        sessionId: child,
-        parentSessionId: KILO_SESSION_ID,
-        event: 'message.removed',
-        data: { sessionID: child, messageID: part.messageID },
-      });
-      expect(chatEvents.map(event => event.type)).toEqual(['message.part.delta']);
-      reconnectRead.resolve(makeLivePage());
-      await jest.advanceTimersByTimeAsync(1);
-      expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([
-        KILO_SESSION_ID,
-        child,
-        KILO_SESSION_ID,
-        child,
-      ]);
-      expect(chatEvents).toContainEqual(
-        expect.objectContaining({
-          type: 'message.part.updated',
-          part: expect.objectContaining({ id: part.id }),
-        })
-      );
-      expect(chatEvents.at(-1)).toMatchObject({
-        type: 'message.removed',
-        messageId: part.messageID,
-      });
-      held.resolve(makeLivePage({ id: child }));
-      transport.destroy();
-    } finally {
-      jest.useRealTimers();
+        const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+        const staleUpdate = {
+          ...childFrame,
+          event: 'message.part.updated',
+          data: { part: { ...part, text: 'stale live update' } },
+        };
+        userWebConnection.emitCli(staleUpdate);
+        userWebConnection.emitReconnect();
+        if (scenario === 'removal') {
+          userWebConnection.emitCli({
+            ...childFrame,
+            event: 'message.removed',
+            data: { sessionID: child, messageID: part.messageID },
+          });
+        } else {
+          for (let i = 0; i < CLI_SNAPSHOT_BUFFER_MAX_EVENTS; i++) {
+            userWebConnection.emitCli(staleUpdate);
+          }
+        }
+        expect(chatEvents.map(event => event.type)).toEqual(['message.part.delta']);
+        reconnectRead.resolve(makeLivePage());
+        await jest.advanceTimersByTimeAsync(5000);
+        expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([
+          KILO_SESSION_ID,
+          child,
+          KILO_SESSION_ID,
+          child,
+        ]);
+        const childParts = chatEvents.filter(event => event.type === 'message.part.updated');
+        expect(childParts).toEqual(
+          scenario === 'removal'
+            ? []
+            : [
+                expect.objectContaining({
+                  part: expect.objectContaining({ text: 'fresh history' }),
+                }),
+              ]
+        );
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'message.removed',
+          data: { sessionID: child, messageID: part.messageID },
+        });
+        expect(chatEvents.at(-1)).toMatchObject({
+          type: 'message.removed',
+          messageId: part.messageID,
+        });
+        held.resolve(makeLivePage({ id: child }));
+        transport.destroy();
+      } finally {
+        jest.useRealTimers();
+      }
     }
-  });
+  );
 
   it('waits for the latest invalidation and never supersedes a slow snapshot refresh', async () => {
     jest.useFakeTimers();

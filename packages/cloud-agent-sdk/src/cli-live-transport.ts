@@ -788,7 +788,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         resetOwnerState(previousOwnerConnectionId);
         let resyncTimer: ReturnType<typeof setTimeout> | undefined;
         const pendingRefreshes = new Map<KiloSessionId, number>();
-        const interruptedChildEvents = new Map<string, UserWebCliEvent[]>();
+        const recoveringChildren = new Set<string>();
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
         let bufferedSessionId = config.kiloSessionId;
@@ -834,22 +834,18 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           sessionId = config.kiloSessionId
         ): void => {
           const isRoot = sessionId === config.kiloSessionId;
+          const isRecoveringChild = recoveringChildren.has(sessionId);
           snapshotReplayGeneration += 1;
           const expectedSnapshotReplayGeneration = snapshotReplayGeneration;
           cancelSnapshotRead();
-          if (bufferedCliEvents !== null) {
-            if (bufferedSessionId === sessionId) {
-              bufferedEventsFromSupersededSnapshot.push(...bufferedCliEvents);
-            } else {
-              interruptedChildEvents.set(bufferedSessionId, bufferedCliEvents);
-              bufferedEventsFromSupersededSnapshot = [];
-            }
+          if (isRoot && bufferedSessionId === sessionId && bufferedCliEvents !== null) {
+            bufferedEventsFromSupersededSnapshot.push(...bufferedCliEvents);
           }
-          bufferedCliEvents = interruptedChildEvents.get(sessionId) ?? [];
-          interruptedChildEvents.delete(sessionId);
+          bufferedCliEvents = [];
           bufferedSessionId = sessionId;
 
           if (!config.fetchSnapshot && !config.fetchSnapshotPage) {
+            if (isRecoveringChild) recoveringChildren.delete(sessionId);
             bufferedCliEvents = [...bufferedEventsFromSupersededSnapshot];
             bufferedEventsFromSupersededSnapshot = [];
             drainBufferedCliEvents();
@@ -868,6 +864,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             ) {
               return;
             }
+            if (isRecoveringChild) recoveringChildren.delete(sessionId);
             if (reportError) {
               const message = error instanceof Error ? error.message : 'Failed to fetch snapshot';
               config.onError?.(message, failure);
@@ -957,6 +954,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               if (!settleAttempt()) return;
               if (!settleSnapshotRead(read)) return;
               if (!isCurrent()) return;
+              if (isRecoveringChild) recoveringChildren.delete(sessionId);
               if (isRoot && !initialPageRecorded) {
                 initialPageRecorded = true;
                 config.onInitialPageLoaded?.(page);
@@ -1025,6 +1023,11 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           );
         }
 
+        function recoverChild(sessionId: KiloSessionId): void {
+          recoveringChildren.add(sessionId);
+          pendingRefreshes.set(sessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+        }
+
         replayCurrentSnapshot(true);
         const offCli = config.userWebConnection.onCliEvent(config.kiloSessionId, msg => {
           if (msg.event === 'session.transcript.invalidate') {
@@ -1040,36 +1043,28 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             }
             return;
           }
-          const rejoiningChild = interruptedChildEvents.get(msg.sessionId);
-          const buffered = msg.sessionId === bufferedSessionId ? bufferedCliEvents : rejoiningChild;
-          if (buffered) {
+          const recovering = recoveringChildren.has(msg.sessionId);
+          const buffered = msg.sessionId === bufferedSessionId ? bufferedCliEvents : null;
+          if (buffered || recovering) {
             const normalized = normalizeCliEvent(msg.event, msg.data);
             const shouldBuffer =
               normalized &&
               (isChatEvent(normalized) ||
                 normalized.type === 'session.created' ||
                 normalized.type === 'session.updated');
-            if (shouldBuffer) {
+            if (shouldBuffer && recovering) return;
+            if (shouldBuffer && buffered) {
               if (buffered.length < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1) {
                 buffered.push(msg);
                 return;
               }
-              if (rejoiningChild) {
-                interruptedChildEvents.delete(msg.sessionId);
-                const child = kiloSessionIdSchema.safeParse(msg.sessionId).data;
-                if (child) pendingRefreshes.delete(child);
-                for (const event of rejoiningChild) {
-                  handleEventMessage(
-                    event.sessionId,
-                    event.parentSessionId,
-                    event.event,
-                    event.data
-                  );
-                }
-              } else {
-                // A full buffer ends the read so the live stream can continue.
+              if (bufferedSessionId !== config.kiloSessionId) {
+                recoverChild(bufferedSessionId);
+                buffered.length = 0;
                 snapshotRead?.fail();
+                return;
               }
+              snapshotRead?.fail();
             }
           }
           handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
@@ -1083,12 +1078,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           // heartbeat / sessions.list either re-advertises the capability or
           // explicitly denies it.
           publishCapabilities(undefined);
-          if (
-            snapshotRead &&
-            bufferedSessionId !== config.kiloSessionId &&
-            !pendingRefreshes.has(bufferedSessionId)
-          ) {
-            pendingRefreshes.set(bufferedSessionId, Date.now());
+          if (snapshotRead && bufferedSessionId !== config.kiloSessionId) {
+            recoverChild(bufferedSessionId);
           }
           replayCurrentSnapshot(false);
           // The snapshot store lags the live stream, and the CLI only forwards

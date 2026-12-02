@@ -243,10 +243,11 @@ No secret is in this repository.
 `wrangler deploy` keeps the secrets already on the Worker: secrets persist across deployments,
 unlike plain vars. A standalone `sync-pages-secrets` workflow (`workflow_dispatch`, GitHub
 environment `deploy-pages-dev`) reads the four secrets from the `ci-deploy-pages-dev` STS bundle
-and sends them to `wrangler secret bulk` on stdin; it never uploads code or changes a deploy. Both
-`PAGES_SECRETS_SOURCE` and the production deploy-token selector must be exactly `sts`, checked
-before checkout; otherwise it does nothing. Both the policy grant and the four Infisical rows must
-land before it is dispatched. Set or rotate one by hand with
+and writes them to the existing `pages-dev` Worker through Cloudflare's per-secret endpoint; it
+never uploads code. A successful write activates a new Worker version from the existing script.
+Both `PAGES_SECRETS_SOURCE` and the production deploy-token selector must be exactly `sts`,
+checked before checkout; otherwise it does nothing. Both the policy grant and the four Infisical
+rows must land before it is dispatched. Set or rotate one by hand with
 `wrangler secret put NAME --name pages-dev`.
 
 To rotate the exchange secret, set a new value in both places. Until both

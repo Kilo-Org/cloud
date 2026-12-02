@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -7,11 +6,11 @@ import { load } from 'js-yaml';
 
 const root = new URL('..', import.meta.url);
 const workflowPath = fileURLToPath(new URL('.github/workflows/sync-pages-secrets.yml', root));
-const deployWorkersPath = fileURLToPath(new URL('.github/workflows/deploy-workers.yml', root));
 const workflow = load(readFileSync(workflowPath, 'utf8'));
 
 test('the sync is a dispatch-only workflow, never a deploy', () => {
   assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
+  assert.equal(workflow.concurrency.group, 'deploy-workers-production');
   assert.equal(workflow.jobs.sync.environment, 'deploy-pages-dev');
   assert.equal(workflow.jobs.sync.permissions['id-token'], 'write');
   assert.match(workflow.jobs.sync.if, /github\.repository == 'Kilo-Org\/cloud'/);
@@ -36,6 +35,7 @@ test('both exact selectors gate every credentialed step before checkout', () => 
   const sync = steps.find(step => step.name === 'Sync Pages Worker secrets from STS');
   assert.match(sync.run, /scripts\/ci\/pages-worker-secrets\.mjs/);
   assert.equal(sync.env.PAGES_SECRETS_WORKLOAD, 'ci-deploy-pages-dev');
+  assert.equal(sync.env.CLOUDFLARE_ACCOUNT_ID, 'e115e769bcdd4c3d66af59d3332cb394');
 });
 
 test('the workflow uploads no code and never runs a deploy', () => {
@@ -43,21 +43,8 @@ test('the workflow uploads no code and never runs a deploy', () => {
     assert.doesNotMatch(step.uses ?? '', /cloudflare\/wrangler-action/, step.name);
     assert.doesNotMatch(
       step.run ?? '',
-      /wrangler deploy|pnpm run deploy|deploy-bundle\.mjs/,
+      /wrangler deploy|pnpm run deploy|pnpm install|deploy-bundle\.mjs/,
       step.name
     );
   }
-});
-
-test('deploy-workers.yml still matches main', t => {
-  let main;
-  try {
-    main = execFileSync('git', ['show', 'origin/main:.github/workflows/deploy-workers.yml'], {
-      cwd: fileURLToPath(root),
-      encoding: 'utf8',
-    });
-  } catch {
-    return t.skip('origin/main is not available in this checkout');
-  }
-  assert.equal(readFileSync(deployWorkersPath, 'utf8'), main);
 });

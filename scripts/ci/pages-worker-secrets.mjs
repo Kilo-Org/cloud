@@ -1,10 +1,8 @@
 #!/usr/bin/env node
-// Reads the four Pages secrets from the deploy workload's STS bundle and writes them with
-// `wrangler secret bulk` in one process. Nothing is written to GITHUB_OUTPUT or to disk: the OIDC
-// token, the bundle and the four values stay in memory, and the bulk document reaches Wrangler only
-// on its stdin. Output is names and status only.
-import { spawnSync } from 'node:child_process';
-import path from 'node:path';
+// Reads the four Pages secrets from the deploy workload's STS bundle and writes them to the
+// existing pages-dev Worker through Cloudflare's per-secret endpoint. Nothing is written to
+// GITHUB_OUTPUT, a file or argv: the OIDC token, the bundle and the values stay in memory and
+// reach Cloudflare only in request bodies. Output is names and status only.
 import { pathToFileURL } from 'node:url';
 
 export const SECRET_NAMES = Object.freeze([
@@ -16,13 +14,10 @@ export const SECRET_NAMES = Object.freeze([
 
 const STS_ORIGINS = new Set(['https://sts.kiloapps.io', 'https://sts-staging.kiloapps.io']);
 const DEFAULT_WORKLOAD = 'ci-deploy-pages-dev';
+const DEFAULT_WORKER = 'pages-dev';
+const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4';
 const OIDC_TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
-// Wrangler 4.135 emits these at log level. The run captures both streams and never prints them;
-// disk logging is off. A finished bulk upload names every key it created and prints the summary
-// count; "No secrets were created or deleted" is an empty change list, not an acknowledgement.
-const BULK_FINISHED = /Finished processing secrets file:/;
-const BULK_KEY = /Successfully created secret for key: ([A-Z][A-Z0-9_]{0,127})/g;
-const BULK_SUMMARY = /(\d+) secrets? successfully created/;
+const ACCOUNT_ID = /^[0-9a-f]{32}$/;
 
 function requireString(value, label) {
   if (typeof value !== 'string' || value.length === 0) throw new Error(`${label} is missing`);
@@ -97,47 +92,47 @@ export async function fetchBundle({
 }
 
 /**
- * Sends the four values to `wrangler secret bulk` on stdin. Both outputs are captured so Wrangler
- * cannot echo a value into the job log. An exit 0 without the completion receipt fails; a failure
- * is reported by exit code only.
+ * Writes each value to the existing Worker with Cloudflare's per-secret PUT. A 404 means the
+ * Worker does not exist and fails the run; a non-200 or a response that does not name the key
+ * also fails. The response body is read for that receipt and never printed.
  */
-export function runBulk(
+export async function putSecrets(
   secrets,
-  { spawnImpl = spawnSync, cwd = process.cwd(), env = process.env } = {}
+  { accountId, token, worker = DEFAULT_WORKER, fetchImpl = fetch } = {}
 ) {
-  const childEnv = {
-    ...env,
-    // The receipt is a log-level line; no disk logs, and both streams stay captured below.
-    WRANGLER_LOG: 'log',
-    WRANGLER_WRITE_LOGS: 'false',
-    WRANGLER_LOG_SANITIZE: 'true',
-    WRANGLER_SEND_METRICS: 'false',
-  };
-  for (const name of SECRET_NAMES) delete childEnv[name];
-  const result = spawnImpl(path.join(cwd, 'node_modules', '.bin', 'wrangler'), ['secret', 'bulk'], {
-    cwd,
-    env: childEnv,
-    input: JSON.stringify(secrets),
-    stdio: ['pipe', 'pipe', 'pipe'],
-    encoding: 'utf8',
-  });
-  if (result.error) throw new Error('wrangler could not start');
-  if (result.status !== 0) throw new Error(`wrangler secret bulk exited ${result.status}`);
-  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
-  const created = new Set(Array.from(output.matchAll(BULK_KEY), match => match[1]));
-  const summary = BULK_SUMMARY.exec(output);
-  if (
-    !BULK_FINISHED.test(output) ||
-    !SECRET_NAMES.every(name => created.has(name)) ||
-    summary === null ||
-    Number(summary[1]) !== SECRET_NAMES.length
-  ) {
-    throw new Error('wrangler secret bulk returned no complete acknowledgement');
+  if (!ACCOUNT_ID.test(accountId ?? '')) throw new Error('CLOUDFLARE_ACCOUNT_ID is invalid');
+  requireString(token, 'CLOUDFLARE_API_TOKEN');
+  const written = [];
+  for (const name of SECRET_NAMES) {
+    const response = await fetchImpl(
+      `${CLOUDFLARE_API}/accounts/${accountId}/workers/scripts/${worker}/secrets`,
+      {
+        method: 'PUT',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify({ name, text: secrets[name], type: 'secret_text' }),
+      }
+    );
+    if (response.status === 404) throw new Error(`Cloudflare Worker ${worker} was not found`);
+    if (response.status !== 200) throw new Error(`Cloudflare secret ${name} returned HTTP ${response.status}`);
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      throw new Error(`Cloudflare returned no receipt for ${name}`);
+    }
+    if (body?.success !== true || body?.result?.name !== name) {
+      throw new Error(`Cloudflare did not confirm secret ${name}`);
+    }
+    written.push(name);
   }
-  return SECRET_NAMES;
+  return written;
 }
 
-export async function main({ env = process.env, fetchImpl = fetch, spawnImpl = spawnSync } = {}) {
+export async function main({ env = process.env, fetchImpl = fetch } = {}) {
   const stsUrl = env.STS_URL || 'https://sts.kiloapps.io';
   if (!STS_ORIGINS.has(stsUrl)) throw new Error('STS_URL is not an STS origin');
   const workload = env.PAGES_SECRETS_WORKLOAD || DEFAULT_WORKLOAD;
@@ -152,11 +147,16 @@ export async function main({ env = process.env, fetchImpl = fetch, spawnImpl = s
     workload,
     fetchImpl,
   });
-  runBulk(secrets, { spawnImpl, env });
+  const written = await putSecrets(secrets, {
+    accountId: env.CLOUDFLARE_ACCOUNT_ID,
+    token: env.CLOUDFLARE_API_TOKEN,
+    worker: env.PAGES_WORKER || DEFAULT_WORKER,
+    fetchImpl,
+  });
   process.stdout.write(
-    `pages-worker-secrets: wrote ${SECRET_NAMES.length} names: ${SECRET_NAMES.join(' ')}\n`
+    `pages-worker-secrets: wrote ${written.length} names: ${written.join(' ')}\n`
   );
-  return SECRET_NAMES;
+  return written;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

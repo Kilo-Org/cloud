@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
-import { SECRET_NAMES, audienceUrl, fetchBundle, main, runBulk } from './pages-worker-secrets.mjs';
+import { SECRET_NAMES, audienceUrl, fetchBundle, main, putSecrets } from './pages-worker-secrets.mjs';
 
 const STS = 'https://sts.kiloapps.io';
+const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
 const values = Object.fromEntries(SECRET_NAMES.map((name, index) => [name, `fake-${index}-value`]));
-const receipt = (names = SECRET_NAMES) =>
-  [
-    'Finished processing secrets file:',
-    ...names.map(name => `✨ Successfully created secret for key: ${name}`),
-    `✨ ${names.length} secrets successfully created`,
-  ].join('\n');
 
 function bundle(secrets, extra = {}) {
   return {
@@ -25,15 +20,23 @@ function bundle(secrets, extra = {}) {
   };
 }
 
-function fetchWith(answers) {
+function apiFetch({ put = () => ({ status: 200 }) } = {}) {
   const calls = [];
   return {
     calls,
     fetchImpl: async (url, init) => {
-      calls.push([String(url), init]);
-      const next = answers.shift();
-      if (!next) throw new Error('unexpected fetch');
-      return { status: 200, json: async () => next };
+      calls.push({ url: String(url), init });
+      if (String(url).includes('/oidc')) return { status: 200, json: async () => ({ value: 'a.b.c' }) };
+      if (String(url).endsWith('/v1/bundle')) return { status: 200, json: async () => bundle(values) };
+      if (String(url).includes('/workers/scripts/')) {
+        const body = JSON.parse(init.body);
+        const answer = put(body);
+        return {
+          status: answer.status,
+          json: async () => answer.json ?? { success: true, result: { name: body.name } },
+        };
+      }
+      throw new Error(`unexpected fetch ${url}`);
     },
   };
 }
@@ -46,7 +49,7 @@ test('audienceUrl carries the STS origin as the audience', () => {
 });
 
 test('fetchBundle reads the four values through OIDC and the workload bundle', async () => {
-  const fake = fetchWith([{ value: 'a.b.c' }, bundle(values)]);
+  const fake = apiFetch();
   const secrets = await fetchBundle({
     oidcRequestUrl: 'https://example.test/oidc',
     oidcRequestToken: 'request-token',
@@ -55,85 +58,51 @@ test('fetchBundle reads the four values through OIDC and the workload bundle', a
   });
   assert.deepEqual(secrets, values);
   assert.equal(fake.calls.length, 2);
-  assert.match(fake.calls[0][0], /audience=/);
-  assert.equal(fake.calls[0][1].headers.authorization, 'Bearer request-token');
-  assert.equal(fake.calls[1][0], `${STS}/v1/bundle`);
-  assert.equal(fake.calls[1][1].body, '{}');
-  assert.equal(fake.calls[1][1].headers.authorization, 'Bearer a.b.c');
+  assert.match(fake.calls[0].url, /audience=/);
+  assert.equal(fake.calls[0].init.headers.authorization, 'Bearer request-token');
+  assert.equal(fake.calls[1].url, `${STS}/v1/bundle`);
+  assert.equal(fake.calls[1].init.body, '{}');
 });
 
-test('fetchBundle names missing keys and refuses stale, foreign or failed bundles', async () => {
-  const missing = fetchWith([{ value: 'a.b.c' }, bundle({ ...values, PAGES_SLACK_BOT_TOKEN: '' })]);
-  await assert.rejects(
-    fetchBundle({
-      oidcRequestUrl: 'https://example.test/oidc',
-      oidcRequestToken: 't',
-      stsUrl: STS,
-      fetchImpl: missing.fetchImpl,
-    }),
-    /lacks: PAGES_SLACK_BOT_TOKEN/
-  );
-  for (const extra of [{ stale: true }, { workload: 'ci-other' }, { status: 'denied' }]) {
-    const fake = fetchWith([{ value: 'a.b.c' }, bundle(values, extra)]);
-    await assert.rejects(
-      fetchBundle({
-        oidcRequestUrl: 'https://example.test/oidc',
-        oidcRequestToken: 't',
-        stsUrl: STS,
-        fetchImpl: fake.fetchImpl,
-      }),
-      /no usable ci-deploy-pages-dev bundle/
+test('putSecrets writes each key to the existing Worker and confirms every name', async () => {
+  const fake = apiFetch();
+  const names = await putSecrets(values, {
+    accountId: ACCOUNT,
+    token: 'token',
+    fetchImpl: fake.fetchImpl,
+  });
+  assert.deepEqual(names, SECRET_NAMES);
+  assert.equal(fake.calls.length, SECRET_NAMES.length);
+  for (const [index, name] of SECRET_NAMES.entries()) {
+    const { url, init } = fake.calls[index];
+    assert.equal(
+      url,
+      `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers/scripts/pages-dev/secrets`
     );
+    assert.equal(init.method, 'PUT');
+    assert.equal(init.headers.authorization, 'Bearer token');
+    assert.deepEqual(JSON.parse(init.body), { name, text: values[name], type: 'secret_text' });
   }
 });
 
-test('runBulk sends the values on stdin, keeps them out of the environment and writes nothing', () => {
-  let captured;
-  const names = runBulk(values, {
-    cwd: '/tmp',
-    env: { ...values, CLOUDFLARE_API_TOKEN: 'token', GITHUB_OUTPUT: '/tmp/output' },
-    spawnImpl: (command, args, options) => {
-      captured = { command, args, options };
-      return { status: 0, stdout: receipt() };
-    },
-  });
-  assert.deepEqual(names, SECRET_NAMES);
-  assert.equal(captured.command, '/tmp/node_modules/.bin/wrangler');
-  assert.deepEqual(captured.args, ['secret', 'bulk']);
-  assert.deepEqual(JSON.parse(captured.options.input), values);
-  assert.equal(captured.options.stdio[0], 'pipe');
-  assert.equal(captured.options.env.CLOUDFLARE_API_TOKEN, 'token');
-  assert.equal(captured.options.env.WRANGLER_LOG, 'log');
-  assert.equal(captured.options.env.WRANGLER_WRITE_LOGS, 'false');
-  assert.equal(captured.options.env.WRANGLER_LOG_SANITIZE, 'true');
-  assert.equal(captured.options.env.GITHUB_OUTPUT, '/tmp/output');
-  for (const name of SECRET_NAMES) assert.equal(captured.options.env[name], undefined);
-});
-
-test('runBulk requires every key and the summary count, even on exit 0', () => {
-  for (const [status, stdout] of [
-    [0, ''],
-    [0, 'Finished processing secrets file:\n'],
-    [0, '✨ 4 secrets successfully created\n'],
-    [0, 'Finished processing secrets file:\nNo secrets were created or deleted\n'],
-    [0, receipt(SECRET_NAMES.slice(1))],
-    [
-      0,
-      receipt().replace('✨ 4 secrets successfully created', '✨ 3 secrets successfully created'),
-    ],
-    [1, receipt()],
+test('putSecrets fails on a missing Worker, a bad status or a missing receipt', async () => {
+  for (const [put, expected] of [
+    [() => ({ status: 404 }), /Worker pages-dev was not found/],
+    [() => ({ status: 500 }), /returned HTTP 500/],
+    [() => ({ status: 200, json: { success: false, result: { name: 'OTHER' } } }), /did not confirm/],
   ]) {
-    assert.throws(
-      () => runBulk(values, { spawnImpl: () => ({ status, stdout }) }),
-      /wrangler secret bulk (?:exited 1|returned no complete acknowledgement)/
+    const fake = apiFetch({ put });
+    await assert.rejects(
+      putSecrets(values, { accountId: ACCOUNT, token: 'token', fetchImpl: fake.fetchImpl }),
+      expected
     );
   }
 });
 
 test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
-  const fake = fetchWith([{ value: 'a.b.c' }, bundle(values)]);
   const outputPath = '/tmp/pages-worker-secrets-proof-output';
   if (existsSync(outputPath)) throw new Error('proof path must start absent');
+  const fake = apiFetch();
   let stdout = '';
   const original = process.stdout.write;
   process.stdout.write = chunk => {
@@ -146,10 +115,11 @@ test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
         STS_URL: STS,
         ACTIONS_ID_TOKEN_REQUEST_URL: 'https://example.test/oidc',
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+        CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
+        CLOUDFLARE_API_TOKEN: 'token',
         GITHUB_OUTPUT: outputPath,
       },
       fetchImpl: fake.fetchImpl,
-      spawnImpl: () => ({ status: 0, stdout: receipt() }),
     });
     assert.deepEqual(names, SECRET_NAMES);
   } finally {

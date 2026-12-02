@@ -83,7 +83,9 @@ const handler = async (req: Request): Promise<Response> => {
     createContext: async opts => {
       try {
         const ctx = await createTRPCContext({ ...opts, uts: kiloApiUtsProcedurePolicy(opts.info) });
-        if (ctx.credential === 'uts_session') ctx.interactiveUtsBrowser = true;
+        if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
+          ctx.interactiveUtsBrowser = true;
+        }
         return ctx;
       } catch (error) {
         if (error instanceof TRPCError) {

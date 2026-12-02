@@ -53,7 +53,13 @@ const foreign = 'ses_00000000000000000000000003';
 const originalRead = process.env[readFlag];
 const originalShare = process.env[shareFlag];
 
+type CurrentAuthority = Extract<
+  Awaited<ReturnType<typeof readBrowserAuthority>>,
+  { kind: 'current' }
+>;
+
 let owner: User;
+let authority: CurrentAuthority;
 let claimsOverrides: Record<string, unknown>;
 let issuerStatus: number;
 let workerStatus: number;
@@ -111,11 +117,12 @@ beforeEach(async () => {
     user: owner,
     authFailedResponse: null,
     browserSessionFamily: 'uts',
+    scopedUtsBrowserSession: true,
     webSessionId: sid,
     webSessionPepper: null,
   });
   jest.mocked(readBrowserAuthority).mockReset();
-  jest.mocked(readBrowserAuthority).mockResolvedValue({
+  authority = {
     kind: 'current',
     credential: `${handle}.none`,
     authority: {
@@ -133,7 +140,8 @@ beforeEach(async () => {
       reservation_expires_at: null,
       last_end_hash: null,
     },
-  });
+  };
+  jest.mocked(readBrowserAuthority).mockResolvedValue(authority);
   const { privateKey } = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign']);
   const client = createKiloWebClient({
     issuer,
@@ -241,6 +249,45 @@ it.each([
   }
 );
 
+it.each([
+  ['getSessionMessages', readFlag],
+  ['share', shareFlag],
+])('keeps %s on the legacy issuer for a nonexact selector', async (procedure, flag) => {
+  process.env[flag] = 'UTS';
+  expect((await send(procedure)).status).toBe(200);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
+});
+
+it('keeps a legacy browser cookie on legacy credentials when both switches are on', async () => {
+  process.env[readFlag] = 'uts';
+  process.env[shareFlag] = 'uts';
+  mockGetUserFromAuth.mockResolvedValue({ user: owner, authFailedResponse: null });
+  expect((await send('getSessionMessages')).status).toBe(200);
+  expect((await send('share')).status).toBe(200);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined, undefined]);
+});
+
+it('keeps fixed-cookie UTS sessions on legacy credentials when both switches are on', async () => {
+  process.env[readFlag] = 'uts';
+  process.env[shareFlag] = 'uts';
+  mockGetUserFromAuth.mockResolvedValue({
+    user: owner,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    webSessionId: sid,
+    webSessionPepper: null,
+  });
+  expect((await send('getSessionMessages')).status).toBe(200);
+  expect((await send('share')).status).toBe(200);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined, undefined]);
+});
+
 it('does not mint for organization rows, bearer requests, or an in-process caller with a browser context', async () => {
   process.env[readFlag] = 'uts';
   expect((await send('getSessionMessages', organization)).status).toBe(200);
@@ -252,6 +299,7 @@ it('does not mint for organization rows, bearer requests, or an in-process calle
     .createCaller({
       user: owner,
       credential: 'uts_session',
+      scopedUtsBrowserSession: true,
       webSessionId: sid,
       webSessionPepper: null,
       headersList: new Headers(headers),
@@ -276,6 +324,40 @@ it('fails closed without a current scoped browser authority', async () => {
   expect((await send('getSessionMessages')).status).toBe(401);
   expect(issuerScopes).toEqual([]);
   expect(workerCalls).toEqual([]);
+});
+
+it('refuses current browser authority for a different subject before minting', async () => {
+  process.env[shareFlag] = 'uts';
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    ...authority,
+    authority: { ...authority.authority, user_id: randomUUID() },
+  });
+  expect((await send('share')).status).toBe(401);
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a credential bound to the previous browser-session pepper', async () => {
+  process.env[readFlag] = 'uts';
+  mockGetUserFromAuth.mockResolvedValue({
+    user: owner,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    scopedUtsBrowserSession: true,
+    webSessionId: sid,
+    webSessionPepper: 'new-pepper',
+  });
+  expect((await send('getSessionMessages')).status).toBe(401);
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a worker origin that is not registered for the browser issuer environment', async () => {
+  process.env[readFlag] = 'uts';
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  if (setup === null) throw new Error('Missing browser-session fixture');
+  jest.mocked(browserSessionSetup).mockReturnValueOnce({ ...setup, environment: 'production' });
+  expect((await send('getSessionMessages')).status).toBe(503);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 
 it.each([

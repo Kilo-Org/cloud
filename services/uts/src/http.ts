@@ -2,8 +2,9 @@ import {
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
-  UTS_PAT_PROBE_PATH,
+  UTS_PAT_LOOKUP_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
+  UTS_PAT_PROBE_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -21,7 +22,13 @@ import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
 import type { AddressWindows } from './pat/address-limit';
-import { identityStorePatLookup, lookupPatHash, patStoreBinding } from './pat/lookup';
+import { handlePatLookup } from './pat/http';
+import {
+  UNSERVED_RETRY_SECONDS,
+  identityStorePatLookup,
+  lookupPatHash,
+  patStoreBinding,
+} from './pat/lookup';
 import { type PatProbeDeps, handlePatProbe } from './pat/probe';
 import { jsonResponse } from './responses';
 import { feedPublisher } from './revocation/publish';
@@ -174,11 +181,9 @@ function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbe
  * once the identity store is bound (src/oauth/routes.ts); the `/internal/` routes of the web app's
  * outbox (src/subjects/routes.ts), which answer 503 until the identity store exists; the bot-token
  * mint (src/bot-token/route.ts), off unless `BOT_TOKEN_POLICIES` lists policies; and the
- * account API (src/account/routes.ts) and the PAT probe route
- * (src/pat/probe.ts) once their identity-store configs are bound. Signer keys are served by the
- * `SignerKeys` entrypoint (src/signer-keys.ts), PAT lookups for verifiers by the `PatLookup`
- * entrypoint (src/pat/entrypoint.ts) and Worker subject operations by the `SubjectRevocation`
- * entrypoint (src/subjects/entrypoint.ts), never by this handler.
+ * account API and PAT probe once their identity-store configs are bound. External PAT verifiers
+ * use the scoped HTTPS lookup; Worker verifiers can instead use the `PatLookup` entrypoint.
+ * `SignerKeys` and `SubjectRevocation` are available only as Worker entrypoints.
  */
 export async function handleRequest(
   request: Request,
@@ -188,6 +193,23 @@ export async function handleRequest(
 ): Promise<Response> {
   const config = readConfig(env);
   const { pathname } = new URL(request.url);
+  if (pathname === UTS_PAT_LOOKUP_PATH) {
+    return await handlePatLookup(request, {
+      environment: config.environment,
+      callers: deployedStsCallers(config, ctx).patLookupCallers,
+      lookup: async hash => {
+        const binding = patStoreBinding(env);
+        if (binding.kind === 'unprovisioned') {
+          return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
+        }
+        return await lookupPatHash(
+          hash,
+          identityStorePatLookup(binding.connectionString, ctx),
+          patLookupsInFlight(env)
+        );
+      },
+    });
+  }
   const mint = options ?? {
     ...DEPLOYED,
     ...deployedStsCallers(config, ctx, undefined, env.UTS_WEB_AUTHORITY_CALLERS === 'on'),

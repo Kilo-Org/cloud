@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	c2220eaad01081012e3cdcf29766ff1b0c42689bf666cc5b4bdc641d102da632	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	2cb2c7c4661d401e09bafde846c35f4229929e4777f31049486b6cf4a41df4c1	none
+ENVIRONMENT.md	1b84eac1a4fcaca9c25a85a0d2105ba7c5bab7fb6df7a1fc253574f64520ae2d	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -796,7 +796,7 @@ packages/uts-contracts/src/home-widget.ts	720bb4948e35aaee2491b2916cb7c33649c6e7
 packages/uts-contracts/src/metadata.ts	0f03ddcb904b53206040ace5066b2963821c4645ce673cd9f4dd903cc2e18530	none
 packages/uts-contracts/src/oauth.ts	1488a12d729bab022c91730454b8c44231737aac6f8b908d5935e7b46cf80263	none
 packages/uts-contracts/src/revocation.ts	70740f4bbd4671ef675517fac3d5de16a2d29f5c62f160135877799553f16f7f	none
-packages/uts-contracts/src/scopes.ts	e3bc82d62297262cd65ccf53bcae233884f059f11d54473bbc042169b6c2a152	none
+packages/uts-contracts/src/scopes.ts	aeba5bafe1408eb91e9582c59d9a2dedfc4a1b7ac267982e87618e2c6fd3a4c0	none
 packages/uts-contracts/src/security.ts	509b2731f84439abf6ce1fcc989a2e5010c9fe51c5d62a4949d54e59b01f2dcc	none
 packages/uts-contracts/src/signin.ts	cd2a51d7d305c78b35399a654bec52c77ae788989353abe4cc911ac313b4304e	none
 packages/uts-contracts/src/token.ts	a54c4dde09f497798fa03abf3068647fe36abb55362b64ca00c70202a1228a4e	none
@@ -900,8 +900,8 @@ packages/web-shared/src/lib/trpc/init.test.ts	dffb6fd39173effe6a3a894f9bcb7315ac
 packages/web-shared/src/lib/trpc/init.ts	659644c6482c8ce33fca7bdcc97b83a70268178ff4bafe08911c15293490496d	none
 packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f5be4e67c9e424d86242bfefcd41940bb4a7	none
 packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	2609d0910924df932dce82363ef47215c0c7ace0ed9f23a3822609438964a0a5	none
-packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5fee18a0181d7494d9a4eee5ecaff2a29b3f379cd9afc9b444	none
-packages/web-shared/src/lib/user/server.ts	def71a7021ecf4f2211c8aa69498638e903ddec01a75aa72bc07a4f12dbbf5f6	none
+packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	910f509a58a871cf3ad199ae793a567d12bb47a5e0bc6408f624cec79888ffb8	none
+packages/web-shared/src/lib/user/server.ts	e3f3780fa4c9c2875fd2a3f9fbc26bcac0e7f3c20a780dd1deb522f6fda10a7d	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none
 packages/web-shared/src/lib/uts-bff/browser-session.ts	f400986a81067e92d7595df9ce94deb4d11801772669ebf3c69b3e1238d50962	none
 packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	3e5addbf097322b64531e3c864c53118b76fb2d5b65d5de42ba8c8a22432845b	none
@@ -1595,7 +1595,7 @@ services/uts/test/db/signin.test.ts	295afd6842fabc9f86f4486ee6348a726f7c919c1d0a
 services/uts/test/db/subjects.test.ts	8a0581ec57d6bf38109ea22c5b98609469bdecd7355a11541fc30e487b402b22	none
 services/uts/test/db/third-party.test.ts	079fe2e08d0c2005bec21d8ea5e56883a0766e0828cfc2b94fe2977ce36e181d	none
 services/uts/test/db/web-sessions.test.ts	07e7ce74e35f79e876c9d7ab7849473e24206bfd0d7f34b70a8e18556998e7b6	none
-services/uts/test/repo/scope-registry.test.ts	c8f89c13ffc0a6d679bca1447316f51116330862ccf6bb2dd9202fbb324eef55	none
+services/uts/test/repo/scope-registry.test.ts	a9ec54fa5c6b76f65cb4b8e56d74c20096ee73e97a924498499ebbf9cc14981c	none
 services/uts/test/repo/scope-registry.ts	b88dd9924914b9bedfee7e52304aad578e375eb948b1ef268e1232446121cf34	none
 services/uts/test/repo/worker-configs.test.ts	69387b183e292be19d881ee017989af33aeb1594fc492b821b9357c2e9a0855a	none
 services/uts/test/repo/worker-configs.ts	9a76181367976fa59dea785e95690a7b48208de877ad61dd63cb7f0a8be4c899	none

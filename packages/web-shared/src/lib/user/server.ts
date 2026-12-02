@@ -652,6 +652,7 @@ export type RequiredPermissions = {
    * credentials and leaves a usable session and refresh token behind.
    */
   allowRefusedAccountSelfCleanup?: boolean;
+  /** The legacy bearer's audience. The UTS verifier is always scoped to the Kilo API. */
   expectedAudience?: string;
   // Derive from an actual Request URL or fixed route path, never a request header.
   requestPathname?: string;
@@ -1381,9 +1382,6 @@ async function resolveKiloApiBearer(
   authorization: string | null
 ): Promise<GetAuthResponse | LegacyBearerPath> {
   if (opts.adminOnly) throw new Error('an admin route cannot accept UTS tokens');
-  if (opts.expectedAudience !== undefined && opts.expectedAudience !== KILO_API_AUDIENCE) {
-    throw new Error(`a UTS route serves ${KILO_API_AUDIENCE} only`);
-  }
   const acceptance = kiloApiBearerAcceptance();
   if (acceptance === null) {
     console.error(`kilo-api bearer: ${KILO_API_BEARER_ACCEPT_ENV} is outside the closed set`);

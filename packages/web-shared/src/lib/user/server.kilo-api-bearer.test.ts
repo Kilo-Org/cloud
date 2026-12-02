@@ -80,6 +80,7 @@ import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
   KILO_TOKEN_VERSION,
 } from '@kilocode/worker-utils/kilo-token';
+import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -108,7 +109,13 @@ let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
 
 beforeAll(async () => {
-  fixture = await createUtsFixture([PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ]);
+  fixture = await createUtsFixture([
+    PROFILE_READ,
+    OTHER_READ,
+    CREDITS_REDEEM,
+    MCP_READ,
+    KILO_API_UTS_SCOPES.exaSearch,
+  ]);
 });
 
 function utsToken(claims: Record<string, unknown> = {}): Promise<string> {
@@ -261,6 +268,30 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
     expect(result.user?.id).toBe(user.id);
     expect(result.userBearerFamily).toBeUndefined();
     expect(mockVerifierState).not.toHaveBeenCalled();
+  });
+
+  test('an Exa search keeps its legacy Gateway audience and requires an exact UTS API grant', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const scope = KILO_API_UTS_SCOPES.exaSearch;
+    const route: RequiredPermissions = {
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+      uts: { scope, requiresSession: true },
+    };
+
+    bearer(legacyTokenWithClaims(user, { aud: KILO_GATEWAY_AUDIENCE }));
+    expect((await getUserFromAuth(route)).user?.id).toBe(user.id);
+    bearer(legacyTokenWithClaims(user, { aud: 'kilo-api' }));
+    expect((await getUserFromAuth(route)).authFailedResponse?.status).toBe(401);
+    expect(mockVerifierState).not.toHaveBeenCalled();
+
+    const claims = { sub: user.id, client_id: 'kilo-mobile', sid: 'search-grant' };
+    bearer(await utsToken({ ...claims, scope }));
+    const search = await getUserFromAuth(route);
+    expect(search.user?.id).toBe(user.id);
+    expect(search.userBearerFamily).toBe('uts');
+    bearer(await utsToken({ ...claims, scope: PROFILE_READ }));
+    expect((await getUserFromAuth(route)).authFailedResponse?.status).toBe(403);
   });
 
   test('a route that did not opt in refuses a UTS token through the legacy path', async () => {

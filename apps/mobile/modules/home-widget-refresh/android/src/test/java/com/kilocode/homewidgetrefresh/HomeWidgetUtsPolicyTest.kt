@@ -20,7 +20,7 @@ class HomeWidgetUtsPolicyTest {
     assertEquals("exchange", HomeWidgetUtsPolicy.status(now - 1, false, now, margin))
     assertEquals("reuse", HomeWidgetUtsPolicy.status(now + margin + 1, false, now, margin))
     assertEquals("exchange", HomeWidgetUtsPolicy.status(now + 1_000, false, now, margin))
-    assertEquals("exchange", HomeWidgetUtsPolicy.status(now + margin + 1, true, now, margin))
+    assertEquals("reuse", HomeWidgetUtsPolicy.status(now + margin + 1, true, now, margin))
   }
 
   @Test

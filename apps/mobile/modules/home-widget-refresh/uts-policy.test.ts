@@ -9,10 +9,7 @@ import { expect, it } from 'vitest';
 
 import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
 
-const SOURCE = readFileSync(
-  new URL('ios/HomeWidgetUtsPolicy.swift', import.meta.url),
-  'utf8'
-);
+const SOURCE = readFileSync(new URL('ios/HomeWidgetUtsPolicy.swift', import.meta.url), 'utf8');
 
 // The widget target compiles this file beside the app module, so a decision
 // shared by both must not reach for a UI, security or Expo module.

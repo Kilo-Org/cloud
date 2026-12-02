@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { widgetUtsSupported } from './uts-widget-key';
+
 const native = vi.hoisted(() => ({ module: null as Record<string, unknown> | null }));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => native.module }));
-
-import { widgetUtsSupported } from './uts-widget-key';
 
 const entryPoints = {
   createUtsWidgetKey: vi.fn(),

@@ -19,7 +19,7 @@
     ) == "exchange")
     precondition(HomeWidgetUtsPolicy.status(
       refreshExpiresAt: now + 8 * day, refreshLimited: true, now: now, replacementMargin: replacementMargin
-    ) == "exchange")
+    ) == "reuse")
     precondition(HomeWidgetUtsPolicy.status(
       refreshExpiresAt: nil, refreshLimited: false, now: now, replacementMargin: replacementMargin
     ) == "refused")

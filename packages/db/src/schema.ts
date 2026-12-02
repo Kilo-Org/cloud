@@ -11092,6 +11092,11 @@ export const maintenance_windows = pgTable(
       .notNull()
       .$onUpdateFn(() => sql`now()`),
     cancelled_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Set once a notice pass had no failures and no eligible recipient was
+    // left, so later ticks stop rescanning the window.
+    notices_completed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Same, for the cancellation pass of a cancelled window.
+    cancellations_completed_at: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
     check('maintenance_windows_window_order_check', sql`${table.ends_at} > ${table.starts_at}`),
@@ -11118,19 +11123,20 @@ export const maintenance_window_notifications = pgTable(
     window_id: uuid()
       .notNull()
       .references(() => maintenance_windows.id, { onDelete: 'cascade' }),
-    organization_id: uuid()
-      .notNull()
-      .references(() => organizations.id, { onDelete: 'cascade' }),
+    organization_id: uuid().references(() => organizations.id, { onDelete: 'cascade' }),
     kind: text().$type<MaintenanceWindowNotificationKind>().notNull(),
     recipient: text().notNull(),
+    // Claim time. A row whose send never finished is re-taken once stale.
+    claimed_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     // Null while the send is in flight; the row stays as the claim. A failed
     // send deletes it so the next tick can retry.
     sent_at: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
-    uniqueIndex('UQ_maintenance_window_notifications_window_org_kind_recipient').on(
+    // One email per person per window and kind, even when the person is an
+    // owner/admin of several organizations in the audience.
+    uniqueIndex('UQ_maintenance_window_notifications_window_kind_recipient').on(
       table.window_id,
-      table.organization_id,
       table.kind,
       table.recipient
     ),

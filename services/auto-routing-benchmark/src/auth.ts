@@ -363,9 +363,10 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
   ): Promise<SharedSecretAttempt> {
     try {
       let admittedBySecret = false;
-      const refusal = (await legacyCheck(c, async () => {
-        admittedBySecret = true;
-      })) ?? undefined;
+      const refusal =
+        (await legacyCheck(c, async () => {
+          admittedBySecret = true;
+        })) ?? undefined;
       return admittedBySecret ? { outcome: 'admitted' } : { outcome: 'refused', refusal };
     } catch (error) {
       return { outcome: 'unavailable', error };

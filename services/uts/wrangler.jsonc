@@ -42,9 +42,7 @@
     // WebAuthn related origin that the app host lists (design 5.14).
     "WEBAUTHN_RP_ID": "app.kilo.ai",
     "WEBAUTHN_ORIGINS": "https://uts.kiloapps.io",
-    // The identity-store login rotation (src/rotation/config.ts) ships off; turning it on here
-    // belongs to the later rotation phase, after STS delivers UTS_HYPERDRIVE_SWITCH_TOKEN, the login
-    // seeds sit in /db-switch/uts and the origins are pinned (README, "Login rotation").
+    // Login rotation remains off until its STS bundle is provisioned and the origins are pinned.
     "LOGIN_ROTATION": "off",
     // The authority gate of the single-account canary: until it is on, the import and authority
     // routes answer 503 (src/subjects/routes.ts). The import stays pinned to the separate
@@ -63,6 +61,10 @@
     "SIGNIN_APPLE_CLIENT_ID": "ai.kilo.web",
     "SIGNIN_APPLE_TEAM_ID": "X96D76J65Z",
     "SIGNIN_APPLE_KEY_ID": "H8XABLNQ68",
+    "ATTEST_APPLE_TEAM_ID": "X96D76J65Z",
+    "ATTEST_APPLE_BUNDLE_ID": "com.kilocode.kiloapp",
+    "ATTEST_PLAY_INTEGRITY_PACKAGE_NAME": "com.kilocode.kiloapp",
+    "ATTEST_PLAY_INTEGRITY_CERT_DIGESTS": "89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:47:07:0C:CE:B6:0E:CB:E7:73:38:9D:6B",
     // The public half of the `kilo-web` client key (src/bff/client-auth.ts): the web app signs its
     // private-key JWTs with the private half, UTS_KILO_WEB_CLIENT_KEY in the web workload's STS
     // bundle. Each environment has its own key pair; test/repo refuses one key in two environments
@@ -100,15 +102,19 @@
   // services/audit-relay consumes; only UTS produces to it, so the consumer accepts only UTS
   // streams from it (design 8.1).
   "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts" }] },
-  // The STS secrets broker as caller `uts` (policy services/sts/policy/uts.yaml): the UTS bundle
-  // from /workloads/uts, the only source of the runtime secrets and of the rotation job's switch
-  // token (README, "Runtime secrets" and "Login rotation").
+  // Runtime secrets and the login rotation job use separate STS callers and bundles.
   "services": [
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "uts" },
+    },
+    {
+      "binding": "STS_ROTATION",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "uts-login-rotation" },
     },
   ],
   // Every minute: keep the 8 audit shard relays running, maintain audit partitions, OAuth rows and

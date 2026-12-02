@@ -53,6 +53,11 @@ scopes:
 # protocol's one token one audience and one scope, and refuses a second entry for an audience
 # (MintRequestSchema); both scopes share the uts audience, so the web app asks for each in its own
 # mint request and STS has no per-policy exact-request restriction to add.
+# The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
+# attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
+# those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Its credential selector
+# AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT stays `legacy-only` until it moves, so the grant alone
+# changes no traffic. It is a production grant only, like every phase 2 C1 grant.
 # UTS_BROWSER_COHORT_KEY and UTS_KILO_WEB_CLIENT_KEY are secrets only: the browser-session cohort
 # key is read through the Web runtime reader on the exact production target and in the staging
 # custom environment, which also keeps its existing kilo-web client key grant for the staging
@@ -89,6 +94,7 @@ environmentGrants:
       - UTS_BROWSER_COHORT_KEY
   production:
     audiences:
+      - byok-kms
       - bouncer
       - code-review
       - user-data-export
@@ -104,8 +110,11 @@ environmentGrants:
       - kilo-chat
       - cloud-agent-next
       - uts
+      - ai-attribution
       - uts-feed
     scopes:
+      - byok-kms:envelope.create
+      - byok-kms:envelope.decrypt
       - bouncer:decide
       - bouncer:usage.write
       - bouncer:signup.decide
@@ -142,6 +151,8 @@ environmentGrants:
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read
+      - ai-attribution:admin.read
+      - ai-attribution:admin.write
       - uts-feed:revocation.read
     secrets:
       - INTERNAL_API_SECRET

@@ -90,6 +90,12 @@ export const KILO_API_UTS_SCOPES = {
    * permission, interrupt, reject. The extension holds it.
    */
   cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
+  /** `modelPreferences.get`. */
+  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
+  /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
+  modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
+  /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
+  exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
 } as const;
 export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
 
@@ -113,6 +119,12 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /**
+   * The client ids this receiver admits, enforced here after the UTS verification. The shared
+   * verifier must not enforce a registry client list itself: the Gateway applies its own CI
+   * policy after verification, so a scope's registry clients do not bound every receiver.
+   */
+  allowedClients?: readonly string[];
 };
 
 /**

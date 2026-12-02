@@ -185,6 +185,37 @@ describe('utsSignedOrganizationId', () => {
     expect(await utsSignedOrganizationId('Bearer not-a-jwt')).toBeUndefined();
     expect(await utsSignedOrganizationId(null)).toBeUndefined();
   });
+
+  test.each([
+    ['modelPreferences.get', 'query', 'kilo-api:model-preferences.read'],
+    ['modelPreferences.setLastSelected', 'mutation', 'kilo-api:model-preferences.write'],
+    ['modelPreferences.clearLastSelected', 'mutation', 'kilo-api:model-preferences.write'],
+    ['modelPreferences.addFavorite', 'mutation', 'kilo-api:model-preferences.write'],
+    ['modelPreferences.removeFavorite', 'mutation', 'kilo-api:model-preferences.write'],
+    ['modelPreferences.setFavorites', 'mutation', 'kilo-api:model-preferences.write'],
+  ] as const)('%s takes %s', (path, type, scope) => {
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls(type, path))).toEqual({
+      scope,
+      allowedClients: ['kilo-extension'],
+    });
+  });
+
+  test('the model preference writes share one scope in a batch', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'modelPreferences.setLastSelected', 'modelPreferences.addFavorite')
+      )
+    ).toEqual({ scope: 'kilo-api:model-preferences.write', allowedClients: ['kilo-extension'] });
+  });
+
+  test('a model preference read beside a write needs two scopes', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'modelPreferences.get', 'modelPreferences.addFavorite')
+      )
+    ).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
 });
 
 describe('policy table against the router', () => {

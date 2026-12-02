@@ -17,9 +17,9 @@ export const maxDuration = 300;
 // write to finish inside `maxDuration`.
 const BUILD_BUDGET_MS = 200_000;
 
-// A run that outlives its 5-minute schedule interval must not be joined by the
-// next one. The TTL stays above `maxDuration`, so a run that is killed without
-// releasing the lock still frees it.
+// A run must not be joined by another, such as a manual trigger or a schedule
+// shortened to speed up a backfill. The TTL stays above `maxDuration`, so a run
+// that is killed without releasing the lock still frees it.
 const RUN_LOCK_NAME = 'usage-hourly-rollup';
 const RUN_LOCK_TTL_MS = 330_000;
 

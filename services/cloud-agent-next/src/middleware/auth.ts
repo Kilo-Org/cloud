@@ -86,6 +86,12 @@ function canonicalOrganizationId(value: string): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+const soleWorktreeDelete = {
+  scope: 'cloud-agent-next:worktrees.delete-sole-session',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 const pendingInteractionsReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getPendingInteractions: pendingInteractionsRead },
@@ -96,7 +102,25 @@ const allocationOffersReaderGate = createUtsUserGate({
   routes: { getSandboxSelectionOptions: allocationOffersRead },
 });
 
-/** The scopes this deployment dispatches, so the metadata advertises only what a token can use. */
+const soleWorktreeDeleteReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { deleteWorktree: soleWorktreeDelete },
+});
+
+function acceptsPendingInteractions(env: HonoContext['Bindings']): boolean {
+  return env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+}
+
+function acceptsAllocationOffersRead(env: HonoContext['Bindings']): boolean {
+  return env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
+}
+
+function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
+  return (
+    env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true' && env.USER_BEARER_ACCEPT === 'legacy-and-uts'
+  );
+}
+
 function readerMetadataGate(env: HonoContext['Bindings']) {
   const routes: Record<string, UtsUserRoute> = {
     'sessions.read': cloudAgentOperationRoutes['sessions.read'],
@@ -105,8 +129,11 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
     routes.getPendingInteractions = pendingInteractionsRead;
   }
-  if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
+  if (acceptsAllocationOffersRead(env)) {
     routes.getSandboxSelectionOptions = allocationOffersRead;
+  }
+  if (acceptsSoleWorktreeDelete(env)) {
+    routes.deleteWorktree = soleWorktreeDelete;
   }
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
@@ -142,7 +169,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
     const authHeader = c.req.header('authorization');
     const executionCtx = requestContext(c);
-    const pathname = new URL(c.req.url).pathname;
+    const url = new URL(c.req.url);
+    const { pathname } = url;
     const procedureName = extractProcedureName(pathname);
     const cloudAgentAuthorityAllowed =
       procedureName === 'prepareSession' ||
@@ -166,38 +194,29 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
-        c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+        acceptsPendingInteractions(c.env);
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
-        c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
+        acceptsAllocationOffersRead(c.env);
+      const scopedDelete =
+        c.req.method === 'POST' &&
+        pathname === '/trpc/deleteWorktree' &&
+        url.search === '' &&
+        acceptsSoleWorktreeDelete(c.env);
       if (
         (acceptance === null || acceptance.uts) &&
-        c.req.method === 'GET' &&
-        (readRoute !== null || pendingInteractionsReadRoute || offersRead)
+        (scopedDelete ||
+          (c.req.method === 'GET' && (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
-        const decision = offersRead
-          ? await allocationOffersReaderGate.decide(
-              token,
-              env,
-              'getSandboxSelectionOptions',
-              waitUntil
-            )
-          : readRoute !== null
-            ? await cloudAgentOperationGate.decide(
-                token,
-                env,
-                readRoute.route,
-                waitUntil,
-                readRoute.requestOrg
-              )
-            : await pendingInteractionsReaderGate.decide(
-                token,
-                env,
-                'getPendingInteractions',
-                waitUntil
-              );
+        const decision = scopedDelete
+          ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
+          : offersRead
+            ? await allocationOffersReaderGate.decide(token, env, 'getSandboxSelectionOptions', waitUntil)
+            : readRoute !== null
+              ? await cloudAgentOperationGate.decide(token, env, readRoute.route, waitUntil, readRoute.requestOrg)
+              : await pendingInteractionsReaderGate.decide(token, env, 'getPendingInteractions', waitUntil);
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
@@ -225,6 +244,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
             }
             c.set('utsAllocationOffersUserId', userId);
             c.set('utsAllocationOffersOrganizationId', org);
+          } else if (scopedDelete) {
+            c.set('utsSoleWorktreeDeleteUserId', userId);
           } else {
             c.set('utsSessionReaderUserId', userId);
             if (org !== null) c.set('utsSessionReaderOrganizationId', org);

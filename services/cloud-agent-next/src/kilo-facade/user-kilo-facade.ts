@@ -1,4 +1,5 @@
 import { cli_sessions_v2, organization_memberships } from '@kilocode/db/schema';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { logger } from '../logger.js';
 import {
   cloudAgentWorktreeIdSchema,
@@ -725,18 +726,16 @@ async function defaultInterruptPrompt(params: {
   env: Env;
   userId: string;
   cloudAgentSessionId: string;
-}): Promise<{ success: boolean; message?: string }> {
+}): Promise<Response> {
   const receipt = await interruptControlSession({
     env: params.env,
     ownerId: params.userId,
     sessionId: params.cloudAgentSessionId,
   });
-  return receipt?.state === 'rejected'
-    ? { success: false, message: receipt.message }
-    : {
-        success: receipt !== undefined,
-        ...(receipt ? {} : { message: 'No session work to interrupt' }),
-      };
+  if (receipt?.state === 'workspace-stop-retry') {
+    return facadeError(409, 'KILO_WORKSPACE_STOP_RETRY_REQUIRED', WORKSPACE_STOP_RETRY_MESSAGE);
+  }
+  return Response.json(true);
 }
 
 async function handleAbortMutation(params: {
@@ -745,7 +744,8 @@ async function handleAbortMutation(params: {
   cloudAgentSessionId: string;
   deps?: KiloFacadeRequestDeps;
 }): Promise<Response> {
-  await (params.deps?.interruptPrompt ?? defaultInterruptPrompt)({
+  if (params.deps?.interruptPrompt === undefined) return defaultInterruptPrompt(params);
+  await params.deps.interruptPrompt({
     env: params.env,
     userId: params.userId,
     cloudAgentSessionId: params.cloudAgentSessionId,

@@ -3,6 +3,7 @@ import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { decodeJwt } from 'jose';
 import * as z from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { utsScopeEntry } from '@kilocode/uts-contracts';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import {
   AuthContextError,
@@ -21,10 +22,6 @@ import {
  * needs. Only ordinary self-scoped procedures whose scope is already registered belong here: never
  * an admin, step-up, test, debug, KiloClaw, credential, cross-resource or cost-incurring
  * procedure. Every other procedure takes the legacy bearer only.
- *
- * The Cloud Agent session procedures are the extension's and mobile's own account's reads and
- * writes. A `refreshWorktreeChanges` captures and replaces the stored snapshot, so it needs the
- * write scope; everything else maps by the method shape below.
  */
 export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
@@ -57,7 +54,23 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'organizations.cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'modelPreferences.get': KILO_API_UTS_SCOPES.modelPreferencesRead,
+  'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.clearLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.addFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.removeFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.setFavorites': KILO_API_UTS_SCOPES.modelPreferencesWrite,
 };
+
+/**
+ * The scopes whose tRPC receiver also admits only the registry's clients. The Chat procedures are
+ * the extension's own; every other listed procedure keeps its historical client behavior, and the
+ * shared verifier never enforces a registry client list.
+ */
+const KILO_API_UTS_CLIENT_ENFORCED_SCOPES: ReadonlySet<KiloApiUtsScope> = new Set([
+  KILO_API_UTS_SCOPES.modelPreferencesRead,
+  KILO_API_UTS_SCOPES.modelPreferencesWrite,
+]);
 
 /**
  * The UTS policy of one `/api/trpc` request, from its parsed procedure paths. A request with no
@@ -110,9 +123,16 @@ export function kiloApiUtsProcedurePolicy(
   // compares the input target with it before any membership check. Every other procedure is
   // personal: a signed-organization token is refused there, and a personal grant reaches an
   // organization procedure without the claim, where the membership check applies.
-  return kiloApiUtsProcedureIsTargetBound(info) && signedOrganizationId !== undefined
-    ? { scope, organizationId: signedOrganizationId }
-    : { scope };
+  const allowedClients = KILO_API_UTS_CLIENT_ENFORCED_SCOPES.has(scope)
+    ? utsScopeEntry(scope)?.allowedClients
+    : undefined;
+  return {
+    scope,
+    ...(allowedClients !== undefined && { allowedClients }),
+    ...(signedOrganizationId !== undefined && kiloApiUtsProcedureIsTargetBound(info) && {
+      organizationId: signedOrganizationId,
+    }),
+  };
 }
 
 const routingClaimsSchema = z.object({

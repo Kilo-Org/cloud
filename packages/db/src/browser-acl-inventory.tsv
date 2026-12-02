@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	c2220eaad01081012e3cdcf29766ff1b0c42689bf666cc5b4bdc641d102da632	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	f28212fd649a01abfc54c5d84b7caca670001e1f6190c58191bf2643427a0f98	none
+ENVIRONMENT.md	275052a38a6f8930073e6ac4bfc771247b2cc6e3817d7526f6ee1b18ff8cd845	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -594,7 +594,7 @@ apps/web/src/lib/security-agent/db/security-audit-report.test.ts	2e000137edd6b6c
 apps/web/src/lib/security-agent/router/audit-report-staff-guard.test.ts	29a53a5b538a176289ced22d0e0f14f1662f4abe42c89ec6cac8ba20d540fc49	none
 apps/web/src/lib/security-agent/router/shared-handlers.ts	a3a3fc56f30b4fed383d17bd72aa74c459e8838f6cc672c83721252b20c470e8	none
 apps/web/src/lib/security-agent/services/audit-log-service.ts	62eabbb52205fb3af00a9172df96f8ae4079279a43cc62aac6c3f4a5cb176a06	none
-apps/web/src/lib/session-ingest-client.ts	67d0b6cb30a4fb1a25edb2e32cf20ab745b7715f6c0feeabb1bdb5a6b782372c	none
+apps/web/src/lib/session-ingest-client.ts	9961ccd0552954edbe814d8daf364b921028aec5ac747877e9b038a9a9c679cb	none
 apps/web/src/lib/signup-source.test.ts	3a2b4b3206985ecd85716d2dcc8d79e2a51f9217ad7dcfbe539c07e337d890a4	none
 apps/web/src/lib/signup-source.ts	932299bb2ae98c6bda64f38def8053a20f54f9ef923beb92d7c2ae0e17301068	none
 apps/web/src/lib/slack-bot/model-allow-list.test.ts	f47eccb19269c6e7de7fe2d2a0c38bbe013fc9c546a80442e1468590be1e9265	none
@@ -899,14 +899,14 @@ packages/web-shared/src/lib/sts-secret-read-failure.ts	79160eadfcd754d58435956fe
 packages/web-shared/src/lib/sts-secret-reader.test.ts	ed9fda5cff35c2a3d69821c4bd833ea3065a096dcca0f9fc2be5b4fabbb2782e	none
 packages/web-shared/src/lib/sts-secret-transport.test.ts	2623098e6790d651562ea77b32905205abc515ed296db4488b6899c5d0fbc018	none
 packages/web-shared/src/lib/trpc/init.test.ts	dffb6fd39173effe6a3a894f9bcb7315acbbcadd36262650d98034877faf08c8	none
-packages/web-shared/src/lib/trpc/init.ts	4ac19079d1ef857126a69c82264e89e3933e2e0dd23430b13c614ac92a4b2251	none
+packages/web-shared/src/lib/trpc/init.ts	e9acb76d65ef7b9574aadc04b4179b75d1496d410ad403347bb85fa7ad46b8c5	none
 packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f5be4e67c9e424d86242bfefcd41940bb4a7	none
 packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	a8728f9c5484a0b4815d265bfacf125eccd1a6f0398d15bc31009885653ba48e	none
 packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5fee18a0181d7494d9a4eee5ecaff2a29b3f379cd9afc9b444	none
 packages/web-shared/src/lib/user/server.ts	0d902bc7cec9f7a2d79f1d80ea7ec651d4d02953f0bb4498226cc11910ba803e	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none
 packages/web-shared/src/lib/uts-bff/browser-session.ts	f400986a81067e92d7595df9ce94deb4d11801772669ebf3c69b3e1238d50962	none
-packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	9054f5d02e65a9eba4c6863994ede0771ca1094cec00521e6f6d9e2ba6e95153	none
+packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	612c2114e3cd4a7ec54e75a090b9c36766dd4fc21a7295fb1af4d227e5f07136	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	ab5b9fe8f82d8cfb57e1db34f3768e9e64d70ebaf944e74ed96e552059eeb46e	none
 packages/web-shared/src/lib/uts-bff/web-authority-drain.ts	96e95434b698c934bc596c04b7519b9536194f2810941debc7d8fef21ccc148f	none
@@ -940,7 +940,7 @@ services/auto-routing-benchmark/scripts/router-ledger.py	26bcfed94190972dde57935
 services/auto-routing-benchmark/scripts/router-study.py	1205b2d61f948dab3a5fd5f1ae1e836fffc5ee4709b6cbf61cf5fc13226ec4b9	none
 services/auto-routing-benchmark/scripts/test_router_ledger.py	9b7c448034712a118df61a55c0ede24504be6be24db0f0b599c6d5ee20c23879	none
 services/auto-routing-benchmark/scripts/test_router_study.py	0effa0737eb8aab0b13eebdfed2875b8670b9d488c298537daec4180ce59e670	none
-services/auto-routing-benchmark/src/auth.ts	5eedf06b937e75e7adb1752847d900ab86e321eb9e5084b63eb23165c2daa316	none
+services/auto-routing-benchmark/src/auth.ts	807f4238826191062df40b3bf0d7570ea42b20e1df6dc199d8f2321ca644e0bf	none
 services/auto-routing-benchmark/src/case-inference-store.test.ts	22ac854c54cf5053489c4f8ba5784aa128858f5e28d37bad3e78cfe5ed007f96	none
 services/auto-routing-benchmark/src/case-inference.ts	845a5919602f43ad0a0ef62ca90a97a449329ca30b702b8677624e9c0f4394b4	none
 services/auto-routing-benchmark/src/container-auth.test.ts	39faffb9c28ddd5ea6401351e96811876a799b7ae3de0c131a25043ae2458cab	none
@@ -958,7 +958,7 @@ services/auto-routing-benchmark/src/run-process-job.test.ts	20e994ddd605e0dad896
 services/auto-routing-benchmark/src/run.ts	e1bf10641c505dc7d8b9b0aa3b983602f8ac8ef20b77c8ccfbd8734456761335	none
 services/auto-routing-benchmark/src/scheduler.ts	22a25f6f46f186f70e70cf3de0228252c81398c26cd1a8863c55e5b290803ca5	none
 services/auto-routing-benchmark/src/secrets.ts	96bcbd50fb8961b1be13d62fe758387dc81e2e91e05244fb2a5d61523fce7d7c	none
-services/auto-routing-benchmark/wrangler.jsonc	1fdabb64e56f71927d72397636737c0ed270af749a61e6b24ac6d168395105af	none
+services/auto-routing-benchmark/wrangler.jsonc	9461e5ff0accbdad2380f0231d47654e65ea8bec19d1e93f73490e1c8be3b7b7	none
 services/auto-routing/README.md	b18caf794701492c2a611ee4b82e4dc08053d9230cc11c8f10fd1e3182290839	none
 services/auto-routing/src/admin-classifier-analytics.ts	75dd1c3e8c240caa9fb6e5e8434004ea9d0e4ec1e7601b440ad7cd758e014a22	none
 services/auto-routing/src/auth.ts	49e7ff1807673d27db0de7ce1494292d3d321b8f0205a1f9d55268b733505fae	none

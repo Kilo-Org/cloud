@@ -1923,12 +1923,12 @@ function makeNote(overrides: {
   };
 }
 
-function mockNotePage(notes: TestNote[]) {
+function mockNotePage(notes: TestNote[], pagination?: Record<string, string>) {
   mockFetch.mockImplementationOnce((_url: string) =>
     Promise.resolve({
       ok: true,
       json: async () => notes,
-      headers: { get: () => null },
+      headers: new Headers(pagination),
     })
   );
 }
@@ -2062,10 +2062,58 @@ describe('observeKiloReviewNotes', () => {
     expect(observation.complete).toBe(true);
     expect(observation.otherAuthorMarker).toBe(true);
     expect(observation.trustedNotes).toEqual([
-      { noteId: 32, body: 'newer <!-- kilo-review -->' },
-      { noteId: 31, body: 'older <!-- kilo-review -->' },
+      { noteId: 32, body: 'newer <!-- kilo-review -->', updatedAt: '2026-01-03T00:00:00Z' },
+      { noteId: 31, body: 'older <!-- kilo-review -->', updatedAt: '2026-01-02T00:00:00Z' },
     ]);
     expect(JSON.stringify(observation)).not.toContain('stranger <!-- kilo-review -->');
+  });
+
+  it.each([
+    { 'x-next-page': '2' },
+    { link: '<https://example.com/api/v4/notes?per_page=100&page=2>; rel="next"' },
+  ] as Record<string, string>[])(
+    'reads a later summary without x-total-pages: %j',
+    async headers => {
+      mockTokenUser();
+      mockNotePage([makeNote({ id: 34, body: 'ordinary comment', authorId: 42 })], headers);
+      mockNotePage([makeNote({ id: 35, body: '<!-- kilo-review --> summary', authorId: 42 })]);
+
+      const observation = await observeKiloReviewNotes('test-token', 'group/project', 7);
+
+      expect(observation.complete).toBe(true);
+      expect(observation.trustedNotes.map(note => note.noteId)).toEqual([35]);
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+      expect(new URL(String(mockFetch.mock.calls[2][0])).searchParams.get('page')).toBe('2');
+      expect(new URL(String(mockFetch.mock.calls[2][0])).hostname).toBe('gitlab.com');
+    }
+  );
+
+  it('cannot establish the end of a full page with no pagination headers', async () => {
+    mockTokenUser();
+    mockNotePage(
+      Array.from({ length: 100 }, (_, index) =>
+        makeNote({ id: index + 1, body: 'ordinary comment', authorId: 42 })
+      )
+    );
+
+    await expect(observeKiloReviewNotes('test-token', 'group/project', 7)).resolves.toEqual({
+      complete: false,
+      trustedNotes: [],
+      otherAuthorMarker: false,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports an incomplete observation when a next page exceeds the scan bound', async () => {
+    mockTokenUser();
+    mockNotePageOf([makeNote({ id: 1, body: 'ordinary comment', authorId: 42 })], 101);
+
+    await expect(observeKiloReviewNotes('test-token', 'group/project', 7)).resolves.toEqual({
+      complete: false,
+      trustedNotes: [],
+      otherAuthorMarker: false,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   it('reports a complete scan with no markers as no trusted note and no other author', async () => {
@@ -2095,7 +2143,9 @@ describe('observeKiloReviewNotes', () => {
     const observation = await observeKiloReviewNotes('test-token', 'group/project', 7);
 
     expect(observation.complete).toBe(false);
-    expect(observation.trustedNotes).toEqual([{ noteId: 36, body: hugeBody }]);
+    expect(observation.trustedNotes).toEqual([
+      { noteId: 36, body: hugeBody, updatedAt: '2026-01-02T00:00:00Z' },
+    ]);
   });
 
   it('propagates identity lookup failures rather than reporting absence', async () => {
@@ -2675,7 +2725,7 @@ describe('merge request note reads', () => {
     mockNotePageOf([makeNote({ id: 5000, body: 'note', authorId: 77 })], 101);
 
     await expect(findKiloReviewNote('test-token', 'group/project', 7)).rejects.toThrow(
-      'GitLab pagination limit exceeded: MR note listing returned more than 100 pages'
+      'GitLab MR note listing was incomplete'
     );
   });
 

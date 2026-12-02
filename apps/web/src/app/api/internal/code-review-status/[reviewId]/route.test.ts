@@ -2,6 +2,7 @@ import { describe, expect, it, jest, afterEach, beforeEach } from '@jest/globals
 import type { NextRequest } from 'next/server';
 import type * as nextServerModule from 'next/server';
 import type * as codeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
+import { gitLabPublicationMarker } from '@/lib/code-reviews/summary/gitlab-publication-marker';
 import type * as analyticsDbModule from '@/lib/code-reviews/analytics/db';
 import type * as platformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
 import type {
@@ -276,6 +277,7 @@ const REVIEW_ID = '00000000-0000-0000-0000-000000000001';
 /** A genuine GitLab summary note; fake adapter evidence returns it by default. */
 const VERIFIED_GITLAB_NOTE_BODY =
   '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
+const GITLAB_NOTE_UPDATED_AT = '2025-01-01T00:01:00Z';
 let defaultCallbackToken: string;
 
 function makeRequest(
@@ -517,7 +519,9 @@ beforeEach(async () => {
   mockFindKiloReviewNote.mockResolvedValue({ noteId: 88, body: 'existing note body' });
   mockObserveKiloReviewNotes.mockResolvedValue({
     complete: true,
-    trustedNotes: [{ noteId: 88, body: VERIFIED_GITLAB_NOTE_BODY }],
+    trustedNotes: [
+      { noteId: 88, body: VERIFIED_GITLAB_NOTE_BODY, updatedAt: GITLAB_NOTE_UPDATED_AT },
+    ],
     otherAuthorMarker: false,
   });
   mockFailCodeReviewAttemptAndParentForMissingPublication.mockResolvedValue('applied');
@@ -5182,7 +5186,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       const verifiedBody = '<!-- kilo-review -->\n## Code Review Summary\n\nVerified findings';
       mockObserveKiloReviewNotes.mockResolvedValue({
         complete: true,
-        trustedNotes: [{ noteId: 88, body: verifiedBody }],
+        trustedNotes: [{ noteId: 88, body: verifiedBody, updatedAt: GITLAB_NOTE_UPDATED_AT }],
         otherAuthorMarker: false,
       });
       mockFindKiloReviewNote.mockResolvedValue({ noteId: 88, body: 'should-not-be-used' });
@@ -5465,6 +5469,102 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       });
     }
 
+    describe.each([false, true])('with analytics enabled: %s', analytics => {
+      beforeEach(() => {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeGitLabReview({
+            previous_summary_body: VERIFIED_GITLAB_NOTE_BODY,
+            previous_summary_observed: true,
+          })
+        );
+        mockGetLatestCodeReviewAttempt.mockResolvedValue(
+          makeAttempt({ analytics_enabled_at_dispatch: analytics })
+        );
+        mockGitLabReviewIntegration();
+      });
+
+      it('fails without changing an untouched prior note', async () => {
+        mockObserveKiloReviewNotes.mockResolvedValue({
+          complete: true,
+          trustedNotes: [
+            {
+              noteId: 88,
+              body: VERIFIED_GITLAB_NOTE_BODY,
+              updatedAt: '2024-12-31T23:59:00Z',
+            },
+          ],
+          otherAuthorMarker: false,
+        });
+
+        const response = await POST(
+          makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockFailCodeReviewAttemptAndParentForMissingPublication).toHaveBeenCalledTimes(1);
+        expect(mockFinalizeCompletedCodeReviewWithAnalytics).not.toHaveBeenCalled();
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+        expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
+        expect(mockCreateMRNote.mock.calls[0]?.[3]).toContain(missingMarker);
+        expect(mockSetCommitStatus.mock.calls.map(call => call[3])).toEqual(['failed']);
+        expect(mockAddReactionToMR.mock.calls.map(call => call[3])).toEqual(['confused']);
+      });
+
+      it('allows a same-body update made after the attempt started', async () => {
+        mockObserveKiloReviewNotes.mockResolvedValue({
+          complete: true,
+          trustedNotes: [
+            {
+              noteId: 88,
+              body: VERIFIED_GITLAB_NOTE_BODY.replace(
+                '<!-- kilo-review -->',
+                `<!-- kilo-review -->\n${gitLabPublicationMarker(attemptId)}`
+              ),
+              updatedAt: '2025-01-01T00:00:00Z',
+            },
+          ],
+          otherAuthorMarker: false,
+        });
+        const response = await POST(
+          makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+        expect(mockFinalizeCompletedCodeReviewWithAnalytics).toHaveBeenCalledTimes(
+          analytics ? 1 : 0
+        );
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledTimes(analytics ? 0 : 1);
+        expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+          attemptId,
+          'unchanged'
+        );
+        expect(mockSetCommitStatus.mock.calls.map(call => call[3])).toEqual(['success']);
+        expect(mockAddReactionToMR.mock.calls.map(call => call[3])).toEqual(['tada']);
+      });
+    });
+
+    it('counts missing-summary notice delivery failure without logging the provider error', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGitLabReviewIntegration();
+      mockMissingObservation();
+      mockCreateMRNote.mockRejectedValueOnce(new Error('provider response fixture'));
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).toHaveBeenCalledTimes(1);
+      const { logExceptInTest } = jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+        logExceptInTest: jest.Mock;
+      };
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'code_review_gitlab_summary_missing_notice_send_failed' })
+      );
+      expect(JSON.stringify(logExceptInTest.mock.calls)).not.toContain('provider response fixture');
+    });
+
     it('fails the accepted attempt and parent and sends failed signals on confirmed missing', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
       mockGitLabReviewIntegration();
@@ -5568,7 +5668,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       const body = '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
       mockObserveKiloReviewNotes.mockResolvedValue({
         complete: true,
-        trustedNotes: [{ noteId: 88, body }],
+        trustedNotes: [{ noteId: 88, body, updatedAt: GITLAB_NOTE_UPDATED_AT }],
         otherAuthorMarker: false,
       });
 
@@ -5803,7 +5903,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGitLabReviewIntegration();
       mockObserveKiloReviewNotes.mockResolvedValue({
         complete: true,
-        trustedNotes: [{ noteId: 77, body: MODEL_NOT_FOUND_SUMMARY_BODY }],
+        trustedNotes: [
+          { noteId: 77, body: MODEL_NOT_FOUND_SUMMARY_BODY, updatedAt: GITLAB_NOTE_UPDATED_AT },
+        ],
         otherAuthorMarker: false,
       });
 

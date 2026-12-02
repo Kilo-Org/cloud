@@ -1161,8 +1161,9 @@ async function verifyGitLabSummaryForCompletion(params: {
   review: CloudAgentCodeReview;
   integration: PlatformIntegration;
   accessToken: string;
+  attempt: CloudAgentCodeReviewAttempt | null;
 }): Promise<GitLabReviewSummaryVerification> {
-  const { review, integration, accessToken } = params;
+  const { review, integration, accessToken, attempt } = params;
   const observation = await observeKiloReviewNotes(
     accessToken,
     review.repo_full_name,
@@ -1171,6 +1172,8 @@ async function verifyGitLabSummaryForCompletion(params: {
   );
   return verifyGitLabReviewSummaryPublication({
     observation,
+    attemptId: attempt?.id ?? null,
+    attemptStartedAt: attempt?.started_at ?? attempt?.created_at ?? null,
     previousSummaryBody: review.previous_summary_body,
     previousSummaryObserved: review.previous_summary_observed,
   });
@@ -1422,6 +1425,7 @@ export async function POST(
           review,
           integration,
           accessToken: gitlabPublicationAccessToken,
+          attempt: latestAttempt,
         });
       } catch {
         verification = { kind: 'unknown', reason: 'lookup_error' };
@@ -2285,14 +2289,13 @@ export async function POST(
             missingNotice,
             gitlabAccessToken
           );
-        } catch (summaryError) {
+        } catch {
           logExceptInTest(
-            '[code-review-status] Failed to create missing-summary notice:',
-            summaryError
+            JSON.stringify({ event: 'code_review_gitlab_summary_missing_notice_send_failed' })
           );
-          captureException(summaryError, {
+          captureMessage('GitLab missing-summary notice delivery failed', {
             tags: { source: 'code-review-status-missing-summary-notice' },
-            extra: { reviewId, platform: reviewPlatform },
+            level: 'warning',
           });
         }
       }

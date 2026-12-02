@@ -80,6 +80,13 @@ export type ControlPlanePreparationStep = (typeof CONTROL_PLANE_PREPARATION_STEP
  */
 export const CONTROL_PLANE_WRAPPER_FINALIZING_EVENT = 'wrapper_finalizing';
 
+export const gitLabReviewRecoveryWarningSchema = z.enum([
+  'unverified',
+  'submission_rejected',
+  'submission_timeout',
+]);
+export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
+
 /**
  * Setup-command lifecycle events the wrapper sends inside `session.events`.
  * The Session DO renders them as per-command preparation steps. `command` is

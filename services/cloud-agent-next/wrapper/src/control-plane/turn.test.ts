@@ -4506,6 +4506,11 @@ describe('GitHub review publication recovery', () => {
 });
 
 describe('GitLab review publication recovery', () => {
+  function recoveryWarnings(frames: ControlPlaneWrapperFrame[]) {
+    return eventFrames(frames).filter(
+      event => event.properties.gitLabReviewRecoveryWarning !== undefined
+    );
+  }
   const gitlabReviewSpec = () =>
     routeSpec({
       createdOnPlatform: 'code-review',
@@ -4582,6 +4587,16 @@ describe('GitLab review publication recovery', () => {
     await settle();
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
     expect(h.client(spec).prompts).toHaveLength(2);
+    expect(recoveryWarnings(h.frames)).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+        },
+      },
+    ]);
   });
 
   it('suppresses the nudge on the canonical prompt here-doc post after a text-only turn', async () => {
@@ -4657,11 +4672,25 @@ describe('GitLab review publication recovery', () => {
       h.manager.observeKiloEvent(completedKiloTurn());
       await settle();
       expect(h.client(spec).prompts).toHaveLength(2);
-      if (result === 'reject') submission.reject(new Error('recovery rejected'));
+      if (result === 'reject') submission.reject(new Error('provider response fixture'));
       else h.fireTimeout(15_000);
       await settle();
       expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
       expect(h.client(spec).prompts).toHaveLength(2);
+      expect(recoveryWarnings(h.frames)).toEqual([
+        {
+          type: 'error',
+          properties: {
+            error:
+              result === 'reject'
+                ? 'Review publication recovery submission failed'
+                : 'Review publication recovery submission timed out',
+            fatal: false,
+            gitLabReviewRecoveryWarning:
+              result === 'reject' ? 'submission_rejected' : 'submission_timeout',
+          },
+        },
+      ]);
     }
   );
 });

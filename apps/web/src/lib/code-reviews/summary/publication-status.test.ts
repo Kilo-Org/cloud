@@ -1,3 +1,4 @@
+import { gitLabPublicationMarker } from './gitlab-publication-marker';
 import {
   COUNCIL_VERDICT_BLOCK_END,
   COUNCIL_VERDICT_BLOCK_START,
@@ -241,7 +242,7 @@ describe('verifyGitLabReviewSummaryPublication', () => {
 
   function verify(params: {
     complete?: boolean;
-    trustedNotes?: Array<{ noteId: number; body: string }>;
+    trustedNotes?: Array<{ noteId: number; body: string; updatedAt?: string }>;
     otherAuthorMarker?: boolean;
     previousSummaryBody?: string | null;
     previousSummaryObserved?: boolean | null;
@@ -249,9 +250,14 @@ describe('verifyGitLabReviewSummaryPublication', () => {
     return verifyGitLabReviewSummaryPublication({
       observation: {
         complete: params.complete ?? true,
-        trustedNotes: params.trustedNotes ?? [],
+        trustedNotes: (params.trustedNotes ?? []).map(note => ({
+          updatedAt: '2026-01-03T00:00:00Z',
+          ...note,
+        })),
         otherAuthorMarker: params.otherAuthorMarker ?? false,
       },
+      attemptId: 'attempt-1',
+      attemptStartedAt: '2026-01-02T00:00:00Z',
       previousSummaryBody: params.previousSummaryBody ?? null,
       previousSummaryObserved: params.previousSummaryObserved ?? true,
     });
@@ -266,7 +272,7 @@ describe('verifyGitLabReviewSummaryPublication', () => {
     });
   });
 
-  it('reports unchanged when the trusted note matches the prior summary', () => {
+  it('verifies a fresh edit even when the summary content is unchanged', () => {
     const result = verify({
       trustedNotes: [{ noteId: 7, body: currentSummary }],
       previousSummaryBody: previousSummaryWithHistoryFooter,
@@ -274,6 +280,30 @@ describe('verifyGitLabReviewSummaryPublication', () => {
     });
 
     expect(result).toMatchObject({ kind: 'verified', status: 'unchanged' });
+  });
+
+  it('does not credit an older genuine summary to the accepted attempt', () => {
+    expect(
+      verify({
+        trustedNotes: [{ noteId: 7, body: currentSummary, updatedAt: '2026-01-01T00:00:00Z' }],
+      })
+    ).toEqual({ kind: 'missing' });
+  });
+
+  it('does not credit an edit carrying a different attempt marker, even with a fresh timestamp', () => {
+    const body = currentSummary.replace(
+      KILO_REVIEW_MARKER,
+      `${KILO_REVIEW_MARKER}\n${gitLabPublicationMarker('attempt-2')}`
+    );
+
+    expect(verify({ trustedNotes: [{ noteId: 7, body }] })).toEqual({ kind: 'missing' });
+  });
+
+  it('returns unknown when a genuine trusted summary has no usable edit time', () => {
+    expect(verify({ trustedNotes: [{ noteId: 7, body: currentSummary, updatedAt: '' }] })).toEqual({
+      kind: 'unknown',
+      reason: 'publication_time_unavailable',
+    });
   });
 
   it('confirms missing for a complete scan with no marker at all', () => {
@@ -368,9 +398,9 @@ describe('verifyGitLabReviewSummaryPublication', () => {
     expect(verify({ complete: false })).toEqual({ kind: 'unknown', reason: 'incomplete_scan' });
   });
 
-  it('verifies a genuine trusted note even when the scan is incomplete', () => {
+  it('does not verify a note when an incomplete scan may have missed a newer note', () => {
     expect(
       verify({ complete: false, trustedNotes: [{ noteId: 12, body: currentSummary }] })
-    ).toMatchObject({ kind: 'verified', noteId: 12 });
+    ).toEqual({ kind: 'unknown', reason: 'incomplete_scan' });
   });
 });

@@ -10,6 +10,11 @@ import {
   REVIEW_SUMMARY_NOT_PUBLISHED_MARKER,
 } from '../terminal-reason-copy';
 import type { GitLabKiloReviewNotesObservation } from '@/lib/integrations/platforms/gitlab/adapter';
+import {
+  gitLabPublicationMarker,
+  readGitLabPublicationMarker,
+  stripGitLabPublicationMarker,
+} from './gitlab-publication-marker';
 
 const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
 
@@ -98,10 +103,11 @@ const AUTHORED_SUMMARY_SECTIONS = new Set(
  * only inside collapsed history, or whose current section is a failure notice,
  * proves no publication.
  */
-function isGenuineCurrentReviewSummary(body: string): boolean {
-  const section = currentSummarySection(body);
+function isGenuineCurrentReviewSummary(section: string): boolean {
   if (!section.startsWith(KILO_REVIEW_MARKER)) return false;
-  const current = section.slice(KILO_REVIEW_MARKER.length).trim();
+  const current = stripGitLabPublicationMarker(
+    section.slice(KILO_REVIEW_MARKER.length).trim()
+  ).trim();
   if (current.length === 0) return false;
   if (current.includes(REVIEW_SUMMARY_NOT_PUBLISHED_MARKER)) return false;
   return !AUTHORED_SUMMARY_SECTIONS.has(current);
@@ -111,7 +117,8 @@ function isGenuineCurrentReviewSummary(body: string): boolean {
 export type GitLabReviewSummaryUnknownReason =
   | 'lookup_error'
   | 'other_author_marker'
-  | 'incomplete_scan';
+  | 'incomplete_scan'
+  | 'publication_time_unavailable';
 
 /** Verdict for the web GitLab publication gate. */
 export type GitLabReviewSummaryVerification =
@@ -128,38 +135,51 @@ export type GitLabReviewSummaryVerification =
  * Decide whether a GitLab completion published a summary, from one bounded
  * note observation.
  *
- * Only the newest trusted (current-credential-author) note is read: a genuine
- * current summary section verifies publication and is reused for classification
- * and update, and an older genuine note cannot fall back behind a newer authored
- * notice or an empty current section. A different-author marker, or an
- * incomplete scan, is unknown: author identity can change when a project token
- * is rotated, and a partial scan cannot prove absence. Only a complete scan with
- * no genuine latest trusted note and no other-author marker is a confirmed
- * missing publication.
+ * A genuine summary must carry the accepted attempt's marker, or for an
+ * unmarked note, have changed after the attempt began.
  */
 export function verifyGitLabReviewSummaryPublication(params: {
   observation: GitLabKiloReviewNotesObservation;
+  attemptId: string | null;
+  attemptStartedAt: string | null;
   previousSummaryBody: string | null;
   previousSummaryObserved: boolean | null;
 }): GitLabReviewSummaryVerification {
   const { observation } = params;
-  const latest = observation.trustedNotes[0];
+  if (!observation.complete) return { kind: 'unknown', reason: 'incomplete_scan' };
 
-  if (latest !== undefined && isGenuineCurrentReviewSummary(latest.body)) {
-    return {
-      kind: 'verified',
-      noteId: latest.noteId,
-      body: latest.body,
-      status: classifyCodeReviewPublication({
-        kind: 'summary',
-        summaryBody: latest.body,
-        previousSummaryBody: params.previousSummaryBody,
-        previousSummaryObserved: params.previousSummaryObserved,
-      }),
-    };
+  const latest = observation.trustedNotes[0];
+  const section = latest === undefined ? '' : currentSummarySection(latest.body);
+
+  if (latest !== undefined && isGenuineCurrentReviewSummary(section)) {
+    const marker = readGitLabPublicationMarker(
+      section.slice(KILO_REVIEW_MARKER.length).trimStart()
+    );
+    const attemptMarker =
+      params.attemptId === null ? null : gitLabPublicationMarker(params.attemptId);
+    const updatedAt = Date.parse(latest.updatedAt);
+    const startedAt = Date.parse(params.attemptStartedAt ?? '');
+    if (
+      attemptMarker === null ||
+      (marker === null && (!Number.isFinite(updatedAt) || !Number.isFinite(startedAt)))
+    ) {
+      return { kind: 'unknown', reason: 'publication_time_unavailable' };
+    }
+    if (marker === null ? updatedAt > startedAt : marker === attemptMarker) {
+      return {
+        kind: 'verified',
+        noteId: latest.noteId,
+        body: latest.body,
+        status: classifyCodeReviewPublication({
+          kind: 'summary',
+          summaryBody: latest.body,
+          previousSummaryBody: params.previousSummaryBody,
+          previousSummaryObserved: params.previousSummaryObserved,
+        }),
+      };
+    }
   }
 
-  if (!observation.complete) return { kind: 'unknown', reason: 'incomplete_scan' };
   if (observation.otherAuthorMarker) return { kind: 'unknown', reason: 'other_author_marker' };
 
   return { kind: 'missing' };

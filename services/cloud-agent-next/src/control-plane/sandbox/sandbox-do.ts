@@ -73,6 +73,7 @@ import {
 import { commandFailureNote, promptWithCommandFailureNote } from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
+  gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
@@ -4924,6 +4925,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
     current: boolean
   ): void {
     if (!current) return;
+    for (const event of frame.events) {
+      if (event.type !== 'error' || event.properties.fatal !== false) continue;
+      const reason = gitLabReviewRecoveryWarningSchema.safeParse(
+        event.properties.gitLabReviewRecoveryWarning
+      );
+      if (reason.success) {
+        logger
+          .withFields({
+            event: 'code_review_gitlab_publication_recovery_warning',
+            reason: reason.data,
+          })
+          .warn('GitLab review publication recovery warning');
+      }
+    }
     this.notifications.enqueue(frame.sessionId, {
       kind: 'events',
       payload: { events: frame.events },

@@ -14,6 +14,7 @@ import {
   type ControlPlanePromptPayload,
   type ControlPlaneRouteSpec,
   type ControlPlaneWrapperFrame,
+  type GitLabReviewRecoveryWarning,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
@@ -378,9 +379,22 @@ export function createTurnManager(deps: TurnManagerDeps) {
     deps.emit({ type: 'session.events', sessionId, events });
   }
 
-  function emitWarning(sessionId: string, message: string): void {
+  function emitWarning(
+    sessionId: string,
+    message: string,
+    gitLabReviewRecoveryWarning?: GitLabReviewRecoveryWarning
+  ): void {
     log(`turn: warning - ${message}`);
-    emitEvents(sessionId, [{ type: 'error', properties: { error: message, fatal: false } }]);
+    emitEvents(sessionId, [
+      {
+        type: 'error',
+        properties: {
+          error: message,
+          fatal: false,
+          ...(gitLabReviewRecoveryWarning === undefined ? {} : { gitLabReviewRecoveryWarning }),
+        },
+      },
+    ]);
   }
 
   /** The runtime's current execution for this route's root, or undefined when none is live. */
@@ -647,7 +661,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
             void finalize(turn);
           });
         },
-        warn: message => emitWarning(route.sessionId, message),
+        warn: (message, reason) => emitWarning(route.sessionId, message, reason),
       });
     }
     ensureTick();

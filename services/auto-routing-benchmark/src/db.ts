@@ -3113,7 +3113,7 @@ export function recordLaneFailureStatement(
     rep: number;
     chunk: number;
     shard: number;
-    failureClass: BenchmarkProfileFailureClass;
+    failureClass: BenchmarkProfileFailureClass | 'server_misconfigured';
     failedAtIso: string;
   }
 ) {
@@ -3143,7 +3143,7 @@ export async function recordLaneFailure(
     rep: number;
     chunk: number;
     shard: number;
-    failureClass: BenchmarkProfileFailureClass;
+    failureClass: BenchmarkProfileFailureClass | 'server_misconfigured';
   },
   failedAtIso: string = new Date().toISOString()
 ): Promise<void> {

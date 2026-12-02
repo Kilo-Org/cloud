@@ -804,15 +804,16 @@ describe('a reply that never reached admission', () => {
   });
 
   it.each([
-    ['explicit non-retryable refusal', 'refused', false, 'server_misconfigured'],
-    ['no admission marker', null, false, 'admission_unknown'],
-    ['retryable refusal', 'refused', true, 'admission_unknown'],
+    ['exact refusal', 'refused', 'server_misconfigured', false, 'server_misconfigured'],
+    ['no admission marker', null, 'server_misconfigured', false, 'admission_unknown'],
+    ['retryable refusal', 'refused', 'server_misconfigured', true, 'admission_unknown'],
+    ['payer reason on a 500', 'refused', 'payment_refused', false, 'admission_unknown'],
   ] as const)(
     'classifies a Gateway configuration error with %s',
-    async (_label, admission, retryable, code) => {
+    async (_label, admission, reason, retryable, code) => {
       gatewayReplies = [
         Response.json(
-          { error: { code: 'server_misconfigured', reason: 'server_misconfigured', retryable } },
+          { error: { code: 'server_misconfigured', reason, retryable } },
           { status: 500, headers: admission === null ? {} : admissionHeaders(admission) }
         ),
       ];

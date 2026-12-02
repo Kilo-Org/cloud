@@ -970,6 +970,9 @@ const server = createServer(
               job,
               proxy
             );
+            // A trusted stop belongs to the result on both the live and callback deliveries.
+            stop = proxy?.stop ?? null;
+            const caseResponse = stop === null ? response : { ...response, stop };
             if (response.cancelled) {
               cancelled = true;
               category = 'cancelled';
@@ -980,18 +983,12 @@ const server = createServer(
               outcome = {
                 kind: 'cancelled',
                 spawned: true,
-                ...(hasEmittedEvent(response.stdoutLines) ? { response } : {}),
+                ...(stop !== null || hasEmittedEvent(response.stdoutLines)
+                  ? { response: caseResponse }
+                  : {}),
               };
             } else {
-              // The Worker stopped this case (pause, no payer, infrastructure, permanently
-              // failed). It is a trusted refusal marker, so it rides with the result
-              // independent of cost or stderr text.
-              if (proxy?.stop) stop = proxy.stop;
-              outcome = {
-                kind: 'completed',
-                response,
-                ...(stop === null ? {} : { stop }),
-              };
+              outcome = { kind: 'completed', response: caseResponse };
               category = response.timedOut
                 ? 'timeout'
                 : response.exitCode === 0
@@ -1038,11 +1035,7 @@ const server = createServer(
                 stopHeaders
               );
             } else if (outcome.kind === 'completed') {
-              sendResponse(
-                200,
-                stop === null ? outcome.response : { ...outcome.response, stop },
-                stopHeaders
-              );
+              sendResponse(200, outcome.response, stopHeaders);
             } else if (failure) sendResponse(500, { error: failure });
             else sendResponse(503, { error: 'container is stopping' });
             if (callback && !responseSettled) {

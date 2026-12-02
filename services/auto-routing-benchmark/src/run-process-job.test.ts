@@ -1639,6 +1639,10 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
+      expect(recordLaneFailure).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        expect.objectContaining({ failureClass: 'server_misconfigured' })
+      );
       expect(deferChunk).not.toHaveBeenCalled();
       expect(restartPaidCase).not.toHaveBeenCalled();
       expect(savePendingDeciderOutput).not.toHaveBeenCalled();

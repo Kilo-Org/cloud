@@ -409,6 +409,14 @@ function refusalReason(body: unknown): string | null {
   return typeof reason === 'string' && reason.length > 0 ? reason : null;
 }
 
+function unclassifiedRefusal(status: number): Response {
+  return stopResponse(
+    'infra_unavailable',
+    failure('admission_unknown', 'The gateway refused this case without a classifiable reason.'),
+    status >= 400 ? status : 503
+  );
+}
+
 /**
  * A streaming reply that stays complete for the native writer.
  *
@@ -739,10 +747,10 @@ export async function handleCaseInference(
         );
 
       const refusalBody: unknown = await response.json().catch(() => null);
-      if (
-        response.status === 500 &&
-        BenchmarkCaseInferenceMisconfiguredSchema.safeParse(refusalBody).success
-      ) {
+      if (response.status === 500) {
+        if (!BenchmarkCaseInferenceMisconfiguredSchema.safeParse(refusalBody).success) {
+          return unclassifiedRefusal(500);
+        }
         return stopResponse(
           'server_misconfigured',
           failure('server_misconfigured', 'The benchmark Gateway receiver is misconfigured.'),
@@ -850,14 +858,7 @@ export async function handleCaseInference(
       // A refusal this route cannot classify: it may already have committed work, so it must
       // not be graded and must not be replayed automatically. Answer our own trusted ambiguous
       // stop instead of forwarding a body the runner would have to interpret.
-      return stopResponse(
-        'infra_unavailable',
-        failure(
-          'admission_unknown',
-          'The gateway refused this case without a classifiable reason.'
-        ),
-        response.status >= 400 ? response.status : 503
-      );
+      return unclassifiedRefusal(response.status);
     }
   }
 }

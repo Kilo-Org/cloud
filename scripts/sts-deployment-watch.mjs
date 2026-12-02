@@ -112,14 +112,25 @@ const MAX_LOG_BYTES = 4 * 1024 * 1024;
 const LOG_HOSTS = ['github.com', 'githubusercontent.com', 'blob.core.windows.net'];
 
 /**
- * Newest first, bounded, and unfiltered: after an Actions outage GitHub's filtered run index
- * (`branch=`, `event=`, `status=`) served pages hours stale while the unfiltered one was current,
- * so the run history is read here and filtered client-side. Five attempt reads, three receipts.
+ * Newest first, unfiltered, and paged to the seven-day floor: after an Actions outage GitHub's
+ * filtered run index (`branch=`, `event=`, `status=`) served pages hours stale while the unfiltered
+ * one was current, so the history is read here and filtered client-side. GitHub caps a page at 100
+ * runs; the page bound keeps a pathological history bounded. Attempt and receipt reads are separate
+ * caps: five attempt reads, five receipt rows, three receipts.
  */
 const RUNS_PAGE = 'per_page=100';
-const isScheduledMainRun = run => run.event === 'schedule' && run.head_branch === 'main';
+const RUNS_PER_PAGE = 100;
+const MAX_RUN_PAGES = 30;
+const isMainRun = run => run.head_branch === 'main';
+const isScheduledMainRun = run => run.event === 'schedule' && isMainRun(run);
 const SCHEDULE_ATTEMPT_READS = 5;
+const HEALTH_RECEIPT_ROWS = 5;
 const MAX_RECEIPT_CHECKS = 3;
+
+/** One page of a workflow's unfiltered run history, newest first. */
+function runsPageUrl(gh, workflow, page) {
+  return `${gh.api}/actions/workflows/${workflow}/runs?${RUNS_PAGE}&page=${page}`;
+}
 
 /** A coverage-loss page keyed to its blind interval, so a manual check does not repeat it. */
 export const COVERAGE_PREFIX = 'sts-watch-coverage: ';
@@ -462,39 +473,51 @@ async function attemptOf(fetchImpl, gh, runId, attempt, options) {
 /**
  * The newest scheduled run whose automatic attempt 1 concluded success. Rerun rows are not
  * trusted for the scheduled lane, so their attempt 1 is read (bounded); a failure there is not a
- * baseline, even when a later rerun succeeded. `exhausted` says the inspected history held no
- * automatic success, and `none` says there were no completed scheduled runs at all.
+ * baseline, even when a later rerun succeeded. The unfiltered history is paged until a success is
+ * found, the history ends, or the seven-day floor is reached: `exhausted` says no automatic
+ * success was found in the retained history (the scan may be truncated), and `none` says the whole
+ * history was read and holds no scheduled run at all.
  */
-export async function scheduledWatermark(fetchImpl, gh) {
-  const body = await getJson(
-    fetchImpl,
-    `${gh.api}/actions/workflows/${WATCH_WORKFLOW}/runs?${RUNS_PAGE}`,
-    gh.headers
-  );
-  const rows = (body.workflow_runs ?? []).filter(isScheduledMainRun);
-  if (rows.length === 0) return { none: true };
+export async function scheduledWatermark(fetchImpl, gh, now) {
+  const floor = now - MAX_WINDOW_MS;
+  let scheduled = 0;
+  let complete = false;
   let reads = 0;
-  for (const run of rows) {
-    let automatic;
-    if ((run.run_attempt ?? 1) === 1) {
-      // Only a finished first attempt can supply the baseline; an in-progress one cannot.
-      if (run.status !== 'completed' || run.conclusion !== 'success') continue;
-      automatic = { conclusion: run.conclusion, run_started_at: run.run_started_at };
-    } else {
-      // A rerun row, even in progress, keeps its completed attempt 1 as the scheduled record.
-      if (reads >= SCHEDULE_ATTEMPT_READS) return { exhausted: true, rows: rows.length };
-      reads += 1;
-      try {
-        automatic = await attemptOf(fetchImpl, gh, run.id, 1);
-      } catch {
-        // An unreadable attempt 1 is an unknown watermark, never an older row's success.
-        return { exhausted: true, rows: rows.length };
+  for (let page = 1; page <= MAX_RUN_PAGES; page += 1) {
+    const body = await getJson(fetchImpl, runsPageUrl(gh, WATCH_WORKFLOW, page), gh.headers);
+    const pageRows = body.workflow_runs ?? [];
+    for (const pageRow of pageRows) {
+      if (!isScheduledMainRun(pageRow)) continue;
+      scheduled += 1;
+      let automatic;
+      if ((pageRow.run_attempt ?? 1) === 1) {
+        // Only a finished first attempt can supply the baseline; an in-progress one cannot.
+        if (pageRow.status !== 'completed' || pageRow.conclusion !== 'success') continue;
+        automatic = { conclusion: pageRow.conclusion, run_started_at: pageRow.run_started_at };
+      } else {
+        // A rerun row, even in progress, keeps its completed attempt 1 as the scheduled record.
+        if (reads >= SCHEDULE_ATTEMPT_READS) return { exhausted: true, rows: scheduled };
+        reads += 1;
+        try {
+          automatic = await attemptOf(fetchImpl, gh, pageRow.id, 1);
+        } catch {
+          // An unreadable attempt 1 is an unknown watermark, never an older row's success.
+          return { exhausted: true, rows: scheduled };
+        }
       }
+      if (automatic?.conclusion === 'success')
+        return { id: String(pageRow.id), startedAt: automatic.run_started_at, rows: scheduled };
     }
-    if (automatic?.conclusion === 'success')
-      return { id: String(run.id), startedAt: automatic.run_started_at, rows: rows.length };
+    if (pageRows.length < RUNS_PER_PAGE) {
+      complete = true;
+      break;
+    }
+    const oldest = pageRows[pageRows.length - 1];
+    const at = Date.parse(oldest.run_started_at ?? oldest.created_at);
+    if (Number.isFinite(at) && at < floor) break;
   }
-  return { exhausted: true, rows: rows.length };
+  if (!scheduled && complete) return { none: true };
+  return { exhausted: true, rows: scheduled };
 }
 
 /**
@@ -697,8 +720,9 @@ async function lastCheck(env, fetchImpl, gh) {
 
 /**
  * Up to three previous health checks, newest first: this run's earlier attempts, then the newest
- * completed runs. A failed middle attempt is retained so an earlier delivered receipt can be found
- * after it.
+ * completed runs on main, whatever their event (a manual run delivers the same page and receipt).
+ * The unfiltered history is paged until enough rows are read. A failed middle attempt is retained
+ * so an earlier delivered receipt can be found after it.
  */
 async function priorHealthChecks(env, fetchImpl, gh) {
   const candidates = [];
@@ -717,15 +741,18 @@ async function priorHealthChecks(env, fetchImpl, gh) {
       }
     }
   }
-  const body = await getJson(
-    fetchImpl,
-    `${gh.api}/actions/workflows/${HEALTH_WORKFLOW}/runs?${RUNS_PAGE}`,
-    gh.headers
-  );
-  for (const row of body.workflow_runs ?? []) {
-    if (!isScheduledMainRun(row) || row.status !== 'completed') continue;
-    if (row.conclusion !== 'success' && row.conclusion !== 'failure') continue;
-    candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
+  let completed = 0;
+  for (let page = 1; page <= MAX_RUN_PAGES && completed < HEALTH_RECEIPT_ROWS; page += 1) {
+    const body = await getJson(fetchImpl, runsPageUrl(gh, HEALTH_WORKFLOW, page), gh.headers);
+    const pageRows = body.workflow_runs ?? [];
+    for (const row of pageRows) {
+      if (!isMainRun(row) || row.status !== 'completed') continue;
+      if (row.conclusion !== 'success' && row.conclusion !== 'failure') continue;
+      candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
+      completed += 1;
+      if (completed >= HEALTH_RECEIPT_ROWS) break;
+    }
+    if (pageRows.length < RUNS_PER_PAGE) break;
   }
   const seen = new Set();
   const unique = candidates.filter(item => {
@@ -781,7 +808,7 @@ async function priorHealthReceipt(env, fetchImpl, gh, currentWatermarkId) {
 export async function watch({ env, fetch: fetchImpl, now }) {
   requireEnv(env, ['CLOUDFLARE_TOKEN', 'GITHUB_TOKEN', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID']);
   const gh = github(env);
-  const scheduled = await scheduledWatermark(fetchImpl, gh);
+  const scheduled = await scheduledWatermark(fetchImpl, gh, now);
   const previousStart = scheduled.startedAt ? Date.parse(scheduled.startedAt) : null;
   const exhausted = scheduled.exhausted === true;
   let workflowCreatedAt = null;
@@ -917,7 +944,7 @@ export async function health({ env, fetch: fetchImpl, now }) {
     `${gh.api}/actions/workflows/${WATCH_WORKFLOW}`,
     gh.headers
   );
-  const scheduled = await scheduledWatermark(fetchImpl, gh);
+  const scheduled = await scheduledWatermark(fetchImpl, gh, now);
   const currentId = scheduled.id ?? null;
   const stale =
     scheduled.exhausted === true
@@ -961,7 +988,7 @@ export async function health({ env, fetch: fetchImpl, now }) {
  * scheduled id opens a page; an unreadable history pages, because a missing receipt must not
  * silence the episode.
  */
-export async function healthFailure({ env, fetch: fetchImpl }) {
+export async function healthFailure({ env, fetch: fetchImpl, now = Date.now() }) {
   const gh = github(env);
   const server = env.GITHUB_SERVER_URL ?? 'https://github.com';
   const runUrl = `${server}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
@@ -970,7 +997,7 @@ export async function healthFailure({ env, fetch: fetchImpl }) {
   let readOk = false;
   let currentId = null;
   try {
-    const scheduled = await scheduledWatermark(fetchImpl, gh);
+    const scheduled = await scheduledWatermark(fetchImpl, gh, now);
     readOk = true;
     currentId = scheduled.id ?? null;
   } catch {

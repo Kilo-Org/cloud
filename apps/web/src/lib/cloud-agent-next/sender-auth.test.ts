@@ -147,8 +147,9 @@ describe('Cloud Agent Next Web sender', () => {
 
   it('mints the exact prepare scope from the pinned local STS issuer to the pinned loopback Worker in development', async () => {
     const { mint, mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({
-      VERCEL_ENV: undefined,
-      VERCEL_TARGET_ENV: undefined,
+      VERCEL: undefined,
+      VERCEL_ENV: 'development',
+      VERCEL_TARGET_ENV: 'development',
       STS_URL: 'http://localhost:8825',
       CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
     });
@@ -192,6 +193,20 @@ describe('Cloud Agent Next Web sender', () => {
       VERCEL_TARGET_ENV: undefined,
       STS_URL: stsUrl,
       CLOUD_AGENT_NEXT_API_URL: workerUrl,
+    });
+    await expect(new CloudAgentNextClient(userBearer).health()).rejects.toThrow();
+    expect(mintFrom).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses the local STS path on a Vercel deployment even with the pinned loopback origins', async () => {
+    const { mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: '1',
+      VERCEL_ENV: 'development',
+      VERCEL_TARGET_ENV: 'development',
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
     });
     await expect(new CloudAgentNextClient(userBearer).health()).rejects.toThrow();
     expect(mintFrom).not.toHaveBeenCalled();

@@ -52,10 +52,16 @@ function resolveSender(variable: SenderSwitch, url: string): ResolvedSender {
     return 'sts';
   }
   // Local development: the receiver requires Web STS there too, so allow the
-  // exact pinned loopback Worker with a loopback STS issuer, and nothing else.
+  // exact pinned loopback Worker with the pinned local STS issuer, and
+  // nothing else. A local run is outside Vercel (`VERCEL` unset) with the
+  // Vercel env labels unset or `development`, as `next dev` sets them.
+  const localLabels =
+    (process.env.VERCEL_ENV === undefined || process.env.VERCEL_ENV === 'development') &&
+    (process.env.VERCEL_TARGET_ENV === undefined ||
+      process.env.VERCEL_TARGET_ENV === 'development');
   if (
-    process.env.VERCEL_ENV === undefined &&
-    process.env.VERCEL_TARGET_ENV === undefined &&
+    process.env.VERCEL === undefined &&
+    localLabels &&
     localWorkerOrigin !== null &&
     url === localWorkerOrigin &&
     localStsIssuer() !== null

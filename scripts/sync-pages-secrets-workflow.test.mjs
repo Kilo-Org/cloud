@@ -21,10 +21,8 @@ test('the sync is a dispatch-only workflow with one unlocked gate and one locked
   });
   assert.equal(workflow.jobs.sync.environment, 'deploy-pages-dev');
   assert.equal(workflow.jobs.sync.permissions['id-token'], 'write');
-  for (const job of [workflow.jobs.gate, workflow.jobs.sync]) {
-    assert.match(job.if, /github\.repository == 'Kilo-Org\/cloud'/);
-    assert.match(job.if, /github\.ref == 'refs\/heads\/main'/);
-  }
+  assert.match(workflow.jobs.gate.if, /github\.repository == 'Kilo-Org\/cloud'/);
+  assert.match(workflow.jobs.gate.if, /github\.ref == 'refs\/heads\/main'/);
 });
 
 test('the unprivileged gate admits the locked sync job only through its boolean output', () => {

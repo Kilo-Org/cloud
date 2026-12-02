@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   WEB_CRON_EXECUTION_HEADER,
   WEB_CRON_MINUTE_MS,
+  type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
 import worker, { scheduledJobs } from './worker';
@@ -45,8 +46,8 @@ describe('the Web cron calendar', () => {
     expect(missed('2026-01-01T00:10:00Z')).toHaveLength(1);
     expect(missed('2026-01-01T00:11:00Z')).toEqual([]);
     expect(missed('2026-01-01T01:10:00Z')).toHaveLength(1);
-    expect(missed('2026-01-03T00:10:00Z')).toHaveLength(1);
-    expect(missed('2026-01-03T01:10:00Z')).toEqual([]);
+    expect(missed('2026-01-02T23:10:00Z')).toHaveLength(1);
+    expect(missed('2026-01-03T00:10:00Z')).toEqual([]);
   });
 });
 
@@ -63,20 +64,18 @@ describe('Web cron delivery', () => {
     WEB_APP_ORIGIN: 'http://127.0.0.1:9',
     JOB_QUEUE: {} as Queue<never>,
     STS: {
-      async mintTokens(): Promise<MintResult> {
+      async mintTokens(request: MintRequest): Promise<MintResult> {
         await Promise.resolve();
         return {
           status: 'ok',
-          tokens: [
-            {
-              status: 'issued',
-              audience: 'web',
-              scope: 'web:cron.agent-briefing',
-              token: 'signed-fixture',
-              jti: 'fixture-jti',
-              expiresAt: Math.floor(Date.now() / 1000) + 240,
-            },
-          ],
+          tokens: request.tokens.map(entry => ({
+            status: 'issued' as const,
+            audience: entry.audience,
+            scope: entry.scope,
+            token: 'signed-fixture',
+            jti: 'fixture-jti',
+            expiresAt: Math.floor(Date.now() / 1000) + 240,
+          })),
         };
       },
     },

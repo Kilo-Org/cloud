@@ -14,13 +14,17 @@ import { refreshMetadataCache } from '@/lib/providers/metadata-cache/refresh-met
 export const maxDuration = 240;
 
 export async function GET(request: NextRequest) {
-  const unauthorized = await authorizeWebCron(request, 'refresh-ai-gateway-metadata-cache', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const unauthorized = await authorizeWebCron(
+    request,
+    'refresh-ai-gateway-metadata-cache',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
     }
-    return null;
-  });
+  );
   if (unauthorized) return unauthorized;
 
   const run = createScheduledJobRun({

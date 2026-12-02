@@ -51,7 +51,10 @@ export async function authorizeWebCron(
     slot > now ||
     now - slot >= WEB_CRON_MAX_DELAY_MS
   ) {
-    return Response.json({ error: 'Invalid schedule timestamp' }, { status: 400, headers: NO_STORE });
+    return Response.json(
+      { error: 'Invalid schedule timestamp' },
+      { status: 400, headers: NO_STORE }
+    );
   }
 
   // Queue delivery is at least once. Claim the job and scheduled minute before

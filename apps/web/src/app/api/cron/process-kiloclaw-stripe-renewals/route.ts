@@ -8,13 +8,17 @@ import { runStripeRenewalBatches } from '@/lib/kiloclaw/admin-stripe-renewal-bat
 export const maxDuration = 60;
 
 export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'process-kiloclaw-stripe-renewals', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const unauthorized = await authorizeWebCron(
+    request,
+    'process-kiloclaw-stripe-renewals',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
     }
-    return null;
-  });
+  );
   if (unauthorized) return unauthorized;
   return NextResponse.json(await runStripeRenewalBatches());
 }

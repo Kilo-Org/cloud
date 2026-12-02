@@ -73,9 +73,7 @@ async function clearRevokedRecord(record: StoredGrant): Promise<void> {
     await deleteStoredValue(storeKey(), storageOptions);
     return;
   }
-  await (retainLegacyRetirement(record)
-    ? writeRecord({ kind: 'retired' })
-    : deleteStoredValue(storeKey(), storageOptions));
+  await writeRecord({ kind: 'retired' });
 }
 
 async function refresh(key: string, refreshToken: string, scope: string) {
@@ -185,7 +183,7 @@ export async function persistMobileGrant(
   await prepareAccount?.();
   assertSignInNotCancelled(signal);
   const previous = await readRecord();
-  const retirement = retainLegacyRetirement(previous) ? { legacyRetired: true as const } : {};
+  const retirement = { legacyRetired: true as const };
   if (previous !== null && previous.kind !== 'retired') {
     await clearRevokedRecord(previous);
   }

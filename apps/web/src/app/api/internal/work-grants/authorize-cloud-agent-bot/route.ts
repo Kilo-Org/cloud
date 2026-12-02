@@ -2,8 +2,8 @@ import { validateBotGrant } from '@/lib/bot-grants';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { isGatewayModelAvailable } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
@@ -87,13 +87,16 @@ export async function POST(request: Request): Promise<Response> {
       return outcome(403);
     }
 
-    if (organizationId && modelId !== undefined) {
-      const access = await resolveOrganizationMemberModelDecision({
-        organizationId,
-        kiloUserId: subject,
+    if (
+      modelId !== undefined &&
+      !(await isGatewayModelAvailable({
+        fromDb: db,
         modelId,
-      });
-      if (!access?.decision.allowed) return outcome(403);
+        countryCode: null,
+        payer: { kiloUserId: subject, organizationId },
+      }))
+    ) {
+      return outcome(403);
     }
 
     const payer = await findUserById(subject);

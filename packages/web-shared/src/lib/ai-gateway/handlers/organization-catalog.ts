@@ -48,12 +48,13 @@ export async function organizationMemberCatalog(params: {
   kiloUserId: string;
   countryCode: string | null;
   endpoint: string;
+  fromDb?: typeof readDb;
 }): Promise<OpenRouterModelsResponse> {
   const result = await getAvailableModelsForOrganization(
     params.organizationId,
     { type: 'member', kiloUserId: params.kiloUserId },
     'member',
-    { fromDb: readDb, countryCode: params.countryCode }
+    { fromDb: params.fromDb ?? readDb, countryCode: params.countryCode }
   );
   const [models, customRouters] = await Promise.all([
     addAutoRoutingModels(result.data),

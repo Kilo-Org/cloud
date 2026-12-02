@@ -7,6 +7,7 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
@@ -17,6 +18,19 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
   STS_URL: 'http://localhost:8825',
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/providers/openrouter'),
+  getEnhancedOpenRouterModels: jest.fn(),
+}));
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
+  () => ({
+    ...jest.requireActual(
+      '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
+    ),
+    getProviderSlugsForModel: async () => new Set(['fixture-provider']),
+  })
+);
 
 const url = 'http://localhost:3000/api/internal/work-grants/authorize-cloud-agent-bot';
 const subject = crypto.randomUUID();
@@ -71,6 +85,25 @@ beforeAll(async () => {
   jest.replaceProperty(process, 'env', { ...process.env });
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
+  jest.mocked(getEnhancedOpenRouterModels).mockResolvedValue({
+    data: [
+      {
+        id: body.modelId,
+        name: 'Fixture model',
+        created: 0,
+        description: '',
+        architecture: {
+          input_modalities: ['text'],
+          output_modalities: ['text'],
+          tokenizer: 'test',
+        },
+        top_provider: { is_moderated: false },
+        pricing: { prompt: '0', completion: '0' },
+        context_length: 0,
+        supported_parameters: ['tools'],
+      },
+    ],
+  });
   const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
   key = pair.privateKey;
   signed = await token();
@@ -83,7 +116,11 @@ beforeAll(async () => {
     return Response.json({ keys: [jwk] });
   });
   await insertTestUser({ id: subject });
-  await db.insert(organizations).values({ id: organizationId, name: 'Bot admission fixture' });
+  await db.insert(organizations).values({
+    id: organizationId,
+    name: 'Bot admission fixture',
+    plan: 'enterprise',
+  });
   await db.insert(organization_memberships).values({
     organization_id: organizationId,
     kilo_user_id: subject,
@@ -99,7 +136,7 @@ beforeAll(async () => {
   });
   await db.insert(platform_bot_grants).values({
     grant_id: grantId,
-    environment: 'staging',
+    environment: 'development',
     platform: 'slack',
     platform_integration_id: integrationId,
     provider_installation_id: 'T-fixture',
@@ -128,6 +165,7 @@ it('refuses cross-grant, cross-tenant, purpose, payer, and missing-model substit
     { organizationId },
     { purpose: 'github-bot' },
     { payer: subject },
+    { modelId: 'fixture/absent:free' },
     { modelId: undefined },
   ]) {
     expect(await check(change)).toBe(403);
@@ -211,4 +249,9 @@ it('distinguishes unavailable STS configuration from a refused credential', asyn
   } finally {
     delete process.env.VERCEL_ENV;
   }
+});
+
+it('distinguishes model catalog unavailability from an unavailable model', async () => {
+  jest.mocked(getEnhancedOpenRouterModels).mockRejectedValueOnce(new Error('Snapshot unavailable'));
+  expect(await check()).toBe(503);
 });

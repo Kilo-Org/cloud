@@ -1132,6 +1132,10 @@ export async function resolveExternalToken(
  */
 const defaultHandler: ExportedHandler<Env> = {
   async fetch(request, env, ctx): Promise<Response> {
+    // In UTS mode the legacy consent UI (and its apps/web device pairing) is
+    // never served, for the canonical routes or any alias that reaches the
+    // provider without a UTS-specific route.
+    if (usesUts(env)) return new Response('Not found', { status: 404 });
     const analytics = createMcpAnalytics({ env, ctx });
     const consent = createDefaultHandler({
       store: getKiloMcpOAuthStoreStub(env),

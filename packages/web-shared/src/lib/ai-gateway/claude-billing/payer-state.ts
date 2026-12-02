@@ -12,10 +12,7 @@ import { claudeBillingOwnerMatches } from './owner';
 
 /**
  * The owner a pending link completes, and the owner the web app's internal
- * payer-state route reads. Older gateway releases still call that route, and the
- * two deployments release separately, so each side may read the other's previous
- * release: an organization owner arrives with fields this release no longer
- * names, and parsing ignores them.
+ * payer-state route reads. Parsing ignores fields it does not name.
  */
 export const ClaudeBillingOwnerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('personal'), kiloUserId: z.string().min(1) }),

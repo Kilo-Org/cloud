@@ -378,7 +378,6 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
   // Production service bindings are not copied, so the E2E Worker has no UTS feed.
   delete vars.USER_BEARER_ACCEPT;
-  delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];

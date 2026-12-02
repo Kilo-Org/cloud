@@ -287,11 +287,7 @@ Any other value answers `500` to every callback. Under an STS mode, a request th
 
 Every authenticated callback can update only the named request while it is `inprogress` and its claimed session ID matches the callback. STS sends neither the legacy HMAC nor the binding capability. Binding delivery still requires the live per-request capability; only its hash and expiry are stored on the receiver's request row. Each dispatch still stores a target with the legacy HMAC and the seven-day binding capability, regardless of the receiver's current mode.
 
-STS rollout order:
-
-1. Deploy the receiver with `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT=legacy-and-sts` and verify that version is serving before deploying the sender.
-2. Verify the serving STS policy grants the exact callback scope only to `cloud-agent-next`. In an isolated test, use the sender's configured receiver origin and a test STS issuer the receiver trusts. Verify the callback arrives with the scoped token and neither stored credential, returns `200`, and settles the request.
-3. Deploy Cloud Agent Next with `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=sts` through the normal Worker deploy. Keep dual acceptance until every sender version uses STS and legacy delivery is drained.
+Keep `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST` unset. Before switching it to `sts`, the sender must retain the execution capability and the STS receiver must validate it in addition to the scoped token and claimed session. Deploy that receiver in dual mode first. Prove that isolated delivery settles with the capability and refuses delivery without it before enabling the production sender.
 
 After the sender switch, record the following for the exact serving versions of both Workers, compared with a baseline window taken just before the sender switch while the same receiver version was serving:
 

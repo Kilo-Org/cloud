@@ -277,7 +277,6 @@ it('keeps verified downloaded runtime selection in deployed E2E configuration', 
   });
   expect(prepared.vars).toHaveProperty('RUNTIME_TOKEN_AUDIENCE_MODE', 'per-destination');
   expect(prepared.vars).toHaveProperty('KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED', 'true');
-  expect(prepared.vars).toHaveProperty('CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST', 'sts');
   expect(output.vars).not.toHaveProperty('KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED');
   expect(output.containers[0].images).toEqual({
     'runtime-free': { image: release.baseImage, dockerfile: undefined },

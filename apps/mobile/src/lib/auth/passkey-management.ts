@@ -4,6 +4,7 @@ import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
 import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 
 /** The route that exchanges fresh primary proof for a management authorization. */
@@ -133,6 +134,9 @@ function proofFailure(
 async function mintAuthorization(
   body: Record<string, unknown>
 ): Promise<ManagementAuthorizationResult> {
+  if (MOBILE_USES_UTS) {
+    return { status: 'error', failure: 'device-unsupported' };
+  }
   let admissionBody: Record<string, unknown> = {};
   try {
     admissionBody = await resolveAdmission();
@@ -167,6 +171,9 @@ async function mintAuthorization(
  * one attempt budget for both signing in and managing passkeys.
  */
 export async function requestManagementCode(email: string): Promise<ManagementCodeRequestResult> {
+  if (MOBILE_USES_UTS) {
+    return { status: 'error', failure: 'device-unsupported' };
+  }
   const result = await postAuth('/api/auth/native/otp', { email });
   if (!result.ok) {
     if (result.errorCode === 'TOO_MANY_ATTEMPTS' || result.errorCode === 'RATE_LIMITED') {
@@ -301,6 +308,9 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
 export async function startPasskeyManagementSso(params: {
   operation: PasskeyManagementOperation;
 }): Promise<SsoApprovalStart> {
+  if (MOBILE_USES_UTS) {
+    return { status: 'error', failure: 'device-unsupported' };
+  }
   let admissionBody: Record<string, unknown> = {};
   try {
     admissionBody = await resolveAdmission();
@@ -338,6 +348,9 @@ export async function startPasskeyManagementSso(params: {
 export async function collectPasskeyManagementSso(params: {
   requestId: string;
 }): Promise<SsoApprovalCollect> {
+  if (MOBILE_USES_UTS) {
+    return { status: 'error', failure: 'device-unsupported' };
+  }
   const headers = buildAuthHeaders(await getAuthTokenForRequest());
   const result = await postAuth(SSO_COLLECT_ROUTE, { requestId: params.requestId }, headers);
   if (!result.ok) {

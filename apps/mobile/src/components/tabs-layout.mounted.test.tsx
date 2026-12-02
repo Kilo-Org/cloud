@@ -18,6 +18,9 @@ const mounts: Mount[] = [];
 vi.mock('@/components/agents/session-preview-overlay', () => ({
   SessionPreviewOverlay: () => null,
 }));
+vi.mock('@/components/event-service-provider', () => ({
+  EventServiceProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
 
 function isHostType(item: ReactTestInstance, type: string) {
   return typeof item.type === 'string' && item.type === type;

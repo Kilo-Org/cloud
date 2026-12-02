@@ -1865,6 +1865,22 @@ describe('iosSink stray sweep', () => {
     expect(mockState.started).toHaveLength(0);
   });
 
+  it('registers a push-started card from the verified managed scope', () => {
+    const card = nativeStray();
+    const snapshot = freshSnapshot();
+    _setLastGlanceableSnapshotForTests(null);
+
+    sweepStrayActivities({ snapshot, ctx: CTX });
+
+    expect(card.end).not.toHaveBeenCalled();
+    expect(delivery.registerTokens).toHaveBeenCalledWith(
+      snapshot,
+      CTX.organizationId,
+      CTX.userId,
+      expect.objectContaining({ end: card.end })
+    );
+  });
+
   it('keeps one card for an empty unexpired snapshot, for a push-to-start it has not adopted', async () => {
     const cards = [nativeStray(), nativeStray()];
     _setLastGlanceableSnapshotForTests(freshSnapshot([]));

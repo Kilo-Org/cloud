@@ -1,8 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SECURITY_LIFECYCLE_EVENTS } from '@kilocode/notifications/schemas';
 
 import { notificationPathForData, prPathForData } from './notification-path';
+
+const mode = vi.hoisted(() => ({ managed: false }));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return mode.managed;
+  },
+}));
+
+beforeEach(() => {
+  mode.managed = false;
+});
 
 describe('prPathForData', () => {
   it('routes a GitHub PR payload to the PR review route with via=push', () => {
@@ -138,6 +149,14 @@ describe('notificationPathForData', () => {
     'routes an account_security %s notice to the screen that reviews it',
     (event, path) => {
       expect(notificationPathForData({ type: 'account_security', event })).toBe(path);
+    }
+  );
+
+  it.each(['passkey_added', 'passkey_removed'] as const)(
+    'does not open legacy passkey management from a %s notice in a managed build',
+    event => {
+      mode.managed = true;
+      expect(notificationPathForData({ type: 'account_security', event })).toBeNull();
     }
   );
 

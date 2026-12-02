@@ -1,5 +1,7 @@
 import { type PushData } from '@kilocode/notifications/schemas';
 
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+
 import { providerPrRoutePath } from './pr-review/provider-pr-ref';
 import { parseProviderPrUrl } from './pr-review/provider-pr-url';
 import { getSecurityAgentPath } from './security-agent';
@@ -66,7 +68,7 @@ export function notificationPathForData(data: PushData): string | null {
       switch (event) {
         case 'passkey_added':
         case 'passkey_removed': {
-          return '/(app)/(tabs)/(3_profile)/passkeys?via=push';
+          return MOBILE_USES_UTS ? null : '/(app)/(tabs)/(3_profile)/passkeys?via=push';
         }
         case 'sign_in_method_linked':
         case 'sign_in_method_unlinked':

@@ -25,8 +25,16 @@ import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@/test/render-with-providers';
 
+const mode = vi.hoisted(() => ({ managed: false }));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return mode.managed;
+  },
+}));
+
 beforeEach(() => {
   vi.clearAllMocks();
+  mode.managed = false;
   store.rows = [MACBOOK, UNNAMED];
   list.supported.mockReturnValue(true);
   list.queryFn.mockImplementation(() => ({ success: true, passkeys: store.rows }));
@@ -55,6 +63,17 @@ beforeEach(() => {
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe('PasskeysScreen', () => {
+  it('shows the unavailable screen without passkey actions after a managed deep link', async () => {
+    mode.managed = true;
+    const view = await mount();
+
+    expect(texts(view)).toContain('Unavailable');
+    expect(hasButtonLabel(view, 'Add a passkey')).toBe(false);
+    expect(list.queryFn).not.toHaveBeenCalled();
+    expect(list.requestCode).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
   it('shows skeleton rows sized like the final rows while loading', async () => {
     list.queryFn.mockImplementation(async () => {
       await new Promise(() => undefined);

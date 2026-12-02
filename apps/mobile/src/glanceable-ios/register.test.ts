@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   platform: { OS: 'ios' as string },
+  managed: false,
+  adoptPushStartedActivity: vi.fn(),
   iosSink: {
     publish: vi.fn(),
     endImmediate: vi.fn(),
@@ -30,6 +32,11 @@ vi.mock('react-native', () => ({
   PlatformColor: (name: string) => name,
 }));
 
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return mocks.managed;
+  },
+}));
 vi.mock('expo-widgets', () => ({
   addUserInteractionListener: mocks.addUserInteractionListener,
 }));
@@ -41,7 +48,7 @@ vi.mock('./ios-sink', () => ({
   sweepStrayActivities: mocks.sweepStrayActivities,
 }));
 vi.mock('./adopt-activity', () => ({
-  adoptPushStartedActivity: vi.fn(),
+  adoptPushStartedActivity: mocks.adoptPushStartedActivity,
   restoreStoredSessionCards: vi.fn(),
 }));
 vi.mock('./session-follow', () => ({
@@ -78,6 +85,7 @@ vi.mock('@/lib/glanceable/activity-kit-prompt', () => ({
 describe('glanceable-ios register', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.managed = false;
   });
 
   afterEach(() => {
@@ -166,5 +174,20 @@ describe('glanceable-ios register', () => {
       listener('active');
     }
     expect(mocks.sweepStrayActivities).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries adoption when the managed account is confirmed without another foreground', async () => {
+    mocks.platform.OS = 'ios';
+    mocks.managed = true;
+    // Registration runs on import, so both imports must share the reset module graph.
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { setManagedAuthOwner } = await import('@/lib/auth/managed-owner');
+    await import('./register');
+    mocks.adoptPushStartedActivity.mockClear();
+
+    setManagedAuthOwner({ kind: 'account', userId: 'managed-user', epoch: currentAuthEpoch() });
+
+    expect(mocks.adoptPushStartedActivity).toHaveBeenCalledTimes(1);
+    expect(mocks.sweepStrayActivities).not.toHaveBeenCalled();
   });
 });

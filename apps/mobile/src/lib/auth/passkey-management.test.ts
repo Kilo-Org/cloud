@@ -15,6 +15,12 @@ vi.mock('@/lib/auth/token-owner', () => ({
   getAuthTokenForRequest: () => Promise.resolve('token'),
 }));
 vi.mock('@/lib/auth/resolve-admission', () => ({ resolveAdmission: vi.fn() }));
+const mode = vi.hoisted(() => ({ managed: false }));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return mode.managed;
+  },
+}));
 
 const postAuthMock = vi.mocked(postAuth);
 const resolveAdmissionMock = vi.mocked(resolveAdmission);
@@ -38,6 +44,7 @@ function refusal(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mode.managed = false;
   resolveAdmissionMock.mockResolvedValue({ admission: ADMISSION });
 });
 
@@ -52,6 +59,17 @@ beforeEach(() => {
  * succeed.
  */
 describe('management proof refusals', () => {
+  it('does not send a legacy verification code from a managed build', async () => {
+    mode.managed = true;
+    postAuthMock.mockResolvedValue(refusal('SSO_ERROR', 403, 'org-1'));
+
+    await expect(requestManagementCode('person@example.com')).resolves.toEqual({
+      status: 'error',
+      failure: 'device-unsupported',
+    });
+    expect(postAuthMock).not.toHaveBeenCalled();
+  });
+
   it('treats a 403 SSO_ERROR naming the organization as the browser handoff', async () => {
     postAuthMock.mockResolvedValue(refusal('SSO_ERROR', 403, 'org-1'));
 

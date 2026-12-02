@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
+import { HostedFeatureUnavailable } from '@/components/hosted-feature-unavailable';
 import { PasskeyListRow } from '@/components/passkey-list-row';
 import { PasskeyVerificationPanel } from '@/components/passkey-verification-panel';
 import { QueryError } from '@/components/query-error';
@@ -17,6 +18,7 @@ import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_CLASS } from '@/lib/layout';
@@ -54,6 +56,14 @@ function InlineFailure({
   );
 }
 
+export function PasskeysScreen() {
+  const { t } = useTranslation();
+  if (MOBILE_USES_UTS) {
+    return <HostedFeatureUnavailable title={t('profile.passkeysTitle')} />;
+  }
+  return <LegacyPasskeysScreen />;
+}
+
 /**
  * Passkeys for the signed-in user: the list, creation through the platform
  * authenticator, rename, and removal behind a confirmation.
@@ -80,7 +90,7 @@ function InlineFailure({
  * The header's "+" is the screen's one create control, as on every list screen
  * with a create action; the empty state carries the title and its hint only.
  */
-export function PasskeysScreen() {
+function LegacyPasskeysScreen() {
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
   const trpc = useTRPC();

@@ -1,3 +1,7 @@
+import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
+
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
 import * as SecureStore from '@/lib/auth/secure-store';
 import { readStoredValueRetryingNull } from '@/lib/auth/secure-store-read';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
@@ -7,10 +11,15 @@ import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 // delivery is evaluated later, so without this side-effect import the token
 // would reach the no-op delivery and the card would stay orphaned.
 import '@/lib/glanceable/delivery-registration';
+import { getLiveActivityEnabled } from '@/lib/glanceable/live-activity-switch';
 import {
   getGlanceableSnapshotForSignedInScope,
+  getLastGlanceableSnapshot,
+  isGlanceableRestoreSettled,
+  isGlanceableRestoreUnavailable,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
+import { readOrganizationForReconnect } from '@/lib/glanceable/scope';
 import {
   ACTIVE_USER_ID_KEY,
   AUTH_TOKEN_KEY,
@@ -18,7 +27,7 @@ import {
   REFRESH_TOKEN_KEY,
 } from '@/lib/storage-keys';
 
-import { adoptNativeActivity, sweepStrayActivities } from './ios-sink';
+import { adoptNativeActivity, iosSink, sweepStrayActivities } from './ios-sink';
 import { restoreFollowedSessionCards, type SessionRestoreScope } from './session-follow-restore';
 
 /**
@@ -84,10 +93,7 @@ async function hasStoredCredential(): Promise<boolean | undefined> {
  * Only a step that can act on the answer reads it: the restore when a card is
  * live to place, and the adoption when a snapshot can own a card.
  */
-async function readStoredContext(): Promise<SessionRestoreScope> {
-  if (MOBILE_USES_UTS) {
-    return { kind: 'signedOut' };
-  }
+async function readLegacyContext(): Promise<SessionRestoreScope> {
   const userId = await readKey(ACTIVE_USER_ID_KEY);
   if (userId === undefined) {
     return { kind: 'unreadable' };
@@ -108,13 +114,81 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
   return { kind: 'account', ctx: { userId, organizationId } };
 }
 
+async function readManagedContext(): Promise<SessionRestoreScope> {
+  const owner = getManagedAuthOwner();
+  if (owner.kind === 'unresolved') {
+    return { kind: 'unreadable' };
+  }
+  if (owner.kind === 'signedOut') {
+    const epoch = currentAuthEpoch();
+    return {
+      kind: 'signedOut',
+      isCurrent: () => currentAuthEpoch() === epoch && getManagedAuthOwner().kind === 'signedOut',
+    };
+  }
+  const selection = await readOrganizationForReconnect();
+  if (selection.status === 'unreadable') {
+    return { kind: 'unreadable' };
+  }
+  return {
+    kind: 'account',
+    ctx: { userId: owner.userId, organizationId: selection.value },
+    isCurrent: () => {
+      const current = getManagedAuthOwner();
+      return (
+        current.kind === 'account' &&
+        current.epoch === owner.epoch &&
+        current.userId === owner.userId &&
+        selection.isCurrent()
+      );
+    },
+  };
+}
+
+async function reconcileManagedActivities(): Promise<void> {
+  if (!getLiveActivityEnabled()) {
+    iosSink.endImmediate();
+    await restoreFollowedSessionCards(readManagedContext);
+    return;
+  }
+  // Discovery also changes the native cards. Do not run it for an unresolved
+  // owner or organization, even if the later restore would discard that read.
+  const initial = await readManagedContext();
+  if (initial.kind === 'unreadable' || initial.isCurrent?.() === false) {
+    return;
+  }
+  let reread: SessionRestoreScope | undefined;
+  await restoreFollowedSessionCards(async () => {
+    const scope = reread ?? initial;
+    if (scope.kind !== 'unreadable' && scope.isCurrent?.() === false) {
+      reread = await readManagedContext();
+      return reread;
+    }
+    return scope;
+  });
+  const current = reread ?? initial;
+  if (current.kind === 'unreadable' || current.isCurrent?.() === false) {
+    return;
+  }
+  if (current.kind === 'signedOut') {
+    iosSink.endImmediate();
+    return;
+  }
+  if (!isGlanceableRestoreSettled() || isGlanceableRestoreUnavailable()) {
+    return;
+  }
+  const snapshot = getLastGlanceableSnapshot();
+  const matches = snapshot?.scopeKey === buildOpaqueScopeKey(current.ctx);
+  sweepStrayActivities({ snapshot: matches ? snapshot : null, ctx: current.ctx });
+}
+
 /**
  * Rebuild the followed session cards from native truth and register again the
  * ones this account and organization followed (`session-follow-restore.ts`).
  * Runs at launch and on every foreground.
  */
 export async function restoreStoredSessionCards(): Promise<void> {
-  await restoreFollowedSessionCards(readStoredContext);
+  await restoreFollowedSessionCards(readLegacyContext);
 }
 
 /**
@@ -134,6 +208,10 @@ export async function restoreStoredSessionCards(): Promise<void> {
  */
 export async function adoptPushStartedActivity(): Promise<void> {
   await restorePersistedGlanceable();
+  if (MOBILE_USES_UTS) {
+    await reconcileManagedActivities();
+    return;
+  }
   // Retire what this launch cannot own before anything else reads the surface.
   // It must run even when no snapshot or user is available: that is exactly the
   // state a stray from a killed or replaced process is left in, and the early
@@ -143,12 +221,12 @@ export async function adoptPushStartedActivity(): Promise<void> {
   if (snapshot === null) {
     // Nothing can be adopted, so this launch has no use for the stored account
     // until a live card needs one: the restore reads it then.
-    await restoreFollowedSessionCards(readStoredContext);
+    await restoreFollowedSessionCards(readLegacyContext);
     return;
   }
   // The adoption names the stored account itself, so the read is shared with
   // the restore instead of repeated.
-  const scope = await readStoredContext();
+  const scope = await readLegacyContext();
   await restoreFollowedSessionCards(() => Promise.resolve(scope));
   if (scope.kind !== 'account') {
     return;

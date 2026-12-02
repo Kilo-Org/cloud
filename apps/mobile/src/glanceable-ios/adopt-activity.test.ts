@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  buildOpaqueScopeKey,
+  type GlanceableAgentsSnapshot,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
 
+import { type ManagedAuthOwner } from '@/lib/auth/managed-owner';
+import { type readOrganizationForReconnect } from '@/lib/glanceable/scope';
 import {
   ACTIVE_USER_ID_KEY,
   AUTH_TOKEN_KEY,
@@ -12,6 +17,11 @@ import {
 import { type SessionRestoreScope, type SessionRestoreScopeReader } from './session-follow-restore';
 
 const mocks = vi.hoisted(() => ({
+  managed: false,
+  owner: { kind: 'unresolved' } as ManagedAuthOwner,
+  endImmediate: vi.fn(),
+  isGlanceableRestoreUnavailable: vi.fn<() => boolean>(),
+  readOrganization: vi.fn<typeof readOrganizationForReconnect>(),
   sweepStrayActivities: vi.fn(),
   adoptNativeActivity: vi.fn(),
   getLastGlanceableSnapshot: vi.fn<() => GlanceableAgentsSnapshot | null>(),
@@ -26,14 +36,25 @@ const KEYCHAIN_LOCKED = new Error('keychain unavailable');
 // The adoption hands the token to the delivery and reads the keychain; both are
 // native graphs this suite never needs to run.
 vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return mocks.managed;
+  },
+}));
+vi.mock('@/lib/auth/managed-owner', () => ({ getManagedAuthOwner: () => mocks.owner }));
+vi.mock('@/lib/glanceable/live-activity-switch', () => ({ getLiveActivityEnabled: () => true }));
+vi.mock('@/lib/glanceable/scope', () => ({ readOrganizationForReconnect: mocks.readOrganization }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: mocks.getItemAsync }));
 vi.mock('@/lib/glanceable/persist', () => ({
   getLastGlanceableSnapshot: mocks.getLastGlanceableSnapshot,
   getGlanceableSnapshotForSignedInScope: mocks.getLastGlanceableSnapshot,
+  isGlanceableRestoreSettled: () => true,
+  isGlanceableRestoreUnavailable: mocks.isGlanceableRestoreUnavailable,
   restorePersistedGlanceable: mocks.restorePersistedGlanceable,
 }));
 vi.mock('./ios-sink', () => ({
   adoptNativeActivity: mocks.adoptNativeActivity,
+  iosSink: { endImmediate: mocks.endImmediate },
   sweepStrayActivities: mocks.sweepStrayActivities,
 }));
 vi.mock('./session-follow-restore', () => ({
@@ -58,6 +79,11 @@ function restoredScope(): Promise<SessionRestoreScope | undefined> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.managed = false;
+  mocks.owner = { kind: 'unresolved' };
+  mocks.isGlanceableRestoreUnavailable.mockReturnValue(false);
+  mocks.readOrganization.mockResolvedValue({ status: 'value', value: null, isCurrent: () => true });
+  mocks.restoreFollowedSessionCards.mockReset();
   mocks.getLastGlanceableSnapshot.mockReturnValue(null);
   mocks.getItemAsync.mockResolvedValue(null);
   mocks.restorePersistedGlanceable.mockResolvedValue(undefined);
@@ -227,5 +253,82 @@ describe('adoptPushStartedActivity', () => {
       ctx: { userId: 'user-1', organizationId: null },
     });
     expect(mocks.adoptNativeActivity).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('managed Live Activity restore', () => {
+  beforeEach(() => {
+    mocks.managed = true;
+  });
+
+  it('preserves existing cards while an incumbent or a grant is still unverified', async () => {
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.restoreFollowedSessionCards).not.toHaveBeenCalled();
+    expect(mocks.sweepStrayActivities).not.toHaveBeenCalled();
+    expect(mocks.endImmediate).not.toHaveBeenCalled();
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('hands off the matching snapshot and the account scope after confirmation', async () => {
+    const ctx = { userId: 'managed-user', organizationId: null };
+    const snapshot = { ...SNAPSHOT, scopeKey: buildOpaqueScopeKey(ctx) };
+    mocks.getLastGlanceableSnapshot.mockReturnValue(snapshot);
+    mocks.owner = { kind: 'account', userId: ctx.userId, epoch: 3 };
+
+    await adoptPushStartedActivity();
+
+    expect(await restoredScope()).toMatchObject({ kind: 'account', ctx });
+    expect(mocks.sweepStrayActivities).toHaveBeenCalledWith({ snapshot, ctx });
+  });
+
+  it('retires an aggregate snapshot belonging to another scope without adopting its token', async () => {
+    const ctx = { userId: 'managed-user', organizationId: null };
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    mocks.owner = { kind: 'account', userId: ctx.userId, epoch: 3 };
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.sweepStrayActivities).toHaveBeenCalledWith({ snapshot: null, ctx });
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+  });
+
+  it('does not sweep cards while the organization is unreadable', async () => {
+    mocks.owner = { kind: 'account', userId: 'managed-user', epoch: 3 };
+    mocks.readOrganization.mockResolvedValueOnce({ status: 'unreadable', isCurrent: () => true });
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.restoreFollowedSessionCards).not.toHaveBeenCalled();
+    expect(mocks.sweepStrayActivities).not.toHaveBeenCalled();
+    expect(mocks.endImmediate).not.toHaveBeenCalled();
+  });
+
+  it('ends cards on a confirmed managed sign-out even if the snapshot is unavailable', async () => {
+    mocks.owner = { kind: 'signedOut' };
+    mocks.isGlanceableRestoreUnavailable.mockReturnValue(true);
+
+    await adoptPushStartedActivity();
+
+    expect(await restoredScope()).toMatchObject({ kind: 'signedOut' });
+    expect(mocks.endImmediate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not sweep for an account replaced during the organization read', async () => {
+    mocks.owner = { kind: 'account', userId: 'managed-user', epoch: 3 };
+    mocks.readOrganization.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      mocks.owner = { kind: 'account', userId: 'another-user', epoch: 4 };
+      return { status: 'value', value: null, isCurrent: () => true };
+    });
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.restoreFollowedSessionCards).not.toHaveBeenCalled();
+    expect(mocks.sweepStrayActivities).not.toHaveBeenCalled();
+    expect(mocks.endImmediate).not.toHaveBeenCalled();
   });
 });

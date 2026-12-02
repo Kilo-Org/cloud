@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- one ActivityKit sink: adopt, start, update, and end */
 import {
+  buildOpaqueScopeKey,
   countGlanceableApprovals,
   countGlanceableSessions,
   GLANCEABLE_STALE_MS,
@@ -14,6 +15,8 @@ import {
 import { aggregateLiveActivityRelevance } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
+import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import {
   type FollowableSessionRow,
   type FollowedSessionCounts,
@@ -578,7 +581,9 @@ function snapshotOwnsSurface(snapshot: GlanceableAgentsSnapshot | null, now: num
  * woke to adopt survives a locked keychain or a launch whose read is still in
  * flight.
  */
-export function sweepStrayActivities(): void {
+export function sweepStrayActivities(
+  managed?: { snapshot: GlanceableAgentsSnapshot | null; ctx: GlanceableSinkContext }
+): void {
   if (activityKitDeniedState) {
     return;
   }
@@ -588,7 +593,7 @@ export function sweepStrayActivities(): void {
     void endNow();
     return;
   }
-  const snapshot = getGlanceableSnapshotForSignedInScope();
+  const snapshot = managed === undefined ? getGlanceableSnapshotForSignedInScope() : managed.snapshot;
   if (snapshot === null && !isGlanceableRestoreSettled()) {
     // The read has not finished yet, so a null snapshot means "unknown", not
     // "nothing can own the surface". This runs at import in the headless push
@@ -622,6 +627,10 @@ export function sweepStrayActivities(): void {
     // `endNow` reads native truth itself and cleans each instance's token, so a
     // card this process never held is retired as thoroughly as its own.
     void endNow();
+    return;
+  }
+  if (managed !== undefined && snapshot !== null) {
+    adoptNativeActivity(snapshot, managed.ctx);
     return;
   }
   refreshActivity();
@@ -686,6 +695,19 @@ export function republishAggregateCard(): void {
   const snapshot = getGlanceableSnapshotForSignedInScope();
   if (snapshot === null) {
     return;
+  }
+  if (MOBILE_USES_UTS) {
+    // Discovery can publish a follow change before adoption verifies the
+    // stored aggregate snapshot. Only a live publisher's scope can republish.
+    const owner = getManagedAuthOwner();
+    if (
+      owner.kind !== 'account' ||
+      lastSinkContext?.userId !== owner.userId ||
+      snapshot.scopeKey !==
+        buildOpaqueScopeKey({ userId: owner.userId, organizationId: lastSinkContext.organizationId })
+    ) {
+      return;
+    }
   }
   iosSink.publish(snapshot, lastSinkContext ?? undefined);
 }

@@ -7,6 +7,8 @@ import { AppState, Platform } from 'react-native';
 import { addUserInteractionListener } from 'expo-widgets';
 
 import { i18n } from '@/i18n';
+import { getManagedAuthOwner, subscribeManagedAuthOwner } from '@/lib/auth/managed-owner';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { subscribeGlanceableTerminalEnd } from '@/lib/glanceable/cleanup';
 import {
   getGlanceableDelivery,
@@ -98,6 +100,13 @@ if (Platform.OS === 'ios') {
   // this process background run time for exactly that, and the server cannot
   // update or end the card until its update token arrives.
   void adoptPushStartedActivity();
+  if (MOBILE_USES_UTS) {
+    subscribeManagedAuthOwner(() => {
+      if (getManagedAuthOwner().kind !== 'unresolved') {
+        void adoptPushStartedActivity();
+      }
+    });
+  }
 
   // A card outlives the process that raised it, so a session that ends while
   // the app is suspended leaves it on the Lock Screen at its frozen counts.
@@ -106,6 +115,10 @@ if (Platform.OS === 'ios') {
   // sink's own foreground hook retries its surface.
   AppState.addEventListener('change', state => {
     if (state === 'active') {
+      if (MOBILE_USES_UTS) {
+        void adoptPushStartedActivity();
+        return;
+      }
       sweepStrayActivities();
       // Followed cards can end or change by push while the app is away, and a
       // token registration that failed retries here.

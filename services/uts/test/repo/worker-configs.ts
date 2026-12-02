@@ -554,26 +554,29 @@ function hyperdriveProblems(
 /** The STS deployment whose bundle each deployed mint block reads. */
 const STS_SERVICES = { production: 'sts', staging: 'sts-staging' } as const;
 
-/**
- * A deployed mint block binds its own environment's STS exactly once as caller `uts`, the only
- * source of its runtime secrets.
- */
+/** A deployed mint block keeps login rotation separate from runtime secret access. */
 function stsBindingProblems(
   where: string,
   bindings: Bindings,
   environment: 'production' | 'staging'
 ): string[] {
-  const bound = (bindings.services ?? [])
-    .filter(binding => binding.binding === 'STS')
-    .map(
-      binding =>
-        `${binding.service}/${binding.entrypoint ?? '(default)'}/${String(binding.props?.caller)}`
-    )
-    .join(', ');
-  const expected = `${STS_SERVICES[environment]}/SecretsBroker/uts`;
-  return bound === expected
-    ? []
-    : [`${where}: binds STS as ${bound || 'nothing'}; expected ${expected}`];
+  const expectedBindings = [{ name: 'STS', caller: 'uts' }];
+  if (environment === 'production') {
+    expectedBindings.push({ name: 'STS_ROTATION', caller: 'uts-login-rotation' });
+  }
+  return expectedBindings.flatMap(({ name, caller }) => {
+    const bound = (bindings.services ?? [])
+      .filter(binding => binding.binding === name)
+      .map(
+        binding =>
+          `${binding.service}/${binding.entrypoint ?? '(default)'}/${String(binding.props?.caller)}`
+      )
+      .join(', ');
+    const expected = `${STS_SERVICES[environment]}/SecretsBroker/${caller}`;
+    return bound === expected
+      ? []
+      : [`${where}: binds ${name} as ${bound || 'nothing'}; expected ${expected}`];
+  });
 }
 
 /** Problems with the development config; `utsConfigProblems` lists its rules. */

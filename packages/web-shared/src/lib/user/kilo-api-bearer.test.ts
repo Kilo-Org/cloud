@@ -1,7 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { createPatString } from '@kilocode/verify';
 import { kiloApiBearerAcceptance } from './kilo-api-bearer';
-import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-uts-transport';
+import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
 
 function compact(header: Record<string, unknown>, payload: unknown = { sub: 'user' }): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -84,6 +84,17 @@ describe('kiloApiBearerFamily', () => {
     ['an opaque string', 'opaque-token'],
   ])('%s is legacy', (_label, token) => {
     expect(kiloApiBearerFamily(token)).toBe('legacy');
+  });
+
+  test('classifying a bearer loads no verifier', async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/verify', () => {
+        throw new Error('verifier loaded');
+      });
+      const family = await import('./kilo-api-bearer-family');
+      expect(family.kiloApiBearerFamily(createPatString())).toBe('uts');
+      expect(family.kiloApiBearerFamily('opaque-token')).toBe('legacy');
+    });
   });
 });
 

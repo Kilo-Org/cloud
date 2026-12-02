@@ -19,7 +19,7 @@ import {
   userBearerAcceptance,
   userBearerFamily,
 } from '@kilocode/worker-uts-auth';
-import { signerOfTokenKid } from '@kilocode/uts-contracts';
+import { signerOfTokenKid, SESSION_INGEST_INSTANCES_READ_SCOPE } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
@@ -30,7 +30,7 @@ import { resolveConnectionTicket } from '../dos/connection-ticket';
 export type KiloJwtAuthVariables = {
   user_id: string;
   deletionAudience?: boolean;
-  utsRoute?: 'read' | 'write' | 'share' | 'diff' | 'ingest';
+  utsRoute?: 'read' | 'write' | 'share' | 'diff' | 'ingest' | 'instances';
   userBearer?: 'uts';
   utsUploadOrganizationId?: string | null;
 };
@@ -48,6 +48,11 @@ const userGate = createUtsUserGate({
     ingest: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'optional' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
     diff: { scope: SESSION_INGEST_DIFF_SCOPE, requiresSession: true, org: 'forbidden' },
+    instances: {
+      scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
   },
 });
 
@@ -62,7 +67,7 @@ export function userBearerMetadata(env: Env): Response | null {
 }
 
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
-  const method = route === 'read' || route === 'diff' ? 'GET' : 'POST';
+  const method = route === 'read' || route === 'diff' || route === 'instances' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     const mode = c.env.USER_BEARER_ACCEPT;

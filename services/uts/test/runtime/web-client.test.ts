@@ -9,8 +9,10 @@ import {
   KILO_WEB_RECOVERY_REQUEST_TYP,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_JWT_TOKEN_TYPE,
+  resourceOriginOf,
   type UtsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -942,6 +944,45 @@ describe('browser-session API', () => {
       expect(await errorOf(refused)).toBe('invalid_request');
     }
     expect(sessions.calls).toHaveLength(1);
+  });
+
+  it('accepts effective membership only on the authenticated Web BFF mint', async () => {
+    const org = crypto.randomUUID();
+    const scope = 'kilo-api:organizations.write';
+    const resource = resourceOriginOf('development', 'kilo-api');
+    if (resource === null) throw new Error('kilo-api origin is not registered');
+    const membership = { source: 'inherited', role: 'owner' };
+    const form = { scope, resource, org, [UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM]: JSON.stringify(membership) };
+    const handle = randomCredential();
+    const sessions = fakeSessions({
+      mint: async input =>
+        input.inheritedMembership === undefined
+          ? { outcome: 'org_denied' }
+          : {
+              ...minted([scope], { amr: ['sso'] }),
+              outcome: 'issued',
+              sessionId: SESSION_ID,
+              sessionDeadline: session().idleExpiresAt,
+              orgId: input.orgId,
+              orgRole: input.inheritedMembership.role,
+            },
+    });
+    const web = webDeps(sessions);
+    const url = `${ISSUER}${path('token')}`;
+    for (const auth of [{}, await assertionFields(url, {}, OTHER_KEY)]) {
+      const denied = await call(
+        formRequest(path('token'), { ...form, ...auth, session_handle: handle }),
+        web
+      );
+      expect(denied.status).toBe(401);
+      expect(await errorOf(denied)).toBe('invalid_client');
+    }
+    expect(sessions.calls).toEqual([]);
+
+    const issued = await call(formRequest(path('token'), await fields('token', form, handle)), web);
+    expect(issued.status).toBe(200);
+    const token = BrowserSessionTokenSchema.omit({ session_deadline: true }).parse(await issued.json());
+    expect(decodeJwt(token.access_token)).toMatchObject({ scope, org, sub: SUBJECT, sid: SESSION_ID });
   });
 
   it('answers 403 access_denied when the statement finds no membership that allows the scope', async () => {

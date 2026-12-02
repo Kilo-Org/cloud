@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { z } from 'zod';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -15,7 +16,7 @@ import {
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
-import { hasDirectOrganizationMembership } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 
 const UtsOrgResourceTokenBodySchema = z.strictObject({
@@ -62,10 +63,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // inherited) membership may issue one. Any member role is sufficient here.
   const result = await getAuthorizedOrgContext(organizationId, undefined, {
     requestMethod: request.method,
+    ...(utsIssuer ? { requestHeaders: request.headers } : {}),
     membershipOnly: true,
   });
 
   if (!result.success) {
+    if (utsIssuer && result.browserSessionSsoRequired === true) return refusal('sso_required', 403);
     // A UTS session that Web auth already rejects is a re-authentication signal, not a generic 401.
     if (utsIssuer && result.nextResponse.status === 401) {
       return refusal('uts_session_stale', 401);
@@ -84,16 +87,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   // `ORG_RESOURCE_TOKEN_ISSUER=uts` selects the exact-scope mint (G4-07a) and closes the unscoped
   // legacy organization mint (G4-07c); every other value keeps the legacy arms byte-identical.
-  // The switched arm serves only a direct member: UTS re-checks that membership and the child's
-  // own SSO policy unchanged. An inherited-only member keeps the legacy producer arm until a
-  // hierarchy-aware issuer exists.
-  if (utsIssuer && (await hasDirectOrganizationMembership(user.id, organization.id))) {
-    return issueUtsOrganizationResourceToken(request, body, {
-      user,
-      organization,
-      webSessionId: result.data.webSessionId,
-    });
-  }
+  if (utsIssuer) return issueUtsOrganizationResourceToken(request, body, result.data);
 
   const resource =
     body && typeof body === 'object' ? (body as { resource?: unknown }).resource : undefined;
@@ -184,9 +178,11 @@ async function issueUtsOrganizationResourceToken(
   request: NextRequest,
   body: unknown,
   context: {
-    user: User & { role: string };
+    user: User & { role: OrganizationRole };
     organization: { id: string; name: string };
-    webSessionId: string | undefined;
+    webSessionId?: string;
+    browserSessionAmr?: readonly string[];
+    membershipSource?: 'direct' | 'inherited';
   }
 ) {
   const parsed = UtsOrgResourceTokenBodySchema.safeParse(body);
@@ -214,12 +210,25 @@ async function issueUtsOrganizationResourceToken(
     );
   }
 
+  const { browserSessionAmr, membershipSource } = context;
+  if (webSessionId === undefined || browserSessionAmr === undefined) {
+    return refusal('uts_session_stale', 401);
+  }
+  const policy = await resolveEffectiveOrganizationSsoPolicy(organization.id);
+  if (policy.status === 'misconfigured') return refusal('sso_policy_unavailable', 503);
+  if (policy.status === 'required' && !browserSessionAmr.includes('sso')) {
+    return refusal('sso_required', 403);
+  }
+
   const minted = await mintBrowserResourceToken({
     user,
     webSessionId,
     scope,
     org: organization.id,
     cookieHeader: request.headers.get('cookie'),
+    ...(membershipSource === 'inherited'
+      ? { inheritedMembership: { source: 'inherited', role: user.role } }
+      : {}),
   });
   if (minted.kind === 'refused') {
     if (minted.reason === 'no_session') return refusal('uts_session_stale', 401);

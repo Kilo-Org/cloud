@@ -20,6 +20,7 @@ export const callerRoleFields = {
 } as const;
 
 const callerRoleWithOrganizationFields = {
+  membershipOrganizationId: organization_memberships.organization_id,
   ...callerRoleFields,
   organization: organizations,
 } as const;
@@ -28,8 +29,10 @@ export type CallerRoleRow = {
   role: OrganizationRole;
   organizationId: Organization['id'];
 };
-
-type CallerRoleRowWithOrganization = CallerRoleRow & { organization: Organization };
+type CallerRoleRowWithOrganization = CallerRoleRow & {
+  organization: Organization;
+  membershipOrganizationId: Organization['id'];
+};
 
 /**
  * The caller's membership roles in the organizations matched by
@@ -94,29 +97,6 @@ export async function selectCallerRoleRows(
   ]);
 
   return [...directRows, ...inheritedRows];
-}
-
-/**
- * Whether the account holds a membership row in the organization itself (not inherited from its
- * parent). The switched resource-token arm serves only this caller; UTS then applies its own
- * direct-membership and child SSO rows unchanged.
- */
-export async function hasDirectOrganizationMembership(
-  userId: string,
-  organizationId: Organization['id'],
-  fromDb: typeof db = db
-): Promise<boolean> {
-  const [row] = await fromDb
-    .select({ role: organization_memberships.role })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.organization_id, organizationId),
-        eq(organization_memberships.kilo_user_id, userId)
-      )
-    )
-    .limit(1);
-  return row !== undefined;
 }
 
 export async function loadEffectiveMembershipRows(

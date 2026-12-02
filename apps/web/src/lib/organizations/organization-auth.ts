@@ -63,12 +63,14 @@ type AuthorizedOrgData = {
   user: UserWithRole;
   organization: Organization;
   access: OrganizationAccess;
+  membershipSource?: 'direct' | 'inherited';
   /** Internal: a UTS bearer authorized this request. Callers then trust the row's canonical id. */
   userBearerFamily?: 'uts';
   /** The account's scoped browser-session facts, when the request carried them. */
   webSessionId?: string;
   webSessionPepper?: string | null;
   browserSessionFamily?: 'uts';
+  browserSessionAmr?: readonly string[];
 };
 const UUIDSchema = z.uuid();
 
@@ -89,6 +91,7 @@ type DataOrNextError<T> = CustomResult<
   {
     data?: never;
     nextResponse: NextResponse<{ error: string }>;
+    browserSessionSsoRequired?: true;
     denial?: OrgAccessDenial;
     /** Set when a staff admission asked for step-up; a page renders the gate from it. */
     stepUp?: StepUpRequirement;
@@ -112,6 +115,7 @@ function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
     ...(auth.browserSessionFamily === undefined
       ? {}
       : { browserSessionFamily: auth.browserSessionFamily }),
+    ...(auth.browserSessionAmr === undefined ? {} : { browserSessionAmr: auth.browserSessionAmr }),
   };
 }
 
@@ -171,7 +175,11 @@ export async function getAuthorizedOrgContext(
     ...(options.uts !== undefined && { uts: { scope: options.uts, organizationId: id } }),
   });
   if (auth.authFailedResponse) {
-    return { success: false, nextResponse: auth.authFailedResponse };
+    return {
+      success: false,
+      nextResponse: auth.authFailedResponse,
+      ...(auth.browserSessionSsoRequired === true ? { browserSessionSsoRequired: true } : {}),
+    };
   }
   const { user } = auth;
   // Only the UTS branch carries this marker; every other result shape stays exactly as before.
@@ -197,6 +205,9 @@ export async function getAuthorizedOrgContext(
           user: { ...user, role: memberRole },
           organization,
           access: { kind: 'member', role: memberRole },
+          membershipSource: memberRows.some(row => row.membershipOrganizationId === organization.id)
+            ? 'direct'
+            : 'inherited',
           ...utsBearer,
           ...browserSession(auth),
         },

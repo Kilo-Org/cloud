@@ -8,6 +8,8 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
+  type BrowserInheritedMembership,
+  UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   type BrowserRecoveryBinding,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_PATH,
@@ -98,7 +100,9 @@ export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
  * missing organization for an organization scope, and a membership or role the scope does not
  * allow, so the target is checked there rather than re-encoded here.
  */
-export type AccountTokenTarget = { scope: string; org?: string | undefined };
+export type AccountTokenTarget =
+  | { scope: string; org?: string | undefined; inheritedMembership?: never }
+  | { scope: string; org: string; inheritedMembership: BrowserInheritedMembership };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -347,6 +351,9 @@ export function createKiloWebClient(config: {
         scope: target.scope,
         resource,
         ...(target.org === undefined ? {} : { org: target.org }),
+        ...(target.inheritedMembership === undefined
+          ? {}
+          : { [UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM]: JSON.stringify(target.inheritedMembership) }),
       },
       BrowserMintResponseSchema,
       undefined,

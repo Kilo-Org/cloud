@@ -11,6 +11,7 @@ import {
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import type { AccountTokenTarget } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 
 /**
  * The BFF's one credential mint for a signed-in browser session (G4-07a/07b): the exact scope,
@@ -49,40 +50,35 @@ function claimsOf(token: string) {
   }
 }
 
-export async function mintBrowserResourceToken(input: {
+export async function mintBrowserResourceToken(input: AccountTokenTarget & {
   user: { id: string };
   /** The account's authenticated browser session; the minted token must name it in `sid`. */
   webSessionId: string | undefined;
-  scope: string;
-  /** The organization the credential binds to; omitted for a personal credential. */
-  org?: string | undefined;
   cookieHeader: string | null;
 }): Promise<BrowserResourceTokenMint> {
+  const { user, webSessionId, cookieHeader, ...target } = input;
   // `existing`: a live session can be served while new browser sign-in issuance is off.
   const setup = browserSessionSetup(undefined, undefined, 'existing');
   if (setup === null) {
     return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
   }
 
-  const authority = await readBrowserAuthority(input.cookieHeader, SECURE_BROWSER);
+  const authority = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
   if (authority.kind === 'unavailable') {
     return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
   }
   if (
-    input.webSessionId === undefined ||
+    webSessionId === undefined ||
     authority.kind !== 'current' ||
     authority.authority.family !== 'uts' ||
-    authority.authority.user_id !== input.user.id
+    authority.authority.user_id !== user.id
   ) {
     return refused('no_session', 'uts_session_stale');
   }
   const credential = decodeBrowserSessionCookie(authority.credential);
   if (credential === null) return refused('no_session', 'uts_session_stale');
 
-  const minted = await setup.client.mintAccountTokenWithDeadline(credential.handle, {
-    scope: input.scope,
-    ...(input.org === undefined ? {} : { org: input.org }),
-  });
+  const minted = await setup.client.mintAccountTokenWithDeadline(credential.handle, target);
   if (minted.kind === 'invalid_session') return refused('no_session', 'uts_session_stale');
   if (minted.kind === 'retryable') {
     return refused('unavailable', 'resource_token_unavailable', minted.retryAfterSeconds);
@@ -98,7 +94,7 @@ export async function mintBrowserResourceToken(input: {
   }
 
   const claims = claimsOf(minted.value.token);
-  if (claims !== undefined && claims.sid !== input.webSessionId) {
+  if (claims !== undefined && claims.sid !== webSessionId) {
     return refused('no_session', 'uts_session_stale');
   }
   if (
@@ -107,8 +103,8 @@ export async function mintBrowserResourceToken(input: {
     claims.client_id !== KILO_WEB_CLIENT_ID ||
     claims.aud !== audienceOfScope(input.scope) ||
     claims.scope !== input.scope ||
-    claims.sub !== input.user.id ||
-    claims.sid !== input.webSessionId ||
+    claims.sub !== user.id ||
+    claims.sid !== webSessionId ||
     claims.org !== input.org ||
     claims.act !== undefined ||
     claims.req !== undefined ||

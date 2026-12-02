@@ -6,7 +6,7 @@ import { createDelegatedResourceToken, ORG_RESOURCE_SCOPES } from '@/lib/auth/re
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import { hasDirectOrganizationMembership } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -45,8 +45,8 @@ jest.mock('@/lib/auth/resource-delegation', () => {
 jest.mock('@/lib/auth/browser-resource-token', () => ({
   mintBrowserResourceToken: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
-  hasDirectOrganizationMembership: jest.fn(async () => true),
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  resolveEffectiveOrganizationSsoPolicy: jest.fn(),
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateOrganizationApiToken: jest.fn(async () => ({ token: 'legacy', expiresAt: 'expiry' })),
@@ -66,6 +66,7 @@ function orgContext(overrides: { role?: string } = {}) {
       user: { ...defaultUser, ...overrides },
       organization: { id: 'org', name: 'Test' },
       webSessionId: 'session-1',
+      browserSessionAmr: ['email'],
       access: { kind: 'member', role: overrides.role ?? 'member' },
     },
   };
@@ -87,7 +88,10 @@ beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.ORG_RESOURCE_TOKEN_ISSUER;
   delete process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY;
-  jest.mocked(hasDirectOrganizationMembership).mockResolvedValue(true);
+  jest.mocked(resolveEffectiveOrganizationSsoPolicy).mockResolvedValue({
+    status: 'not_required',
+    organizationId: 'org',
+  });
   jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(false);
   mockGetAuthorizedOrgContext.mockResolvedValue(orgContext());
 });
@@ -315,23 +319,6 @@ describe('UTS issuer', () => {
     expect((await post(body)).status).toBe(400);
     process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
     expect((await post(body)).status).toBe(200);
-  });
-
-  it('serves an inherited-only member from the legacy arm and never mints a UTS token', async () => {
-    jest.mocked(hasDirectOrganizationMembership).mockResolvedValue(false);
-    jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(true);
-
-    const legacy = await post(JSON.stringify({ resource: 'gateway' }));
-    expect(legacy.status).toBe(200);
-    expect(createDelegatedResourceToken).toHaveBeenCalled();
-    expect(mintBrowserResourceToken).not.toHaveBeenCalled();
-
-    jest.mocked(createDelegatedResourceToken).mockClear();
-    // A switched client body that reaches the legacy arm keeps that arm's own behaviour.
-    const scoped = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
-    expect(scoped.status).toBe(200);
-    expect(generateOrganizationApiToken).toHaveBeenCalled();
-    expect(mintBrowserResourceToken).not.toHaveBeenCalled();
   });
 
   it('normalizes an auth-time 401 to uts_session_stale', async () => {

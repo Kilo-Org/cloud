@@ -350,9 +350,10 @@ async function resolveUtsBrowserSession(
     if (!isBrowserSessionBindingCurrent(binding, pepper)) return ended('pending');
     const sso = await bff.browserSessionSsoDecision(user, session);
     if (sso.decision === 'refuse') {
-      return refused(
-        authError(403, `Access denied (${sso.reason})`, '?', { authorizationRefused: true })
-      );
+      const auth = authError(403, `Access denied (${sso.reason})`, '?', {
+        authorizationRefused: true,
+      });
+      return refused(sso.reason === 'sso_required' ? { ...auth, browserSessionSsoRequired: true } : auth);
     }
     const auth = await validateUserAuthorization({
       kiloUserId: user.id,
@@ -378,7 +379,7 @@ async function resolveUtsBrowserSession(
       return ended('pending');
     }
     return {
-      auth: { ...auth, browserSessionFamily: 'uts' },
+      auth: { ...auth, browserSessionFamily: 'uts', browserSessionAmr: session.amr },
       expires: new Date(session.expires_at * 1000).toISOString(),
       ended: null,
     };
@@ -737,6 +738,8 @@ type GetAuthResponse =
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
+      browserSessionAmr?: undefined;
+      browserSessionSsoRequired?: true;
       scopedUtsBrowserSession?: undefined;
       /**
        * The selected bearer gate's final answer, with the code a client may act on; never
@@ -792,6 +795,9 @@ type GetAuthResponse =
       sessionCheckUnavailable?: undefined;
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
+      /** The authentication methods checked on that same UTS browser session. Server-only. */
+      browserSessionAmr?: readonly string[];
+      browserSessionSsoRequired?: undefined;
       /** Set only when the current scoped authority supplied the authenticated UTS credential. */
       scopedUtsBrowserSession?: true;
       utsRefusal?: undefined;

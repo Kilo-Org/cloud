@@ -688,6 +688,52 @@ describe('an organization-bound token from the browser session', () => {
     });
   });
 
+  it('mints and audits an asserted inherited role for the child without a direct membership', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const orgId = randomUUID();
+    await owner.query(
+      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}' WHERE id = $1",
+      [sessionId]
+    );
+    const inherited = {
+      ...handleInput(handle),
+      scope: ROLE_SCOPE,
+      stepUp: false,
+      orgId,
+      inheritedMembership: { source: 'inherited', role: 'owner' },
+    } as const;
+    expect((await mint(handle, ROLE_SCOPE, orgId)).outcome).toBe('org_denied');
+    expect(await sessions.mint(inherited)).toMatchObject({
+      outcome: 'issued',
+      sessionId,
+      subjectId: accountId,
+      orgId,
+      orgRole: 'owner',
+      scopes: [ROLE_SCOPE],
+    });
+    expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
+      org: orgId,
+      membershipSource: 'inherited',
+    });
+  });
+
+  it('refuses an asserted inherited role outside the scope’s roles without issuing', async () => {
+    const { accountId, handle } = await webSession();
+    const orgId = randomUUID();
+    const before = await auditRows(accountId);
+    const scopedMint = (role: 'owner' | 'admin') =>
+      sessions.mint({
+        ...handleInput(handle),
+        scope: ROLE_SCOPE,
+        stepUp: false,
+        orgId,
+        inheritedMembership: { source: 'inherited', role },
+      });
+    expect(await scopedMint('admin')).toEqual({ outcome: 'org_denied' });
+    expect(await auditRows(accountId)).toEqual(before);
+    expect(await scopedMint('owner')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
+  });
+
   it('refuses a non-member, and a member of another account, and writes no audit row', async () => {
     const { accountId, handle } = await webSession();
     const other = await webSession();

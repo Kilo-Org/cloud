@@ -1,4 +1,4 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import type { BrowserInheritedMembership, UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { ORG_ROLES } from '../db/enums';
@@ -56,7 +56,12 @@ export type ReadResult =
   | { outcome: 'invalid_session' | 'assertion_replay' };
 
 /** `orgId`: the organization the token binds to, or null for none. */
-export type MintInput = HandleInput & { scope: string; stepUp: boolean; orgId: string | null };
+export type MintInput = HandleInput & {
+  scope: string;
+  stepUp: boolean;
+  orgId: string | null;
+  inheritedMembership?: BrowserInheritedMembership;
+};
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
 export type MintResult =
   | ({ outcome: 'issued'; sessionId: string; sessionDeadline: Date } & TimedMint)
@@ -291,9 +296,12 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
     },
 
     async mint(input) {
+      const values = [...handleValues(input), input.scope, input.stepUp, input.orgId];
       const row = await one(
-        'SELECT *, now() AS mint_time FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, $7, $8)',
-        [...handleValues(input), input.scope, input.stepUp, input.orgId],
+        input.inheritedMembership === undefined
+          ? 'SELECT *, now() AS mint_time FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, $7, $8)'
+          : 'SELECT *, now() AS mint_time FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+        input.inheritedMembership === undefined ? values : [...values, input.inheritedMembership.role],
         MintRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome };

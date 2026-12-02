@@ -29,7 +29,7 @@ import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integ
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
-import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { buildGitLabPlatformRepositoryId, buildGitLabMergeRequestUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   authorizeProject,
   gitlabReviewErrorToTrpcError,
@@ -647,6 +647,9 @@ async function resolveConnectedGitLabSource(
     });
     const mergeRequest = GitLabMergeRequestApiSchema.parse(rawMergeRequest);
     validateOpenGitLabMergeRequest(mergeRequest);
+    if (mergeRequest.iid !== parsed.mrIid || mergeRequest.web_url !== buildGitLabMergeRequestUrl(access.instanceUrl, access.projectPath, parsed.mrIid)) {
+      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'GitLab returned a different merge request. Check the link and try again.' });
+    }
 
     return buildGitLabSource({
       mergeRequest,

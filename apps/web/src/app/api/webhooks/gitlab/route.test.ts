@@ -74,6 +74,7 @@ function integration(overrides: Partial<GitLabWebhookIntegration> = {}): GitLabW
     integration_status: 'active',
     suspended_at: null,
     webhook_secret: WEBHOOK_SECRET,
+    ...overrides,
   };
 }
 

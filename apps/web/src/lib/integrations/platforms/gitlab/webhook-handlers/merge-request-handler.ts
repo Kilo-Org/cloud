@@ -20,7 +20,7 @@ import type { Owner } from '@/lib/code-reviews/core';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import { addReactionToMR, fetchGitLabMergeRequest, isMergeCommit, setCommitStatus } from '../adapter';
-import { buildGitLabPlatformRepositoryId, buildGitLabUrl, normalizeGitLabInstanceUrl } from '../instance-url';
+import { buildGitLabPlatformRepositoryId, buildGitLabMergeRequestUrl, normalizeGitLabInstanceUrl } from '../instance-url';
 import { z } from 'zod';
 import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
@@ -36,6 +36,8 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
 const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
+const DUPLICATE_MERGE_CONTINUATION_REASON = 'Superseded by duplicate merge-commit continuation';
+
 type ProjectWebhookBinding = {
   integration: PlatformIntegration;
   projectId: number;
@@ -46,6 +48,8 @@ type ProjectWebhookBinding = {
 const gitLabWebhookMergeRequestIdentity = z.object({
   iid: z.number().int().positive(),
   state: z.literal('opened'),
+  draft: z.boolean().optional(),
+  work_in_progress: z.boolean().optional(),
   source_project_id: z.number().int().positive(),
   target_project_id: z.number().int().positive(),
   source_branch: z.string().min(1),
@@ -63,10 +67,7 @@ async function verifyProjectWebhookCheckout(
   const { object_attributes: mr, project } = payload;
   const projectPath = project.path_with_namespace.split('/');
   if (projectPath.some(segment => !segment || segment === '.' || segment === '..')) return false;
-  const canonicalUrl = buildGitLabUrl(
-    binding.instanceUrl,
-    `/${projectPath.map(encodeURIComponent).join('/')}/-/merge_requests/${mr.iid}`
-  );
+  const canonicalUrl = buildGitLabMergeRequestUrl(binding.instanceUrl, project.path_with_namespace, mr.iid);
   const provider = gitLabWebhookMergeRequestIdentity.safeParse(await fetchGitLabMergeRequest({
     accessToken,
     projectId: binding.projectId,
@@ -76,6 +77,8 @@ async function verifyProjectWebhookCheckout(
   if (!provider.success) return false;
   const detail = provider.data;
   return (
+    !detail.draft &&
+    !detail.work_in_progress &&
     project.id === binding.projectId &&
     mr.target_project_id === binding.projectId &&
     detail.target_project_id === binding.projectId &&
@@ -89,7 +92,6 @@ async function verifyProjectWebhookCheckout(
   );
 }
 
-const DUPLICATE_MERGE_CONTINUATION_REASON = 'Superseded by duplicate merge-commit continuation';
 
 export async function handleMergeRequestCodeReview(
   payload: MergeRequestPayload,

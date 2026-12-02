@@ -325,6 +325,17 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
     );
   });
 
+  it('does not create a review when GitLab resolves the request to a different project path', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(
+      mergeRequest({ web_url: `${INSTANCE_URL}/group/renamed/-/merge_requests/7` })
+    );
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
   it('leaves the provider repository id null when the provider omits the target project', async () => {
     mockFetchGitLabMergeRequest.mockResolvedValue(mergeRequest({ target_project_id: undefined }));
 

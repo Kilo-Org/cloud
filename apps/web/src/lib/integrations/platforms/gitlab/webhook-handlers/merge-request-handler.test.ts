@@ -227,6 +227,7 @@ describe('project-bound GitLab webhook reviews', () => {
     { target_project_id: 456 },
     { source_branch: 'different-branch' },
     { sha: 'different-head' },
+    { draft: true },
   ])('does not queue a review when GitLab reports a different checkout (%j)', async difference => {
     mockFetchGitLabMergeRequest.mockResolvedValueOnce({ ...provider, ...difference });
 

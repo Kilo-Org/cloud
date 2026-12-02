@@ -6731,8 +6731,8 @@ export const cloud_agent_code_reviews = pgTable(
     platform_project_id: integer(),
 
     // Immutable provider repository identity: GitHub numeric repository ID,
-    // GitLab numeric project ID, or Bitbucket repository UUID, as a decimal or
-    // canonical string. Null on legacy rows and on rows whose ingress could not
+    // instance-qualified GitLab project ID, or Bitbucket repository UUID.
+    // Null on legacy rows and on rows whose ingress could not
     // establish it; such rows are ineligible for name-independent grants.
     provider_repository_id: text(),
 

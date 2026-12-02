@@ -58,6 +58,7 @@ const APPROVAL_REFUSAL_STATUS: Partial<Record<DeviceAuthRefusalCode, number>> = 
   [DEVICE_AUTH_REFUSAL_CODES.requestNotFound]: 404,
   [DEVICE_AUTH_REFUSAL_CODES.requestExpired]: 410,
   [DEVICE_AUTH_REFUSAL_CODES.requestNotPending]: 409,
+  [DEVICE_AUTH_REFUSAL_CODES.approverUnavailable]: 403,
   [DEVICE_AUTH_REFUSAL_CODES.clientConfirmationMismatch]: 409,
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkChoiceRequired]: 409,
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid]: 400,

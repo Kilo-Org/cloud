@@ -446,6 +446,20 @@ export async function approveDeviceAuthRequest(
     if (!barrier) throw new Error('Legacy device issuance barrier is missing');
     if (barrier.retired) throw new LegacyDeviceApprovalRetiredError();
 
+    // Account anonymization locks the user before touching device and proof rows.
+    const [approver] = await tx
+      .select({
+        blocked_at: kilocode_users.blocked_at,
+        blocked_reason: kilocode_users.blocked_reason,
+        email: kilocode_users.google_user_email,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('share');
+    if (!approver || isBlockedAccount(approver)) {
+      throw new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.approverUnavailable);
+    }
+
     const [existing] = await tx
       .select()
       .from(device_auth_requests)
@@ -483,6 +497,12 @@ export async function approveDeviceAuthRequest(
         }
         clearPendingLink = options.addPendingLink === false;
         if (options.addPendingLink && livePending.kind === 'existing_account') {
+          if (options.pendingLinkProof && options.pendingLinkProof.email !== approver.email) {
+            throw new DeviceAuthRefusalError(
+              DEVICE_AUTH_REFUSAL_CODES.pendingLinkReauthRequired,
+              existing.id
+            );
+          }
           const refusal = await spendPendingLinkCode(
             tx,
             existing.id,

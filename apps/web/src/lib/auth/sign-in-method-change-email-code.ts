@@ -93,7 +93,7 @@ function emailFilter(normalizedEmail: string) {
 function attemptWindowFilter(normalizedEmail: string) {
   return and(
     emailFilter(normalizedEmail),
-    sql`${magic_link_tokens.expires_at} > NOW() - ${ATTEMPT_WINDOW}`
+    sql`${magic_link_tokens.expires_at} > statement_timestamp() - ${ATTEMPT_WINDOW}`
   );
 }
 
@@ -104,12 +104,20 @@ async function lockAccountCodes(tx: DrizzleTransaction, normalizedEmail: string)
   );
 }
 
-async function failedAttempts(tx: DrizzleTransaction, normalizedEmail: string): Promise<number> {
-  const [row] = await tx
-    .select({ total: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}), 0)::int` })
+async function checkAttemptWindow(
+  tx: DrizzleTransaction,
+  normalizedEmail: string,
+  expiresAt: string | null = null
+) {
+  const [snapshot] = await tx
+    .select({
+      failures: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}), 0)::int`,
+      expired: sql<boolean | null>`${expiresAt}::timestamptz <= statement_timestamp()`,
+    })
     .from(magic_link_tokens)
     .where(attemptWindowFilter(normalizedEmail));
-  return row?.total ?? 0;
+  if (!snapshot) throw new Error('Missing sign-in method code attempt totals');
+  return snapshot;
 }
 
 export type CreateSignInMethodChangeCodeResult =
@@ -135,7 +143,8 @@ export async function createSignInMethodChangeCode(
   return db.transaction(async tx => {
     await lockAccountCodes(tx, normalizedEmail);
 
-    if ((await failedAttempts(tx, normalizedEmail)) >= MAX_FAILED_ATTEMPTS) {
+    const { failures } = await checkAttemptWindow(tx, normalizedEmail);
+    if (failures >= MAX_FAILED_ATTEMPTS) {
       return { status: 'locked' };
     }
 
@@ -203,23 +212,24 @@ export async function consumeSignInMethodChangeCode(
   const consume = async (tx: DrizzleTransaction): Promise<ConsumeSignInMethodChangeCodeResult> => {
     await lockAccountCodes(tx, normalizedEmail);
 
-    const failures = await failedAttempts(tx, normalizedEmail);
-    if (failures >= MAX_FAILED_ATTEMPTS) return 'locked';
-
     const [row] = await tx
       .select({
         token_hash: magic_link_tokens.token_hash,
         email: magic_link_tokens.email,
         consumed: sql<boolean>`${magic_link_tokens.consumed_at} IS NOT NULL`,
-        expired: sql<boolean>`${magic_link_tokens.expires_at} <= NOW()`,
+        expiresAt: magic_link_tokens.expires_at,
       })
       .from(magic_link_tokens)
       .where(challengeFilter(challengeId))
       .limit(1)
       .for('update');
 
+    // This statement starts after both the account and challenge locks are held.
+    const { failures, expired } = await checkAttemptWindow(tx, normalizedEmail, row?.expiresAt);
+    if (failures >= MAX_FAILED_ATTEMPTS) return 'locked';
+
     // A challenge of another account is not this account's to spend.
-    if (!row || row.email !== normalizedEmail || row.consumed || row.expired) return 'invalid';
+    if (!row || row.email !== normalizedEmail || row.consumed || expired) return 'invalid';
 
     if (!codeHashesMatch(row.token_hash, tokenHash)) {
       await tx
@@ -230,14 +240,14 @@ export async function consumeSignInMethodChangeCode(
 
       await tx
         .update(magic_link_tokens)
-        .set({ expires_at: sql`NOW()` })
+        .set({ expires_at: sql`statement_timestamp()` })
         .where(attemptWindowFilter(normalizedEmail));
       return 'locked_now';
     }
 
     await tx
       .update(magic_link_tokens)
-      .set({ consumed_at: sql`NOW()` })
+      .set({ consumed_at: sql`statement_timestamp()` })
       .where(challengeFilter(challengeId));
     return 'ok';
   };

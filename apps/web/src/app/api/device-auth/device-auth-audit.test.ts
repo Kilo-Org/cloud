@@ -13,6 +13,7 @@ import { checkRateLimit } from '@vercel/firewall';
 import {
   auth_audit_logs,
   device_auth_requests,
+  kilocode_users,
   legacy_device_auth_issuance,
   magic_link_tokens,
   type User,
@@ -309,11 +310,10 @@ describe('device authorization audit rows', () => {
     }
   });
 
-  it('rejects an approval queued behind cutover with the deployment selector off', async () => {
+  async function pendingLinkApproval() {
     const user = await signedInUser();
     const webSessionId = crypto.randomUUID();
     mockSession.mockResolvedValue({ user, webSessionId, authFailedResponse: null });
-    const before = await createDeviceAuthRequest({});
     const { secret } = await createPendingLink({
       kiloUserId: user.id,
       kind: 'existing_account',
@@ -337,6 +337,12 @@ describe('device authorization audit rows', () => {
       webSessionId,
     });
     if (proof.status !== 'created') throw new Error(`Expected a code, got ${proof.status}`);
+    return { user, pending, proof };
+  }
+
+  it('rejects an approval queued behind cutover with the deployment selector off', async () => {
+    const { pending, proof } = await pendingLinkApproval();
+    const before = await createDeviceAuthRequest({});
     const wrongCode = proof.code === '000000' ? '000001' : '000000';
     const wrong = await approve(
       approveRequest(pending.userCode, {
@@ -408,6 +414,86 @@ describe('device authorization audit rows', () => {
       await db.update(legacy_device_auth_issuance).set({ retired: false }).where(barrier);
     }
   });
+
+  it.each(['expired', 'blocked'] as const)(
+    'leaves proof unconsumed when an approval waits and the %s state wins',
+    async state => {
+      const { user, pending, proof } = await pendingLinkApproval();
+      const account = eq(kilocode_users.id, user.id);
+      const code = eq(magic_link_tokens.challenge_id, proof.challengeId);
+      const locked = Promise.withResolvers<number>();
+      const changeState = Promise.withResolvers<void>();
+      const blocker = db.transaction(async tx => {
+        await tx
+          .select({ id: kilocode_users.id })
+          .from(kilocode_users)
+          .where(account)
+          .for('update');
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        const [connection] = rows;
+        if (!connection) throw new Error('No account lock backend');
+        locked.resolve(connection.pid);
+        await changeState.promise;
+        if (state === 'expired') {
+          await tx
+            .update(magic_link_tokens)
+            .set({ expires_at: sql`clock_timestamp()` })
+            .where(code);
+        } else {
+          await tx.update(kilocode_users).set({ blocked_reason: 'test block' }).where(account);
+        }
+      });
+      const started = Promise.race([locked.promise, blocker.then(() => locked.promise)]);
+      const approval = started.then(() =>
+        approve(
+          approveRequest(pending.userCode, {
+            pending_link_challenge_id: proof.challengeId,
+            pending_link_code: proof.code,
+          })
+        )
+      );
+      try {
+        const pid = await started;
+        let waitingForUser = false;
+        for (let i = 0; i < 1000 && !waitingForUser; i++) {
+          const { rowCount } = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%kilocode_users%' AND ${pid} = ANY(pg_blocking_pids(pid))
+          `);
+          waitingForUser = (rowCount ?? 0) > 0;
+        }
+        expect(waitingForUser).toBe(true);
+        changeState.resolve();
+        await blocker;
+
+        const response = await approval;
+        expect(response.status).toBe(state === 'expired' ? 400 : 403);
+        expect(await response.json()).toMatchObject({
+          error:
+            state === 'expired'
+              ? DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid
+              : DEVICE_AUTH_REFUSAL_CODES.approverUnavailable,
+        });
+        const [challenge] = await db
+          .select({
+            attempts: magic_link_tokens.attempts,
+            consumedAt: magic_link_tokens.consumed_at,
+          })
+          .from(magic_link_tokens)
+          .where(code);
+        expect(challenge).toEqual({ attempts: 0, consumedAt: null });
+        const [pairing] = await db
+          .select({ status: device_auth_requests.status })
+          .from(device_auth_requests)
+          .where(eq(device_auth_requests.user_code, pending.userCode));
+        expect(pairing?.status).toBe('pending');
+      } finally {
+        changeState.resolve();
+        await Promise.allSettled([blocker, approval]);
+      }
+    }
+  );
 
   it('keeps a device cancel out of the table, as one log line, and records nothing for a repeat', async () => {
     const pairing = await createDeviceAuthRequest({ ipAddress: '198.51.100.24' });

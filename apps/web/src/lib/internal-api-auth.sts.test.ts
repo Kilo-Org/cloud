@@ -6,6 +6,7 @@ import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_USAGE_RECORD,
+  WEB_CRON_EXECUTION_HEADER,
   WEB_CRON_MINUTE_MS,
   WEB_CRON_SCHEDULED_AT_HEADER,
 } from '@kilocode/sts-contracts';
@@ -31,7 +32,7 @@ import {
   SECURITY_NOTIFICATIONS_SCOPES,
   type InternalServiceEdge,
 } from './internal-api-auth';
-import { authorizeWebCron } from './web-cron-auth';
+import { runWebCron } from './web-cron-auth';
 
 // The shared web receiver against a real verifier. Only the STS key-set fetch is stubbed. The
 // registry carries the web scopes `igor/sts-c1-registry` registers, as it will once that lands;
@@ -88,12 +89,15 @@ jest.mock('next/server', () => ({
   after: (fn: () => unknown) => void fn(),
 }));
 
-const mockClaimCronSlot = jest.fn<() => Promise<'OK' | null>>();
+const mockWriteCronSlot = jest.fn<
+  (key: string, value: string, opts: { nx?: boolean; xx?: boolean }) => Promise<'OK' | null>
+>();
+const mockReadCronSlot = jest.fn<(key: string) => Promise<string | null>>();
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/redis'),
   getDeferredRedisClient: async () => {
     await Promise.resolve();
-    return { set: mockClaimCronSlot };
+    return { set: mockWriteCronSlot, get: mockReadCronSlot };
   },
 }));
 
@@ -878,44 +882,120 @@ describe('a local run naming the loopback issuer sts-local serves', () => {
 describe('the scheduled Web receiver', () => {
   const job = 'expire-credits';
   const legacy = jest.fn<() => Promise<Response | null>>();
+  const run = jest.fn<() => Promise<Response>>();
+  const slots = new Map<string, string>();
 
   beforeEach(() => {
+    slots.clear();
     legacy.mockReset().mockResolvedValue(new Response(null, { status: 401 }));
-    mockClaimCronSlot.mockReset();
+    run.mockReset().mockResolvedValue(new Response(null, { status: 200 }));
+    mockWriteCronSlot.mockReset().mockImplementation(async (key, value, opts) => {
+      await Promise.resolve();
+      if ((opts.nx && slots.has(key)) || (opts.xx && !slots.has(key))) return null;
+      slots.set(key, value);
+      return 'OK';
+    });
+    mockReadCronSlot.mockReset().mockImplementation(async key => {
+      await Promise.resolve();
+      return slots.get(key) ?? null;
+    });
     process.env.WEB_CRON_RECEIVER_AUTH = 'sts';
   });
 
-  async function invocation(options: TokenOptions, timestamp: number) {
+  function scheduledMinute(): number {
+    const interval = 5 * WEB_CRON_MINUTE_MS;
+    return Math.floor(Date.now() / interval) * interval;
+  }
+
+  async function workerInvocation(timestamp: number, options?: TokenOptions) {
     return new Request(`${ORIGIN}/api/cron/${job}`, {
       headers: {
-        ...(await bearer(options)),
+        ...(await bearer(options ?? { workload: 'web-cron', scope: `web:cron.${job}` })),
         [WEB_CRON_SCHEDULED_AT_HEADER]: String(timestamp),
       },
     });
   }
 
-  it('runs a valid scheduled slot once even if the queue delivers it again', async () => {
-    const slot = Math.floor(Date.now() / WEB_CRON_MINUTE_MS) * WEB_CRON_MINUTE_MS;
-    const request = await invocation({ workload: 'web-cron', scope: `web:cron.${job}` }, slot);
-    mockClaimCronSlot.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+  function vercelInvocation(timestamp: number) {
+    return new Request(`${ORIGIN}/api/cron/${job}`, {
+      headers: {
+        'ce-type': 'com.vercel.schedule.v1beta',
+        'ce-vssnamespace': 'default',
+        'ce-vssschedulename': job,
+        'ce-vssscheduledat': new Date(timestamp).toISOString(),
+      },
+    });
+  }
 
-    expect(await authorizeWebCron(request, job, legacy)).toBeNull();
-    expect((await authorizeWebCron(request, job, legacy))?.status).toBe(204);
-    expect(mockClaimCronSlot).toHaveBeenCalledTimes(2);
-    expect(mockClaimCronSlot.mock.calls[0]).toEqual(mockClaimCronSlot.mock.calls[1]);
-    expect(legacy).not.toHaveBeenCalled();
+  it.each(['vercel', 'worker'])('shares one slot across both producers (%s first)', async first => {
+    process.env.WEB_CRON_RECEIVER_AUTH = 'dual';
+    legacy.mockResolvedValue(null);
+    const slot = scheduledMinute();
+    const vercel = vercelInvocation(slot);
+    const worker = await workerInvocation(slot);
+    const [a, b] = first === 'vercel' ? [vercel, worker] : [worker, vercel];
+    const entered = Promise.withResolvers<void>();
+    const completion = Promise.withResolvers<Response>();
+    run.mockImplementationOnce(async () => {
+      entered.resolve();
+      const response = await completion.promise;
+      return response;
+    });
+
+    const started = runWebCron(a, job, legacy, run);
+    const endedBeforeAction = async () => {
+      await started;
+      throw new Error('Scheduled request was refused before entering the action');
+    };
+    await Promise.race([entered.promise, endedBeforeAction()]);
+    try {
+      const inFlight = await runWebCron(b, job, legacy, run);
+      expect(inFlight.status).toBe(409);
+      expect(inFlight.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('running');
+    } finally {
+      completion.resolve(new Response(null, { status: 200 }));
+    }
+    expect((await started).headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
+    const duplicate = await runWebCron(b, job, legacy, run);
+    expect(duplicate.status).toBe(204);
+    expect(duplicate.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it('does not claim a slot on scope, workload, or timestamp mismatch', async () => {
-    const slot = Math.floor(Date.now() / WEB_CRON_MINUTE_MS) * WEB_CRON_MINUTE_MS;
+  it('does not claim a slot on scope, workload, or off-calendar mismatch', async () => {
+    const slot = scheduledMinute();
     for (const [request, status] of [
-      [await invocation({ workload: 'web-cron', scope: 'web:cron.agent-briefing' }, slot), 403],
-      [await invocation({ workload: 'web', scope: `web:cron.${job}` }, slot), 403],
-      [await invocation({ workload: 'web-cron', scope: `web:cron.${job}` }, slot - 1), 400],
+      [await workerInvocation(slot, { workload: 'web-cron', scope: 'web:cron.agent-briefing' }), 403],
+      [await workerInvocation(slot, { workload: 'web', scope: `web:cron.${job}` }), 403],
+      [await workerInvocation(slot - WEB_CRON_MINUTE_MS), 400],
     ] as const) {
-      expect((await authorizeWebCron(request, job, legacy))?.status).toBe(status);
+      expect((await runWebCron(request, job, legacy, run)).status).toBe(status);
     }
-    expect(mockClaimCronSlot).not.toHaveBeenCalled();
+    expect(mockWriteCronSlot).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it.each(['failed', 'ambiguous'])('never reruns a %s action', async state => {
+    if (state === 'failed') run.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    else run.mockRejectedValueOnce(new Error('fixture loss after action started'));
+    const request = await workerInvocation(scheduledMinute());
+    const outcome = await runWebCron(request, job, legacy, run);
+    expect(outcome.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe(state);
+    const duplicate = await runWebCron(request, job, legacy, run);
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe(state);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a confirmed lost claim as not started and lets a later attempt run it', async () => {
+    mockWriteCronSlot.mockRejectedValueOnce(new Error('fixture store unavailable'));
+    const request = await workerInvocation(scheduledMinute());
+    const outcome = await runWebCron(request, job, legacy, run);
+    expect(outcome.status).toBe(503);
+    expect(outcome.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('not-started');
+    expect(run).not.toHaveBeenCalled();
+    expect((await runWebCron(request, job, legacy, run)).status).toBe(200);
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });

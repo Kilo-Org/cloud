@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -7,8 +7,8 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { runKiloPassYearlyMonthlyBaseCron } from '@/lib/kilo-pass/yearly-monthly-base-cron';
 
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(
+export function GET(request: Request) {
+  return runWebCron(
     request,
     'kilo-pass-yearly-monthly-base',
     async () => {
@@ -25,9 +25,12 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
       return null;
-    }
+    },
+    executeScheduledJob
   );
-  if (unauthorized) return unauthorized;
+}
+
+async function executeScheduledJob() {
 
   const summary = await runKiloPassYearlyMonthlyBaseCron(db);
 

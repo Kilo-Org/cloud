@@ -1,76 +1,147 @@
 import 'server-only';
 
+import { randomUUID } from 'node:crypto';
 import {
+  WEB_CRON_EXECUTION_HEADER,
   WEB_CRON_MAX_DELAY_MS,
-  WEB_CRON_MINUTE_MS,
   WEB_CRON_SCHEDULED_AT_HEADER,
   WEB_CRON_WORKLOAD,
   webCronScope,
+  type WebCronExecution,
   type WebCronJob,
 } from '@kilocode/sts-contracts';
+import { isWebCronSlot } from '@kilocode/sts-contracts/web-cron-calendar';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
+import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { cronRunLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 
 const NO_STORE = { 'cache-control': 'no-store' };
+const LEGACY_MAX_DELAY_MS = 2 * 24 * 60 * 60 * 1_000;
+const STATE_TTL_MS = LEGACY_MAX_DELAY_MS + 15 * 60 * 1_000;
 
-function unavailable(): Response {
-  return Response.json({ error: 'Service unavailable' }, { status: 503, headers: NO_STORE });
+function withExecution(response: Response, state: WebCronExecution): Response {
+  response.headers.set(WEB_CRON_EXECUTION_HEADER, state);
+  return response;
 }
 
-// Only one producer is admitted at a time. The existing Vercel schedule can remain
-// configured during the cutover, but no legacy invocation can run after the switch.
-export async function authorizeWebCron(
-  request: Request,
-  job: WebCronJob,
-  legacy: () => Promise<Response | null>
-): Promise<Response | null> {
-  const mode = process.env.WEB_CRON_RECEIVER_AUTH;
-  if (mode === undefined || mode === '' || mode === 'legacy') return legacy();
-  if (mode !== 'sts') return unavailable();
-
-  const deployment = await webStsDeployment();
-  if (deployment === null) return unavailable();
-  const scope = webCronScope(job);
-  const verified = await verifyServiceToken(
-    request,
-    deployment,
-    [{ scope, workload: WEB_CRON_WORKLOAD, caller: WEB_CRON_WORKLOAD }],
-    `${deployment.origin}/.well-known/oauth-protected-resource/api/internal`
+function unavailable(state: 'not-started' | 'ambiguous'): Response {
+  return withExecution(
+    Response.json({ error: 'Service unavailable' }, { status: 503, headers: NO_STORE }),
+    state
   );
-  if (!verified.ok) return verified.response;
+}
 
-  const raw = request.headers.get(WEB_CRON_SCHEDULED_AT_HEADER);
-  const slot = Number(raw);
-  const now = Date.now();
+function duplicate(value: string): Response {
+  if (value === 'completed') {
+    return withExecution(new Response(null, { status: 204, headers: NO_STORE }), value);
+  }
+  const state = value.startsWith('running:') ? 'running' : value === 'failed' ? value : 'ambiguous';
+  return withExecution(
+    Response.json({ error: 'Slot already claimed' }, { status: 409, headers: NO_STORE }),
+    state
+  );
+}
+
+function scheduledSlot(request: Request, job: WebCronJob, native: boolean): number | null {
+  const raw = request.headers.get(native ? 'ce-vssscheduledat' : WEB_CRON_SCHEDULED_AT_HEADER);
+  if (raw === null) return null;
   if (
-    raw !== String(slot) ||
-    !Number.isSafeInteger(slot) ||
-    slot % WEB_CRON_MINUTE_MS !== 0 ||
-    slot > now ||
-    now - slot >= WEB_CRON_MAX_DELAY_MS
-  ) {
-    return Response.json(
-      { error: 'Invalid schedule timestamp' },
-      { status: 400, headers: NO_STORE }
+    native &&
+    (request.headers.get('ce-type') !== 'com.vercel.schedule.v1beta' ||
+      request.headers.get('ce-vssnamespace') !== 'default' ||
+      request.headers.get('ce-vssschedulename') !== job)
+  ) return null;
+  const slot = native ? Date.parse(raw) : Number(raw);
+  const age = Date.now() - slot;
+  return (!native && raw !== String(slot)) ||
+    age < 0 ||
+    age >= (native ? LEGACY_MAX_DELAY_MS : WEB_CRON_MAX_DELAY_MS) ||
+    !isWebCronSlot(job, slot)
+    ? null
+    : slot;
+}
+
+export async function runWebCron<R extends Request>(
+  request: R,
+  job: WebCronJob,
+  legacy: () => Promise<Response | null>,
+  run: (request: R) => Promise<Response>
+): Promise<Response> {
+  const mode = process.env.WEB_CRON_RECEIVER_AUTH;
+  if (mode === undefined || mode === '' || mode === 'legacy') {
+    return (await legacy()) ?? run(request);
+  }
+  if (mode !== 'dual' && mode !== 'sts') return unavailable('not-started');
+
+  const native = mode === 'dual' && !request.headers.has(WEB_CRON_SCHEDULED_AT_HEADER);
+  if (native) {
+    const refused = await legacy();
+    if (refused) return refused;
+  } else {
+    const deployment = await webStsDeployment();
+    if (deployment === null) return unavailable('not-started');
+    const scope = webCronScope(job);
+    const verified = await verifyServiceToken(
+      request,
+      deployment,
+      [{ scope, workload: WEB_CRON_WORKLOAD, caller: WEB_CRON_WORKLOAD }],
+      `${deployment.origin}/.well-known/oauth-protected-resource/api/internal`
     );
+    if (!verified.ok) return withExecution(verified.response, 'not-started');
   }
 
-  // Queue delivery is at least once. Claim the job and scheduled minute before
-  // entering any handler; do not release on a lost response or an ambiguous failure.
+  const slot = scheduledSlot(request, job, native);
+  if (slot === null) {
+    return Response.json({ error: 'Invalid schedule timestamp' }, { status: 400, headers: NO_STORE });
+  }
+  if (!native) observeInternalAuth('web', `cron.${job}`, 'sts', WEB_CRON_WORKLOAD);
+
+  const key = cronRunLockRedisKey(`web-schedule:${job}:${slot}`);
+  const owner = `running:${randomUUID()}`;
+  let redis: RedisClient;
   try {
-    const redis = await getDeferredRedisClient();
-    const claimed = await redis.set(cronRunLockRedisKey(`web-schedule:${job}:${slot}`), '1', {
-      nx: true,
-      px: WEB_CRON_MAX_DELAY_MS,
-    });
-    if (claimed !== 'OK') return new Response(null, { status: 204, headers: NO_STORE });
+    redis = await getDeferredRedisClient();
   } catch {
-    console.error(JSON.stringify({ event: 'web_cron_claim_failed', job }));
-    return unavailable();
+    console.error(JSON.stringify({ event: 'web_cron_store_unavailable', job, slot }));
+    return unavailable('not-started');
   }
 
-  observeInternalAuth('web', `cron.${job}`, 'sts', WEB_CRON_WORKLOAD);
-  return null;
+  try {
+    if ((await redis.set(key, owner, { nx: true, px: STATE_TTL_MS })) === null) {
+      const state = await redis.get<string>(key);
+      return state === null ? unavailable('not-started') : duplicate(state);
+    }
+  } catch {
+    // If the claim response was lost, only this invocation can still finish its own claim.
+    try {
+      const state = await redis.get<string>(key);
+      if (state !== owner) return state === null ? unavailable('not-started') : duplicate(state);
+    } catch {
+      console.error(JSON.stringify({ event: 'web_cron_claim_ambiguous', job, slot }));
+      return unavailable('ambiguous');
+    }
+  }
+
+  let result: Response;
+  let state: WebCronExecution;
+  try {
+    result = await run(request);
+    state = result.ok ? 'completed' : 'failed';
+  } catch {
+    result = Response.json({ error: 'Job outcome unknown' }, { status: 500, headers: NO_STORE });
+    state = 'ambiguous';
+  }
+  try {
+    if ((await redis.set(key, state, { xx: true, px: STATE_TTL_MS })) === 'OK') {
+      if (state !== 'completed') {
+        console.error(JSON.stringify({ event: 'web_cron_execution', job, slot, state }));
+      }
+      return withExecution(result, state);
+    }
+  } catch {
+    // A lost write may have recorded the outcome, but never makes a second execution safe.
+  }
+  console.error(JSON.stringify({ event: 'web_cron_completion_ambiguous', job, slot }));
+  return unavailable('ambiguous');
 }

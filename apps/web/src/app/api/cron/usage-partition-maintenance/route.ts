@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -18,16 +18,18 @@ import {
  * Old partitions are retained indefinitely because balance recomputation
  * depends on the full history of each usage ledger.
  */
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'usage-partition-maintenance', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'usage-partition-maintenance', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const [
     { created: exaCreated, errors: exaErrors },

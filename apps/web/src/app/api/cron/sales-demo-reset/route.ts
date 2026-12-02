@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { and, eq, isNull, sql } from 'drizzle-orm';
@@ -9,16 +9,18 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
 
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'sales-demo-reset', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'sales-demo-reset', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const demoOrgs = await db
     .select({

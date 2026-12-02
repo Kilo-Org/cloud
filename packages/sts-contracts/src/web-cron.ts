@@ -1,5 +1,7 @@
 export const WEB_CRON_WORKLOAD = 'web-cron';
 export const WEB_CRON_SCHEDULED_AT_HEADER = 'x-kilo-scheduled-at';
+export const WEB_CRON_EXECUTION_HEADER = 'x-kilo-cron-execution';
+export type WebCronExecution = 'not-started' | 'running' | 'completed' | 'failed' | 'ambiguous';
 export const WEB_CRON_MINUTE_MS = 60_000;
 export const WEB_CRON_MAX_DELAY_MS = 10 * WEB_CRON_MINUTE_MS;
 

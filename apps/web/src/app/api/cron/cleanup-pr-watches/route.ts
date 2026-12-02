@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
@@ -12,15 +12,17 @@ import { cleanupWatchPrData, watchPrRetentionDays } from '@/lib/cloud-agent/watc
 
 export const maxDuration = 300;
 
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'cleanup-pr-watches', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'cleanup-pr-watches', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_pr_watches',

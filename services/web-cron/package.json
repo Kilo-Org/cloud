@@ -10,7 +10,6 @@
   "dependencies": {
     "@kilocode/service-token-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
-    "croner": "10.0.1",
     "zod": "catalog:"
   },
   "devDependencies": {

@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -11,8 +11,8 @@ import {
 } from '@/lib/impact/referral-delivery';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'dispatch-affiliate-events', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'dispatch-affiliate-events', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
@@ -26,8 +26,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const [
     affiliateSummary,

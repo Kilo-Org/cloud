@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
@@ -17,15 +17,17 @@ export const maxDuration = 300;
  * in bounded batches. A run that reaches its batch limit leaves the rest for
  * the next hourly run.
  */
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'prune-sign-in-contexts', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'prune-sign-in-contexts', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.prune_sign_in_contexts',

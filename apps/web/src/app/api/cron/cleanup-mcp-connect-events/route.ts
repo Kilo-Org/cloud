@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
@@ -42,15 +42,17 @@ async function deleteExpiredBatch(cutoffDate: string): Promise<BatchResult> {
   return { deletedCount: result?.rowCount ?? 0, hasMore: expiredRows.length > BATCH_SIZE };
 }
 
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'cleanup-mcp-connect-events', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'cleanup-mcp-connect-events', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_mcp_connect_events',

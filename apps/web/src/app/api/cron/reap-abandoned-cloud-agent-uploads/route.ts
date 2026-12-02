@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -8,8 +8,8 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export const maxDuration = 300;
 
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(
+export function GET(request: Request) {
+  return runWebCron(
     request,
     'reap-abandoned-cloud-agent-uploads',
     async () => {
@@ -26,9 +26,12 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
       return null;
-    }
+    },
+    executeScheduledJob
   );
-  if (unauthorized) return unauthorized;
+}
+
+async function executeScheduledJob() {
 
   const summary = await reapAbandonedUploads();
 

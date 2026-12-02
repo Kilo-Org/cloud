@@ -8,13 +8,13 @@ import {
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { refreshMetadataCache } from '@/lib/providers/metadata-cache/refresh-metadata-cache';
 
 export const maxDuration = 240;
 
-export async function GET(request: NextRequest) {
-  const unauthorized = await authorizeWebCron(
+export function GET(request: NextRequest) {
+  return runWebCron(
     request,
     'refresh-ai-gateway-metadata-cache',
     async () => {
@@ -23,9 +23,12 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
       return null;
-    }
+    },
+    executeScheduledJob
   );
-  if (unauthorized) return unauthorized;
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.refresh_ai_gateway_metadata_cache',

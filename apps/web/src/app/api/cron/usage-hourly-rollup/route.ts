@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { withCronRunLock } from '@/lib/cron-run-lock';
 import { buildUsageHourlyHours } from '@/lib/usage-hourly-rollup';
 import {
@@ -40,8 +40,8 @@ function listed<T>(items: T[]): { items: T[]; count: number } {
  * usage analytics. Each run fills the settled hours since the backfill start
  * that are not built yet, so a failed run is retried by the next one.
  */
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'usage-hourly-rollup', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'usage-hourly-rollup', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
@@ -55,8 +55,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = await withCronRunLock(RUN_LOCK_NAME, RUN_LOCK_TTL_MS, () =>
     buildUsageHourlyHours({

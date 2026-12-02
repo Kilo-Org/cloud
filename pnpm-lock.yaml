@@ -2090,6 +2090,9 @@ importers:
 
   packages/sts-contracts:
     dependencies:
+      croner:
+        specifier: 10.0.1
+        version: 10.0.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -4335,9 +4338,6 @@ importers:
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts
-      croner:
-        specifier: 10.0.1
-        version: 10.0.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7

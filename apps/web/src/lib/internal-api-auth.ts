@@ -589,7 +589,8 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     const mode = receiverMode(edge);
     if (mode === 'dual' || mode === 'sts') for (const grant of edge.grants) scopes.add(grant.scope);
   }
-  if (process.env.WEB_CRON_RECEIVER_AUTH === 'sts') {
+  const cronMode = process.env.WEB_CRON_RECEIVER_AUTH;
+  if (cronMode === 'dual' || cronMode === 'sts') {
     for (const job of Object.keys(WEB_CRON_JOBS).filter(isWebCronJob)) {
       scopes.add(webCronScope(job));
     }

@@ -4,6 +4,7 @@ import {
   type ServiceTokens,
 } from '@kilocode/service-token-client';
 import {
+  WEB_CRON_EXECUTION_HEADER,
   WEB_CRON_JOBS,
   WEB_CRON_MAX_DELAY_MS,
   WEB_CRON_MINUTE_MS,
@@ -11,7 +12,7 @@ import {
   isWebCronJob,
   webCronScope,
 } from '@kilocode/sts-contracts';
-import { Cron } from 'croner';
+import { isWebCronSlot } from '@kilocode/sts-contracts/web-cron-calendar';
 import { z } from 'zod';
 
 const jobNames = Object.keys(WEB_CRON_JOBS).filter(isWebCronJob);
@@ -30,15 +31,9 @@ type Env = {
   WEB_CRON_ENABLED: string;
 };
 
-const calendar = jobNames.map(job => ({
-  job,
-  cron: new Cron(WEB_CRON_JOBS[job].schedule, { timezone: 'UTC' }),
-}));
-
 export function scheduledJobs(scheduledTime: number): Job[] {
   const scheduledAt = scheduledTime - (scheduledTime % WEB_CRON_MINUTE_MS);
-  const minute = new Date(scheduledAt);
-  return calendar.filter(({ cron }) => cron.match(minute)).map(({ job }) => ({ job, scheduledAt }));
+  return jobNames.filter(job => isWebCronSlot(job, scheduledAt)).map(job => ({ job, scheduledAt }));
 }
 
 let serviceTokens: { binding: MintBinding; client: ServiceTokens } | undefined;
@@ -62,9 +57,18 @@ async function deliver(message: Message<unknown>, env: Env, ctx: ExecutionContex
     message.ack();
     return;
   }
+  let token: string;
   try {
-    const token = await tokensFor(env.STS).get({ audience: 'web', scope: webCronScope(job) }, ctx);
-    const response = await fetch(new URL(WEB_CRON_JOBS[job].path, env.WEB_APP_ORIGIN), {
+    token = await tokensFor(env.STS).get({ audience: 'web', scope: webCronScope(job) }, ctx);
+  } catch {
+    console.error(JSON.stringify({ event: 'web_cron_mint_unavailable', job, scheduledAt }));
+    message.retry();
+    return;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(new URL(WEB_CRON_JOBS[job].path, env.WEB_APP_ORIGIN), {
       headers: {
         authorization: `Bearer ${token}`,
         [WEB_CRON_SCHEDULED_AT_HEADER]: String(scheduledAt),
@@ -73,16 +77,24 @@ async function deliver(message: Message<unknown>, env: Env, ctx: ExecutionContex
       // Discord's gateway listener allows eight hundred seconds, longer than other jobs.
       signal: AbortSignal.timeout(805_000),
     });
-    await response.body?.cancel();
-    const fields = { event: 'web_cron_delivery', job, scheduledAt, status: response.status };
-    if (response.ok) console.log(JSON.stringify(fields));
-    else console.error(JSON.stringify(fields));
-    if (response.status === 429 || response.status >= 500) message.retry();
-    else message.ack();
   } catch {
-    console.error(JSON.stringify({ event: 'web_cron_delivery_unavailable', job, scheduledAt }));
-    message.retry();
+    console.error(JSON.stringify({ event: 'web_cron_delivery_ambiguous', job, scheduledAt }));
+    message.ack();
+    return;
   }
+
+  const execution = response.headers.get(WEB_CRON_EXECUTION_HEADER);
+  const fields = { event: 'web_cron_delivery', job, scheduledAt, status: response.status, execution };
+  if (response.ok && execution === 'completed') console.log(JSON.stringify(fields));
+  else if (execution === 'running') console.warn(JSON.stringify(fields));
+  else console.error(JSON.stringify(fields));
+
+  if (execution === 'not-started' && (response.status === 429 || response.status === 503)) {
+    message.retry();
+  } else {
+    message.ack();
+  }
+  if (response.body) await response.body.cancel();
 }
 
 export default {

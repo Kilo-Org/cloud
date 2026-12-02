@@ -4,7 +4,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { createSpendAlertSweepStore, runSpendAlertSweep } from '@/lib/spend-alerts/sweep';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export const maxDuration = 300;
@@ -17,8 +17,8 @@ export const maxDuration = 300;
  * Delivery runs in its own cron (`drain-spend-alert-deliveries`) so a slow or
  * killed sweep cannot stop the outbox from draining that tick.
  */
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'dispatch-spend-alerts', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'dispatch-spend-alerts', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
@@ -32,8 +32,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const sweep = await runSpendAlertSweep(
     db,

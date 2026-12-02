@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -7,8 +7,8 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { runCodingPlanBillingLifecycleCron } from '@/lib/coding-plans/billing-lifecycle-cron';
 
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'coding-plans-billing', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'coding-plans-billing', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
@@ -22,8 +22,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const summary = await runCodingPlanBillingLifecycleCron(db);
 

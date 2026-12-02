@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
@@ -14,16 +14,18 @@ import { syncAndStoreDirectByokProviders } from '@/lib/providers/direct-byok/syn
 // The cron job runs every 5 minutes; keep this below the schedule interval in vercel.json.
 export const maxDuration = 120;
 
-export async function GET(request: NextRequest) {
-  const unauthorized = await authorizeWebCron(request, 'sync-direct-byok-providers', async () => {
+export function GET(request: NextRequest) {
+  return runWebCron(request, 'sync-direct-byok-providers', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.sync_direct_byok_providers',

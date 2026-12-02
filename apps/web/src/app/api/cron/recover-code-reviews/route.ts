@@ -8,7 +8,7 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import {
   recoverMissedReviews,
   RECOVER_MISSED_REVIEWS_LOOKBACK_HOURS,
@@ -19,8 +19,8 @@ import {
 
 export const maxDuration = 300;
 
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'recover-code-reviews', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'recover-code-reviews', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!cronSecret || !isCronAuthorizationValid(authHeader, cronSecret)) {
@@ -34,8 +34,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.recover_missed_reviews',

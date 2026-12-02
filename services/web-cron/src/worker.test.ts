@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { scheduledJobs } from './worker';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  WEB_CRON_EXECUTION_HEADER,
+  WEB_CRON_MINUTE_MS,
+  type MintResult,
+} from '@kilocode/sts-contracts';
+import worker, { scheduledJobs } from './worker';
 
 const due = (iso: string) => scheduledJobs(Date.parse(iso)).map(({ job }) => job);
 
@@ -28,5 +33,72 @@ describe('the Web cron calendar', () => {
       )
     );
     expect(minutes).toEqual([7, 22, 37, 52]);
+  });
+});
+
+describe('Web cron delivery', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const context = { waitUntil() {} } as ExecutionContext;
+  const env = {
+    WEB_CRON_ENABLED: 'true',
+    WEB_APP_ORIGIN: 'http://127.0.0.1:9',
+    JOB_QUEUE: {} as Queue<never>,
+    STS: {
+      async mintTokens(): Promise<MintResult> {
+        await Promise.resolve();
+        return {
+          status: 'ok',
+          tokens: [
+            {
+              status: 'issued',
+              audience: 'web',
+              scope: 'web:cron.agent-briefing',
+              token: 'signed-fixture',
+              jti: 'fixture-jti',
+              expiresAt: Math.floor(Date.now() / 1000) + 240,
+            },
+          ],
+        };
+      },
+    },
+  } satisfies Parameters<typeof worker.queue>[1];
+
+  it.each([
+    { execution: 'not-started', retry: true },
+    { execution: 'failed', retry: false },
+    { execution: 'ambiguous', retry: false },
+    { execution: null, retry: false },
+  ])('only requeues certified pre-execution failures ($execution)', async row => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    if (row.execution === null) fetch.mockRejectedValue(new Error('fixture connection loss'));
+    else {
+      fetch.mockResolvedValue(
+        new Response(null, {
+          status: 503,
+          headers: { [WEB_CRON_EXECUTION_HEADER]: row.execution },
+        })
+      );
+    }
+    vi.stubGlobal('fetch', fetch);
+    const message = {
+      id: 'fixture-job',
+      timestamp: new Date(),
+      attempts: 1,
+      body: {
+        job: 'agent-briefing',
+        scheduledAt: Math.floor(Date.now() / WEB_CRON_MINUTE_MS) * WEB_CRON_MINUTE_MS,
+      },
+      ack: vi.fn(),
+      retry: vi.fn(),
+    };
+    await worker.queue(
+      { queue: 'fixture', messages: [message], ackAll: vi.fn(), retryAll: vi.fn() },
+      env,
+      context
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(message.retry).toHaveBeenCalledTimes(row.retry ? 1 : 0);
+    expect(message.ack).toHaveBeenCalledTimes(row.retry ? 0 : 1);
   });
 });

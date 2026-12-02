@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
@@ -27,8 +27,8 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 /**
  * Cron job endpoint to cleanup expired device authorization requests
  */
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'cleanup-device-auth', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'cleanup-device-auth', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     // Verify authorization
     const authHeader = request.headers.get('authorization');
@@ -42,8 +42,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_device_auth',

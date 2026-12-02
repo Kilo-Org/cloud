@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
@@ -35,16 +35,18 @@ import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferre
  * It also updates OpenRouter data for any other models already in the database.
  * Note: Models are never automatically deactivated - only users can deactivate models.
  */
-export async function GET(request: NextRequest) {
-  const unauthorized = await authorizeWebCron(request, 'sync-model-stats', async () => {
+export function GET(request: NextRequest) {
+  return runWebCron(request, 'sync-model-stats', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.sync_model_stats',

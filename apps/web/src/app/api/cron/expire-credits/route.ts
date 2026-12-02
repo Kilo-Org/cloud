@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
@@ -23,15 +23,17 @@ const MAX_BATCHES_PER_RUN = 2;
 
 export const maxDuration = 300;
 
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'expire-credits', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'expire-credits', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.expire_credits',

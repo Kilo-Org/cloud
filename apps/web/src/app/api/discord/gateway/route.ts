@@ -9,7 +9,7 @@ import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { discord_gateway_listener } from '@kilocode/db';
 import { readDiscordBotToken } from '@/lib/discord-bot/credentials';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import {
   parseForwardedGatewayMessageEvent,
   type ForwardedGatewayEvent,
@@ -52,8 +52,8 @@ const FORWARD_TIMEOUT_MS = 10_000;
  * - The webhook admits message IDs through a shared, expiring Redis claim
  * - Forwarding has a fixed in-flight limit and a per-request deadline
  */
-export async function GET(request: NextRequest) {
-  const unauthorized = await authorizeWebCron(request, 'discord-gateway', async () => {
+export function GET(request: NextRequest) {
+  return runWebCron(request, 'discord-gateway', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     // Verify cron secret to prevent unauthorized invocations
     const authHeader = request.headers.get('authorization');
@@ -66,8 +66,10 @@ export async function GET(request: NextRequest) {
       return new NextResponse('Unauthorized', { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const botToken = await readDiscordBotToken()
     .then(token => providerApiKeyHeaderValue(token, 'raw'))

@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { captureException } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { NextResponse } from 'next/server';
@@ -20,16 +20,18 @@ import { collectReplicationHealth, isReplicationSlotMonitored } from '@/lib/repl
  * of replay a few times a day; at the previous 5-minute cadence each episode was
  * caught by roughly a single sample, so its onset and duration were unmeasurable.
  */
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'db-replication-health', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'db-replication-health', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const report = await collectReplicationHealth();
 

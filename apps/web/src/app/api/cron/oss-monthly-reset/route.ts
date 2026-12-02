@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
@@ -90,8 +90,8 @@ async function markResetTimestamp(
  * no credits are granted (we don't take credits away).
  * Uses the standard credit granting function for proper audit trail and invariants.
  */
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'oss-monthly-reset', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'oss-monthly-reset', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     const authHeader = request.headers.get('authorization');
     if (!isCronAuthorizationValid(authHeader, cronSecret)) {
@@ -102,8 +102,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   console.log('[oss-monthly-reset] Starting OSS monthly credit top-up...');
   const startTime = Date.now();

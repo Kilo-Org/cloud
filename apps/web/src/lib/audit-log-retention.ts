@@ -13,7 +13,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 
 // About six months.
 const RETENTION_DAYS = 183;
@@ -83,15 +83,21 @@ export function auditLogRetentionCron(params: {
   deletedCountField: string;
   source: AuditLogRetentionTable;
 }): (request: Request) => Promise<Response> {
-  return async function GET(request: Request) {
-    const unauthorized = await authorizeWebCron(request, params.cronJob, async () => {
-      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-      return isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)
-        ? null
-        : NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    });
-    if (unauthorized) return unauthorized;
+  return function GET(request: Request) {
+    return runWebCron(
+      request,
+      params.cronJob,
+      async () => {
+        const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+        return isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)
+          ? null
+          : NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      },
+      executeScheduledJob
+    );
+  };
 
+  async function executeScheduledJob() {
     const run = createScheduledJobRun({
       jobName: params.jobName,
       environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
@@ -155,5 +161,5 @@ export function auditLogRetentionCron(params: {
       emitScheduledJobEvent(buildScheduledJobFailureEvent(run, error));
       throw error;
     }
-  };
+  }
 }

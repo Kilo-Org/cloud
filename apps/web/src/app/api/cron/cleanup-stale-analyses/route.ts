@@ -1,5 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
-import { authorizeWebCron } from '@/lib/web-cron-auth';
+import { runWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -33,8 +33,8 @@ const STALE_ANOMALY_THRESHOLD = 10;
  *
  * Recommended schedule: Every 15 minutes
  */
-export async function GET(request: Request) {
-  const unauthorized = await authorizeWebCron(request, 'cleanup-stale-analyses', async () => {
+export function GET(request: Request) {
+  return runWebCron(request, 'cleanup-stale-analyses', async () => {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
     // Verify authorization
     const authHeader = request.headers.get('authorization');
@@ -48,8 +48,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
     return null;
-  });
-  if (unauthorized) return unauthorized;
+  }, executeScheduledJob);
+}
+
+async function executeScheduledJob() {
 
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_stale_analyses',

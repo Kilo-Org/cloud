@@ -6,8 +6,10 @@ identity:
   kind: worker-binding
 secrets:
   - AUDIT_RELAY_AXIOM_TOKEN
-  - AUDIT_RELAY_SLACK_WEBHOOK_PAGE
 environmentGrants:
+  staging:
+    secrets:
+      - AUDIT_RELAY_SLACK_WEBHOOK_PAGE
   production:
     secrets:
       - O11Y_SLACK_WEBHOOK_PAGE

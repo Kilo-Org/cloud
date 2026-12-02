@@ -1,10 +1,14 @@
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_AUDIENCE,
+  UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_GUIDED_CLAIM_SCOPE,
+  UTS_GUIDED_RESUME_SCOPE,
+  UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
@@ -25,7 +29,9 @@ import type { ServiceTokenVerifier } from './subjects/service-tokens';
 
 /**
  * The STS workloads each environment admits as callers of the mint Worker (design 6.1). Production
- * admits none until its callers are reviewed; a verified token from any other workload is refused.
+ * admits none through this list until its callers are reviewed; a verified token from any other
+ * workload is refused. Its two identity-import scopes admit the web app through the narrow
+ * per-scope list below.
  */
 export const STS_CALLER_WORKLOADS: Readonly<
   Record<UtsEnvironment, { exchange: readonly string[]; internal: readonly string[] }>
@@ -34,6 +40,51 @@ export const STS_CALLER_WORKLOADS: Readonly<
   staging: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
   development: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
 };
+
+/**
+ * The one workload production admits on a scope of its empty internal allow-list: the web app,
+ * and only on the identity import and the read-only account check. Every other `/internal/` route
+ * stays closed there, and production offers no exchange.
+ */
+const PRODUCTION_WEB_WORKLOAD = 'web';
+const PRODUCTION_WEB_SCOPES: ReadonlySet<string> = new Set([
+  UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_ACCOUNT_CHECK_SCOPE,
+]);
+const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
+  UTS_AUTHORITY_SCOPE,
+  ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
+]);
+
+/**
+ * Whether an environment admits `workload` for a route: its internal allow-list, or in production
+ * the web app on exactly one of the two identity-import scopes. Production also requires the
+ * token's one scope to be exactly the route's (`verify` already enforces it), so a token minted
+ * for another scope never opens these routes.
+ */
+function internalAdmission(
+  environment: UtsEnvironment,
+  workload: string,
+  routeScope: string,
+  tokenScope: string,
+  webAuthorityEnabled: boolean
+): boolean {
+  if (
+    routeScope === UTS_GUIDED_START_SCOPE ||
+    routeScope === UTS_GUIDED_CLAIM_SCOPE ||
+    routeScope === UTS_GUIDED_RESUME_SCOPE
+  ) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
+  if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
+  return (
+    environment === 'production' &&
+    workload === PRODUCTION_WEB_WORKLOAD &&
+    tokenScope === routeScope &&
+    (PRODUCTION_WEB_SCOPES.has(routeScope) ||
+      (webAuthorityEnabled && WEB_AUTHORITY_SCOPES.has(routeScope)))
+  );
+}
 
 /**
  * The STS environment a UTS environment verifies and admits STS tokens for: a local development
@@ -49,7 +100,11 @@ const UTS_STS_SCOPES = [
     UTS_TOKEN_EXCHANGE_STS_SCOPE,
     ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
     UTS_ACCOUNT_IMPORT_SCOPE,
+    UTS_ACCOUNT_CHECK_SCOPE,
     UTS_AUTHORITY_SCOPE,
+    UTS_GUIDED_START_SCOPE,
+    UTS_GUIDED_CLAIM_SCOPE,
+    UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
   ]),
@@ -130,7 +185,8 @@ function retryAfterOf(failure: VerifyFailure): number {
 export function deployedStsCallers(
   config: UtsConfig,
   ctx: ExecutionContext,
-  jwks: (issuer: string) => JwksSource = httpJwksSource
+  jwks: (issuer: string) => JwksSource = httpJwksSource,
+  webAuthorityEnabled = false
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
@@ -138,7 +194,9 @@ export function deployedStsCallers(
 } {
   const workloads = STS_CALLER_WORKLOADS[config.environment];
   const serviceTokenCheck =
-    (admits: (workload: string) => boolean): ServiceTokenVerifier =>
+    (
+      admits: (workload: string, routeScope: string, tokenScope: string) => boolean
+    ): ServiceTokenVerifier =>
     async (authorization, scope) => {
       if (authorization === null) return { status: 'missing' };
       const result = await verifyBearer(config, ctx, jwks, authorization, scope);
@@ -150,13 +208,20 @@ export function deployedStsCallers(
         return { status: result.status === 403 ? 'insufficient_scope' : 'invalid' };
       }
       if (result.caller.kind !== 'service') return { status: 'workload_refused', workload: null };
-      if (!admits(result.caller.workload)) {
+      // An STS verifier always answers an access token; read the token's one scope, which verify
+      // already required to equal the route's, for the production admission below.
+      if (
+        result.credential !== 'access_token' ||
+        !admits(result.caller.workload, scope, result.claims.scope)
+      ) {
         return { status: 'workload_refused', workload: result.caller.workload };
       }
       return { status: 'verified', workload: result.caller.workload };
     };
   return {
-    serviceTokens: serviceTokenCheck(workload => workloads.internal.includes(workload)),
+    serviceTokens: serviceTokenCheck((workload, routeScope, tokenScope) =>
+      internalAdmission(config.environment, workload, routeScope, tokenScope, webAuthorityEnabled)
+    ),
     botTokenCallers: serviceTokenCheck(() => true),
     // An environment that admits no exchange caller does not offer the exchange
     // (`unsupported_grant_type`, and no `token-exchange` in its metadata).

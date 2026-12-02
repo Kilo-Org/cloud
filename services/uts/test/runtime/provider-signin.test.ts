@@ -11,6 +11,7 @@ import { signInPage } from '../../src/signin/pages';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
+import { SIGNIN_STYLE_PATH, SIGNIN_STYLE_URL } from '../../src/signin/style';
 import { envSettings, signInInput } from '../secrets-support';
 import { handleProviderRequest } from '../../src/signin/providers/routes';
 import type { ProviderSignInStore } from '../../src/signin/providers/store';
@@ -67,6 +68,7 @@ function methodsWith(
       signInInput({
         SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
         SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_APPLE_ENABLED: 'true',
         SIGNIN_APPLE_CLIENT_ID: 'apple-client',
         SIGNIN_APPLE_TEAM_ID: 'TEAM',
         SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
@@ -320,7 +322,7 @@ describe('provider routes', () => {
     );
     const refused = await finish({ outcome: 'no_session', returnTo: stored });
     const html = await refused.text();
-    expect(html).toContain('<a href="/device">Back</a>');
+    expect(html).toContain('<a href="/device" class="back-link">Back</a>');
     expect(html).not.toContain('user_code');
     expect(html).not.toContain('BCDF');
   });
@@ -511,6 +513,27 @@ describe('email routes', () => {
       expect(other.headers.get('Cache-Control')).toBe('no-store');
       expect(await other.text()).toBe(current);
     }
+  });
+
+  it('serves the page stylesheet under the existing same-origin policy', async () => {
+    const landing = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/link`),
+      '/signin/email/link',
+      methodsWith({}).methods
+    );
+    expect(landing?.headers.get('Content-Security-Policy')).toBe(pagePolicy("'self'"));
+    expect(SIGNIN_STYLE_URL).toMatch(/^\/signin\/assets\/signin\.css\?v=[A-Za-z0-9_-]{16}$/);
+    expect(await landing?.text()).toContain(`<link rel="stylesheet" href="${SIGNIN_STYLE_URL}">`);
+    const lookup = (path: string) =>
+      handleRequest(new Request(`${ISSUER}${path}`), env, createExecutionContext());
+    const style = await lookup(SIGNIN_STYLE_URL);
+    expect(style.status).toBe(200);
+    expect(style.headers.get('Content-Type')).toBe('text/css; charset=utf-8');
+    expect(style.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(style.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
+    const stale = await lookup(`${SIGNIN_STYLE_PATH}?v=AAAAAAAAAAAAAAAA`);
+    expect(stale.headers.get('Cache-Control')).toBe('no-store');
+    expect(await stale.text()).toBe(await style.text());
   });
 
   it('answers a link with the token in the query as expired, without the token or a statement', async () => {
@@ -812,7 +835,7 @@ describe('email routes', () => {
       locked.methods
     );
     const refusedHtml = (await refused?.text()) ?? '';
-    expect(refusedHtml).toContain('<a href="/device">Back</a>');
+    expect(refusedHtml).toContain('<a href="/device" class="back-link">Back</a>');
     expect(refusedHtml).not.toContain('continuation');
 
     // A value sealed under another key or altered returns to the device page without a code.

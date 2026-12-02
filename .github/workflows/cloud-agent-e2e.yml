@@ -53,8 +53,8 @@ jobs:
       contents: read
       # Preparation can read this SHA's runtime-publication workflow runs.
       actions: read
-    # Runtime preparation may wait up to 45 minutes for the exact-SHA handoff.
-    timeout-minutes: 75
+    # Runtime preparation may wait up to 70 minutes for the exact-SHA handoff.
+    timeout-minutes: 90
     env:
       # The renderers give each Worker its one Access custom domain and nothing public.
       E2E_WORKER_HOSTNAME: ${{ vars.CLOUD_AGENT_E2E_WORKER_HOSTNAME }}

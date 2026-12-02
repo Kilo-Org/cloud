@@ -289,8 +289,9 @@ const EXCEPTIONS = {
     signals: { 'helper-call': 1, 'helper-import': 1 },
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/auto-routing-denied-models.ts': {
-    reason: sharedWeb,
-    signals: { primitive: 1 },
+    reason: `${sharedWeb}: checks the legacy bearer or constructs the scoped Auto Routing STS verifier`,
+    signals: { primitive: 1, 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
     reason: sharedWeb,
@@ -351,6 +352,11 @@ const EXCEPTIONS = {
       'function sameValue(received: string, expected: string): boolean {',
       "if (!sameValue(state, transaction.state)) return restart('state_mismatch');",
     ],
+  },
+  'packages/web-shared/src/lib/uts-bff/credential-management.ts': {
+    reason: `${sharedWeb}: the BFF checks the format and checksum of a newly issued outbound PAT before disclosing it; it does not admit an inbound bearer`,
+    signals: { 'verify-library': 1 },
+    pins: ["import { parsePat } from '@kilocode/verify';", 'parsePat(parsed.data.token).ok'],
   },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { consumeDeviceAuthByDeviceCode } from '@/lib/device-auth/device-auth';
+import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
 import * as z from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
@@ -53,8 +54,10 @@ async function redeem(request: Request, attempt: AuthAuditAttempt): Promise<Resp
       attempt.skipSuccessRow = true;
       return NextResponse.json({ status: 'pending' }, { status: 202 });
 
-    case 'approved':
-      return NextResponse.json(
+    case 'approved': {
+      // The redemption consumed the row and minted the returned credentials before this response
+      // exists, so a receipt here can only describe a completed issuance.
+      const response = NextResponse.json(
         {
           status: 'approved',
           token: result.token,
@@ -66,6 +69,15 @@ async function redeem(request: Request, attempt: AuthAuditAttempt): Promise<Resp
         },
         { status: 200 }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({
+          route: 'device_auth_token',
+          returnedRefresh: result.refreshToken !== undefined,
+        });
+      }
+      return response;
+    }
 
     case 'denied':
       attempt.failureReason = 'denied';

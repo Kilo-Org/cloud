@@ -1,5 +1,26 @@
 # auto-routing
 
+## Decision candidate reporting
+
+Auto Efficient and Frontier attach decision-time context in `routing`. `candidates` reports the
+first 10 candidates in engine order after eligibility filters, variant mapping and any request
+repricing. `candidateCount` is that full set's size after those steps, before the reporting cap.
+The cap is owned by `MAX_ROUTING_RECORD_CANDIDATES` in `@kilocode/auto-routing-contracts` and used
+by both the producer and contract.
+
+The report preserves engine order; it does not sort by the effective mode (`mode.effective`) or
+insert the chosen model. Effective modes `best_accuracy` and `cheapest` pick across the full set,
+so `freshPick` can be outside the reported prefix. A kept incumbent can also be outside it. Read
+the decision's model and variant for the chosen pair; the report never changes selection or
+gateway dispatch.
+
+The producer contract rejects malformed entries and lists over the cap. Consumer parsing retains
+valid siblings in a bounded mixed array in their original order, without changing `candidateCount`.
+Missing, null, non-array and over-limit lists read as unknown (`null`); a nonempty array with no
+valid entries also reads as unknown. An explicit empty list stays `[]`. Legacy decisions without
+`routing` remain readable, and a malformed record cannot reject the decision around it. Storage
+consumers may apply stricter reporting bounds of their own.
+
 ## Internal route authentication
 
 `/admin/*` and `POST /decide` are internal routes. Today they take

@@ -1,11 +1,13 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_BUNDLE_HTTP_PATH,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
@@ -36,6 +38,8 @@ import {
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
+  STS_UTS_ACCOUNTS_IMPORT,
+  STS_UTS_ACCOUNTS_READ,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
   STS_O11Y_API_METRICS_WRITE,
@@ -254,9 +258,9 @@ describe('worker-binding mint', () => {
   it('issues a batch of 8 in one signer call with one audit row', async () => {
     const signerCalls = vi.fn();
     const namespace = env.STS_TOKEN_SIGNER_DO;
-    const get = namespace.get.bind(namespace);
-    const spy = vi.spyOn(namespace, 'get').mockImplementation(id => {
-      const real = get(id);
+    const getByName = namespace.getByName.bind(namespace);
+    const spy = vi.spyOn(namespace, 'getByName').mockImplementation(name => {
+      const real = getByName(name);
       return {
         id: real.id,
         mint: async (...args: Parameters<TokenSignerDO['mint']>) => {
@@ -418,11 +422,10 @@ describe('worker-binding mint', () => {
     async outcome => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const namespace = env.STS_TOKEN_SIGNER_DO;
-      const get = namespace.get.bind(namespace);
-      vi.spyOn(namespace, 'get').mockImplementation(
-        id =>
+      vi.spyOn(namespace, 'getByName').mockImplementation(
+        name =>
           ({
-            id: get(id).id,
+            id: namespace.idFromName(name),
             mint: async () => {
               if (outcome === 'failed') throw new TypeError('signer RPC rejected');
               return outcome === 'unavailable'
@@ -727,7 +730,15 @@ describe('UTS grants of the shipped web policy', () => {
     );
     expect(denied).toEqual({
       status: 'ok',
-      tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+      tokens: [
+        {
+          status: 'denied',
+          ...entry,
+          // Production holds the uts audience for the D151 account scopes alone, so these are
+          // refused as scopes rather than as an audience.
+          reason: entry.audience === 'uts' ? 'scope_not_allowed' : 'audience_not_allowed',
+        },
+      ],
     });
   });
 
@@ -789,6 +800,119 @@ describe('UTS grants of the shipped web policy', () => {
       status: 'ok',
       secrets: { UTS_KILO_WEB_CLIENT_KEY: { version: 1 } },
     });
+  });
+});
+
+describe('UTS account grants of the shipped web policy (D151)', () => {
+  const ACCOUNT_GRANTS = [STS_UTS_ACCOUNTS_IMPORT, STS_UTS_ACCOUNTS_READ];
+  const web: MintCaller = {
+    channel: 'http',
+    workload: 'web',
+    identity: 'vercel',
+    attestationExp: null,
+    claims: { provider: 'vercel' },
+  };
+
+  async function mint(
+    environment: (typeof STS_ENVIRONMENTS)[number],
+    caller: MintCaller,
+    entry: { audience: string; scope: string }
+  ) {
+    return await serveMint(
+      env,
+      { ...config, environment },
+      { caller, request: { tokens: [entry] }, waitUntil, authority: defaultMintAuthority }
+    );
+  }
+
+  it.each(ACCOUNT_GRANTS)('lets web mint $scope in production', async entry => {
+    // The policy admits the token, so the mint reaches the token signer. The test Worker's signers
+    // belong to staging and refuse a production request, so the answer is `unavailable`, never a
+    // denial.
+    expect(await mint('production', web, entry)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
+
+  it.each(ACCOUNT_GRANTS)('denies web $scope in staging', async entry => {
+    expect(await mint('staging', web, entry)).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+    });
+  });
+
+  it('denies the account scopes to the other workload holding the uts audience', async () => {
+    // bouncer-watch holds the uts audience for its bot-token mint alone.
+    const watch: MintCaller = {
+      channel: 'http',
+      workload: 'bouncer-watch',
+      identity: 'worker-binding',
+      attestationExp: null,
+      claims: {},
+    };
+    for (const entry of ACCOUNT_GRANTS) {
+      expect(await mint('production', watch, entry)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+      });
+    }
+  });
+
+  it.each(ACCOUNT_GRANTS)(
+    'denies a kilocode-app preview function $scope over HTTP',
+    async entry => {
+      // A preview function has no deployment target, and the mint route refuses it before policy.
+      const response = await postShipped(await kilocodeToken('kilocode-app', WEB_PROJECT_ID), {
+        tokens: [entry],
+      });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ status: 'identity_rejected' });
+      expect(await issuedRows()).toEqual([]);
+    }
+  );
+
+  it('refuses one request naming the same audience twice, so no token carries two scopes', async () => {
+    const response = await postShipped(
+      await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID),
+      { tokens: ACCOUNT_GRANTS }
+    );
+    // Both entries name the same audience, which the request schema refuses whole.
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ status: 'invalid_request' });
+  });
+
+  it('hands each account scope to the signer as its own one-scope token', async () => {
+    const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
+    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(
+      name =>
+        ({
+          id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
+          mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
+            signed.push(request);
+            return { status: 'unavailable' };
+          },
+        }) as unknown as DurableObjectStub<TokenSignerDO>
+    );
+    try {
+      // Both scopes share the uts audience, so each is its own mint request.
+      for (const entry of ACCOUNT_GRANTS) {
+        await mint('production', web, entry);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(signed).toEqual(
+      ACCOUNT_GRANTS.map(entry =>
+        expect.objectContaining({
+          environment: 'production',
+          workload: 'web',
+          request: { tokens: [{ audience: entry.audience, scope: entry.scope }] },
+        })
+      )
+    );
   });
 });
 
@@ -1079,10 +1203,10 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       // environment, so this records what the policy decision hands the signer instead of signing.
       const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
       const namespace = env.STS_TOKEN_SIGNER_DO;
-      const spy = vi.spyOn(namespace, 'get').mockImplementation(
-        id =>
+      const spy = vi.spyOn(namespace, 'getByName').mockImplementation(
+        name =>
           ({
-            id,
+            id: namespace.idFromName(name),
             mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
               signed.push(request);
               return { status: 'unavailable' };
@@ -1237,6 +1361,8 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'ai-gateway'],
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'auto-routing'],
     [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE, 'ai-gateway'],
+    [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL, 'auto-routing'],
+    [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ, 'auto-routing'],
   ] as const;
   const production = defaultMintAuthority.policies
     .forEnvironment('production')
@@ -1327,10 +1453,10 @@ describe('phase 2 C1 grants under the shipped policies', () => {
   it('hands the migration proxy its GitHub relay read only in staging', async () => {
     const entry = STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
     const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
-    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'get').mockImplementation(
-      id =>
+    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(
+      name =>
         ({
-          id,
+          id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
           mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
             signed.push(request);
             return { status: 'unavailable' };

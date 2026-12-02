@@ -989,7 +989,7 @@ test('auto-creates kilo-chat gateway Secrets Store binding from kiloclaw dev var
   }
 });
 
-test('auto-creates Secrets Store binding from exact suffixed local dev vars before base fallback', () => {
+test('only provisions the selected local chat binding, not the production binding', () => {
   const repo = createRepo({
     '.env.local': 'GATEWAY_TOKEN_SECRET=base-secret\n',
     'services/kiloclaw/.dev.vars.example': [
@@ -997,15 +997,28 @@ test('auto-creates Secrets Store binding from exact suffixed local dev vars befo
       'GATEWAY_TOKEN_SECRET_DEV=dev-gateway-secret-kiloclaw-dev',
       '',
     ].join('\n'),
-    'services/kilo-chat/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
+    'services/kilo-chat/package.json': JSON.stringify({
+      scripts: { dev: 'wrangler dev --env local --name kilo-chat' },
+    }),
     'services/kilo-chat/wrangler.jsonc': `{
       "secrets_store_secrets": [
         {
           "binding": "GATEWAY_TOKEN_SECRET",
           "store_id": "store-id",
-          "secret_name": "GATEWAY_TOKEN_SECRET_DEV"
+          "secret_name": "GATEWAY_TOKEN_SECRET"
         }
-      ]
+      ],
+      "env": {
+        "local": {
+          "secrets_store_secrets": [
+            {
+              "binding": "GATEWAY_TOKEN_SECRET",
+              "store_id": "store-id",
+              "secret_name": "GATEWAY_TOKEN_SECRET_DEV"
+            }
+          ]
+        }
+      }
     }`,
   });
   try {

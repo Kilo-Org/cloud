@@ -71,6 +71,7 @@ export type PolicyIndex = {
   has(workload: string): boolean;
   get(environment: StsEnvironment, workload: string, vercelTarget?: string): Policy | null;
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
+  aliasApprovals(environment: StsEnvironment): readonly string[];
   hash(environment: StsEnvironment): Promise<string>;
   /** Hash of the secret grants for a workload or one of its Vercel targets. */
   workloadHash(
@@ -81,8 +82,18 @@ export type PolicyIndex = {
   registered(): readonly string[];
 };
 
+// Bundles sealed before strict interpolation handling must go through projection, not the fast path.
+const BUNDLE_POLICY_VERSION = 1;
+
 function sortedList(values: readonly string[] | undefined): string {
   return [...(values ?? [])].sort().join(',');
+}
+
+function sortedAliases(aliases: Policy['aliases']): string[] | undefined {
+  if (aliases === undefined || Object.keys(aliases).length === 0) return undefined;
+  return Object.entries(aliases)
+    .map(([name, target]) => `${name}:${target}`)
+    .sort();
 }
 
 function canonicalIdentity(policy: Policy): string {
@@ -297,6 +308,7 @@ export function loadPolicies(
     served: Policy[];
     servedByWorkload: Map<string, Policy>;
     entries: PolicySnapshotEntry[];
+    aliases?: string[];
   };
   const views = new Map<StsEnvironment, EnvironmentView>();
   const viewOf = (environment: StsEnvironment): EnvironmentView => {
@@ -319,6 +331,29 @@ export function loadPolicies(
     return view;
   };
 
+  const aliasApprovals = (environment: StsEnvironment): readonly string[] => {
+    const view = viewOf(environment);
+    if (view.aliases !== undefined) return view.aliases;
+    const aliases: string[] = [];
+    for (const policy of view.served) {
+      // The staging union serves the refresher, but grants nothing to a Vercel caller by itself.
+      if (environment === 'staging' && policy.identity.kind === 'vercel-oidc') continue;
+      for (const [name, target] of Object.entries(policy.aliases ?? {})) {
+        aliases.push(`${environment}:${policy.workload}:${name}->${target}`);
+      }
+    }
+    if (environment === 'staging') {
+      for (const [key, policy] of targetPolicies) {
+        const vercelTarget = key.slice(policy.workload.length + 1);
+        for (const [name, target] of Object.entries(policy.aliases ?? {})) {
+          aliases.push(`${environment}:${policy.workload}:${vercelTarget}:${name}->${target}`);
+        }
+      }
+    }
+    view.aliases = aliases.sort();
+    return view.aliases;
+  };
+
   // Hashes are kept as strings, never promises, so no request awaits a digest another request
   // started (workerd ties a promise to the request that created it).
   const policyHashes = new Map<StsEnvironment, string>();
@@ -336,10 +371,23 @@ export function loadPolicies(
       return viewOf(environment).servedByWorkload.get(workload) ?? null;
     },
     snapshot: environment => viewOf(environment).entries,
+    aliasApprovals,
     hash: async environment => {
       const cached = policyHashes.get(environment);
       if (cached !== undefined) return cached;
-      const hash = await sha256Base64Url(JSON.stringify(viewOf(environment).entries));
+      const { entries, served } = viewOf(environment);
+      // Hash source constraints without changing the persisted audit snapshot format.
+      const aliases = aliasApprovals(environment);
+      const localOnly = served.flatMap(policy =>
+        (policy.localOnlySecrets ?? []).map(name => [policy.workload, name] as const)
+      );
+      const hash = await sha256Base64Url(
+        JSON.stringify(
+          aliases.length === 0 && localOnly.length === 0
+            ? entries
+            : { entries, aliases, ...(localOnly.length > 0 ? { localOnly: localOnly.sort() } : {}) }
+        )
+      );
       policyHashes.set(environment, hash);
       return hash;
     },
@@ -358,7 +406,17 @@ export function loadPolicies(
             ? targetPolicies.get(`${workload}|${vercelTarget}`)
             : undefined;
       const secrets = [...(applied?.secrets ?? [])].sort();
-      const hash = await sha256Base64Url(JSON.stringify({ workload, secrets }));
+      const hash = await sha256Base64Url(
+        JSON.stringify({
+          bundlePolicyVersion: BUNDLE_POLICY_VERSION,
+          workload,
+          secrets,
+          aliases: sortedAliases(applied?.aliases),
+          ...(applied?.localOnlySecrets?.length
+            ? { localOnly: [...applied.localOnlySecrets].sort() }
+            : {}),
+        })
+      );
       workloadHashes.set(key, hash);
       return hash;
     },

@@ -70,6 +70,7 @@ function logOutcome(stream: string, outcome: RelayRunOutcome, next: NextRelayRun
 export class UtsAuditRelayDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
   readonly #phase: Phase;
+  #alarmRunning = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -90,7 +91,10 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
   /** Arms the relay loop unless it runs already. `false` for a refused object. */
   async ensureStarted(): Promise<boolean> {
     if (this.#phase.status === 'refused') return false;
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
+    // While the handler is running, getAlarm() returns null until it stores the next time.
+    if (!this.#alarmRunning && (await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now());
+    }
     return true;
   }
 
@@ -101,19 +105,31 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
     // The cron starts no relay without a bound identity store, so this only follows an unbind.
     if (binding.kind === 'unprovisioned') return;
 
-    const failedBefore = FailedRunsSchema.parse((await this.ctx.storage.get(FAILED_RUNS_KEY)) ?? 0);
-    let outcome: RelayRunOutcome;
+    this.#alarmRunning = true;
     try {
-      outcome = { kind: 'ran', result: await this.#run(phase, binding.connectionString) };
-    } catch (error) {
-      outcome = { kind: 'failed', failure: classifyRelayFailure(error) };
+      const storage = this.ctx.storage;
+      const failedBefore = FailedRunsSchema.parse((await storage.get(FAILED_RUNS_KEY)) ?? 0);
+      let outcome: RelayRunOutcome;
+      try {
+        outcome = { kind: 'ran', result: await this.#run(phase, binding.connectionString) };
+      } catch (error) {
+        outcome = { kind: 'failed', failure: classifyRelayFailure(error) };
+      }
+      const next = nextRelayRun(outcome, failedBefore);
+      const at = Date.now() + next.delayMs;
+      if (next.failedRuns !== failedBefore) {
+        await storage.transaction(async txn => {
+          if (next.failedRuns === 0) await txn.delete(FAILED_RUNS_KEY);
+          else await txn.put(FAILED_RUNS_KEY, next.failedRuns);
+          await txn.setAlarm(at);
+        });
+      } else {
+        await storage.setAlarm(at);
+      }
+      logOutcome(phase.stream, outcome, next);
+    } finally {
+      this.#alarmRunning = false;
     }
-    const next = nextRelayRun(outcome, failedBefore);
-    if (next.failedRuns === 0 && failedBefore > 0) await this.ctx.storage.delete(FAILED_RUNS_KEY);
-    if (next.failedRuns > failedBefore)
-      await this.ctx.storage.put(FAILED_RUNS_KEY, next.failedRuns);
-    logOutcome(phase.stream, outcome, next);
-    await this.ctx.storage.setAlarm(Date.now() + next.delayMs);
   }
 
   async #run(

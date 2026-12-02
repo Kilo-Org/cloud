@@ -86,10 +86,11 @@ export type UtsScopeEntry = {
   consentText: string | null;
 };
 
-/** The web BFF, the CLI and the mobile app; `clients.ts` registers all three. */
+/** The first-party clients registered in `clients.ts`. */
 const BFF = 'kilo-web';
 const CLI = 'kilo-cli';
 const MOBILE = 'kilo-mobile';
+const EXTENSION = 'kilo-extension';
 
 /** Scopes that hand out a one-shot capability (an export, a disconnect) live 5 minutes. */
 const SHORT_LIFETIME_SECONDS = 300;
@@ -133,6 +134,11 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
+/**
+ * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
+ * origin, and that service takes it on every chat read and write.
+ */
+export const KILO_CHAT_USE_SCOPE = 'kilo-chat:chat.use';
 /** Use the tools of the `pages-dev` deployment, the first-party Pages service. */
 export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
 /**
@@ -235,7 +241,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_PROFILE_READ_SCOPE]: {
     audience: KILO_API_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [CLI],
+    allowedClients: [CLI, MOBILE, EXTENSION],
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,
@@ -248,12 +254,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: null,
   },
-  // The CLI's Kilo API routes (phase 4 caller map). Each route keeps its own authorization and
+  // The Kilo API routes (phase 4 caller map). Each route keeps its own authorization and
   // resource checks; there is no generic write scope.
   'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
-  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE], {
     requiresSession: false,
   }),
   'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
@@ -333,7 +339,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   // One chat credential serves the client's reads and writes.
-  'kilo-chat:chat.use': firstPartyScope('kilo-chat', [BFF], { requiresSession: true }),
+  [KILO_CHAT_USE_SCOPE]: firstPartyScope('kilo-chat', [BFF], { requiresSession: true }),
   // Pages (design 5.9): the `pages-dev` deployment's tools, for the web app's Pages exchange only.
   [PAGES_DEV_TOOLS_USE_SCOPE]: firstPartyScope('pages-dev', [BFF], {
     requiresSession: true,

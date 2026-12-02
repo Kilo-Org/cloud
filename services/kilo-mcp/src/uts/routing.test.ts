@@ -1,0 +1,243 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createMcpHandler } from '../index';
+import { fetchCatalogCall } from '../call';
+import type { CatalogRow, UtsForwardedAuth } from '../types';
+import { mcpAuthorizationRoute, utsChallenge, type McpUtsEnv } from './runtime';
+import { createUtsTokenExchange } from './exchange';
+import { createKiloApiAuthorizer } from './delegation';
+
+const subject = 'test-user';
+const resource = 'http://localhost:8815/mcp';
+const metadataPath = '/.well-known/oauth-protected-resource/mcp';
+const headers = { 'content-type': 'application/json' };
+
+function row(path: string): CatalogRow {
+  return { path, kind: 'query', tags: [], summary: path, searchBlob: path, inputSchema: {} };
+}
+
+function rpc(method: string, params: object = {}) {
+  return new Request(resource, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+}
+
+function caller(exchange: UtsForwardedAuth['kiloApiAuthorization']): UtsForwardedAuth {
+  return {
+    credential: 'uts',
+    kiloUserId: subject,
+    clientId: 'kilo-cli',
+    kiloApiAuthorization: exchange,
+  };
+}
+
+const webBaseUrl = 'http://localhost:3000';
+
+describe('UTS MCP route authority', () => {
+  it('discovers tools and searches the model catalog without exchange', async () => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    const preferred = row('models.preferred');
+    const handler = createMcpHandler({ catalog: { [preferred.path]: preferred }, webBaseUrl });
+    const auth = caller(exchange);
+    expect((await handler(rpc('tools/list'), auth)).status).toBe(200);
+    expect(
+      await (
+        await handler(
+          rpc('tools/call', { name: 'search', arguments: { query: 'preferred' } }),
+          auth
+        )
+      ).text()
+    ).toContain(preferred.path);
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it.each(['models.preferred', 'models.providerNames'])(
+    'exchanges only for %s and forwards the delegated credential',
+    async path => {
+      const exchange = vi.fn(async () => 'Bearer delegated');
+      const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: 'ok' } }));
+      await expect(
+        fetchCatalogCall({
+          row: row(path),
+          auth: caller(exchange),
+          input: undefined,
+          webBaseUrl,
+          fetchImpl,
+        })
+      ).resolves.toBe('ok');
+      expect(exchange).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}`, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { Accept: 'application/json', Authorization: 'Bearer delegated' },
+      });
+    }
+  );
+
+  it.each([
+    { route: row('models.list'), input: undefined },
+    { route: row('models.preferred'), input: { org: 'foreign' } },
+    { route: row('models.preferred'), input: null },
+    {
+      route: { ...row('models.preferred'), kind: 'mutation' } satisfies CatalogRow,
+      input: undefined,
+    },
+  ])('refuses nondelegable calls before obtaining credentials', async ({ route, input }) => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(
+      fetchCatalogCall({ row: route, auth: caller(exchange), input, webBaseUrl, fetchImpl })
+    ).rejects.toThrow('cannot call');
+    expect(exchange).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 400, error: 'invalid_grant', expected: 401, challenge: 'invalid_token' },
+    { status: 400, error: 'invalid_scope', expected: 403, challenge: 'insufficient_scope' },
+    { status: 503, error: 'temporarily_unavailable', expected: 503, challenge: null },
+    { status: 429, error: 'slow_down', expected: 503, challenge: null },
+  ])(
+    'maps $error to an HTTP $expected response without calling Web',
+    async ({ status, error, expected, challenge }) => {
+      const exchange = createUtsTokenExchange({
+        environment: 'development',
+        callerToken: async () => ({ status: 'ok', token: 'service-token' }),
+        fetch: async () =>
+          Response.json(error === 'slow_down' ? { error, limit: 'subject' } : { error }, {
+            status,
+            headers: { 'retry-after': '7' },
+          }),
+      });
+      const subject = {
+        subjectToken: 'subject',
+        tokenId: 'token',
+        sid: 'sid',
+        expiresAt: Date.now() / 1000 + 600,
+      };
+      const authorizer = createKiloApiAuthorizer();
+      const path = 'models.preferred';
+      const fetchImpl = vi.fn<typeof fetch>();
+      const handler = createMcpHandler({ catalog: { [path]: row(path) }, webBaseUrl, fetchImpl });
+      const result = await handler(
+        rpc('tools/call', { name: 'call', arguments: { path } }),
+        caller(() => authorizer.authorization(subject, exchange))
+      );
+      expect(result.status).toBe(expected);
+      expect(result.headers.get('cache-control')).toBe('no-store');
+      expect(result.headers.get('access-control-expose-headers')).toContain('WWW-Authenticate');
+      expect(result.headers.get('access-control-expose-headers')).toContain('Retry-After');
+      expect(await result.json()).toEqual({ error: challenge ?? 'temporarily_unavailable' });
+      if (challenge === null) {
+        expect(result.headers.get('retry-after')).toBe('7');
+        expect(result.headers.get('www-authenticate')).toBeNull();
+      } else {
+        expect(result.headers.get('www-authenticate')).toContain(`error="${challenge}"`);
+        expect(result.headers.get('www-authenticate')).toContain(
+          `resource_metadata="http://localhost:8815${metadataPath}"`
+        );
+      }
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('authorization server switch', () => {
+  const unavailable = vi.fn(async () => {
+    throw new Error('must not be called');
+  });
+  const fixture = {
+    WORKER_ENV: 'development',
+    WEB_BASE_URL: webBaseUrl,
+    UTS_FEED: { jwks: unavailable, head: unavailable, list: unavailable, bootstrap: unavailable },
+    STS: { mintTokens: unavailable },
+  };
+
+  it.each([false, true])(
+    'preserves a provider invalid-token signal only when present (%s)',
+    invalid => {
+      const env = { ...fixture, KILO_MCP_AUTHORIZATION_SERVER: 'uts' };
+      const previous = `Bearer realm="OAuth"${invalid ? ', error="invalid_token"' : ''}, scope="mcp"`;
+      const response = utsChallenge(
+        new Request(resource),
+        env,
+        new Response(null, { status: 401, headers: { 'www-authenticate': previous } })
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(
+        `Bearer ${invalid ? 'error="invalid_token", ' : ''}resource_metadata="http://localhost:8815${metadataPath}", scope="kilo-mcp:catalog.read"`
+      );
+    }
+  );
+
+  it('leaves legacy discovery, registration and outstanding authorization to the provider', () => {
+    const request = (path: string) => new Request(`http://localhost:8815${path}`);
+    for (const path of [metadataPath, '/register', '/authorize']) {
+      expect(mcpAuthorizationRoute(request(path), fixture)).toBeNull();
+    }
+    const env = { ...fixture, KILO_MCP_AUTHORIZATION_SERVER: 'uts' };
+    for (const path of ['/token', '/authorize/status', '/authorize/org']) {
+      expect(mcpAuthorizationRoute(request(path), env)).toBeNull();
+    }
+  });
+
+  it('advertises only UTS, does not alias registration, and uses no service calls for discovery', async () => {
+    const env: McpUtsEnv = { ...fixture, KILO_MCP_AUTHORIZATION_SERVER: 'uts' };
+    const metadata = mcpAuthorizationRoute(
+      new Request(`http://localhost:8815${metadataPath}`),
+      env
+    );
+    if (metadata === null) throw new Error('Expected protected resource metadata');
+    expect(await metadata.json()).toEqual({
+      resource,
+      authorization_servers: ['http://localhost:8800'],
+      scopes_supported: ['kilo-mcp:catalog.read'],
+      bearer_methods_supported: ['header'],
+    });
+    const dcr = mcpAuthorizationRoute(
+      new Request('http://localhost:8815/register', { method: 'POST', body: '{}' }),
+      env
+    );
+    expect(dcr?.status).toBe(404);
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+});
+
+it('exchanges with the pinned issuer, narrow resource and separate service identity', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+    expect(init?.method).toBe('POST');
+    expect(init?.redirect).toBe('manual');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer sts-kilo-mcp');
+    expect(typeof init?.body).toBe('string');
+    if (typeof init?.body !== 'string') throw new Error('Expected a form body');
+    expect(Object.fromEntries(new URLSearchParams(init.body))).toEqual({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: 'mcp-user',
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      resource: webBaseUrl,
+      scope: 'kilo-api:mcp.read',
+    });
+    return Response.json({
+      access_token: 'delegated',
+      issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      token_type: 'Bearer',
+      expires_in: 300,
+      scope: 'kilo-api:mcp.read',
+    });
+  });
+  const exchange = createUtsTokenExchange({
+    environment: 'development',
+    callerToken: async () => ({ status: 'ok', token: 'sts-kilo-mcp' }),
+    fetch: fetchImpl,
+  });
+  await expect(
+    exchange({ subjectToken: 'mcp-user', signal: new AbortController().signal })
+  ).resolves.toEqual({
+    status: 'issued',
+    accessToken: 'delegated',
+    expiresInSeconds: 300,
+  });
+  expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://localhost:8800/token');
+});

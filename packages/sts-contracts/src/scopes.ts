@@ -338,6 +338,18 @@ export const STS_CODE_REVIEW_RETRY_FRESH = {
   scope: 'code-review:review.retry-fresh',
 } as const;
 
+/** The web app dispatches a user data export; the user assertion is verified separately. */
+export const STS_USER_DATA_EXPORT_DISPATCH = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.dispatch',
+} as const;
+
+/** The web app requests a download URL for a user data export. */
+export const STS_USER_DATA_EXPORT_DOWNLOAD = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.download',
+} as const;
+
 /**
  * The web app invalidates a user's session access at Session Ingest's service-only
  * `POST /internal/session-access/invalidate`. Only the `web` workload may send it. UTS's user
@@ -448,6 +460,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
   scope: 'auto-routing:decide',
 } as const;
 
+/** Auto Routing reads the gateway's organization model policy for a member. */
+export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:auto-routing.denied-models.read',
+} as const;
+
 /**
  * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
  * `auto-routing` workloads may send it: Auto Routing from
@@ -460,6 +478,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
 export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = {
   audience: 'auto-routing-benchmark',
   scope: 'auto-routing-benchmark:routing-tables.read',
+} as const;
+
+/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
+export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:client-eval.execute',
 } as const;
 
 /** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
@@ -652,6 +676,12 @@ export const STS_WEB_MCP_CATALOG_TOKEN_MINT = {
   scope: 'web:mcp-catalog-token.mint',
 } as const;
 
+/** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
+export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
+  audience: 'web',
+  scope: 'web:bot-token.watch.mint',
+} as const;
+
 /**
  * Kilo-Org/kilocode's watch-opencode-releases job asks the community contributions dashboard to
  * sync a new upstream opencode release (`POST /api/opencode/sync`).
@@ -662,13 +692,49 @@ export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
 } as const;
 
 /**
+ * The web app imports one explicitly approved app account into UTS
+ * (`POST /internal/accounts/import`, `packages/uts-contracts` `UTS_ACCOUNT_IMPORT_SCOPE`). Only
+ * the production `web` workload is granted it (D151); UTS checks the workload again.
+ */
+export const STS_UTS_ACCOUNTS_IMPORT = {
+  audience: 'uts',
+  scope: 'uts:accounts.import',
+} as const;
+
+/**
+ * The web app asks UTS whether one app account exists (`POST /internal/accounts/check`), the
+ * read beside the import. Only the production `web` workload is granted it (D151).
+ */
+export const STS_UTS_ACCOUNTS_READ = {
+  audience: 'uts',
+  scope: 'uts:accounts.read',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_START = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.start',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_CLAIM = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.claim',
+} as const;
+
+export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
+  audience: 'uts',
+  scope: 'uts:accounts.guided.resume',
+} as const;
+
+/**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
  * app reads the revocation feed and ends or revokes a subject's sessions and credentials;
- * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange. The service-only scopes of
- * phase 4 are the Secure Proxy forward (`STS_SECURE_PROXY_FORWARD`), the usage publish to Usage
- * Ingest (`STS_USAGE_PUBLISH`), the usage record at the web app (`STS_USAGE_RECORD`), O11y's
+ * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange; `uts:accounts.import` and
+ * `uts:accounts.read` are the web app's one-account import and its existence read (D151). The
+ * service-only scopes of phase 4 are the Secure Proxy forward (`STS_SECURE_PROXY_FORWARD`), the
+ * usage publish to Usage Ingest (`STS_USAGE_PUBLISH`), the usage record at the web app
+ * (`STS_USAGE_RECORD`), O11y's
  * API-metrics write and alerting read and write (`STS_O11Y_*`), Security Sync's manual sync and
  * finding dismissal (`STS_SECURITY_SYNC_*`), the web app's security notification dispatch
  * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`), the Bouncer scopes (`STS_BOUNCER_*`) and the
@@ -713,6 +779,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+      STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
@@ -726,6 +793,11 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:api-credentials.revoke',
       'uts:token-exchange',
       'uts:bot-token.mint',
+      STS_UTS_ACCOUNTS_IMPORT.scope,
+      STS_UTS_ACCOUNTS_READ.scope,
+      STS_UTS_ACCOUNTS_GUIDED_START.scope,
+      STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
+      STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
@@ -774,6 +846,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CODE_REVIEW_RETRY_FRESH.scope,
     ],
   },
+  'user-data-export': {
+    scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
+  },
   'session-ingest': {
     scopes: [STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope],
   },
@@ -792,12 +867,14 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
+  'ai-gateway': { scopes: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope] },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
       STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
     ],
   },
   'cloud-agent-next': {

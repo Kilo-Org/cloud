@@ -795,6 +795,15 @@ describe('the UTS configs themselves', () => {
     }
   });
 
+  it('enable the authority gate in production only, for the single-account canary', () => {
+    const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() });
+    const varsOf = (block: unknown) => VarsSchema.parse(block).vars ?? {};
+    expect(varsOf(raw).UTS_AUTHORITY_SYNC_MODE).toBe('on');
+    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(raw).env.staging;
+    expect(varsOf(staging).UTS_AUTHORITY_SYNC_MODE).toBeUndefined();
+  });
+
   it('fail a feed switch that is not exactly true, and an STS issuer of another environment', () => {
     const edited = (top: Record<string, unknown>, staging: Record<string, unknown>) =>
       configWith(FEED_CONFIG, raw => {
@@ -838,6 +847,17 @@ describe('the UTS configs themselves', () => {
       };
     });
     expect(utsConfigProblems(withLocal)).toEqual([]);
+  });
+
+  it('configures Apple credentials for production with its sign-in switch off', () => {
+    const mint = configAt(MINT_CONFIG).config;
+    expect(mint.vars).toMatchObject({
+      SIGNIN_APPLE_ENABLED: 'false',
+      SIGNIN_APPLE_CLIENT_ID: 'ai.kilo.web',
+      SIGNIN_APPLE_TEAM_ID: expect.any(String),
+      SIGNIN_APPLE_KEY_ID: expect.any(String),
+    });
+    expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
   });
 
   it('leave the home-widget exchange off in every mint block, and fail a malformed or production switch', () => {

@@ -12,8 +12,8 @@
 # audience and the host every request goes to.
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
-# STS mint requests are never retried because each counts against the policy's limits. Needs bash,
-# curl and jq.
+# By default mint is one attempt. The runtime publisher uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1
+# to wait for a confirmed active-slot refusal to clear. Needs bash, curl and jq.
 #
 # Requests go over HTTPS. Only local tests can point STS and Cloudflare at the same HTTP stub;
 # the script refuses test mode inside GitHub Actions. The OIDC audience never changes.
@@ -37,6 +37,11 @@ readonly TOKEN_ID_PATTERN='^[0-9a-f]{32}$'
 readonly TOKEN_ID_JQ='^[0-9a-f]{32}\z'
 # One line of printable ASCII: a newline would end the mask early and inject a step output.
 readonly TOKEN_JQ='^[!-~]+\z'
+readonly ACTIVE_SLOT_WAIT_SECONDS=600
+readonly ACTIVE_SLOT_POLL_SECONDS=30
+readonly OIDC_TIMEOUT_SECONDS=30
+readonly STS_POST_TIMEOUT_SECONDS=60
+readonly MINT_ATTEMPT_SECONDS=$((OIDC_TIMEOUT_SECONDS + STS_POST_TIMEOUT_SECONDS))
 
 fail() {
   printf '::error::%s\n' "$1"
@@ -76,7 +81,7 @@ fetch_oidc() {
   local answer
   # Pass the bearer via stdin and ignore any runner curl config.
   answer=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
-    curl -q -sS --fail --proto "$PROTOCOLS" --connect-timeout 10 --max-time 30 -H @- -G \
+    curl -q -sS --fail --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$1" -H @- -G \
       --data-urlencode "audience=$AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL") ||
     fail "GitHub did not issue an OIDC token"
   answer=$(printf '%s' "$answer" | single_json)
@@ -88,10 +93,17 @@ fetch_oidc() {
 
 # POSTs the JSON body $2 to the STS path $1 with a fresh OIDC token. Sets HTTP_STATUS and BODY.
 sts_post() {
-  fetch_oidc
+  local deadline=${3:-} oidc_timeout=$OIDC_TIMEOUT_SECONDS post_timeout=$STS_POST_TIMEOUT_SECONDS
+  if [[ -n $deadline ]]; then
+    oidc_timeout=$(time_left "$deadline" "$oidc_timeout")
+  fi
+  fetch_oidc "$oidc_timeout"
+  if [[ -n $deadline ]]; then
+    post_timeout=$(time_left "$deadline" "$post_timeout")
+  fi
   local response
   response=$(printf 'Authorization: Bearer %s\n' "$OIDC" |
-    curl -q -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time 60 -H @- \
+    curl -q -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$post_timeout" -H @- \
       -H 'content-type: application/json' --data "$2" -w '\n%{http_code}' "$STS_URL$1") ||
     fail "STS is unreachable (curl exit $?)"
   HTTP_STATUS=${response##*$'\n'}
@@ -133,9 +145,39 @@ wait_for_active_token() {
   fail "Cloudflare did not verify deploy token $token_id as active within ${VERIFY_TIMEOUT_SECONDS}s (last HTTP status: $status)"
 }
 
+time_left() {
+  local remaining=$(( $1 - SECONDS )) limit=$2
+  (( remaining > 0 )) || fail 'STS deploy token wait deadline reached'
+  printf '%s' "$((remaining < limit ? remaining : limit))"
+}
+
+mint_with_active_slot_wait() {
+  if [[ ${STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT:-} != 1 ]]; then
+    sts_post "$MINT_PATH" '{}'
+    return
+  fi
+  local deadline=$((SECONDS + ACTIVE_SLOT_WAIT_SECONDS))
+  while (( deadline - SECONDS >= MINT_ATTEMPT_SECONDS )); do
+    sts_post "$MINT_PATH" '{}' "$deadline"
+    if [[ $HTTP_STATUS != 429 ]] || ! jq -e '
+      type == "object" and .status == "limited" and .reason == "too_many_active"
+      and .tokenId == null and .token == null
+      and (.retryAfterSeconds | type == "number" and . > 0 and floor == .)
+    ' <<<"$BODY" >/dev/null; then
+      return
+    fi
+    if (( deadline - SECONDS < ACTIVE_SLOT_POLL_SECONDS + MINT_ATTEMPT_SECONDS )); then
+      return
+    fi
+    # Retry-After is the holder's expiry and does not account for an earlier revoke.
+    printf 'STS deploy token slot is busy; checking again in %s s\n' "$ACTIVE_SLOT_POLL_SECONDS"
+    sleep "$ACTIVE_SLOT_POLL_SECONDS"
+  done
+}
+
 mint() {
   [[ -n ${GITHUB_OUTPUT:-} ]] || fail "GITHUB_OUTPUT is not set"
-  sts_post "$MINT_PATH" '{}'
+  mint_with_active_slot_wait
   local token token_id
   # Any one-line token is masked first, whatever the rest of the answer: a minted token whose id
   # is unusable cannot be revoked and stays valid until STS deletes it at its expiry.

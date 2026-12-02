@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ເຂົ້າສູ່ລະບົບດ້ວຍ ChatGPT)",
         "xiaomi": "Xiaomi (ຈ່າຍຕາມການໃຊ້ງານ)",
-        "zai": "Z.ai (ຈ່າຍຕາມການໃຊ້ງານ)",
-        "bedrockByok": "Amazon Bedrock (ໂດຍກົງ)",
-        "vertexByok": "Google Vertex AI (ໂດຍກົງ)"
+        "zai": "Z.ai (ຈ່າຍຕາມການໃຊ້ງານ)"
       },
       "modelMappings": "ການຈັບຄູ່ໂມເດວ",
       "modelMappingsDescription": "ສົ່ງໂມເດວ gateway ໄປຫາຊື່ deployment ທີ່ກຳນົດເອງ.",
@@ -4902,9 +4900,9 @@
     "topModels": "ໂມເດວທີ່ໃຊ້ຫຼາຍສຸດ",
     "topFeatures": "ຄຸນສົມບັດທີ່ໃຊ້ຫຼາຍສຸດ",
     "emptyTitle": "ບໍ່ມີການນຳໃຊ້ໃນຊ່ວງເວລານີ້",
-    "unavailableTitle": "ການນຳໃຊ້ບໍ່ສາມາດໃຊ້ໄດ້",
-    "unavailableDescription": "ການນຳໃຊ້ຍັງບໍ່ໄດ້ຕັ້ງຄ່າສຳລັບ Workspace ນີ້. ກະລຸນາຕິດຕໍ່ຝ່າຍຊ່ວຍເຫຼືອ ຖ້າທ່ານຄາດວ່າຈະເຫັນການນຳໃຊ້ຢູ່ບ່ອນນີ້.",
     "orgSelfNotice": "ທ່ານກຳລັງເບິ່ງການນຳໃຊ້ຂອງທ່ານເອງໃນອົງກອນນີ້.",
+    "historyPartialNotice": "ການນຳໃຊ້ກ່ອນ {{date}} ຍັງບໍ່ພ້ອມໃຊ້ງານ, ດັ່ງນັ້ນຍອດລວມເຫຼົ່ານີ້ອາດບໍ່ຄົບຖ້ວນ.",
+    "historyNotBuiltNotice": "ປະຫວັດການນຳໃຊ້ຍັງບໍ່ພ້ອມໃຊ້ງານ.",
     "viewDetails": "ເບິ່ງລາຍລະອຽດການນຳໃຊ້",
     "orgSelfEntryTitle": "ການນຳໃຊ້ຂອງທ່ານ"
   },

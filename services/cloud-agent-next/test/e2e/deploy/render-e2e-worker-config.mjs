@@ -344,6 +344,7 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   const vars = {
     ...source.vars,
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+    RUNTIME_TOKEN_AUDIENCE_MODE: 'combined',
     // The e2e stack validates its models against the fake Worker, which serves
     // the same route shape as the official backend. Production never sets this.
     E2E_MODEL_VALIDATION_BASE_URL: fakeLlmUrl,
@@ -375,6 +376,8 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   }
   // Q9 admission observation is production-only; the e2e Worker never inherits it.
   delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
+  // Production service bindings are not copied, so the E2E Worker has no UTS feed.
+  delete vars.USER_BEARER_ACCEPT;
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];

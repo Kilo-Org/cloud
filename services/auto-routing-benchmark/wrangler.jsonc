@@ -35,6 +35,9 @@
   // production environment and the gateway's case-inference scope. To roll back from strict,
   // restore legacy-and-sts first, deploy and confirm the legacy gateway sender, then restore
   // this receiver to legacy-only.
+  // `CLIENT_EVAL_CREDENTIAL_ACCEPT` governs only POST /v1/eval/{plan,case,result}. It defaults
+  // to legacy-only. Set `legacy-and-sts` and `STS_ENVIRONMENT=production` before switching the
+  // Auto Routing sender. From `sts-only`, restore `legacy-and-sts` before reverting the sender.
   "vars": {
     "BENCHMARK_SCHEDULER_CONFIG": "{}",
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers
@@ -58,19 +61,13 @@
     // `secrets-store`, and any other value refuses every read. The `sts` source never falls back
     // to the Secrets Store. Rollback is a redeploy with this set back to `secrets-store`.
     "SECRETS_SOURCE": "sts",
-    // Background check that the STS bundle and the Secrets Store hold the same OPENROUTER_API_KEY
-    // bytes, under either source (src/secrets-compare.ts): once per isolate, after OpenRouter
-    // accepted a classifier benchmark call sent with the serving key and its result was stored.
-    // Only `true` turns it on; it never changes the source or what a request sends. Rollback is a
-    // redeploy with `false`.
-    "SECRETS_COMPARE_ENABLED": "true",
+    // Keep serving from STS without reading the rollback bindings in the background.
+    "SECRETS_COMPARE_ENABLED": "false",
   },
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
   // auto-routing-benchmark.yaml grants INTERNAL_API_SECRET, BOT_TOKEN_MINT_SECRET and
-  // OPENROUTER_API_KEY, each resolved from /shared. SECRETS_SOURCE is `sts`: every runtime read
-  // goes through this binding, and the background comparison SECRETS_COMPARE_ENABLED turns on
-  // reads the Secrets Store as the other source.
+  // OPENROUTER_API_KEY, each resolved from /shared. The Secrets Store bindings remain for rollback.
   "services": [
     {
       "binding": "STS",

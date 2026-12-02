@@ -290,7 +290,7 @@ async function settle() {
   for (let round = 0; round < 5; round += 1) await setImmediate();
 }
 
-const signIn = () =>
+const signIn = (guidedPreviousSignIn = false) =>
   signInPage({
     returnTo: '/signin/done',
     clientOrigin: null,
@@ -298,10 +298,12 @@ const signIn = () =>
     providers: [],
     email: { turnstileSiteKey: null },
     sso: false,
+    guidedPreviousSignIn,
     device: null,
   });
 
 const device: PendingDevice = {
+  accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],
   createdAt: new Date('2026-11-26T10:00:00Z'),
@@ -310,10 +312,29 @@ const device: PendingDevice = {
   country: null,
   city: null,
 };
+const APPROVAL_SESSION = 'a'.repeat(43);
 const approval = (source: UserCodeSource) =>
-  deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID);
+  deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID, APPROVAL_SESSION);
 
 describe('passkey sign-in on the issuer host', () => {
+  it('keeps legacy sign-in visible when related-origin passkeys are unavailable', async () => {
+    const response = signIn(true);
+    expect(await response.clone().text()).toMatch(
+      /id="passkey-sign-in"[^>]*>[^<]+<\/button>\s*<\/div>\s*<form id="previous-sign-in" method="post" action="\/signin\/guided\/previous">/
+    );
+    const unavailable = await load(response, { capabilities: { relatedOrigins: false } });
+    expect(unavailable.passkeyElements.every(item => item.hidden)).toBe(true);
+    expect(unavailable.element('previous-sign-in').hidden).toBe(false);
+    const failed = await load(signIn(true), {
+      capabilities: 'no method',
+      get: securityError,
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await failed.click('passkey-sign-in');
+    expect(failed.element('passkey-unavailable').hidden).toBe(false);
+    expect(failed.element('previous-sign-in').hidden).toBe(false);
+  });
+
   it('hides the passkey and shows the notice when the browser reports no related origins', async () => {
     const page = await load(signIn(), { capabilities: { relatedOrigins: false } });
     expect(page.passkeyElements.map(item => item.hidden)).toEqual([true]);
@@ -441,7 +462,12 @@ describe('device approval on the issuer host', () => {
     expect(page.requests).toEqual([
       {
         path: '/device/decision',
-        body: { user_code: 'ABCD-EFGH', source: 'link', approve: false },
+        body: {
+          user_code: 'ABCD-EFGH',
+          source: 'link',
+          approval_session: APPROVAL_SESSION,
+          approve: false,
+        },
       },
     ]);
     expect(page.element('status').textContent).toBe('Device sign-in denied.');
@@ -463,6 +489,17 @@ describe('device approval on the issuer host', () => {
       '/device/decision',
       '/signin/passkey/options',
     ]);
+  });
+
+  it('asks for a new code entry if the browser session changed', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/device/decision': [{ status: 409, data: { error: 'session_changed' } }] },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain(
+      'Your sign-in changed. Go back and enter the code again.'
+    );
   });
 });
 
@@ -653,7 +690,10 @@ describe('device code kept per tab', () => {
     expect(keptCode(first)).toBe('BCDF-GHJK');
     expect(keptCode(second)).toBe('ZXWV-TSRQ');
     // The first tab's lookup answers the approval page there.
-    await inTab(deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID), first);
+    await inTab(
+      deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION),
+      first
+    );
     expect(first.has(KEY)).toBe(false);
     const secondEntry = await inTab(deviceCodeEntryPage(null, null), second);
     expect(secondEntry.element('user-code').value).toBe('ZXWV-TSRQ');

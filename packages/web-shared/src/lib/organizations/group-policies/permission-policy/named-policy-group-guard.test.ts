@@ -14,25 +14,20 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  createOrganizationGroup,
   deleteOrganizationGroup,
   setOrganizationGroupMembers,
   setOrganizationMemberGroups,
   updateOrganizationGroupDetails,
   withOrganizationGroupPolicyMutation,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, inArray, sql } from 'drizzle-orm';
 
 const browserSessionRequired = {
   code: 'FORBIDDEN',
   message: 'Use a browser session to change organization permission policy.',
 };
-const writesDisabled = {
-  code: 'FORBIDDEN',
-  message: 'Organization permission policy writes are disabled.',
-};
-const originalWriteSwitch = process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-
 async function seedFixture() {
   return await db.transaction(async tx => {
     const organizationId = `a${crypto.randomUUID().slice(1)}`;
@@ -43,7 +38,7 @@ async function seedFixture() {
     });
     const [admin, member] = await tx
       .insert(kilocode_users)
-      .values([defineTestUser(), defineTestUser()])
+      .values([defineTestUserInsert(), defineTestUserInsert()])
       .returning();
     const actor = { id: admin.id, email: admin.google_user_email, name: admin.google_user_name };
     await tx.insert(organization_memberships).values([
@@ -250,13 +245,9 @@ describe('named organization policy group guard', () => {
     originalConfig = existing?.config;
     fixture = await seedFixture();
     await setOrgFeature(fixture.organizationId);
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
   });
 
   afterEach(async () => {
-    if (originalWriteSwitch === undefined) delete process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED;
-    else process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = originalWriteSwitch;
-
     if (originalConfig === undefined) {
       await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
     } else {
@@ -280,6 +271,94 @@ describe('named organization policy group guard', () => {
     }
   });
 
+  it('creates a group with initial members and all policy settings at one revision', async () => {
+    const { organizationId, actor, member, agentPolicy, clientPolicy } = fixture;
+    const before = await readState(organizationId);
+    const { result, policyRevision } = await createOrganizationGroup({
+      organizationId,
+      actor,
+      name: 'Group with policies',
+      userIds: [member.id, member.id],
+      policies: [{ type: 'model_access', data: { mode: 'all' } }],
+      namedPolicyAssignments: {
+        agent_permissions: agentPolicy.id,
+        client_configuration: clientPolicy.id,
+      },
+      permissionPolicyAdmin: true,
+    });
+    const after = await readState(organizationId);
+    expect(policyRevision).toBe(before.settings[0].policy_revision + 1);
+    expect(result.memberIds).toEqual([member.id]);
+    expect(after.memberships.filter(membership => membership.group_id === result.id)).toMatchObject(
+      [{ kilo_user_id: member.id, assigned_by_kilo_user_id: actor.id }]
+    );
+    expect(after.groups.find(group => group.id === result.id)?.policies).toEqual(result.policies);
+    expect(after.groupLinks.filter(link => link.group_id === result.id)).toMatchObject([
+      { kind: 'agent_permissions', policy_id: agentPolicy.id },
+      { kind: 'client_configuration', policy_id: clientPolicy.id },
+    ]);
+  });
+
+  it('rejects an initial member outside the organization without creating a group', async () => {
+    const { organizationId, actor } = fixture;
+    const before = await readState(organizationId);
+    await expect(
+      createOrganizationGroup({
+        organizationId,
+        actor,
+        name: 'Group with invalid membership',
+        userIds: ['oauth/nonmember'],
+        policies: [],
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Every group member must be a direct organization member.',
+    });
+    expect(await readState(organizationId)).toEqual(before);
+  });
+
+  it('rolls back group edits and the first link change when the second policy has the wrong kind', async () => {
+    const { organizationId, actor, linked, agentPolicy } = fixture;
+    const before = await readState(organizationId);
+    await expect(
+      updateOrganizationGroupDetails({
+        organizationId,
+        actor,
+        groupId: linked.id,
+        name: 'Attempted rename',
+        userIds: [actor.id],
+        modelPolicy: null,
+        namedPolicyAssignments: { agent_permissions: null, client_configuration: agentPolicy.id },
+        permissionPolicyAdmin: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(await readState(organizationId)).toEqual(before);
+  });
+
+  it('removes the model override and only the named link selected for removal', async () => {
+    const { organizationId, actor, linked, member } = fixture;
+    const before = await readState(organizationId);
+    const { result, policyRevision } = await updateOrganizationGroupDetails({
+      organizationId,
+      actor,
+      groupId: linked.id,
+      name: linked.name,
+      userIds: [member.id],
+      modelPolicy: null,
+      namedPolicyAssignments: { agent_permissions: null },
+      permissionPolicyAdmin: true,
+    });
+    const after = await readState(organizationId);
+    expect(policyRevision).toBe(before.settings[0].policy_revision + 1);
+    expect(result.policies).toEqual([]);
+    expect(after.groupLinks).toEqual(
+      before.groupLinks.filter(
+        link => link.group_id !== linked.id || link.kind !== 'agent_permissions'
+      )
+    );
+    expect(after.defaultLinks).toEqual(before.defaultLinks);
+  });
+
   it.each(groupWriters)('guards $name and audits only the committed change', async writer => {
     const { organizationId, actor, member, linked, otherLinked, agentPolicy, clientPolicy } =
       fixture;
@@ -288,11 +367,6 @@ describe('named organization policy group guard', () => {
     await expect(writer.run(fixture, false)).rejects.toMatchObject(browserSessionRequired);
     expect(await readState(organizationId)).toEqual(before);
 
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'false';
-    await expect(writer.run(fixture, true)).rejects.toMatchObject(writesDisabled);
-    expect(await readState(organizationId)).toEqual(before);
-
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'true';
     const { policyRevision } = await writer.run(fixture, true);
     const after = await readState(organizationId);
     expect(policyRevision).toBe(before.settings[0].policy_revision + 1);
@@ -373,7 +447,6 @@ describe('named organization policy group guard', () => {
       kilo_user_id: actor.id,
     });
     const before = await readState(organizationId);
-    process.env.ORG_PERMISSION_POLICY_WRITES_ENABLED = 'false';
     const group = { organizationId, actor, groupId: linked.id, permissionPolicyAdmin: false };
 
     await setOrganizationGroupMembers({ ...group, userIds: [actor.id, member.id, actor.id] });

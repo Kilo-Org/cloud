@@ -1,5 +1,8 @@
 import {
   BENCHMARK_CASE_ADMIT_PATH,
+  CUSTOM_ROUTER_EVAL_CASE_PATH,
+  CUSTOM_ROUTER_EVAL_PLAN_PATH,
+  CUSTOM_ROUTER_EVAL_RESULT_PATH,
   PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
 } from '@kilocode/auto-routing-contracts';
 import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
@@ -36,15 +39,21 @@ const FAMILY_ROUTE: Record<RouteFamily, { method: string; path: string }> = {
   adminRead: { method: 'GET', path: '/admin/runs/run-1/summaries' },
   adminWrite: { method: 'POST', path: '/admin/runs/run-1/cancel' },
   caseAdmit: { method: 'POST', path: BENCHMARK_CASE_ADMIT_PATH },
+  clientEval: { method: 'POST', path: CUSTOM_ROUTER_EVAL_PLAN_PATH },
 };
 const FAMILY_WORKLOAD: Record<RouteFamily, string> = {
   routingTablesRead: 'auto-routing',
   adminRead: 'web',
   adminWrite: 'web',
   caseAdmit: 'ai-gateway',
+  clientEval: 'auto-routing',
 };
 const FAMILIES = ['routingTablesRead', 'adminRead', 'adminWrite'] as const;
-const CLIENT_ROUTE = { method: 'POST', path: '/v1/eval/plan' };
+const CLIENT_EVAL_PATHS = [
+  CUSTOM_ROUTER_EVAL_PLAN_PATH,
+  CUSTOM_ROUTER_EVAL_CASE_PATH,
+  CUSTOM_ROUTER_EVAL_RESULT_PATH,
+];
 
 let signer: TestSigner;
 let logs: string[];
@@ -98,15 +107,19 @@ const DUAL = { ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'prod
 const STS_ONLY = { ADMIN_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
 const CASE_DUAL = { CASE_ADMIT_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
 const CASE_ONLY = { CASE_ADMIT_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
+const EVAL_DUAL = {
+  CLIENT_EVAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+  STS_ENVIRONMENT: 'production',
+};
+const EVAL_ONLY = { CLIENT_EVAL_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
 
-/** Every governed route and one client route behind a fresh guard. */
+/** Every governed route behind a fresh guard. */
 function testApp() {
   const hono = new Hono<HonoEnv>();
   hono.use('*', createAuthMiddleware());
   for (const route of GOVERNED_ROUTES) {
     hono.on(route.method, route.path, c => c.json({ ok: true }));
   }
-  hono.on(CLIENT_ROUTE.method, CLIENT_ROUTE.path, c => c.json({ ok: true }));
   return hono;
 }
 
@@ -277,6 +290,63 @@ describe('POST /internal/case-admit', () => {
   });
 });
 
+describe('client eval', () => {
+  it('keeps its legacy default independent of admin STS mode', async () => {
+    const { env } = makeEnv(STS_ONLY);
+    expect((await call(testApp(), 'clientEval', env, bearer(LEGACY_SECRET))).status).toBe(200);
+    const signed = await token('clientEval');
+    expect((await call(testApp(), 'clientEval', env, bearer(signed))).status).toBe(401);
+    expect(fetches).toEqual([]);
+  });
+
+  it.each(CLIENT_EVAL_PATHS)('admits both auth modes on POST %s', async path => {
+    const { env, secretReads } = makeEnv(EVAL_DUAL);
+    const route = { method: 'POST', path };
+    const hono = testApp();
+    expect((await call(hono, route, env, bearer(await token('clientEval')))).status).toBe(200);
+    expect(secretReads()).toBe(0);
+    expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(200);
+    expect(secretReads()).toBe(1);
+  });
+
+  it('requires the exact scope and workload without trying the legacy reader', async () => {
+    const { env, secretReads } = makeEnv(EVAL_DUAL);
+    const hono = testApp();
+    for (const signed of [await token('routingTablesRead'), await token('clientEval', {}, 'web')]) {
+      expect((await call(hono, 'clientEval', env, bearer(signed))).status).toBe(403);
+    }
+    expect(secretReads()).toBe(0);
+  });
+
+  it('accepts the signed caller and rejects legacy without reading the binding in strict mode', async () => {
+    const { env, secretReads } = makeEnv(EVAL_ONLY);
+    const hono = testApp();
+    expect((await call(hono, 'clientEval', env, bearer(await token('clientEval')))).status).toBe(
+      200
+    );
+    expect((await call(hono, 'clientEval', env, bearer(LEGACY_SECRET))).status).toBe(401);
+    expect(secretReads()).toBe(0);
+  });
+
+  it('opens the real handler and advertises only the eval scope', async () => {
+    const { env } = makeEnv(EVAL_DUAL);
+    const metadata = await call(
+      workerApp,
+      { method: 'GET', path: '/.well-known/oauth-protected-resource' },
+      env
+    );
+    await expect(metadata.json()).resolves.toMatchObject({
+      scopes_supported: [ROUTE_CONTRACTS.clientEval.scope],
+    });
+    const response = await workerApp.request(
+      `https://auto-routing-benchmark.kiloapps.io${CUSTOM_ROUTER_EVAL_PLAN_PATH}`,
+      { method: 'POST', headers: bearer(await token('clientEval')), body: '{}' },
+      env
+    );
+    expect(response.status).toBe(400);
+  });
+});
+
 describe('adminCredentialAcceptance', () => {
   it('reads unset and empty as legacy-only and refuses a value outside the set', () => {
     expect(adminCredentialAcceptance(undefined)).toEqual({ legacy: true, sts: false });
@@ -440,14 +510,6 @@ describe('sts-only', () => {
     expect(response.status).toBe(200);
   });
 
-  it('keeps the shared secret on routes outside /admin/*', async () => {
-    const { env } = makeEnv(STS_ONLY);
-    const legacy = await call(testApp(), CLIENT_ROUTE, env, bearer(LEGACY_SECRET));
-    expect(legacy.status).toBe(200);
-    const sts = await call(testApp(), CLIENT_ROUTE, env, bearer(await token('adminRead')));
-    expect(sts.status).toBe(401);
-  });
-
   it('refuses an STS token on an /admin path outside the table', async () => {
     const { env } = makeEnv(STS_ONLY);
     const response = await call(
@@ -535,7 +597,7 @@ describe('switch values', () => {
 });
 
 describe('route table', () => {
-  it('names every registered admin route and the case-admit callback, and nothing else', () => {
+  it('names every registered STS route, and nothing else', () => {
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [
       ...new Set(
@@ -543,7 +605,9 @@ describe('route table', () => {
           .filter(
             r =>
               r.method !== 'ALL' &&
-              (r.path.startsWith('/admin/') || r.path === BENCHMARK_CASE_ADMIT_PATH)
+              (r.path.startsWith('/admin/') ||
+                r.path === BENCHMARK_CASE_ADMIT_PATH ||
+                CLIENT_EVAL_PATHS.includes(r.path))
           )
           .map(r => `${r.method} ${r.path}`)
       ),

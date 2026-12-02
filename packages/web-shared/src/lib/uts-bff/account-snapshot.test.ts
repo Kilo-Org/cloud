@@ -1,0 +1,720 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { eq, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  passkey_credentials,
+  user_auth_provider,
+  uts_auth_import_handoffs,
+  uts_mailbox_proof_corrections,
+} from '@kilocode/db/schema';
+import { AccountImportRequestSchema } from '@kilocode/uts-contracts';
+import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  insertTestUser,
+  insertTestUserAndGoogleAuth,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
+import { utsAccountOperator } from './account-operator';
+import { isUtsAccountCanary, loadUtsAccountSnapshot } from './account-snapshot';
+
+jest.mock('./account-operator', () => ({
+  utsAccountOperator: { readImportContinuity: jest.fn() },
+}));
+
+it('only enables the configured user on the production deployment and target', () => {
+  const env = {
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+    UTS_ACCOUNT_IMPORT_CANARY_ID: 'owned-fixture',
+  };
+  expect(isUtsAccountCanary('owned-fixture', env)).toBe(true);
+  expect(isUtsAccountCanary('another-user', env)).toBe(false);
+  expect(isUtsAccountCanary('owned-fixture', { ...env, VERCEL_ENV: 'preview' })).toBe(false);
+  expect(isUtsAccountCanary('owned-fixture', { ...env, VERCEL_TARGET_ENV: 'staging' })).toBe(false);
+  expect(
+    isUtsAccountCanary('owned-fixture', {
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    })
+  ).toBe(false);
+});
+
+it('reads one snapshot from Web and preserves mailbox spelling, verified subjects and passkey fields', async () => {
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: 'Web.Fixture+canary@Example.test',
+    normalized_email: 'webfixture@example.test',
+    hosted_domain: 'example.test',
+    blocked_reason: 'synthetic existing block',
+  });
+  const other = await insertTestUserAndGoogleAuth();
+  const credentialId = randomBytes(32).toString('base64url');
+  const key = randomBytes(64).toString('base64url');
+  try {
+    await db.insert(user_auth_provider).values([
+      {
+        kilo_user_id: user.id,
+        provider: 'github',
+        provider_account_id: '42',
+        email: 'unverified@example.test',
+        avatar_url: '',
+      },
+      {
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: 'Linked.Mailbox@Example.test',
+        email: 'Linked.Mailbox@Example.test',
+        avatar_url: '',
+      },
+    ]);
+    await db.insert(passkey_credentials).values({
+      kilo_user_id: user.id,
+      credential_id: credentialId,
+      public_key: key,
+      sign_count: 3,
+      transports: ['internal'],
+      device_type: 'multiDevice',
+      backed_up: true,
+    });
+    const source = await loadUtsAccountSnapshot(user.id);
+    expect(source.outcome).toBe('snapshot');
+    if (source.outcome !== 'snapshot') throw new Error('The fixture account was not read');
+    const snapshot = AccountImportRequestSchema.parse(source.snapshot);
+    expect(snapshot).toMatchObject({
+      app_user_id: user.id,
+      primary_email: 'web.fixture+canary@example.test',
+      status: 'blocked',
+      sso_authority: null,
+      source_version: Date.parse(user.updated_at),
+    });
+    expect(snapshot.verified_identities).toHaveLength(3);
+    expect(snapshot.verified_identities).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          provider: 'google',
+          provider_subject: `google-${user.id}`,
+          verified_email: 'web.fixture+canary@example.test',
+        }),
+        expect.objectContaining({
+          provider: 'github',
+          provider_subject: '42',
+          verified_email: null,
+        }),
+        {
+          provider: 'email',
+          provider_subject: 'linked.mailbox@example.test',
+          verified_email: 'linked.mailbox@example.test',
+          workos_connection_id: null,
+          linked_at: expect.any(String),
+        },
+      ])
+    );
+    expect(snapshot.passkeys).toEqual([
+      expect.objectContaining({
+        credential_id: credentialId,
+        public_key: key,
+        sign_count: 3,
+        backup_eligible: true,
+        backed_up: true,
+        user_handle: createHash('sha256').update(user.id).digest('base64url'),
+      }),
+    ]);
+  } finally {
+    await db.delete(passkey_credentials).where(eq(passkey_credentials.kilo_user_id, user.id));
+    for (const id of [user.id, other.id]) {
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
+    }
+  }
+});
+
+it('drops AAGUID metadata the strict parser rejects and keeps the rest of the passkey', async () => {
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: 'aaguid.fixture@example.test',
+    normalized_email: 'aaguidfixture@example.test',
+    hosted_domain: 'example.test',
+  });
+  const passkeys = [
+    // Web stores AAGUID metadata as text, so a value with a non-RFC variant nibble can exist.
+    { name: 'Nonstandard variant', aaguid: '11111111-1111-1111-1111-111111111111', signCount: 4 },
+    { name: 'Malformed value', aaguid: 'not-a-uuid', signCount: 5 },
+    {
+      name: 'RFC UUID',
+      aaguid: '2e5f3c1a-9b8d-4e6f-8a7b-1c2d3e4f5a6b',
+      signCount: 6,
+    },
+  ].map(passkey => ({
+    ...passkey,
+    credentialId: randomBytes(32).toString('base64url'),
+    publicKey: randomBytes(64).toString('base64url'),
+  }));
+  try {
+    await db.insert(passkey_credentials).values(
+      passkeys.map(passkey => ({
+        kilo_user_id: user.id,
+        credential_id: passkey.credentialId,
+        public_key: passkey.publicKey,
+        sign_count: passkey.signCount,
+        transports: ['internal'],
+        device_type: 'multiDevice' as const,
+        backed_up: true,
+        aaguid: passkey.aaguid,
+        name: passkey.name,
+      }))
+    );
+    const source = await loadUtsAccountSnapshot(user.id);
+    expect(source.outcome).toBe('snapshot');
+    if (source.outcome !== 'snapshot') throw new Error('The fixture account was not read');
+    const snapshot = AccountImportRequestSchema.parse(source.snapshot);
+    const userHandle = createHash('sha256').update(user.id).digest('base64url');
+    for (const passkey of passkeys) {
+      expect(snapshot.passkeys).toContainEqual({
+        credential_id: passkey.credentialId,
+        public_key: passkey.publicKey,
+        sign_count: passkey.signCount,
+        transports: ['internal'],
+        backup_eligible: true,
+        backed_up: true,
+        aaguid: passkey.name === 'RFC UUID' ? passkey.aaguid : null,
+        name: passkey.name,
+        user_handle: userHandle,
+        created_at: expect.any(String),
+      });
+    }
+  } finally {
+    await db.delete(passkey_credentials).where(eq(passkey_credentials.kilo_user_id, user.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it.each(['workos', 'openai', 'apple', 'anaconda', 'claude', 'linkedin'] as const)(
+  'refuses accounts pending deletion or with an unsupported %s identity',
+  async provider => {
+    const user = await insertTestUser({ account_deletion_requested_at: new Date().toISOString() });
+    try {
+      expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+        outcome: 'no_available_account',
+        reason: 'account_deletion_requested',
+      });
+      await db
+        .update(kilocode_users)
+        .set({ account_deletion_requested_at: null })
+        .where(eq(kilocode_users.id, user.id));
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider,
+        provider_account_id:
+          provider === 'workos'
+            ? 'workos-fixture'
+            : provider === 'openai'
+              ? 'https://auth.openai.com#fixture'
+              : 'fixture',
+        email: user.google_user_email,
+        avatar_url: '',
+      });
+      expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+        outcome: 'unsupported_snapshot',
+        reason: provider === 'workos' ? 'workos_authority_unsynced' : 'unsupported_provider',
+      });
+    } finally {
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  }
+);
+
+it('composes live OpenAI registration and production origin with the durable mailbox fence', async () => {
+  const user = await insertTestUser({ google_user_email: 'provider-continuity@example.test' });
+  const subject = 'fixture-subject';
+  const accountId = `https://auth.openai.com#${subject}`;
+  const proof = {
+    provider: 'openai',
+    providerAccountId: accountId,
+    subject,
+    issuer: 'https://auth.openai.com',
+    clientId: 'oaiapp_fixture',
+    sourceEnvironment: 'production',
+    verifiedEmail: user.google_user_email,
+    observedAt: '2026-01-03T04:05:06.000Z',
+  };
+  await db.insert(user_auth_provider).values({
+    kilo_user_id: user.id,
+    provider: 'openai',
+    provider_account_id: accountId,
+    email: user.google_user_email,
+    avatar_url: '',
+    uts_import_proof: proof,
+  });
+  const names = [
+    'NODE_ENV',
+    'VERCEL',
+    'VERCEL_ENV',
+    'VERCEL_TARGET_ENV',
+    'UTS_ACCOUNT_IMPORT_PROVIDERS',
+    'OPENAI_CLIENT_ID',
+    'UTS_ACCOUNT_IMPORT_RECORD_PROOF',
+    'UTS_ACCOUNT_IMPORT_LAZY',
+  ] as const;
+  const saved = names.map(name => [name, process.env[name]] as const);
+  Object.assign(process.env, {
+    NODE_ENV: 'production',
+    VERCEL: '1',
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+    UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
+    OPENAI_CLIENT_ID: 'oaiapp_fixture',
+    UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'off',
+    UTS_ACCOUNT_IMPORT_LAZY: 'off',
+  });
+  const legacy = { issuer: proof.issuer, clientId: proof.clientId, teamId: null };
+  const pair = {
+    sourceEnvironment: 'production',
+    basis: 'public_oidc_subject',
+    legacy,
+    uts: { ...legacy, clientId: 'oaiapp_uts_fixture' },
+    evidence: 'fixture',
+    utsRegistrationVersion: `sha256:${'a'.repeat(64)}`,
+  } as const;
+  const read = jest.mocked(utsAccountOperator.readImportContinuity);
+  read.mockResolvedValue({
+    status: 'read',
+    registrations: { openai: { status: 'attested', pair } },
+  });
+  try {
+    const source = await loadUtsAccountSnapshot(user.id);
+    expect(source).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        verified_identities: [
+          {
+            provider: 'openai',
+            provider_subject: subject,
+            legacy_provider_subject: accountId,
+            verified_email: user.google_user_email,
+            continuity: pair,
+          },
+        ],
+      },
+    });
+
+    read.mockResolvedValueOnce({
+      status: 'read',
+      registrations: { openai: { status: 'mismatch' } },
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'uts_registration_mismatch',
+    });
+
+    read.mockResolvedValueOnce({ status: 'invalid' });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'uts_registration_evidence_invalid',
+    });
+    read.mockResolvedValueOnce({ status: 'unavailable', retryAfterMs: 2000 });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'temporarily_unavailable',
+      reason: 'uts_registration_unavailable',
+      retryAfterMs: 2000,
+    });
+
+    await db
+      .update(user_auth_provider)
+      .set({ uts_import_proof: { ...proof, sourceEnvironment: 'staging' } })
+      .where(eq(user_auth_provider.kilo_user_id, user.id));
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'proof_environment_mismatch',
+    });
+
+    await db
+      .update(user_auth_provider)
+      .set({ uts_import_proof: { ...proof, subject: 'other-subject' } })
+      .where(eq(user_auth_provider.kilo_user_id, user.id));
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'subject_mismatch',
+    });
+
+    await db
+      .update(user_auth_provider)
+      .set({ uts_import_proof: proof })
+      .where(eq(user_auth_provider.kilo_user_id, user.id));
+    const receipt = randomUUID();
+    await db.insert(uts_auth_import_handoffs).values({
+      id: receipt,
+      user_id: user.id,
+      receipt_provider: 'openai',
+      receipt_method: accountId,
+      receipt_at: sql`now()`,
+      receipt_order: '1024',
+      expires_at: sql`now() + interval '20 minutes'`,
+      hold_until: sql`now() + interval '1 minute'`,
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'mailbox_proof_pending',
+    });
+    await db
+      .update(uts_auth_import_handoffs)
+      .set({ hold_until: sql`now() - interval '1 second'` })
+      .where(eq(uts_auth_import_handoffs.id, receipt));
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unverified_primary_email',
+      reason: 'unverified_primary_email',
+    });
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'email',
+      provider_account_id: user.google_user_email,
+      email: user.google_user_email,
+      avatar_url: '',
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        verified_identities: expect.arrayContaining([
+          expect.objectContaining({
+            provider: 'openai',
+            provider_subject: subject,
+            verified_email: null,
+            continuity: pair,
+          }),
+        ]),
+      },
+    });
+
+    const correction = randomUUID();
+    read.mockImplementationOnce(async () => {
+      await db.insert(uts_mailbox_proof_corrections).values({
+        id: correction,
+        user_id: user.id,
+        provider: 'openai',
+        provider_account_id: accountId,
+        expected_verified_email: user.google_user_email,
+        observed_at: sql`now()`,
+      });
+      return { status: 'read', registrations: { openai: { status: 'attested', pair } } };
+    });
+    for (const mode of ['manual', 'bulk'] as const) {
+      expect(await loadUtsAccountSnapshot(user.id, mode)).toEqual({
+        outcome: 'unsupported_snapshot',
+        reason: 'mailbox_proof_correction_pending',
+      });
+    }
+    await db
+      .delete(uts_mailbox_proof_corrections)
+      .where(eq(uts_mailbox_proof_corrections.id, correction));
+    expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        verified_identities: expect.arrayContaining([
+          expect.objectContaining({
+            provider: 'openai',
+            provider_subject: subject,
+            verified_email: null,
+            continuity: pair,
+          }),
+        ]),
+      },
+    });
+  } finally {
+    read.mockReset();
+    for (const [name, value] of saved) {
+      if (value === undefined) Reflect.deleteProperty(process.env, name);
+      else Reflect.set(process.env, name, value);
+    }
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it.each([undefined, 'staging'] as const)(
+  'requires fresh production mailbox evidence for %s provenance even without continuity approvals',
+  async sourceEnvironment => {
+    const user = await insertTestUser({ google_user_email: 'flag-off-refresh@example.test' });
+    const method = 'flag-off-fixture-subject';
+    const proof = {
+      provider: 'github',
+      providerAccountId: method,
+      subject: method,
+      issuer: 'https://github.com/login/oauth',
+      clientId: 'fixture-app',
+      verifiedEmail: user.google_user_email,
+      observedAt: new Date().toISOString(),
+      sourceEnvironment,
+    };
+    const names = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'UTS_ACCOUNT_IMPORT_PROVIDERS'];
+    const savedEnvironment = names.map(name => process.env[name]);
+    Object.assign(process.env, {
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      UTS_ACCOUNT_IMPORT_PROVIDERS: '',
+    });
+    try {
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'github',
+        provider_account_id: method,
+        email: user.google_user_email,
+        avatar_url: '',
+        uts_import_proof: proof,
+      });
+      expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+        outcome: 'unsupported_snapshot',
+        reason: 'mailbox_proof_refresh_required',
+      });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: user.google_user_email,
+        email: user.google_user_email,
+        avatar_url: '',
+      });
+      expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+        outcome: 'snapshot',
+        snapshot: {
+          verified_identities: expect.arrayContaining([
+            expect.objectContaining({
+              provider: 'github',
+              provider_subject: method,
+              verified_email: null,
+            }),
+          ]),
+        },
+      });
+      await db
+        .update(user_auth_provider)
+        .set({ uts_import_proof: { ...proof, sourceEnvironment: 'production' } })
+        .where(eq(user_auth_provider.provider_account_id, method));
+      expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+        outcome: 'snapshot',
+        snapshot: {
+          verified_identities: expect.arrayContaining([
+            expect.objectContaining({ provider: 'github', verified_email: user.google_user_email }),
+          ]),
+        },
+      });
+      expect(utsAccountOperator.readImportContinuity).not.toHaveBeenCalled();
+    } finally {
+      for (const [index, name] of names.entries()) {
+        const value = savedEnvironment[index];
+        if (value === undefined) Reflect.deleteProperty(process.env, name);
+        else Reflect.set(process.env, name, value);
+      }
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  }
+);
+
+it('preserves GitLab on the approval-off path with independent mailbox proof', async () => {
+  const user = await insertTestUserAndGoogleAuth({ google_user_email: 'gitlab-fixture@gmail.com' });
+  try {
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'gitlab',
+      provider_account_id: '709',
+      email: user.google_user_email,
+      avatar_url: '',
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        verified_identities: expect.arrayContaining([
+          {
+            provider: 'gitlab',
+            provider_subject: '709',
+            verified_email: null,
+            workos_connection_id: null,
+            linked_at: expect.any(String),
+          },
+        ]),
+      },
+    });
+    expect(utsAccountOperator.readImportContinuity).not.toHaveBeenCalled();
+  } finally {
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('requires proof of the exact primary mailbox before importing a Discord account', async () => {
+  const user = await insertTestUser({ google_user_email: 'primary+alias@example.test' });
+  try {
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'discord',
+      provider_account_id: 'discord-fixture',
+      email: user.google_user_email,
+      avatar_url: '',
+    });
+    expect((await loadUtsAccountSnapshot(user.id)).outcome).toBe('unverified_primary_email');
+
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'google',
+      provider_account_id: 'google-other-mailbox-fixture',
+      email: 'primary@example.test',
+      hosted_domain: 'example.test',
+      avatar_url: '',
+    });
+    expect((await loadUtsAccountSnapshot(user.id)).outcome).toBe('unverified_primary_email');
+  } finally {
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it.each([null, hosted_domain_specials.non_workspace_google_account])(
+  'does not promote a non-Gmail Google address without a hosted-domain claim (%s)',
+  async hostedDomain => {
+    const email = 'primary@external.example';
+    // The account-wide field may reflect another sign-in; only the linked Google row is evidence.
+    const user = await insertTestUser({ google_user_email: email, hosted_domain: 'other.example' });
+    try {
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'google',
+        provider_account_id: 'google-external-fixture',
+        email,
+        hosted_domain: hostedDomain,
+        avatar_url: '',
+      });
+      expect((await loadUtsAccountSnapshot(user.id)).outcome).toBe('unverified_primary_email');
+
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: email,
+        email,
+        avatar_url: '',
+      });
+      expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+        outcome: 'snapshot',
+        snapshot: {
+          primary_email: email,
+          verified_identities: expect.arrayContaining([
+            expect.objectContaining({
+              provider: 'google',
+              provider_subject: 'google-external-fixture',
+              verified_email: null,
+            }),
+            expect.objectContaining({
+              provider: 'email',
+              provider_subject: email,
+              verified_email: email,
+            }),
+          ]),
+        },
+      });
+    } finally {
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  }
+);
+
+it.each([
+  [
+    'GitHub verified primary',
+    'github',
+    'exact+login@example.test',
+    null,
+    'exact+login@example.test',
+    undefined,
+    true,
+  ],
+  [
+    'GitHub distinct alias',
+    'github',
+    'exact+login@example.test',
+    null,
+    'exact@example.test',
+    undefined,
+    false,
+  ],
+  [
+    'Discord verified mailbox',
+    'discord',
+    'exact+login@example.test',
+    null,
+    'exact+login@example.test',
+    undefined,
+    true,
+  ],
+  ['Google legacy Gmail', 'google', 'exact+login@gmail.com', null, undefined, undefined, true],
+  ['Google fresh negative', 'google', 'exact+login@gmail.com', null, null, null, false],
+  [
+    'Google fresh Workspace',
+    'google',
+    'exact+login@example.test',
+    null,
+    'exact+login@example.test',
+    'example.test',
+    true,
+  ],
+  [
+    'Google Workspace lost hd',
+    'google',
+    'exact+login@example.test',
+    'example.test',
+    'exact+login@example.test',
+    null,
+    false,
+  ],
+] as const)(
+  'matches only current method-bound mailbox evidence: %s',
+  async (_label, provider, email, hostedDomain, verifiedEmail, googleHostedDomain, eligible) => {
+    const user = await insertTestUser({ google_user_email: email });
+    const subject = '9001';
+    const proof =
+      verifiedEmail === undefined
+        ? null
+        : {
+            provider,
+            providerAccountId: subject,
+            subject,
+            issuer: 'https://provider.example.test',
+            clientId: 'local-registration',
+            observedAt: new Date().toISOString(),
+            verifiedEmail,
+            ...(provider === 'google' ? { googleHostedDomain } : {}),
+          };
+    try {
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider,
+        provider_account_id: subject,
+        email,
+        hosted_domain: hostedDomain,
+        avatar_url: '',
+        uts_import_proof: proof,
+      });
+      const source = await loadUtsAccountSnapshot(user.id);
+      if (eligible) {
+        expect(source).toMatchObject({
+          outcome: 'snapshot',
+          snapshot: {
+            primary_email: email,
+            verified_identities: [{ provider, provider_subject: subject, verified_email: email }],
+          },
+        });
+        if (proof !== null) {
+          await db
+            .update(user_auth_provider)
+            .set({
+              uts_import_proof: { ...proof, providerAccountId: 'different-subject' },
+            })
+            .where(eq(user_auth_provider.kilo_user_id, user.id));
+          expect((await loadUtsAccountSnapshot(user.id)).outcome).toBe('unverified_primary_email');
+        }
+      } else {
+        expect(source.outcome).toBe('unverified_primary_email');
+      }
+    } finally {
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  }
+);

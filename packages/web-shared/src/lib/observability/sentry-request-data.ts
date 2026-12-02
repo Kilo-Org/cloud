@@ -51,9 +51,8 @@ type SentryHeaders = NonNullable<SentryRequest['headers']>;
 const PATHNAME_HEADER = 'x-pathname';
 const REFERER_HEADER = 'referer';
 
-// An allowlist, because a deny list misses every new header name that carries a
-// credential, such as x-vercel-sc-headers.
-const ALLOWED_HEADERS = new Set([
+// The SDK collection policy and beforeSend share these allowed request header names.
+export const SENTRY_REQUEST_HEADER_ALLOWLIST: readonly string[] = [
   'accept',
   'accept-encoding',
   'accept-language',
@@ -70,7 +69,9 @@ const ALLOWED_HEADERS = new Set([
   'x-forwarded-host',
   'x-forwarded-proto',
   'traceparent',
-]);
+];
+
+const ALLOWED_HEADERS = new Set(SENTRY_REQUEST_HEADER_ALLOWLIST);
 
 function sanitizeStringQuery(queryString: string): string {
   return queryString

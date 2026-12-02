@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登录）",
         "xiaomi": "Xiaomi（按量付费）",
-        "zai": "Z.ai（按量付费）",
-        "bedrockByok": "Amazon Bedrock（直连）",
-        "vertexByok": "Google Vertex AI（直连）"
+        "zai": "Z.ai（按量付费）"
       },
       "modelMappings": "模型映射",
       "modelMappingsDescription": "将网关模型映射到自定义部署名称。",
@@ -4897,9 +4895,9 @@
     "topModels": "常用模型",
     "topFeatures": "常用功能",
     "emptyTitle": "此期间无用量",
-    "unavailableTitle": "用量不可用",
-    "unavailableDescription": "此工作区尚未设置用量。如果认为此处应显示用量，请联系支持团队。",
     "orgSelfNotice": "你看到的是你自己在此组织中的用量。",
+    "historyPartialNotice": "{{date}}之前的用量暂不可用，因此这些合计可能不完整。",
+    "historyNotBuiltNotice": "用量历史暂不可用。",
     "viewDetails": "查看用量详情",
     "orgSelfEntryTitle": "你的用量"
   },

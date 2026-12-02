@@ -3,6 +3,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
+  UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
@@ -45,10 +46,17 @@ import type { SignInDeps } from '../signin/deps';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
 import { userCodeSecret } from '../signin/device/user-code';
-import { handleDeviceDecision, handleDevicePage } from '../signin/device/verification';
+import {
+  handleDeviceDecision,
+  handleDevicePage,
+  handleDeviceSignOut,
+} from '../signin/device/verification';
 import { emailSignIn, platformFetch } from '../signin/email/delivery';
 import { handleEmailRequest } from '../signin/email/routes';
 import { signInChoices } from '../signin/flows';
+import { handleGuidedContinuation, handleGuidedLaunch } from '../signin/guided-routes';
+import { identityStoreGuidedSignIn } from '../signin/guided-store';
+import { withIdentityStore } from '../db/client';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
@@ -59,6 +67,7 @@ import { providerSignInAccess } from '../signin/providers/store';
 import { signInScript } from '../signin/script';
 import { handleSsoRequest } from '../signin/sso/routes';
 import { signInAccess } from '../signin/store';
+import { SIGNIN_STYLE_PATH, signInStyle } from '../signin/style';
 import { type TicketDeps, handleTicketIssue } from '../tickets/routes';
 import { ticketAccess } from '../tickets/store';
 import {
@@ -213,6 +222,14 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
+        ...(config.guidedMigration === undefined
+          ? {}
+          : {
+              guided: work =>
+                withIdentityStore(binding.connectionString, ctx, store =>
+                  work(identityStoreGuidedSignIn(store, config.environment))
+                ),
+            }),
         email: emailSignIn(
           settings,
           config.endpoints.issuer,
@@ -234,7 +251,7 @@ export function oauthService(
           ? {
               status: 'served',
               grant: deviceCodeGrant(service.deps, signInStore),
-              pages: { ...signIn, userCodeSecret: secret.secret },
+              pages: { ...signIn, userCodeSecret: secret.secret, scopes },
             }
           : { status: secret.status },
       attestation: attestationService(
@@ -346,7 +363,8 @@ function readsSecrets(pathname: string): boolean {
     pathname === UTS_AUTHORIZE_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_VERIFICATION_PATH ||
-    pathname === UTS_DEVICE_DECISION_PATH
+    pathname === UTS_DEVICE_DECISION_PATH ||
+    pathname === UTS_DEVICE_SIGN_OUT_PATH
   );
 }
 
@@ -375,6 +393,8 @@ export async function handleOAuthRequest(
       return await handleIntrospect(request, deps);
     case UTS_SIGNIN_SCRIPT_PATH:
       return signInScript(request);
+    case SIGNIN_STYLE_PATH:
+      return signInStyle(request);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
   }
@@ -384,6 +404,8 @@ export async function handleOAuthRequest(
   const secret = await deps.secretDeps();
   const { signIn } = secret;
   const signInMethod =
+    (await handleGuidedContinuation(request, pathname, signIn.methods)) ??
+    (await handleGuidedLaunch(request, pathname, signIn.methods)) ??
     (await handleProviderRequest(request, pathname, signIn.methods)) ??
     (await handleSsoRequest(request, pathname, signIn.methods)) ??
     (await handleEmailRequest(request, pathname, signIn.methods));
@@ -422,6 +444,8 @@ export async function handleOAuthRequest(
       if (device === 'unavailable') return unavailablePage(true);
       return device === null ? null : await handleDeviceDecision(request, device.pages);
     }
+    case UTS_DEVICE_SIGN_OUT_PATH:
+      return await handleDeviceSignOut(request, signIn, deps.publish);
     default:
       return null;
   }

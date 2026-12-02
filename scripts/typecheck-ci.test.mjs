@@ -286,6 +286,9 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // Its node_modules trees run in a job that holds an STS bundle, so no shared
   // cache another workflow can write feeds them.
   'cloud-agent-e2e.yml:build',
+  // The pin job runs Wrangler with an STS token. Fetch its lockfile-pinned tools
+  // without trusting dependency caches another workflow can write.
+  'deploy-workers.yml:deploy-pinned-version',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
@@ -570,6 +573,21 @@ const sdkDist = 'packages/harness-sdk/dist';
 const sdkArtifact = 'harness-sdk-dist';
 const harnessProducer = 'prepare-harness-sdk';
 const trpcProducer = 'prepare-trpc';
+
+test('native build prerequisites and the source SBOM skip checkout mirror refresh', () => {
+  const native = workflows['mobile-native-build.yml'];
+  const sbom = loadWorkflow(
+    readFileSync(new URL('../.github/workflows/sbom.yml', import.meta.url), 'utf8')
+  );
+  for (const job of [
+    native.jobs[harnessProducer],
+    native.jobs[trpcProducer],
+    sbom.jobs['source-sbom'],
+  ]) {
+    const checkout = job.steps.find(step => step.uses?.startsWith('useblacksmith/checkout@'));
+    assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '');
+  }
+});
 
 test('kilo-app CI builds the harness SDK once and every suite downloads it', () => {
   const jobs = workflows['kilo-app-ci.yml'].jobs;
@@ -2057,13 +2075,11 @@ test('the kilo-app CI consumers install the app closure', () => {
 test('the extension matrix row defers to extension CI outside the merge queue', () => {
   const gate = "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'";
   const steps = ciJobs['workspace-tests'].steps;
-  for (const name of ['Install dependencies', 'Run tests']) {
-    assert.equal(
-      steps.find(step => step.name === name).if,
-      gate,
-      `workspace-tests: ${name} must run for the extension only in the merge queue`
-    );
-  }
+  assert.equal(steps.find(step => step.name === 'Install dependencies').if, gate);
+  assert.equal(
+    steps.find(step => step.name === 'Run tests').if,
+    `matrix.workspace.name != 'cloudflare-sts' && (${gate})`
+  );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
     matrix.run,
@@ -2090,6 +2106,37 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   for (const command of ['pnpm run typecheck', 'pnpm run lint']) {
     assert.ok(commands.includes(command), `the retained job keeps ${command}`);
+  }
+});
+
+test('both STS suite partitions are in the required test fan-in', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  assert.match(
+    matrix.run,
+    /if \.name == "cloudflare-sts" then \. \+ \{suite:"mint"\}, \. \+ \{suite:"rest"\} else \. end/
+  );
+  const workspace = ciJobs['workspace-tests'];
+  assert.deepEqual(workspace.strategy.matrix, {
+    workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',
+  });
+  assert.ok(ciJobs.test.needs.includes('workspace-tests'));
+
+  const { scripts } = JSON.parse(
+    readFileSync(new URL('../services/sts/package.json', import.meta.url), 'utf8')
+  );
+  assert.equal(scripts.test, 'pnpm run test:workers && pnpm run test:node');
+  const workerTest = 'pnpm --filter cloudflare-sts run test:workers';
+  const mint = 'test/worker/mint.test.ts';
+  for (const [suite, run] of [
+    ['mint', `${workerTest} ${mint}`],
+    ['rest', `${workerTest} --exclude ${mint}\npnpm --filter cloudflare-sts run test:node`],
+  ]) {
+    const step = workspace.steps.find(
+      step =>
+        step.if ===
+        `matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == '${suite}'`
+    );
+    assert.equal(step?.run?.trim(), run);
   }
 });
 

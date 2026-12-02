@@ -531,11 +531,14 @@ export function cloudflareDeployGrant(policy: Policy): CloudflareDeployGrant | u
   );
 }
 
+export type SecretAliases = Readonly<Record<string, string>>;
+
 /** Grants for one STS environment or one non-production Vercel target. */
 const EnvironmentGrantsSchema = z.strictObject({
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
   secrets: z.array(SecretNameSchema).max(256).default([]),
+  aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
 });
 
 export const PolicySchema = z.strictObject({
@@ -543,6 +546,7 @@ export const PolicySchema = z.strictObject({
   environments: z.array(StsEnvironmentSchema).min(1).max(2),
   identity: PolicyIdentitySchema,
   secrets: z.array(SecretNameSchema).max(256),
+  localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
   /** Services this workload may mint a token for; empty mints nothing (default deny). */
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   /** Scopes it may hold, each from `STS_SCOPE_REGISTRY` and under one of `audiences`. */
@@ -563,7 +567,7 @@ export const PolicySchema = z.strictObject({
     .default({}),
 });
 
-export type Policy = z.infer<typeof PolicySchema>;
+export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
 export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;
 
 /**
@@ -602,17 +606,26 @@ export function effectivePolicy(
         audiences: grant?.audiences ?? [],
         scopes: grant?.scopes ?? [],
         secrets: grant?.secrets ?? [],
+        localOnlySecrets: policy.localOnlySecrets?.filter(name => grant?.secrets.includes(name)),
+        ...(grant?.aliases === undefined ? {} : { aliases: grant.aliases }),
         environmentGrants: {},
       };
     }
     const grants = Object.entries(environmentGrants).flatMap(([key, grant]) =>
       key !== 'production' && grant !== undefined ? [grant] : []
     );
+    const aliases = Object.fromEntries(
+      grants.flatMap(grant => Object.entries(grant.aliases ?? {}))
+    );
     return {
       ...policy,
       audiences: [...new Set(grants.flatMap(grant => grant.audiences))],
       scopes: [...new Set(grants.flatMap(grant => grant.scopes))],
       secrets: [...new Set(grants.flatMap(grant => grant.secrets))],
+      localOnlySecrets: policy.localOnlySecrets?.filter(name =>
+        grants.some(grant => grant.secrets.includes(name))
+      ),
+      ...(Object.keys(aliases).length === 0 ? {} : { aliases }),
       environmentGrants: {},
     };
   }
@@ -623,6 +636,7 @@ export function effectivePolicy(
     audiences: [...policy.audiences, ...(extra?.audiences ?? [])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
     secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
+    ...(extra?.aliases === undefined ? {} : { aliases: extra.aliases }),
     environmentGrants: {},
   };
 }
@@ -1017,6 +1031,7 @@ export function policyFileProblems(
     policy.identity.kind === 'vercel-oidc'
       ? policy.identity.environments.map(vercelEnvironmentKey)
       : null;
+  const stagingAliases = new Map<string, string>();
   for (const [key, grants] of Object.entries(policy.environmentGrants)) {
     if (grants === undefined) continue;
     if (key === 'staging' && vercelTargets !== null) {
@@ -1032,8 +1047,20 @@ export function policyFileProblems(
     if (!policy.environments.includes(environment)) {
       problems.push(`environmentGrants.${key} names an environment the policy does not list`);
     }
-    if (grants.audiences.length + grants.scopes.length + grants.secrets.length === 0) {
+    if (
+      grants.audiences.length + grants.scopes.length + grants.secrets.length === 0 &&
+      Object.keys(grants.aliases ?? {}).length === 0
+    ) {
       problems.push(`environmentGrants.${key} grants nothing`);
+    }
+    if (target !== undefined) {
+      for (const [name, destination] of Object.entries(grants.aliases ?? {})) {
+        const other = stagingAliases.get(name);
+        if (other !== undefined && other !== destination) {
+          problems.push(`Vercel staging targets disagree on alias ${name}`);
+        }
+        stagingAliases.set(name, destination);
+      }
     }
     for (const problem of appliedPolicyProblems(
       effectivePolicy(policy, environment, target),
@@ -1055,6 +1082,22 @@ function appliedPolicyProblems(
   const problems: string[] = [...grantProblems(policy, registry), ...dynamicProblems(policy, pins)];
   if (hasDuplicates(policy.environments)) problems.push('environments contains a duplicate');
   if (hasDuplicates(policy.secrets)) problems.push('secrets contains a duplicate');
+  if (hasDuplicates(policy.localOnlySecrets ?? [])) {
+    problems.push('localOnlySecrets contains a duplicate');
+  }
+  for (const name of policy.localOnlySecrets ?? []) {
+    if (!policy.secrets.includes(name)) problems.push(`local-only secret ${name} is not granted`);
+    if (policy.aliases?.[name] !== undefined) {
+      problems.push(`local-only secret ${name} cannot have a shared alias`);
+    }
+  }
+  for (const [name, target] of Object.entries(policy.aliases ?? {})) {
+    if (!policy.secrets.includes(name)) problems.push(`alias ${name} is not granted in secrets`);
+    if (name === target) problems.push(`alias ${name} cannot reference itself`);
+    if (MINTING_SECRET_NAMES.includes(target)) {
+      problems.push(`alias ${name} cannot target a minting credential`);
+    }
+  }
   for (const name of policy.secrets) {
     if (ENVIRONMENT_SUFFIX.test(name)) {
       problems.push(

@@ -55,6 +55,17 @@ When the flag is exactly `true`, it logs one `code_review_infra_secrets_compare`
 with `route`, `secret`, `source` and `result` (`match`, `mismatch` or `unproven`; a name still
 unsettled at the bound is `unproven`), never a value. Set the flag to `false` to disable comparison.
 
+### Production secret rollback
+
+Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
+with `kilo-code-review-worker` version `f391521e-7097-4762-8c7b-7a1eaaf81c17`. This version uses
+the canonical STS names for both runtime reads and source comparison. Do not redeploy the
+pre-cutover version `1cefbaac-65db-48f8-b5c1-bf4b816644e9` or any version that still reads the
+old STS names. This replaces the rollback allowance in the [pregrant](https://github.com/Kilo-Org/cloud/pull/13281)
+and [cutover](https://github.com/Kilo-Org/cloud/pull/13285).
+The existing `secrets-store` selector on current code still reads the original Worker bindings;
+those bindings are not the retired STS grants.
+
 ### One-shot callback secret copy
 
 The scheduled handler is off in the checked-in deployment: no cron, control bucket, run pins, or

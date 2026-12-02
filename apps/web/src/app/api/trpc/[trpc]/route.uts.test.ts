@@ -104,6 +104,7 @@ import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
 const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
+const originalExaFlag = process.env.EXA_UTS_RECEIVER_ENABLED;
 
 beforeAll(async () => {
   fixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES));
@@ -111,6 +112,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
+  delete process.env.EXA_UTS_RECEIVER_ENABLED;
   feed = { list: emptyRevocationList(), available: true };
   mockHeaders.mockReset();
   // The shared discovery check reads the request headers again; keep them available to it.
@@ -135,6 +137,8 @@ beforeEach(() => {
 afterEach(() => {
   if (originalMode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
   else process.env[KILO_API_BEARER_ACCEPT_ENV] = originalMode;
+  if (originalExaFlag === undefined) delete process.env.EXA_UTS_RECEIVER_ENABLED;
+  else process.env.EXA_UTS_RECEIVER_ENABLED = originalExaFlag;
   delete process.env.UTS_BROWSER_SESSIONS;
 });
 
@@ -503,6 +507,23 @@ describe('GET /api/organizations/[id] through handleTRPCRequest', () => {
 
 describe('Kilo API protected-resource metadata', () => {
   test('advertises only this verifier issuer, canonical resource and eligible scopes', async () => {
+    const response = await resourceMetadata();
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      resource: UTS_FIXTURE_RESOURCE,
+      authorization_servers: [UTS_FIXTURE_ISSUER],
+      scopes_supported: Object.values(KILO_API_UTS_SCOPES).filter(
+        scope => scope !== KILO_API_UTS_SCOPES.exaSearch
+      ),
+      bearer_methods_supported: ['header'],
+      resource_name: 'Kilo API',
+    });
+  });
+
+  test('advertises the Exa search scope once its receiver is enabled', async () => {
+    process.env.EXA_UTS_RECEIVER_ENABLED = 'true';
+
     const response = await resourceMetadata();
 
     expect(response.status).toBe(200);

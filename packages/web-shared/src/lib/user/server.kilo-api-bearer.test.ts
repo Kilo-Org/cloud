@@ -80,7 +80,10 @@ import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
   KILO_TOKEN_VERSION,
 } from '@kilocode/worker-utils/kilo-token';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE,
+} from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -292,6 +295,69 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
     expect(search.userBearerFamily).toBe('uts');
     bearer(await utsToken({ ...claims, scope: PROFILE_READ }));
     expect((await getUserFromAuth(route)).authFailedResponse?.status).toBe(403);
+  });
+
+  test('an Exa search keeps its Gateway policy for a dual-audience legacy bearer', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const route: RequiredPermissions = {
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+      uts: { scope: KILO_API_UTS_SCOPES.exaSearch, requiresSession: true },
+    };
+    const dualAudience = [KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE];
+
+    bearer(legacyTokenWithClaims(user, { aud: dualAudience }));
+    expect((await getUserFromAuth(route)).user?.id).toBe(user.id);
+
+    // The one-audience rule stays on the Kilo API route itself.
+    bearer(legacyTokenWithClaims(user, { aud: dualAudience }));
+    const kiloApi = await getUserFromAuth(ROUTE);
+    expect(kiloApi.authFailedResponse?.status).toBe(401);
+    await expect(kiloApi.authFailedResponse?.json()).resolves.toMatchObject({
+      error: 'invalid_token',
+    });
+  });
+
+  test.each(['kilo-mobile', 'kilo-extension'])(
+    'an Exa search accepts its %s client',
+    async clientId => {
+      const user = await insertTestUser();
+      const scope = KILO_API_UTS_SCOPES.exaSearch;
+      const route: RequiredPermissions = {
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+        uts: { scope, requiresSession: true },
+      };
+
+      bearer(await utsToken({ sub: user.id, scope, client_id: clientId, sid: 'search-grant' }));
+
+      const result = await getUserFromAuth(route);
+      expect(result.authFailedResponse).toBeNull();
+      expect(result.user?.id).toBe(user.id);
+      expect(result.userBearerFamily).toBe('uts');
+    }
+  );
+
+  test('an Exa search refuses a client the scope does not list', async () => {
+    const user = await insertTestUser();
+    const scope = KILO_API_UTS_SCOPES.exaSearch;
+    const route: RequiredPermissions = {
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+      uts: { scope, requiresSession: true },
+    };
+
+    bearer(await utsToken({ sub: user.id, scope, client_id: 'kilo-cli', sid: 'search-grant' }));
+
+    const result = await getUserFromAuth(route);
+    expect(result.user).toBeNull();
+    expect(result.credentialsRejected).toBe(true);
+    expect(result.authFailedResponse?.status).toBe(403);
+    await expect(result.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'insufficient_scope',
+      scope,
+    });
   });
 
   test('a route that did not opt in refuses a UTS token through the legacy path', async () => {

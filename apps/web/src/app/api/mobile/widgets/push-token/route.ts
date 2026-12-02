@@ -1,7 +1,7 @@
 import { type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { and, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_activity_tokens } from '@kilocode/db/schema';
 import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
@@ -31,6 +31,16 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) throw new TRPCError({ code: 'BAD_REQUEST' });
     const { token, enabled } = parsed.data;
     const grantId = principal.grantId;
+    // NumericDate seconds to the stored timestamp; the grant's `iat` is the
+    // installation's ownership revision.
+    const issuedAt =
+      principal.grantIssuedAt === null
+        ? null
+        : new Date(principal.grantIssuedAt * 1000).toISOString();
+    const expiresAt =
+      principal.grantExpiresAt === null
+        ? null
+        : new Date(principal.grantExpiresAt * 1000).toISOString();
     const orgPredicate =
       principal.organizationId === null
         ? isNull(user_activity_tokens.organization_id)
@@ -41,27 +51,74 @@ export async function POST(request: NextRequest) {
       grantId === null
         ? isNull(user_activity_tokens.grant_id)
         : eq(user_activity_tokens.grant_id, grantId);
+    // A request may claim or retire the installation only when its grant is not
+    // older than the one that last owned it. A legacy credential has no revision
+    // and may only touch legacy rows.
+    const ownership =
+      issuedAt === null
+        ? undefined
+        : or(
+            isNull(user_activity_tokens.grant_issued_at),
+            lte(user_activity_tokens.grant_issued_at, issuedAt)
+          );
     // The DB write cannot be cancelled once sent; never start it after a 504.
     signal.throwIfAborted();
     if (!enabled) {
+      // Retire, never delete: the tombstone keeps the ownership revision, so a
+      // late older registration cannot recreate the binding.
       await db
-        .delete(user_activity_tokens)
+        .update(user_activity_tokens)
+        .set({ retired_at: sql`now()` })
         .where(
           and(
             eq(user_activity_tokens.token, token),
             eq(user_activity_tokens.user_id, principal.userId),
             eq(user_activity_tokens.kind, 'ios_widget'),
             orgPredicate,
-            grantPredicate
+            grantPredicate,
+            ownership
           )
         );
     } else {
       const registered = await db.transaction(async tx => {
-        if (grantId !== null) {
+        const claimed = await tx
+          .insert(user_activity_tokens)
+          .values({
+            token,
+            user_id: principal.userId,
+            organization_id: principal.organizationId,
+            kind: 'ios_widget',
+            platform: 'ios',
+            grant_id: grantId,
+            grant_issued_at: issuedAt,
+            grant_expires_at: expiresAt,
+            retired_at: null,
+          })
+          .onConflictDoUpdate({
+            target: [user_activity_tokens.token, user_activity_tokens.session_id],
+            set: {
+              user_id: principal.userId,
+              organization_id: principal.organizationId,
+              grant_id: grantId,
+              grant_issued_at: issuedAt,
+              grant_expires_at: expiresAt,
+              retired_at: null,
+              updated_at: sql`now()`,
+              superseded_at: null,
+            },
+            // Reload hints carry no data. Live Activity rows are never changed
+            // here, and a legacy write never takes over a grant-bound row.
+            setWhere:
+              grantId === null
+                ? and(eq(user_activity_tokens.kind, 'ios_widget'), isNull(user_activity_tokens.grant_id))
+                : and(eq(user_activity_tokens.kind, 'ios_widget'), ownership),
+          })
+          .returning({ id: user_activity_tokens.id });
+        if (claimed.length > 0 && grantId !== null) {
           // The installation token binds to the account that currently holds
-          // this device's widget credential. A grant that registers it
-          // supersedes every row the installation bound to any other grant,
-          // including a previous account's. Live Activity rows are untouched.
+          // this device's widget credential. Only a claimed registration
+          // supersedes rows the installation bound to any other grant,
+          // including a previous account's.
           await tx
             .delete(user_activity_tokens)
             .where(
@@ -73,29 +130,7 @@ export async function POST(request: NextRequest) {
               )
             );
         }
-        return tx
-          .insert(user_activity_tokens)
-          .values({
-            token,
-            user_id: principal.userId,
-            organization_id: principal.organizationId,
-            kind: 'ios_widget',
-            platform: 'ios',
-            grant_id: grantId,
-          })
-          .onConflictDoUpdate({
-            target: [user_activity_tokens.token, user_activity_tokens.session_id],
-            set: {
-              user_id: principal.userId,
-              organization_id: principal.organizationId,
-              grant_id: grantId,
-              updated_at: sql`now()`,
-              superseded_at: null,
-            },
-            // Reload hints carry no data. Live Activity rows are never changed here.
-            setWhere: eq(user_activity_tokens.kind, 'ios_widget'),
-          })
-          .returning({ id: user_activity_tokens.id });
+        return claimed;
       });
       if (registered.length === 0) throw new TRPCError({ code: 'CONFLICT' });
     }

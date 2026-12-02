@@ -24,6 +24,9 @@ export type HomeWidgetPrincipal = {
   // The UTS grant (`sid`) that authorized the request; null for a legacy
   // widget credential, which binds no grant.
   grantId: string | null;
+  // The verified grant's NumericDate `iat` and `exp`; null for a legacy credential.
+  grantIssuedAt: number | null;
+  grantExpiresAt: number | null;
 };
 
 // UTS sign-in grants derive v8 IDs from codes; only the widget exchange creates
@@ -98,5 +101,11 @@ export async function authenticateUtsHomeWidget(
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
   }
-  return { userId, organizationId, grantId };
+  return {
+    userId,
+    organizationId,
+    grantId,
+    grantIssuedAt: parsed.data.iat,
+    grantExpiresAt: parsed.data.exp,
+  };
 }

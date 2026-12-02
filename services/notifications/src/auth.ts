@@ -12,6 +12,7 @@ import {
   RESOURCE_METADATA_PATH,
   createUtsUserGate,
   userBearerAcceptance,
+  type BrowserSessionRecord,
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
@@ -83,6 +84,18 @@ export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> & {
 /** The deployment's user-bearer configuration, from its own bindings only, never the request. */
 export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+}
+
+/**
+ * Checks UTS sessions the Worker authenticated earlier (for example a stored widget grant)
+ * against the same revocation feed and held copy its user routes use.
+ */
+export function checkGrantSessions(
+  env: UserBearerBindings,
+  sessions: readonly BrowserSessionRecord[],
+  ctx: { waitUntil(promise: Promise<unknown>): void }
+) {
+  return notificationsUserGate.checkSessions(userBearerEnv(env), sessions, ctx);
 }
 
 /**

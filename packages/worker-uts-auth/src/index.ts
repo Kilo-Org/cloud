@@ -13,11 +13,14 @@ import {
   PAT_PREFIX,
   createVerifier,
   failureResponse,
+  type BrowserSessionRecord,
   type UtsScopeRegistry,
   type Verifier,
   type VerifySuccess,
   type WaitUntil,
 } from '@kilocode/verify';
+
+export type { BrowserSessionRecord } from '@kilocode/verify';
 
 /** The verified claims of a UTS access token. */
 export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
@@ -172,7 +175,22 @@ export type UtsUserGate<Route extends string> = {
   ): Promise<UserBearerDecision>;
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;
+  /**
+   * Checks records the caller authenticated earlier against the held UTS revocation feed, using
+   * the same verifier and feed copy as `decide`. A session is `revoked` when its `sid`, its
+   * subject's `revoked_before`, or its account is revoked or blocked. `unavailable` means the feed
+   * could not answer; the caller decides whether to keep serving.
+   */
+  checkSessions(
+    env: UserBearerEnv,
+    sessions: readonly BrowserSessionRecord[],
+    ctx: { waitUntil: WaitUntil }
+  ): Promise<UtsSessionCheck>;
 };
+
+export type UtsSessionCheck =
+  | { status: 'ok'; sessions: ReadonlyMap<string, 'live' | 'revoked'> }
+  | { status: 'unavailable'; retryAfterSeconds?: number };
 
 /** RFC 9728 metadata path; the challenge of every UTS 401 names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -394,6 +412,28 @@ export function createUtsUserGate<Route extends string>(
         };
       }
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
+    },
+
+    async checkSessions(env, sessions, ctx) {
+      const configured = utsConfig(env);
+      if ('error' in configured) return { status: 'unavailable' };
+      const verifier = verifierFor(configured);
+      const checked = await Promise.all(
+        sessions.map(
+          async session =>
+            [session.sid, await verifier.checkBrowserSession(session, ctx)] as const
+        )
+      );
+      const unavailable = checked.find(([, result]) => !result.ok && result.status === 503);
+      if (unavailable !== undefined && !unavailable[1].ok) {
+        return { status: 'unavailable', retryAfterSeconds: unavailable[1].retryAfterSeconds };
+      }
+      return {
+        status: 'ok',
+        sessions: new Map(
+          checked.map(([sid, result]) => [sid, result.ok ? 'live' : 'revoked'] as const)
+        ),
+      };
     },
 
     metadata(env) {

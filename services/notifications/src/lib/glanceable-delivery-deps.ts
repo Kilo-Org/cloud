@@ -3,9 +3,10 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
 import { pushDataSchema, SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { checkGrantSessions } from '../auth';
 import { readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
@@ -372,27 +373,84 @@ export function glanceableDeliveryDeps(
           token: user_activity_tokens.token,
           updated_at: user_activity_tokens.updated_at,
           grant_id: user_activity_tokens.grant_id,
+          grant_issued_at: user_activity_tokens.grant_issued_at,
+          grant_expires_at: user_activity_tokens.grant_expires_at,
         })
         .from(user_activity_tokens)
         .where(
           and(
             eq(user_activity_tokens.user_id, userId),
             orgPredicate,
-            eq(user_activity_tokens.kind, 'ios_widget')
+            eq(user_activity_tokens.kind, 'ios_widget'),
+            // A retired row is a tombstone for the ownership order, not a target.
+            isNull(user_activity_tokens.retired_at),
+            // A grant that has ended stops waking the installation. Legacy rows carry no
+            // expiry and keep the behaviour they had.
+            or(
+              isNull(user_activity_tokens.grant_expires_at),
+              gt(user_activity_tokens.grant_expires_at, sql`now()`)
+            )
           )
         );
       // An installation may still hold a row from a grant that a newer grant
       // replaced. Deliver only the newest grant-bound row per installation, and
       // never a legacy row beside one.
       const targets = selectWidgetTargets(rows);
+      // A grant that has ended stops waking the installation before any session
+      // is checked. The query already drops ended rows; this repeats the rule.
+      const nowMs = Date.now();
+      const live = targets.filter(row => {
+        if (row.grant_id === null) return true;
+        if (row.grant_expires_at === null) return false;
+        const expiresAt = Date.parse(row.grant_expires_at);
+        return Number.isFinite(expiresAt) && expiresAt > nowMs;
+      });
+      const grants = live.flatMap(row =>
+        row.grant_id === null || row.grant_issued_at === null
+          ? []
+          : [
+              {
+                userId,
+                sid: row.grant_id,
+                issuedAt: Math.floor(Date.parse(row.grant_issued_at) / 1000),
+              },
+            ]
+      );
+      const revoked = new Set<string>();
+      let grantCheckUnavailable = false;
+      if (grants.length > 0) {
+        const check = await checkGrantSessions(
+          env,
+          grants.map(grant => ({
+            sub: grant.userId,
+            sid: grant.sid,
+            issuedAt: grant.issuedAt,
+          })),
+          { waitUntil: ctx.waitUntil }
+        );
+        if (check.status === 'unavailable') {
+          grantCheckUnavailable = true;
+          console.warn('notifications_widget_grant_check_unavailable');
+        } else {
+          for (const [sid, state] of check.sessions) {
+            if (state === 'revoked') revoked.add(sid);
+          }
+        }
+      }
+      // A grant row with no verified issuance or no live session is never delivered.
+      const deliverable = live.filter(row => {
+        if (row.grant_id === null) return true;
+        if (row.grant_issued_at === null || grantCheckUnavailable) return false;
+        return !revoked.has(row.grant_id);
+      });
       const credentials = await readApnsCredentials(env, ctx);
       if (!credentials || (isCurrent && !(await isCurrent()))) return;
       await sendWidgetApns({
         credentials,
-        tokens: targets.map(row => row.token),
+        tokens: deliverable.map(row => row.token),
         isCurrent,
         onGone: async token => {
-          const row = targets.find(candidate => candidate.token === token);
+          const row = deliverable.find(candidate => candidate.token === token);
           if (!row) return;
           await withDiagnosticStage('activity_token_cleanup', () =>
             getDbForCall()

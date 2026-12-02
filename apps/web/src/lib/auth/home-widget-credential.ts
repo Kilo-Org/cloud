@@ -181,5 +181,7 @@ export async function authenticateHomeWidget(
     userId: claims.widgetUserId,
     organizationId: claims.organizationId,
     grantId: null,
+    grantIssuedAt: null,
+    grantExpiresAt: null,
   };
 }

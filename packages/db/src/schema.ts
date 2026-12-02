@@ -11650,6 +11650,14 @@ export const user_activity_tokens = pgTable(
     // credential. A registration by a newer grant replaces the installation's
     // rows bound to any other grant.
     grant_id: text(),
+    // The verified grant's `iat` and `exp`. `grant_issued_at` is the installation's
+    // ownership revision: a registration claims the row only when its grant is
+    // not older. `grant_expires_at` bounds delivery; both are null for legacy rows.
+    grant_issued_at: timestamp({ withTimezone: true, mode: 'string' }),
+    grant_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Set when a registration was removed. The row is a tombstone that keeps the
+    // ownership revision, so a late older registration cannot recreate the binding.
+    retired_at: timestamp({ withTimezone: true, mode: 'string' }),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

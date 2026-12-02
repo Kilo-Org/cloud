@@ -96,6 +96,8 @@ describe('dedicated Home widget credential', () => {
       userId: user.id,
       organizationId,
       grantId: null,
+      grantIssuedAt: null,
+      grantExpiresAt: null,
     });
     await expect(validateAuthorizationHeader(headers(issued.token))).resolves.toHaveProperty(
       'error'

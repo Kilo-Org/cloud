@@ -16,6 +16,7 @@ import { readUtsBulkProgress, scanUtsBulkPartitionPage } from './account-import-
 import {
   acquireUtsBulkPartition,
   claimUtsBulkAccounts,
+  checkUtsBulkDispatch,
   listUtsBulkPartitions,
   pauseUtsBulkDispatch,
   readUtsBulkRun,
@@ -249,10 +250,11 @@ export async function runUtsBulkImport(
         wire = wire.filter(item => !failing.has(item.claim.subjectKey));
       }
     }
+    let chunkLimit = ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS;
     for (let offset = 0; offset < wire.length;) {
       let end = offset;
       let bytes = ENVELOPE_BYTES;
-      while (end < wire.length) {
+      while (end < wire.length && end - offset < chunkLimit) {
         const addition = wire[end].bytes + Number(offset !== end);
         if (bytes + addition > ACCOUNT_IMPORT_BATCH_MAX_BYTES) break;
         bytes += addition;
@@ -269,24 +271,25 @@ export async function runUtsBulkImport(
         async signal => {
           const granted = await permit(owner, chunkClaims, versions, preparedAt, signal);
           if (granted === 'fence') return 'fence';
-          if (granted !== null && performance.now() <= granted) {
-            counts.dispatch_request_count++;
-            counts.dispatch_bytes += bytes;
-          }
           return granted;
         },
         deadline,
         async () =>
           !deadline.aborted &&
-          (!webAuthorityAdmissionEnabled() ||
-            (await db.transaction(tx =>
-              holdsMatchImportVersions(
-                tx,
-                versions.filter((fence): fence is ImportAuthorityFence => fence !== undefined)
-              )
-            )))
+          performance.now() - preparedAt < PREPARED_MAX_AGE_MS &&
+          (await checkUtsBulkDispatch(owner, run, chunkClaims, versions))
       );
+      // A fence miss on a multi-account chunk retries it one account at a time, so only the
+      // failing account defers. A single-account miss is handled below.
+      if (delivery.kind === 'fenced' && chunk.length > 1) {
+        chunkLimit = 1;
+        continue;
+      }
       offset = end;
+      if (delivery.kind !== 'not_started' && delivery.kind !== 'fenced') {
+        counts.dispatch_request_count++;
+        counts.dispatch_bytes += bytes;
+      }
       const deliveryKey =
         delivery.kind === 'unavailable'
           ? `${delivery.reason}_${delivery.status ?? 'no_status'}`

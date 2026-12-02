@@ -3,8 +3,6 @@ import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
-  organization_memberships,
-  organizations,
   passkey_credentials,
   user_auth_provider,
   uts_auth_import_handoffs as proofHolds,
@@ -12,7 +10,6 @@ import {
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions as versions,
-  uts_web_organization_authority_intents,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -52,19 +49,8 @@ export async function readWebAuthorityAdmission(tx: DrizzleTransaction, ids: rea
       >`CASE WHEN ${versions.hold_required} THEN ${versions.enrolled_epoch} END`,
       pending: sql<boolean>`
       EXISTS (SELECT 1 FROM ${uts_web_authority_intents} i WHERE i.subject = ${versions.subject}) OR
-      EXISTS (SELECT 1 FROM ${uts_web_authority_outbox} q WHERE q.stream = 'user' AND q.subject = ${versions.subject}) OR
-      EXISTS (
-        SELECT 1 FROM ${organization_memberships} m
-        JOIN ${organizations} o ON o.id = m.organization_id
-        LEFT JOIN ${organizations} parent ON parent.id = o.parent_organization_id
-        WHERE m.kilo_user_id = ${versions.subject} AND (
-          o.deleted_at IS NOT NULL OR parent.deleted_at IS NOT NULL OR
-          EXISTS (SELECT 1 FROM ${uts_web_organization_authority_intents} i
-            WHERE i.organization_id IN (o.id, parent.id)) OR
-          EXISTS (SELECT 1 FROM ${uts_web_authority_outbox} q
-            WHERE q.stream = 'organization' AND q.subject IN (o.id::text, parent.id::text))
-        )
-      )`,
+      EXISTS (SELECT 1 FROM ${uts_web_authority_outbox} q WHERE q.stream = 'user' AND q.subject = ${versions.subject})
+      `,
     })
     .from(versions)
     .where(
@@ -206,7 +192,7 @@ async function readPasskeyStates(tx: DrizzleTransaction, ids: string[]) {
     .from(passkey_credentials)
     .where(sql`${passkey_credentials.kilo_user_id} = ANY(${sql.param(ids)}::text[])`)
     .orderBy(passkey_credentials.kilo_user_id, passkey_credentials.credential_id)
-    .for('share');
+    .for('share', { skipLocked: true });
   return groupByAccount(rows);
 }
 
@@ -223,8 +209,12 @@ export async function holdsMatchImportVersions(
   // The canonical mailbox claim lock must come before account rows, like signup. Use
   // nonblocking acquisition and one conflict query: this runs under the dispatch permit, so a
   // busy mailbox must fail the fence instead of stalling every lane.
-  const normalized = new Map(expected.map(row => [row.subject, normalizeEmail(row.email)]));
-  const keys = [...new Set(normalized.values())].sort();
+  const tuples = expected
+    .map(row => ({ subject: row.subject, raw: row.email, normalized: normalizeEmail(row.email) }))
+    .sort((left, right) =>
+      left.normalized < right.normalized ? -1 : left.normalized > right.normalized ? 1 : 0
+    );
+  const keys = [...new Set(tuples.map(tuple => tuple.normalized))];
   const {
     rows: [locked],
   } = await tx.execute<{ ok: boolean }>(sql`
@@ -233,12 +223,18 @@ export async function holdsMatchImportVersions(
   `);
   if (!locked?.ok) return false;
   const { rows: conflicts } = await tx.execute<{ id: string }>(sql`
-    SELECT id FROM ${kilocode_users}
-    WHERE NOT (id = ANY(${sql.param(expected.map(row => row.subject))}::text[]))
-      AND (
-        normalized_email = ANY(${sql.param(keys)}::text[]) OR
-        (normalized_email IS NULL AND lower(google_user_email) = ANY(${sql.param(keys)}::text[]))
-      )
+    SELECT c.id
+    FROM unnest(
+      ${sql.param(tuples.map(tuple => tuple.subject))}::text[],
+      ${sql.param(tuples.map(tuple => tuple.raw))}::text[],
+      ${sql.param(tuples.map(tuple => tuple.normalized))}::text[]
+    ) AS t(subject, raw_email, normalized)
+    JOIN ${kilocode_users} c
+      ON c.id <> t.subject
+     AND (
+       c.normalized_email = t.normalized OR
+       (c.normalized_email IS NULL AND lower(c.google_user_email) = lower(t.raw_email))
+     )
     LIMIT 1
   `);
   if (conflicts.length > 0) return false;

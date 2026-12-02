@@ -774,6 +774,60 @@ it('submits the exact Web-enrolled snapshot it reserved over HTTP', async () => 
   }
 });
 
+it('refuses two subjects that claim each other or a plus/dotted alias', async () => {
+  const restore = enableAdmission();
+  const epoch = randomUUID();
+  try {
+    await db.insert(authorityVersions).values([
+      {
+        stream: 'user',
+        subject: ids[0],
+        source_version: 7,
+        hold_required: true,
+        enrolled_epoch: epoch,
+      },
+      {
+        stream: 'user',
+        subject: ids[1],
+        source_version: 7,
+        hold_required: true,
+        enrolled_epoch: epoch,
+      },
+    ]);
+    await db
+      .update(kilocode_users)
+      .set({ google_user_email: 'cross.name@gmail.com' })
+      .where(eq(kilocode_users.id, ids[0]));
+    await db
+      .update(kilocode_users)
+      .set({ google_user_email: 'crossname@gmail.com' })
+      .where(eq(kilocode_users.id, ids[1]));
+    const first = await loadUtsAccountSnapshot(ids[0], 'bulk');
+    const second = await loadUtsAccountSnapshot(ids[1], 'bulk');
+    if (first.outcome !== 'snapshot' || second.outcome !== 'snapshot') throw new Error('fixture');
+    const fences = [first.fence!, second.fence!];
+    // The canonical claim treats the dot variant as the same mailbox for another account.
+    expect(await db.transaction(tx => holdsMatchImportVersions(tx, fences))).toBe(false);
+
+    await db
+      .update(kilocode_users)
+      .set({ google_user_email: 'alias.base@gmail.com' })
+      .where(eq(kilocode_users.id, ids[0]));
+    await db
+      .update(kilocode_users)
+      .set({ google_user_email: 'aliasbase@gmail.com' })
+      .where(eq(kilocode_users.id, ids[1]));
+    const plain = await loadUtsAccountSnapshot(ids[0], 'bulk');
+    const alias = await loadUtsAccountSnapshot(ids[1], 'bulk');
+    if (plain.outcome !== 'snapshot' || alias.outcome !== 'snapshot') throw new Error('fixture');
+    expect(
+      await db.transaction(tx => holdsMatchImportVersions(tx, [plain.fence!, alias.fence!]))
+    ).toBe(false);
+  } finally {
+    restore.restore();
+  }
+});
+
 it('fences deletion, passkey counters and ambiguous mailbox ownership after preparation', async () => {
   const restore = enableAdmission();
   const alias = `alias-${randomUUID()}`;

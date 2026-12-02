@@ -290,8 +290,7 @@ export async function reserveUtsBulkDispatch(
   )
     return { kind: 'stopped' };
   return db.transaction(async tx => {
-    if (!(await lockUtsBulkOwner(tx, owner)) || !(await lockUtsBulkRun(tx, run)))
-      return { kind: 'stopped' };
+    if (!(await lockUtsBulkOwner(tx, owner))) return { kind: 'stopped' };
     // A delete or reclaim before dispatch invalidates this prepared payload. The entirety can
     // be retried with fresh snapshots; never silently send its now-unowned member.
     const expected = sql.join(
@@ -341,7 +340,48 @@ export async function reserveUtsBulkDispatch(
         next_dispatch_at: sql`${clock} + (${claims.length}::float8 / ${run.rate}) * interval '1 second'`,
       })
       .where(eq(pacing.singleton, true));
+    if (!(await lockUtsBulkRun(tx, run))) return { kind: 'stopped' };
     return { kind: 'granted' };
+  });
+}
+
+/** The same checks as a grant, without pacing or a dispatch charge. */
+export async function checkUtsBulkDispatch(
+  owner: UtsBulkOwner,
+  run: UtsBulkRunFence,
+  claims: readonly UtsBulkClaim[],
+  authorityVersions: readonly (ImportAuthorityFence | undefined)[] | undefined
+): Promise<boolean> {
+  return db.transaction(async tx => {
+    if (!(await lockUtsBulkOwner(tx, owner)) || !(await lockUtsBulkRun(tx, run))) return false;
+    const expected = sql.join(
+      claims.map(
+        claim => sql`(
+      ${claim.subjectKey}::text, ${claim.userId}::text, ${claim.claimId}::uuid, ${claim.attempts}::integer
+    )`
+      ),
+      sql`, `
+    );
+    const {
+      rows: [{ count }],
+    } = await tx.execute<{ count: number }>(sql`
+      SELECT count(*)::integer AS count
+      FROM (VALUES ${expected}) AS expected(subject_key, user_id, claim_id, attempts)
+      JOIN ${outbox} AS q USING (subject_key, user_id, claim_id, attempts)
+      WHERE q.status = 'pending' AND q.available_at > ${clock}
+        ${owner.lowerId === null ? sql.empty() : sql`AND q.user_id >= ${owner.lowerId}`}
+        ${owner.upperId === null ? sql.empty() : sql`AND q.user_id < ${owner.upperId}`}
+    `);
+    if (count !== claims.length) return false;
+    return (
+      !webAuthorityAdmissionEnabled() ||
+      (authorityVersions !== undefined &&
+        authorityVersions.length === claims.length &&
+        authorityVersions.every(
+          (item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId
+        ) &&
+        (await holdsMatchImportVersions(tx, authorityVersions)))
+    );
   });
 }
 

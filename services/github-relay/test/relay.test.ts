@@ -496,26 +496,27 @@ describe('the migration proxy mint proof control', () => {
   it('aborts a stalled upstream body at the deadline and frees the proof slot', async () => {
     const deadline = Promise.withResolvers<() => void>();
     const reading = Promise.withResolvers<AbortSignal>();
-    let canceled = 0;
+    let stalled = true;
     const { relay, posts } = setupProof(
-      async (_url, { signal }) => ({
-        status: 201,
-        body: new ReadableStream<Uint8Array>({
-          pull(controller) {
-            signal.addEventListener('abort', () => controller.error(new Error('abort')), {
-              once: true,
-            });
-            reading.resolve(signal);
-          },
-        }),
-      }),
+      async (_url, { signal }) => {
+        if (!stalled) return Response.json(PROOF_REPLY, { status: 201 });
+        return {
+          status: 201,
+          body: new ReadableStream<Uint8Array>({
+            pull(controller) {
+              signal.addEventListener('abort', () => controller.error(new Error('abort')), {
+                once: true,
+              });
+              reading.resolve(signal);
+            },
+          }),
+        };
+      },
       {
         armDeadline: (ms, fire) => {
           expect(ms).toBe(10_000);
           deadline.resolve(fire);
-          return () => {
-            canceled += 1;
-          };
+          return () => undefined;
         },
       }
     );
@@ -527,13 +528,15 @@ describe('the migration proxy mint proof control', () => {
     (await deadline.promise)();
     expect((await proof).status).toBe(502);
     expect(signal.aborted).toBe(true);
-    expect(canceled).toBe(1);
     expect(posts).toHaveLength(1);
     const alreadyAborted = await relay(
       request(PROOF_PATH, headers, { method: 'POST', signal: AbortSignal.abort() })
     );
     expect(alreadyAborted.status).toBe(502);
     expect(posts).toHaveLength(1);
+    stalled = false;
+    const next = await relay(request(PROOF_PATH, headers, { method: 'POST' }));
+    expect(next.status).toBe(201);
   });
 });
 

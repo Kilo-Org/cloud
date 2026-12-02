@@ -235,9 +235,11 @@ describe('isolated GitHub mint proof', () => {
 describe('staging installation mint through the relay', () => {
   it('lets concurrent cold blob reads retry after a shared mint fails', async () => {
     const blob = Buffer.from('fixture blob');
+    let mintAttempts = 0;
     const fetcher = vi.fn<GithubFetch>(async (_url, init) => {
       if (init.method === 'POST') {
-        return fetcher.mock.calls.length === 1 ? new Response(null, { status: 503 }) : proofReply();
+        mintAttempts += 1;
+        return mintAttempts === 1 ? new Response(null, { status: 503 }) : proofReply();
       }
       return Response.json({ encoding: 'base64', content: blob.toString('base64') });
     });

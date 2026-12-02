@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import {
-  readAutoRoutingBenchmarkSecret,
-  type AutoRoutingBenchmarkSecretName,
-} from './secrets';
+import { readAutoRoutingBenchmarkSecret, type AutoRoutingBenchmarkSecretName } from './secrets';
 
 const NAMES: AutoRoutingBenchmarkSecretName[] = [
   'INTERNAL_API_SECRET',

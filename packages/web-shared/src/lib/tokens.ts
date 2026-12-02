@@ -95,39 +95,36 @@ export type JWTTokenExtraPayload = Pick<
  */
 type JwtVerification = { payload: JWTTokenPayload } | { expired: JWTTokenPayload } | null;
 
-function tryJwtVerify(token: string, secret: string): JwtVerification {
+/**
+ * `admit` verifies everything, expiry included. A token it refuses as expired is
+ * verified again in `classify-expired`, which ignores only the expiry, so the
+ * classification never rests on the library's check order or on decoded claims alone.
+ * That pass only ever answers `expired` or null, never an admission.
+ */
+function tryJwtVerify(
+  token: string,
+  secret: string,
+  pass: 'admit' | 'classify-expired' = 'admit'
+): JwtVerification {
   try {
     const verified = jwt.verify(token, secret, {
       algorithms: [jwtSigningAlgorithm],
+      ignoreExpiration: pass === 'classify-expired',
     });
     const parsed = kiloTokenClaims.safeParse(verified);
     if (!parsed.success) {
-      warnExceptInTest('Token payload does not match the Kilo token schema:', parsed.error);
+      if (pass === 'admit') {
+        warnExceptInTest('Token payload does not match the Kilo token schema:', parsed.error);
+      }
       return null;
     }
-    return { payload: parsed.data };
+    return pass === 'admit' ? { payload: parsed.data } : { expired: parsed.data };
   } catch (error) {
+    if (pass === 'classify-expired') return null;
     warnExceptInTest('Token verification failed:', error);
-    if (error instanceof jwt.TokenExpiredError) return verifiedExpiry(token, secret);
-    return null;
-  }
-}
-
-/**
- * Whether a token `jwt.verify` refused as expired is a Kilo token we signed. The
- * signature is verified again, ignoring only the expiry, so the classification never
- * rests on the library's check order or on decoded claims alone. The result is never
- * an admission: callers refuse the token either way.
- */
-function verifiedExpiry(token: string, secret: string): { expired: JWTTokenPayload } | null {
-  try {
-    const verified = jwt.verify(token, secret, {
-      algorithms: [jwtSigningAlgorithm],
-      ignoreExpiration: true,
-    });
-    const parsed = kiloTokenClaims.safeParse(verified);
-    return parsed.success ? { expired: parsed.data } : null;
-  } catch {
+    if (error instanceof jwt.TokenExpiredError) {
+      return tryJwtVerify(token, secret, 'classify-expired');
+    }
     return null;
   }
 }

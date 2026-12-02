@@ -249,9 +249,10 @@ describe('Session Ingest personal browser deletion', () => {
       {},
       makeEnv()
     );
-    expect((await disabledMetadata.json()).scopes_supported).not.toContain(
-      SESSION_INGEST_DELETE_SCOPE
-    );
+    const disabledBody = z
+      .object({ scopes_supported: z.array(z.string()) })
+      .parse(await disabledMetadata.json());
+    expect(disabledBody.scopes_supported).not.toContain(SESSION_INGEST_DELETE_SCOPE);
     expect((await request(path, deleteBearer, deletion, makeEnv())).status).toBe(401);
     expect(fixture.calls).toEqual(before);
     expect(await publicIdOf(id)).toBeNull();

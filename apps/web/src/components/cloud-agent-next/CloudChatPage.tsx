@@ -639,8 +639,9 @@ export default function CloudChatPage({
     if (target?.isConnected) target.focus({ preventScroll: true });
   }, [changesViewOpen]);
 
+  const selectedMode = modeControlValue(composerSettings?.mode);
   const selectedRuntimeAgent = composerSettings?.runtimeAgents?.find(
-    agent => agent.slug === composerSettings?.mode
+    agent => agent.slug === (selectedMode ?? 'code')
   );
   const agentModelOverride = selectedRuntimeAgent?.model?.trim() || undefined;
   const agentVariantOverride = agentModelOverride
@@ -668,8 +669,13 @@ export default function CloudChatPage({
     currentUserId,
     pinnedGatewayModel: modelPickerLocked ? agentModelOverride : undefined,
   });
-  const { modelOptions, isLoadingModels, gatewaySelectionAvailability, refreshGatewayCatalog } =
-    sessionModels;
+  const {
+    modelOptions,
+    isLoadingModels,
+    gatewaySelectionAvailability,
+    refreshGatewayCatalog,
+    invalidateGatewayCatalog,
+  } = sessionModels;
   const modelCheck = activeSessionType === 'cloud-agent' ? gatewaySelectionAvailability : undefined;
   const modelBlocksSend = modelCheck !== undefined && modelCheck !== 'available';
   const modelError =
@@ -680,16 +686,6 @@ export default function CloudChatPage({
       : modelCheck === 'catalog-error'
         ? 'The model list did not load. Retry to check the selected model.'
         : null;
-
-  useEffect(() => {
-    if (
-      activeSessionType === 'cloud-agent' &&
-      statusIndicator?.type === 'error' &&
-      statusIndicator.code === 'selected-model-unavailable'
-    ) {
-      void refreshGatewayCatalog();
-    }
-  }, [activeSessionType, refreshGatewayCatalog, statusIndicator]);
 
   useEffect(() => {
     if (sessionModels.source !== 'remote-legacy-gateway' || isLoadingModels) return;
@@ -815,6 +811,7 @@ export default function CloudChatPage({
         },
         attachments: supportsAttachments ? attachments : undefined,
         onOptimisticSend,
+        onModelUnavailable: invalidateGatewayCatalog,
       });
       // Pins the tail when the list already follows. While a resume has the
       // follow off this is a no-op, so a refused send never moves the reader
@@ -835,6 +832,7 @@ export default function CloudChatPage({
     },
     [
       manager,
+      invalidateGatewayCatalog,
       modelBlocksSend,
       scheduleScrollToBottom,
       sessionConfig,
@@ -891,6 +889,7 @@ export default function CloudChatPage({
           ...(selection.variant ? { variant: selection.variant } : {}),
         },
         attachments: supportsAttachments ? attachments : undefined,
+        onModelUnavailable: invalidateGatewayCatalog,
       });
       // Pins the tail when the list already follows; a no-op under a resume.
       scheduleScrollToBottom();
@@ -906,6 +905,7 @@ export default function CloudChatPage({
     },
     [
       manager,
+      invalidateGatewayCatalog,
       modelBlocksSend,
       scheduleScrollToBottom,
       sessionConfig,
@@ -2215,7 +2215,7 @@ export default function CloudChatPage({
                                   isPreparing={cloudStatus?.type === 'preparing'}
                                   placeholder="Ask anything…"
                                   slashCommands={availableCommands}
-                                  mode={modeControlValue(composerSettings?.mode ?? null)}
+                                  mode={selectedMode}
                                   model={displayModel}
                                   modelOptions={modelOptions}
                                   isLoadingModels={isLoadingModels}

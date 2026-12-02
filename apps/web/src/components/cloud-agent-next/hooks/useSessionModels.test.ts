@@ -34,11 +34,21 @@ const emptyRemoteState = {
 
 describe('useSessionModels', () => {
   it.each([
-    { loaded: false, availability: 'checking', displayedId: gatewayModels[0].id },
-    { loaded: true, availability: 'unavailable', displayedId: 'test/replacement' },
+    {
+      loaded: false,
+      checking: true,
+      failed: false,
+      available: undefined,
+      availability: 'checking',
+    },
+    { loaded: true, checking: false, failed: false, available: false, availability: 'unavailable' },
+    { loaded: true, checking: true, failed: false, available: true, availability: 'checking' },
+    { loaded: true, checking: false, failed: true, available: true, availability: 'catalog-error' },
+    { loaded: true, checking: false, failed: false, available: true, availability: 'available' },
   ])(
     'checks a known saved model without picker intent ($availability)',
-    ({ loaded, availability, displayedId }) => {
+    ({ loaded, checking, failed, available, availability }) => {
+      const displayedId = loaded ? 'test/replacement' : gatewayModels[0].id;
       const savedModel = gatewayModels[0];
       jest
         .mocked(useOrganizationModels)
@@ -47,9 +57,11 @@ describe('useSessionModels', () => {
           modelOptions: loaded ? [{ id: 'test/replacement', name: 'Replacement' }] : [],
           isLoadingModels: !loaded,
           hasLoadedModels: loaded,
-          catalogFailed: false,
-          cloudAgentModelAvailable: loaded ? false : undefined,
+          catalogFailed: failed,
+          catalogChecking: checking,
+          cloudAgentModelAvailable: available,
           refreshCatalog: jest.fn(),
+          invalidateCatalog: jest.fn(),
           contextLengthByModelId: new Map(),
         });
       function Picker() {
@@ -76,7 +88,12 @@ describe('useSessionModels', () => {
       expect(renderToStaticMarkup(createElement(Picker))).toBe(
         `<output>${availability}:${savedModel.id}:${displayedId}</output>`
       );
-      expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', true, savedModel.id);
+      expect(useOrganizationModels).toHaveBeenCalledWith(
+        'org-owning',
+        true,
+        savedModel.id,
+        'session-1'
+      );
     }
   );
 
@@ -86,7 +103,9 @@ describe('useSessionModels', () => {
       isLoadingModels,
       hasLoadedModels: !isLoadingModels,
       catalogFailed: false,
+      catalogChecking: false,
       refreshCatalog: jest.fn(),
+      invalidateCatalog: jest.fn(),
       contextLengthByModelId: new Map(),
     });
     function Picker() {
@@ -126,7 +145,9 @@ describe('useSessionModels', () => {
         isLoadingModels: false,
         hasLoadedModels: true,
         catalogFailed: false,
+        catalogChecking: false,
         refreshCatalog: jest.fn(),
+        invalidateCatalog: jest.fn(),
         contextLengthByModelId: new Map([[gatewayModels[0].id, 200_000]]),
       });
     function Picker() {
@@ -155,7 +176,12 @@ describe('useSessionModels', () => {
     expect(renderToStaticMarkup(createElement(Picker))).toBe(
       '<output>Claude Sonnet 4:none,high:200000</output>'
     );
-    expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', true, gatewayModels[0].id);
+    expect(useOrganizationModels).toHaveBeenCalledWith(
+      'org-owning',
+      true,
+      gatewayModels[0].id,
+      'session-2'
+    );
   });
 
   it('honors a cached empty catalog instead of restoring a model removed by policy', () => {
@@ -164,7 +190,9 @@ describe('useSessionModels', () => {
       isLoadingModels: false,
       hasLoadedModels: true,
       catalogFailed: false,
+      catalogChecking: false,
       refreshCatalog: jest.fn(),
+      invalidateCatalog: jest.fn(),
       contextLengthByModelId: new Map(),
     });
     function Picker() {
@@ -195,7 +223,9 @@ describe('useSessionModels', () => {
       isLoadingModels: false,
       hasLoadedModels: true,
       catalogFailed: false,
+      catalogChecking: false,
       refreshCatalog: jest.fn(),
+      invalidateCatalog: jest.fn(),
       contextLengthByModelId: new Map(),
     });
     function Picker() {
@@ -212,7 +242,12 @@ describe('useSessionModels', () => {
       return createElement('output', null, models.modelOptions.length);
     }
     expect(renderToStaticMarkup(createElement(Picker))).toBe('<output>0</output>');
-    expect(useOrganizationModels).toHaveBeenCalledWith(undefined, false, undefined);
+    expect(useOrganizationModels).toHaveBeenCalledWith(
+      undefined,
+      false,
+      undefined,
+      'session-unresolved'
+    );
   });
 });
 

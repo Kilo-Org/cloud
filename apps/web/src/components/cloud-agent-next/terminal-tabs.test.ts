@@ -1606,68 +1606,60 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     );
   });
 
-  it.each(['missing before send', 'removed at send'])(
-    'requires a replacement for a model %s',
-    async scenario => {
-      const isRemovedAtSend = scenario === 'removed at send';
-      const draft = 'Review the changes';
+  it.each(['checking', 'catalog-error'] as const)(
+    'blocks sends and failed-message Retry while the selected model check is %s',
+    async availability => {
       mockAtomValues.canSend = true;
       mockAtomValues.isReadOnly = false;
       mockAtomValues.sessionConfig = { mode: 'code', model: 'test/saved' };
-      mockGatewayAvailability = isRemovedAtSend ? 'available' : 'unavailable';
-      render();
-
-      const submit = () => {
-        if (typeof mockChatInput?.onSend !== 'function') throw new Error('Composer missing');
-        return mockChatInput.onSend(draft);
+      mockAtomValues.statusIndicator = {
+        type: 'error',
+        code: 'selected-model-unavailable',
+        message: 'Select another model.',
       };
-      if (isRemovedAtSend) {
-        mockManager.send.mockResolvedValueOnce(false);
-        await expect(submit()).resolves.toBe(false);
-        expect(mockManager.send).toHaveBeenCalledWith(
-          expect.objectContaining({
-            payload: expect.objectContaining({ model: 'test/saved', prompt: draft }),
-          })
+      mockAtomValues.dynamicMessages = [
+        {
+          info: { ...anchorMessage('msg_failed').info, role: 'user', synthetic: true },
+          parts: [{ type: 'text', text: 'Failed message' }],
+        },
+      ];
+      mockAtomValues.pendingMessages = new Map([
+        ['msg_failed', { status: 'failed', reason: 'exhausted' }],
+      ]);
+      const retryButton = () =>
+        Array.from(dom.container.querySelectorAll('button')).find(
+          button => button.textContent === 'Retry'
         );
-        mockAtomValues.statusIndicator = {
-          type: 'error',
-          code: 'selected-model-unavailable',
-          message: 'Select another model.',
-        };
-        render();
-        expect(mockRefreshGatewayCatalog).toHaveBeenCalledTimes(1);
-        mockGatewayAvailability = 'unavailable';
-        render();
-        mockManager.send.mockClear();
-      }
 
+      mockGatewayAvailability = 'available';
+      render();
+      expect(retryButton()).toBeDefined();
+      mockGatewayAvailability = availability;
+      render();
       expect(mockChatInput).toMatchObject({
         disabled: true,
         textareaDisabled: false,
         toolbarDisabled: false,
       });
-      expect(dom.container.textContent).toContain('Select a different model.');
-      await expect(submit()).resolves.toBe(false);
+      if (
+        typeof mockChatInput?.onSend !== 'function' ||
+        typeof mockChatInput?.onSendCommand !== 'function'
+      ) {
+        throw new Error('Composer missing');
+      }
+      await expect(mockChatInput.onSend('Blocked prompt')).resolves.toBe(false);
+      await expect(mockChatInput.onSendCommand('review', 'main')).resolves.toBe(false);
       expect(mockManager.send).not.toHaveBeenCalled();
-
-      if (typeof mockChatInput?.onModelChange !== 'function')
-        throw new Error('Model picker missing');
-      mockChatInput.onModelChange('test/replacement');
-      expect(mockManager.setCloudAgentModelOverride).toHaveBeenCalledWith({
-        model: 'test/replacement',
-        variant: undefined,
-      });
-      mockAtomValues.sessionConfig = { mode: 'code', model: 'test/replacement' };
-      mockGatewayAvailability = 'available';
-      render();
-      expect(mockChatInput).toMatchObject({ disabled: false });
-      await expect(submit()).resolves.toBe(true);
-      expect(mockManager.send).toHaveBeenCalledTimes(1);
-      expect(mockManager.send).toHaveBeenCalledWith(
-        expect.objectContaining({
-          payload: expect.objectContaining({ model: 'test/replacement', prompt: draft }),
-        })
-      );
+      if (availability === 'catalog-error') {
+        expect(dom.container.textContent).toContain('The model list did not load.');
+        const retry = retryButton();
+        if (!retry) throw new Error('Catalog retry missing');
+        act(() => retry.click());
+        expect(mockRefreshGatewayCatalog).toHaveBeenCalledTimes(1);
+        expect(mockManager.send).not.toHaveBeenCalled();
+      } else {
+        expect(retryButton()).toBeUndefined();
+      }
     }
   );
 

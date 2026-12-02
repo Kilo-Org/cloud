@@ -79,6 +79,7 @@ type SessionModels = {
 type UseSessionModelsResult = SessionModels & {
   gatewaySelectionAvailability?: 'checking' | 'available' | 'unavailable' | 'catalog-error';
   refreshGatewayCatalog: () => Promise<unknown>;
+  invalidateGatewayCatalog: () => void;
   gatewayContextLengthByModelId: ReadonlyMap<string, number>;
   remoteContextLengthByProviderAndModel?: ContextLengthByProviderAndModel;
 };
@@ -130,18 +131,21 @@ export function useSessionModels(input: UseSessionModelsInput): UseSessionModels
   const gatewayModels = useOrganizationModels(
     gatewayOrganization.organizationId,
     usesGateway && gatewayOrganization.resolved,
-    selectedModel
+    selectedModel,
+    sessionIdFromParams
   );
   const catalogLoaded = gatewayOrganization.resolved && gatewayModels.hasLoadedModels;
   const gatewaySelectionAvailability = !selectedModel
     ? undefined
-    : catalogLoaded && gatewayModels.cloudAgentModelAvailable !== undefined
-      ? gatewayModels.cloudAgentModelAvailable
-        ? 'available'
-        : 'unavailable'
-      : gatewayOrganization.resolved && gatewayModels.catalogFailed
+    : !gatewayOrganization.resolved || gatewayModels.catalogChecking
+      ? 'checking'
+      : gatewayModels.catalogFailed
         ? 'catalog-error'
-        : 'checking';
+        : gatewayModels.cloudAgentModelAvailable === true
+          ? 'available'
+          : gatewayModels.cloudAgentModelAvailable === false
+            ? 'unavailable'
+            : 'checking';
   // A remote session's model comes from its CLI, not from the composer settings.
   const catalog = useMemo(
     () =>
@@ -221,6 +225,7 @@ export function useSessionModels(input: UseSessionModelsInput): UseSessionModels
     ...models,
     gatewaySelectionAvailability,
     refreshGatewayCatalog: gatewayModels.refreshCatalog,
+    invalidateGatewayCatalog: gatewayModels.invalidateCatalog,
     gatewayContextLengthByModelId: catalog.contextLengthByModelId,
     remoteContextLengthByProviderAndModel,
   };

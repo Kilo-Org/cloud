@@ -13,13 +13,33 @@ import { webAccountCopyEnabled } from './account-import-config';
 
 const common = { operation_id: true, subject: true, source_version: true } as const;
 
-export const ssoAuthorityIntentSchema = z.strictObject({
+const ssoAuthorityIntentShape = z.strictObject({
   actor: OperationActorSchema,
-  domain: z.string().nullable(),
+  domains: z.array(z.string()),
   released: z.boolean(),
   organizationDeleted: z.literal(true).optional(),
   workosOrganizationId: z.string().optional(),
 });
+
+export type SsoAuthorityIntent = z.infer<typeof ssoAuthorityIntentShape>;
+export type SsoAuthorityIntentInput = z.input<typeof ssoAuthorityIntentShape>;
+
+/**
+ * Reads the intent shape this deployment enqueues and the single-domain shape
+ * the previous deployment left queued: `{ domain }` becomes `{ domains }`.
+ */
+function normalizeSsoAuthorityIntent(input: unknown): unknown {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return input;
+  const record = input as Record<string, unknown>;
+  if (!('domain' in record) || 'domains' in record) return input;
+  const { domain, ...rest } = record;
+  return { ...rest, domains: typeof domain === 'string' ? [domain] : [] };
+}
+
+export const ssoAuthorityIntentSchema = z.preprocess(
+  normalizeSsoAuthorityIntent,
+  ssoAuthorityIntentShape
+);
 
 export const webAuthorityPayloads = {
   revoke: SubjectOperationRequestSchema.omit(common).extend({
@@ -46,7 +66,7 @@ export const webAuthorityPayloads = {
       source_version: true,
       app_organization_id: true,
     }),
-    ssoAuthorityIntentSchema,
+    ssoAuthorityIntentShape,
   ]),
 };
 

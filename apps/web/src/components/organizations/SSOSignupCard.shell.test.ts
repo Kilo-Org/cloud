@@ -48,7 +48,7 @@ const organization = {
   require_seats: false,
   created_by_kilo_user_id: null,
   deleted_at: null,
-  sso_domain: null,
+  sso_domains: [],
   parent_organization_id: null,
   plan: 'enterprise',
   free_trial_end_at: '2099-01-01T00:00:00.000Z',
@@ -56,7 +56,7 @@ const organization = {
   callerRole: 'owner',
   members: [],
   childOrganizations: [],
-  effectiveSsoPolicy: { required: false, source: null, domain: null, configurationError: false },
+  effectiveSsoPolicy: { required: false, source: null, domains: [], configurationError: false },
 } satisfies OrganizationWithMembersResponse;
 
 const previousReact = Reflect.get(globalThis, 'React');

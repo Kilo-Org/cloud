@@ -65,7 +65,7 @@ export function generateOrganization(): OrganizationWithMembers {
     effectiveSsoPolicy: {
       required: false,
       source: null,
-      domain: null,
+      domains: [],
       configurationError: false,
     },
   };

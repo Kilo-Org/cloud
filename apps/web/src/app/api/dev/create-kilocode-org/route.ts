@@ -1,7 +1,11 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { organizations, organization_memberships } from '@kilocode/db/schema';
+import {
+  organizations,
+  organization_memberships,
+  organization_sso_domains,
+} from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import {
   DEV_ORG_ID,
@@ -26,12 +30,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         require_seats: false,
         created_by_kilo_user_id: user.id,
         free_trial_end_at: '9999-12-31T23:59:59.000Z',
-        sso_domain: hosted_domain_specials.kilocode_admin,
         plan: 'enterprise',
         settings: {
           enable_usage_limits: false,
           code_indexing_enabled: true,
         },
+      });
+      await tx.insert(organization_sso_domains).values({
+        organization_id: DEV_ORG_ID,
+        domain: hosted_domain_specials.kilocode_admin,
+        created_by_kilo_user_id: user.id,
       });
       await tx.insert(organization_memberships).values({
         organization_id: DEV_ORG_ID,

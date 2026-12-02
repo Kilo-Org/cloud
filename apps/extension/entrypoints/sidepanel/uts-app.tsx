@@ -381,7 +381,8 @@ export function UtsApp({
         if (grant === null) {
           return;
         }
-        const sameAsPanel = previous.kind === 'signedIn' && previous.grant.grantId === grant.grantId;
+        const sameAsPanel =
+          previous.kind === 'signedIn' && previous.grant.grantId === grant.grantId;
         const mustResumeCleanup = pending !== null && !sameAsPanel;
         if (mustResumeCleanup) {
           const cleaned = await runCleanup(
@@ -427,7 +428,12 @@ export function UtsApp({
         }
         if (ownership === 'unknown') {
           const isolated = await runCleanup(
-            { grant: owner?.grantId ?? null, label: grant.subject, mode: 'isolate', reason: 'switch' },
+            {
+              grant: owner?.grantId ?? null,
+              label: grant.subject,
+              mode: 'isolate',
+              reason: 'switch',
+            },
             signedInState(status)
           );
           if (!isolated) {

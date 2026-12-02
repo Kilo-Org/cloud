@@ -246,9 +246,11 @@ describe('UTS panel account lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     await screen.findByRole('heading', { name: 'Signing out of Kilo' });
 
-    expect(
-      JSON.parse(String(state.storageValues.get('local:kiloAccountCleanup')))
-    ).toStrictEqual({ grant: GRANT_1, mode: 'clear', reason: 'signout' });
+    expect(JSON.parse(String(state.storageValues.get('local:kiloAccountCleanup')))).toStrictEqual({
+      grant: GRANT_1,
+      mode: 'clear',
+      reason: 'signout',
+    });
 
     first.unmount();
     state.session = { kind: 'signedOut' };

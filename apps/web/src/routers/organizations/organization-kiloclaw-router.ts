@@ -14,6 +14,7 @@ import {
 } from '@/lib/kiloclaw/agent-schemas';
 import { kiloclawFilePathSchema } from '@/lib/kiloclaw/file-path-schema';
 import { pushPinToWorker } from '@/lib/kiloclaw/pin-sync';
+import { fetchKiloClawServiceDegraded } from '@/lib/kiloclaw/status-page';
 import { KiloClawUserClient } from '@/lib/kiloclaw/kiloclaw-user-client';
 import { encryptKiloClawSecret } from '@/lib/kiloclaw/encryption';
 import {
@@ -339,24 +340,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
     return CHANGELOG_ENTRIES;
   }),
 
-  serviceDegraded: organizationMemberProcedure.query(async () => {
-    // Reuse the same status page check as personal
-    try {
-      const response = await fetch('https://status.kilo.ai/index.json', {
-        signal: AbortSignal.timeout(5_000),
-      });
-      if (!response.ok) return false;
-      const data = await response.json();
-      const included: Array<{ id: string; type: string; attributes?: { status?: string } }> =
-        data.included ?? [];
-      const resource = included.find(
-        entry => entry.type === 'status_page_resource' && entry.id === '8737418'
-      );
-      return resource?.attributes?.status != null && resource.attributes.status !== 'operational';
-    } catch {
-      return false;
-    }
-  }),
+  serviceDegraded: organizationMemberProcedure.query(() => fetchKiloClawServiceDegraded()),
 
   latestVersion: organizationMemberProcedure
     .input(z.object({ currentImageTag: z.string().min(1).optional() }))

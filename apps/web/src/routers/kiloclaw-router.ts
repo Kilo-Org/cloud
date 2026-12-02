@@ -19,6 +19,7 @@ import {
   AgentBindingsInputSchema,
 } from '@/lib/kiloclaw/agent-schemas';
 import { kiloclawFilePathSchema } from '@/lib/kiloclaw/file-path-schema';
+import { fetchKiloClawServiceDegraded } from '@/lib/kiloclaw/status-page';
 import { pushPinToWorker } from '@/lib/kiloclaw/pin-sync';
 import { KiloClawUserClient } from '@/lib/kiloclaw/kiloclaw-user-client';
 import { encryptKiloClawSecret } from '@/lib/kiloclaw/encryption';
@@ -1266,10 +1267,6 @@ async function patchConfig(
   return sanitizeKiloCodeConfigResponse(response);
 }
 
-const KILOCLAW_STATUS_PAGE_RESOURCE_ID = '8737418';
-const STATUS_PAGE_TIMEOUT_MS = 5_000;
-
-const logStatusPageWarning = sentryLogger('kiloclaw-status-page', 'warning');
 const logBillingWarning = sentryLogger('kiloclaw-billing', 'warning');
 const logBillingError = sentryLogger('kiloclaw-billing', 'error');
 const logDiskUsageError = sentryLogger('kiloclaw-disk-usage', 'error');
@@ -1340,34 +1337,6 @@ async function releaseScheduleIfActive(scheduleId: string): Promise<boolean> {
 function resolveScheduleId(schedule: string | { id: string } | null | undefined): string | null {
   if (!schedule) return null;
   return typeof schedule === 'string' ? schedule : schedule.id;
-}
-
-async function fetchKiloClawServiceDegraded(): Promise<boolean> {
-  try {
-    const response = await fetch('https://status.kilo.ai/index.json', {
-      signal: AbortSignal.timeout(STATUS_PAGE_TIMEOUT_MS),
-    });
-    if (!response.ok) return false;
-    const data = await response.json();
-    const included: Array<{
-      id: string;
-      type: string;
-      attributes?: { status?: string };
-    }> = data.included ?? [];
-    const resource = included.find(
-      entry =>
-        entry.type === 'status_page_resource' && entry.id === KILOCLAW_STATUS_PAGE_RESOURCE_ID
-    );
-    if (!resource) {
-      logStatusPageWarning(
-        `Status page resource ${KILOCLAW_STATUS_PAGE_RESOURCE_ID} not found in status page response`
-      );
-      return false;
-    }
-    return resource.attributes?.status != null && resource.attributes.status !== 'operational';
-  } catch {
-    return false;
-  }
 }
 
 function throwNewKiloClawSubscriptionsUnavailable(): never {
@@ -3102,9 +3071,7 @@ export const kiloclawRouter = createTRPCRouter({
     return CHANGELOG_ENTRIES;
   }),
 
-  serviceDegraded: baseProcedure.query(async () => {
-    return fetchKiloClawServiceDegraded();
-  }),
+  serviceDegraded: baseProcedure.query(() => fetchKiloClawServiceDegraded()),
 
   latestVersion: baseProcedure
     .input(z.object({ currentImageTag: z.string().min(1).optional() }).optional())

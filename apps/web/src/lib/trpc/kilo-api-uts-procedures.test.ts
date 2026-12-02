@@ -207,9 +207,12 @@ describe('policy table against the router', () => {
     for (const path of paths) expect(leaves.get(path)).toMatchObject({ type: 'query', inputs: [] });
   });
 
-  test('the invoke set is every query and mutation router leaf', () => {
+  test('the invoke set is every invokable query and mutation router leaf', () => {
     for (const [path, leaf] of leaves) {
-      const expected = leaf.type === 'query' || leaf.type === 'mutation';
+      const expected =
+        (leaf.type === 'query' || leaf.type === 'mutation') &&
+        path.split('.')[0] !== 'debug' &&
+        !isDenylistedPath(path);
       expect(KILO_API_INVOKE_PROCEDURES.has(path)).toBe(expected);
     }
   });

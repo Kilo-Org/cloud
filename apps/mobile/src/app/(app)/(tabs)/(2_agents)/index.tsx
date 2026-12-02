@@ -2,8 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import * as WebBrowser from 'expo-web-browser';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Alert, AppState, Platform } from 'react-native';
-import { useTranslation } from 'react-i18next';
-import { HostedFeatureUnavailable } from '@/components/hosted-feature-unavailable';
+import { ManagedPersonalAgents } from '@/components/native-remote-entry-screen';
 import { useAuth } from '@/lib/auth/auth-context';
 
 import { i18n } from '@/i18n';
@@ -144,9 +143,8 @@ async function retryGitHubInstall(organizationId?: string): Promise<void> {
 
 export default function AgentSessionList() {
   const { utsUserId } = useAuth();
-  const { t } = useTranslation();
   if (utsUserId !== undefined) {
-    return <HostedFeatureUnavailable title={t('common.agents')} />;
+    return <ManagedPersonalAgents />;
   }
   return <LegacyAgentSessionList />;
 }

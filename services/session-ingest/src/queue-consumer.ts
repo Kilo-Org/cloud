@@ -18,6 +18,7 @@ import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/meta
 export { createItemExtractor } from './ingest/item-extractor';
 import { createItemExtractor } from './ingest/item-extractor';
 import { toRpcBody } from './ingest/stage-and-enqueue';
+import { markStagedUploadProcessed, wasStagedUploadProcessed } from './ingest/staged-upload-completion';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import type { AttentionSignal } from './dos/session-ingest-attention';
 import {
@@ -56,12 +57,18 @@ async function processMessage(
   msg: IngestQueueMessage,
   ctx: ExecutionContext
 ): Promise<void> {
-  const sessionRow = await loadSessionOrCleanupStaging(env, msg);
-  if (!sessionRow) return;
-
   const object = await env.SESSION_INGEST_R2.get(msg.r2Key);
   if (!object) {
+    if (!(await wasStagedUploadProcessed(env, msg))) {
+      throw new Error('Staged ingest source disappeared before processing completed');
+    }
     await releaseReplayableDiffObjects(env, msg);
+    return;
+  }
+  const sessionRow = await loadSession(env, msg);
+  if (!sessionRow) {
+    await object.body.cancel();
+    await deleteStagedObject(env, msg, true);
     return;
   }
   const mergedChanges = new Map<string, string | null>();
@@ -112,15 +119,10 @@ type IngestSessionRow = {
 };
 
 /**
- * Loads the session row for the queued message, or cleans up the staging object and returns
- * null if the session has been deleted since the message was queued. The parent column feeds
- * the attention-push eligibility check later in processing.
+ * The parent column feeds the attention-push eligibility check later in processing.
  */
-async function loadSessionOrCleanupStaging(
-  env: Env,
-  msg: IngestQueueMessage
-): Promise<IngestSessionRow | null> {
-  const { r2Key, kiloUserId, sessionId } = msg;
+async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSessionRow | null> {
+  const { kiloUserId, sessionId } = msg;
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const sessionRows = await db
@@ -135,11 +137,7 @@ async function loadSessionOrCleanupStaging(
     )
     .limit(1);
 
-  if (sessionRows[0]) return sessionRows[0];
-
-  console.warn('Session no longer exists, cleaning up staging object', { r2Key, sessionId });
-  await deleteStagedObject(env, msg, true);
-  return null;
+  return sessionRows[0] ?? null;
 }
 
 async function ingestStagedSessionItems(
@@ -742,6 +740,7 @@ async function abandonPendingDiffProof(env: Env, msg: IngestQueueMessage): Promi
 }
 
 async function deleteStagedObject(env: Env, msg: IngestQueueMessage, replayableDiffs: boolean) {
+  await markStagedUploadProcessed(env, msg);
   await env.SESSION_INGEST_R2.delete(msg.r2Key);
   if (replayableDiffs) await releaseReplayableDiffObjects(env, msg);
 }

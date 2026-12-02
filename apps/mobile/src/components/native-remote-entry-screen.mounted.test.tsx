@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
-import { NativeRemoteEntryScreen } from './native-remote-entry-screen';
+import { ManagedPersonalAgents, NativeRemoteEntryScreen } from './native-remote-entry-screen';
 
 const mocks = vi.hoisted(() => ({
   token: 'native-token' as string | undefined,
@@ -15,16 +15,21 @@ const mocks = vi.hoisted(() => ({
     return {};
   }),
   demo: vi.fn(() => null),
+  navigate: vi.fn(),
+  unavailable: vi.fn(() => null),
   redirect: vi.fn(() => null),
   credential: vi.fn(),
   fixture: undefined as string | undefined,
   param: undefined as string | undefined,
   hosted: false,
 }));
+vi.mock('@/lib/auth/uts-session-sync', () => ({ sessionSyncResourceOrigin: () => 'https://session-sync.kiloapps.io' }));
+vi.mock('@/components/hosted-feature-unavailable', () => ({ HostedFeatureUnavailable: mocks.unavailable }));
 vi.mock('@kilocode/cloud-agent-sdk', () => ({ NativeSyncClient: mocks.client }));
 vi.mock('expo-router', () => ({
   Redirect: mocks.redirect,
   useLocalSearchParams: () => ({ nativeRemoteFixture: mocks.param }),
+  useRouter: () => ({ push: mocks.navigate }),
 }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('react-i18next', () => ({
@@ -67,6 +72,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('__DEV__', true);
   mocks.token = 'native-token';
+  mocks.utsUserId = undefined;
   mocks.authEpoch = 1;
   mocks.isSigningOut = false;
   mocks.organizationId = null;
@@ -81,10 +87,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(): ReactTestRenderer {
+function mount(Screen = NativeRemoteEntryScreen): ReactTestRenderer {
   const created: ReactTestRenderer[] = [];
   act(() => {
-    created.push(TestRenderer.create(createElement(NativeRemoteEntryScreen)));
+    created.push(TestRenderer.create(createElement(Screen)));
   });
   const [renderer] = created;
   if (!renderer) {
@@ -92,6 +98,25 @@ function mount(): ReactTestRenderer {
   }
   return renderer;
 }
+
+it('opens Changes for the selected personal session from managed Agents in a release build', () => {
+  vi.stubGlobal('__DEV__', false);
+  mocks.token = undefined;
+  mocks.url = undefined;
+  mocks.utsUserId = 'fixture-user';
+  const renderer = mount(ManagedPersonalAgents);
+  const demo = renderer.root.findByType(mocks.demo);
+  act(() => demo.props.onViewChanges('ses-fixture'));
+  expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith({
+    pathname: '/(app)/session-changes/[session-id]', params: { 'session-id': 'ses-fixture' },
+  });
+  expect(mocks.client).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'https://session-sync.kiloapps.io' }));
+  mocks.organizationId = 'other-org';
+  act(() => renderer.update(createElement(ManagedPersonalAgents)));
+  expect(renderer.root.findAllByType(mocks.demo)).toHaveLength(0);
+  expect(mocks.unavailable).toHaveBeenCalled();
+  act(() => renderer.unmount());
+});
 
 const REFUSALS = {
   production: () => {

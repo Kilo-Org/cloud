@@ -1,8 +1,9 @@
 import { NativeSyncClient } from '@kilocode/cloud-agent-sdk';
-import { Redirect, useLocalSearchParams } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
+import { HostedFeatureUnavailable } from '@/components/hosted-feature-unavailable';
 import { NativeRemoteDemo } from '@/components/native-remote/native-remote-demo';
 import { NativeRemoteTranscript } from '@/components/native-remote/native-remote-transcript';
 import { ScreenHeader } from '@/components/screen-header';
@@ -10,6 +11,7 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { SectionHeaderSkeleton } from '@/components/ui/section-header-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/lib/auth/auth-context';
+import { sessionSyncResourceOrigin } from '@/lib/auth/uts-session-sync';
 import { SESSION_SYNC_URL } from '@/lib/config';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
@@ -27,16 +29,18 @@ function OwnedNativeRemoteDemo({
   epoch,
   baseUrl,
   organizationID,
+  onViewChanges,
 }: {
   epoch: number;
   baseUrl: string;
   organizationID: string | undefined;
+  onViewChanges?: (sessionId: string) => void;
 }) {
   const client = useMemo(
-    () => new NativeSyncClient({ baseUrl, getCredential: () => nativeRemoteCredential(epoch) }),
+    () => new NativeSyncClient({ baseUrl, getCredential: () => nativeRemoteCredential(epoch, baseUrl) }),
     [baseUrl, epoch]
   );
-  return <NativeRemoteDemo client={client} organizationID={organizationID} />;
+  return <NativeRemoteDemo client={client} organizationID={organizationID} onViewChanges={onViewChanges} />;
 }
 
 function FixtureNativeRemote({ fixture }: { fixture: NativeRemoteFixtureName }) {
@@ -82,6 +86,27 @@ function NativeRemoteLoading() {
 
 function fixtureParam(value: string | undefined): NativeRemoteFixtureName | undefined {
   return value === 'reconnecting' || value === 'gaps' ? value : undefined;
+}
+
+export function ManagedPersonalAgents() {
+  const { utsUserId, authEpoch, isSigningOut } = useAuth();
+  const { organizationId, isLoaded } = useOrganization();
+  const router = useRouter();
+  const { t } = useTranslation();
+  if (!isLoaded) return <NativeRemoteLoading />;
+  const baseUrl = sessionSyncResourceOrigin();
+  if (utsUserId === undefined || isSigningOut || organizationId != null || baseUrl === null) {
+    return <HostedFeatureUnavailable title={t('common.agents')} />;
+  }
+  return (
+    <OwnedNativeRemoteDemo
+      key={authEpoch}
+      epoch={authEpoch}
+      baseUrl={baseUrl}
+      organizationID={undefined}
+      onViewChanges={sessionId => router.push({ pathname: '/(app)/session-changes/[session-id]', params: { 'session-id': sessionId } })}
+    />
+  );
 }
 
 export function NativeRemoteEntryScreen() {

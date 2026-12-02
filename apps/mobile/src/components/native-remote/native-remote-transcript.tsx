@@ -30,9 +30,11 @@ const commandKeys = {
 export function NativeRemoteTranscript({
   sessionID,
   remote,
+  onViewChanges,
 }: {
   sessionID: string;
   remote: NativeRemoteSession;
+  onViewChanges?: (sessionId: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const { state, conversation, pending, canControl } = remote;
@@ -43,6 +45,11 @@ export function NativeRemoteTranscript({
       <Text accessibilityRole="header" selectable className="font-mono text-sm">
         {sessionID}
       </Text>
+      {onViewChanges ? (
+        <Button variant="outline" testID="native-remote-view-changes" onPress={() => onViewChanges(sessionID)}>
+          <Text>{t('agentChat.sessionChanges.viewChanges')}</Text>
+        </Button>
+      ) : null}
       <Text accessibilityLiveRegion="polite" variant="muted">
         {t('nativeRemote.status', {
           connection: t(connectionKeys[state?.connection ?? 'connecting']),

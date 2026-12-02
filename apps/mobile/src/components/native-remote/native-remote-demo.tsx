@@ -17,20 +17,21 @@ import { NativeRemoteTranscript } from './native-remote-transcript';
 type NativeRemoteDemoProps = {
   client: NativeRemoteClient;
   organizationID?: string;
+  onViewChanges?: (sessionId: string) => void;
 };
 
-export function NativeRemoteDemo({ client, organizationID }: NativeRemoteDemoProps) {
+export function NativeRemoteDemo({ client, organizationID, onViewChanges }: NativeRemoteDemoProps) {
   // Scope changes replace drafts and selections as well as their connections.
   const [owner, setOwner] = useState({ client, organizationID, generation: 0 });
   if (owner.client !== client || owner.organizationID !== organizationID) {
     setOwner({ client, organizationID, generation: owner.generation + 1 });
   }
   return (
-    <NativeRemoteScreen key={owner.generation} client={client} organizationID={organizationID} />
+    <NativeRemoteScreen key={owner.generation} client={client} organizationID={organizationID} onViewChanges={onViewChanges} />
   );
 }
 
-function NativeRemoteScreen({ client, organizationID }: NativeRemoteDemoProps) {
+function NativeRemoteScreen({ client, organizationID, onViewChanges }: NativeRemoteDemoProps) {
   const { t } = useTranslation();
   const inventory = useNativeInventory(client, organizationID);
   const [session, setSession] = useState<NativeSessionSummary>();
@@ -70,6 +71,7 @@ function NativeRemoteScreen({ client, organizationID }: NativeRemoteDemoProps) {
             key={session.sessionID}
             sessionID={session.sessionID}
             remote={remote}
+            onViewChanges={onViewChanges}
           />
         ) : null}
       </TabScreenScrollView>

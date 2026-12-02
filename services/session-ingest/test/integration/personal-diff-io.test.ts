@@ -59,9 +59,9 @@ it.each([null, undefined])(
   }
 );
 
-async function deliverQueued(id: string, upload: string, ingestedAt = Date.now()) {
+async function deliverQueued(id: string, upload?: string, ingestedAt = Date.now(), processed = true) {
   const r2Key = `ingest/${kiloUserId}/${id}/fixture`;
-  await env.SESSION_INGEST_R2.put(r2Key, upload);
+  if (upload !== undefined) await env.SESSION_INGEST_R2.put(r2Key, upload);
   const ack = vi.fn();
   const retry = vi.fn();
   await queue(
@@ -78,9 +78,13 @@ async function deliverQueued(id: string, upload: string, ingestedAt = Date.now()
     bindings,
     { waitUntil: vi.fn() } as never
   );
-  expect(retry).not.toHaveBeenCalled();
-  expect(ack).toHaveBeenCalledOnce();
+  expect(retry).toHaveBeenCalledTimes(processed ? 0 : 1);
+  expect(ack).toHaveBeenCalledTimes(processed ? 1 : 0);
 }
+
+it('retries an upload whose source disappeared without terminal processing', async () => {
+  await deliverQueued(sessionId('unprocessed-missing'), undefined, Date.now(), false);
+});
 
 it.each(['direct', 'queue'] as const)(
   'does not certify a duplicate root data member (%s)',
@@ -150,14 +154,25 @@ it('keeps superseded diff objects until their staged upload can no longer be rep
   });
   await runInDurableObject(stub, async (instance, state) => {
     const background = vi.spyOn(state, 'waitUntil');
+    const failingDelete = vi.spyOn(env.SESSION_INGEST_R2, 'delete').mockRejectedValueOnce(new Error('r2 unavailable'));
     try {
       await instance.ingest([{ type: 'session_diff', data: [file] }], kiloUserId, id, 1, 1001);
       await Promise.all(background.mock.calls.map(([work]) => work));
+      expect(await env.SESSION_INGEST_R2.head(newerKey)).not.toBeNull();
     } finally {
+      failingDelete.mockRestore();
       background.mockRestore();
     }
+    const scheduled = await state.storage.getAlarm();
+    if (scheduled === null) throw new Error('cleanup did not schedule a retry');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(scheduled + 1);
+    try {
+      await instance.alarm();
+      expect(await env.SESSION_INGEST_R2.head(newerKey)).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
   });
-  expect(await env.SESSION_INGEST_R2.head(newerKey)).toBeNull();
 });
 
 it('keeps retirement records until the R2 deletion succeeds and refuses reuse', async () => {
@@ -244,7 +259,7 @@ it('reuses the same offloaded diff object on redelivery', async () => {
   await deliverQueued(id, upload, ingestedAt);
   const keys = (await env.SESSION_INGEST_R2.list({ prefix })).objects.map(object => object.key);
   expect(keys).toHaveLength(1);
-  await deliverQueued(id, upload, ingestedAt);
+  await deliverQueued(id, undefined, ingestedAt);
   const current = (await env.SESSION_INGEST_R2.list({ prefix })).objects.map(object => object.key);
   expect(current).toEqual(keys);
 });

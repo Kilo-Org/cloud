@@ -24,8 +24,8 @@ beforeEach(() => {
 
 describe('native remote credential', () => {
   it('serves the scoped Session Sync credential for the opening account', async () => {
-    await expect(nativeRemoteCredential(1)).resolves.toBe('session-sync-credential');
-    expect(mocks.sessionSync).toHaveBeenCalledExactlyOnceWith(1);
+    await expect(nativeRemoteCredential(1, 'http://localhost:8817')).resolves.toBe('session-sync-credential');
+    expect(mocks.sessionSync).toHaveBeenCalledExactlyOnceWith(1, 'http://localhost:8817');
   });
 
   it('relays a Session Sync refusal instead of substituting a credential', async () => {

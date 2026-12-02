@@ -1506,6 +1506,26 @@ describe('SessionIngestDO integration', () => {
       expect(await stub.readPersonalSessionDiff()).toBeNull();
     });
 
+    it('keeps the certified diff on exact redelivery after the original deadline', async () => {
+      const sessionId = 'ses_diff_read_exact_replay01';
+      const stub = getStub(kiloUserId, sessionId);
+      const now = Date.now();
+      const deliver = (uploadKey: string) =>
+        stub.ingest([{ type: 'session_diff', orgId: null, data: [modifiedFile] }], kiloUserId, sessionId, 1, now, undefined, { uploadKey });
+      const stored = await deliver('upload');
+      if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
+      await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + PERSONAL_DIFF_PENDING_MS + 1);
+      try {
+        await deliver('upload');
+        expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [modifiedFile] });
+        await deliver('different-upload');
+        expect(await stub.readPersonalSessionDiff()).toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
     it('never presents a receipt with no valid deadline as pending', async () => {
       const stub = getStub(kiloUserId, 'ses_diff_read_undated_0000001');
       await runInDurableObject(stub, async (instance, state) => {

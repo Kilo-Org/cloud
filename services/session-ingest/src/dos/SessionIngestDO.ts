@@ -128,7 +128,7 @@ type LiveThrottleMetaKey =
   | 'lastCostPersistedMicrodollars'
   | 'lastLiveSummaryPersistedAtMs';
 
-type AlarmMetaKey = 'metricsAlarmAt';
+type AlarmMetaKey = 'metricsAlarmAt' | 'replayCleanupAt';
 
 type NumericMetaKey = LiveThrottleMetaKey | AlarmMetaKey | typeof RUNNING_ASSISTANT_COST_META_KEY;
 
@@ -143,6 +143,7 @@ type IngestMetaKey =
   | 'personalDiffOrganizationFence'
   | 'pendingPersonalDiffReceipt'
   | 'provenPersonalDiffVersion'
+  | 'provenPersonalDiffUpload'
   | 'sessionReadyNotified'
   | 'liveSummaryState'
   | 'lastLiveSummaryPersisted'
@@ -206,6 +207,12 @@ function readIngestMetaValue(db: DrizzleSqliteDODatabase, key: IngestMetaKey): s
     .get();
   return row?.value ?? null;
 }
+
+const REPLAY_PREFIX = 'replayableDiff/';
+const RETIRED_PREFIX = 'retired:';
+const QUEUE_TERMINAL_PREFIX = 'terminalIngestUpload/';
+const QUEUE_TERMINAL_TTL_MS = 14 * 24 * 60 * 60_000;
+const REPLAY_CLEANUP_DELAY_MS = 60_000;
 
 /** An abandoned queued upload must stop presenting as an active pending proof. */
 export const PERSONAL_DIFF_PENDING_MS = 15 * 60_000;
@@ -751,6 +758,7 @@ export class SessionIngestDO extends DurableObject<Env> {
 
     const lifecycleEvents: IngestLifecycleEvent[] = [];
     const orphanedR2Keys: string[] = [];
+    let retireReplacedDiff = false;
     // Executed upserts only (not stale-skipped). Activity = message|part; cost gate = message.
     let wroteActivityItem = false;
     let wroteAssistantMessageItem = false;
@@ -847,17 +855,20 @@ export class SessionIngestDO extends DurableObject<Env> {
           if (existingIsNewer || previousIsNewer) {
             // Item is stale — if the caller wrote an R2 blob for it, that blob is orphaned
             const newR2Key = r2References?.[item_id];
-            if (newR2Key && !this.isReplayableDiffObject(newR2Key)) orphanedR2Keys.push(newR2Key);
+            if (newR2Key && newR2Key !== existingR2Key && !this.replayableDiffRecord(newR2Key)) {
+              orphanedR2Keys.push(newR2Key);
+            }
             continue;
           }
           // If the existing row pointed to a different R2 blob, it will be orphaned after upsert
           const newR2Key = r2References?.[item_id] ?? null;
-          if (
-            existingR2Key &&
-            existingR2Key !== newR2Key &&
-            !this.isReplayableDiffObject(existingR2Key)
-          ) {
-            orphanedR2Keys.push(existingR2Key);
+          if (existingR2Key && existingR2Key !== newR2Key) {
+            const replay = this.replayableDiffRecord(existingR2Key);
+            if (replay?.startsWith(RETIRED_PREFIX)) {
+              retireReplacedDiff = true;
+            } else if (replay === undefined) {
+              orphanedR2Keys.push(existingR2Key);
+            }
           }
         }
 
@@ -1029,27 +1040,38 @@ export class SessionIngestDO extends DurableObject<Env> {
             ? provenVersion
             : null;
         const pendingUpload = typeof personalUpload === 'object' ? personalUpload : undefined;
-        const expiresAt =
-          pendingUpload && ingestedAt !== undefined ? ingestedAt + PERSONAL_DIFF_PENDING_MS : 0;
-        if (
-          pendingUpload &&
+        const exactReplay =
+          pendingUpload !== undefined &&
           version !== null &&
-          Number.isSafeInteger(expiresAt) &&
-          Date.now() < expiresAt
-        ) {
-          personalDiff = { receipt: crypto.randomUUID(), version };
+          readIngestMetaValue(this.db, 'provenPersonalDiffUpload') === pendingUpload.uploadKey &&
+          readIngestMetaValue(this.db, 'provenPersonalDiffVersion') === version;
+        if (!exactReplay) {
+          const expiresAt =
+            pendingUpload && ingestedAt !== undefined ? ingestedAt + PERSONAL_DIFF_PENDING_MS : 0;
+          if (
+            pendingUpload &&
+            version !== null &&
+            Number.isSafeInteger(expiresAt) &&
+            Date.now() < expiresAt
+          ) {
+            personalDiff = { receipt: crypto.randomUUID(), version };
+          }
+          writeIngestMetaIfChanged(this.db, {
+            key: 'pendingPersonalDiffReceipt',
+            incomingValue:
+              personalDiff && pendingUpload
+                ? `${expiresAt}:${personalDiff.receipt}:${pendingUpload.uploadKey}`
+                : null,
+          });
+          writeIngestMetaIfChanged(this.db, {
+            key: 'provenPersonalDiffVersion',
+            incomingValue: personalUpload === true ? version : null,
+          });
+          writeIngestMetaIfChanged(this.db, {
+            key: 'provenPersonalDiffUpload',
+            incomingValue: null,
+          });
         }
-        writeIngestMetaIfChanged(this.db, {
-          key: 'pendingPersonalDiffReceipt',
-          incomingValue:
-            personalDiff && pendingUpload
-              ? `${expiresAt}:${personalDiff.receipt}:${pendingUpload.uploadKey}`
-              : null,
-        });
-        writeIngestMetaIfChanged(this.db, {
-          key: 'provenPersonalDiffVersion',
-          incomingValue: personalUpload === true ? version : null,
-        });
       }
 
       // Same transaction as the rows, so the total cannot miss a stored contribution.
@@ -1064,6 +1086,9 @@ export class SessionIngestDO extends DurableObject<Env> {
             addedMessageCostUsd
           )
         );
+      }
+      if (retireReplacedDiff && !hasIngestMeta(this.db, 'replayCleanupAt')) {
+        writeIngestMetaNumber(this.db, 'replayCleanupAt', Date.now() + REPLAY_CLEANUP_DELAY_MS);
       }
     });
 
@@ -1171,6 +1196,10 @@ export class SessionIngestDO extends DurableObject<Env> {
           });
         })
       );
+    }
+    if (retireReplacedDiff) {
+      await this.scheduleAlarm();
+      this.ctx.waitUntil(this.reclaimRetiredDiffs().catch(() => undefined));
     }
 
     // Live activity + cost Postgres persist (items 7 + 17). Not via applyMetadataChanges
@@ -1740,6 +1769,10 @@ export class SessionIngestDO extends DurableObject<Env> {
         incomingValue: version,
       });
       writeIngestMetaIfChanged(this.db, {
+        key: 'provenPersonalDiffUpload',
+        incomingValue: version === null ? null : pending.uploadKey,
+      });
+      writeIngestMetaIfChanged(this.db, {
         key: 'pendingPersonalDiffReceipt',
         incomingValue: null,
       });
@@ -2137,7 +2170,9 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (metricsAlarmAt !== undefined) {
       writeIngestMetaNumber(this.db, 'metricsAlarmAt', metricsAlarmAt);
     }
-    const dueAt = metricsAlarmAt ?? readIngestMetaNumber(this.db, 'metricsAlarmAt');
+    const metrics = metricsAlarmAt ?? readIngestMetaNumber(this.db, 'metricsAlarmAt');
+    const cleanup = readIngestMetaNumber(this.db, 'replayCleanupAt');
+    const dueAt = metrics === null ? cleanup : cleanup === null ? metrics : Math.min(metrics, cleanup);
     if (dueAt === null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(dueAt);
   }
@@ -2162,6 +2197,18 @@ export class SessionIngestDO extends DurableObject<Env> {
     const meta = Object.fromEntries(metaRows.map(r => [r.key, r.value]));
 
     if (meta['deleted'] === 'true') return;
+    const cleanup = readIngestMetaNumber(this.db, 'replayCleanupAt');
+    if (cleanup !== null && cleanup <= Date.now()) {
+      try {
+        await this.reclaimRetiredDiffs();
+      } catch {
+        console.warn('Session ingest diff object cleanup will retry');
+      }
+      if (this.isDeleted()) return;
+      if (hasIngestMeta(this.db, 'replayCleanupAt')) {
+        writeIngestMetaNumber(this.db, 'replayCleanupAt', Date.now() + REPLAY_CLEANUP_DELAY_MS);
+      }
+    }
 
     const kiloUserId = meta['kiloUserId'];
     const sessionId = meta['sessionId'];
@@ -2172,7 +2219,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     const metricsDue =
       metricsAlarmAt !== null
         ? Number(metricsAlarmAt) <= Date.now()
-        : meta['metricsEmitted'] !== 'true';
+        : cleanup === null && meta['metricsEmitted'] !== 'true';
     if (!metricsDue) {
       await this.scheduleAlarm();
       return;
@@ -2234,14 +2281,52 @@ export class SessionIngestDO extends DurableObject<Env> {
     );
   }
 
-  private isReplayableDiffObject(key: string): boolean {
-    if (!key.includes('/session_diff/replayable/')) return false;
-    const record = this.db
+  private replayableDiffRecord(key: string): string | undefined {
+    if (!key.includes('/session_diff/replayable/')) return undefined;
+    return this.db
       .select({ value: ingestMeta.value })
       .from(ingestMeta)
-      .where(eq(ingestMeta.key, `replayableDiff/${key}`))
-      .get();
-    return record !== undefined && !(record.value ?? '').startsWith('retired:');
+      .where(eq(ingestMeta.key, `${REPLAY_PREFIX}${key}`))
+      .get()?.value ?? undefined;
+  }
+
+  private isReplayableDiffObject(key: string): boolean {
+    const record = this.replayableDiffRecord(key);
+    return record !== undefined && !record.startsWith(RETIRED_PREFIX);
+  }
+
+  markStagedUploadProcessed(uploadKey: string): void {
+    const now = Date.now();
+    this.db.delete(ingestMeta).where(and(
+      like(ingestMeta.key, `${QUEUE_TERMINAL_PREFIX}%`),
+      sql`CAST(${ingestMeta.value} AS INTEGER) <= ${now}`
+    )).run();
+    this.db.insert(ingestMeta)
+      .values({ key: `${QUEUE_TERMINAL_PREFIX}${uploadKey}`, value: String(now + QUEUE_TERMINAL_TTL_MS) })
+      .onConflictDoNothing()
+      .run();
+  }
+
+  wasStagedUploadProcessed(uploadKey: string): boolean {
+    const marker = this.db.select({ value: ingestMeta.value }).from(ingestMeta)
+      .where(eq(ingestMeta.key, `${QUEUE_TERMINAL_PREFIX}${uploadKey}`)).get();
+    return Number(marker?.value) > Date.now();
+  }
+
+  private async reclaimRetiredDiffs(): Promise<void> {
+    const current = this.db.select({ key: ingestItems.item_data_r2_key }).from(ingestItems)
+      .where(eq(ingestItems.item_id, 'session_diff')).get()?.key;
+    const rows = this.db.select({ key: ingestMeta.key }).from(ingestMeta).where(and(
+      like(ingestMeta.key, `${REPLAY_PREFIX}%`),
+      like(ingestMeta.value, `${RETIRED_PREFIX}%`),
+      ne(ingestMeta.key, `${REPLAY_PREFIX}${current ?? ''}`)
+    )).limit(1000).all();
+    if (rows.length > 0) {
+      await this.env.SESSION_INGEST_R2.delete(rows.map(row => row.key.slice(REPLAY_PREFIX.length)));
+      this.db.delete(ingestMeta).where(inArray(ingestMeta.key, rows.map(row => row.key))).run();
+    } else {
+      this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'replayCleanupAt')).run();
+    }
   }
 
   async releaseReplayableDiffObjects(uploadKey: string): Promise<void> {
@@ -2259,8 +2344,8 @@ export class SessionIngestDO extends DurableObject<Env> {
   private async retireReplayableDiffObjects(uploadKey: string): Promise<void> {
     const staging = this.replayStages.get(uploadKey);
     if (staging) await Promise.allSettled(staging);
-    const prefix = 'replayableDiff/';
-    const retired = `retired:${uploadKey}`;
+    const prefix = REPLAY_PREFIX;
+    const retired = `${RETIRED_PREFIX}${uploadKey}`;
     const rows = this.db
       .select({ key: ingestMeta.key, value: ingestMeta.value })
       .from(ingestMeta)
@@ -2280,13 +2365,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     const keys = rows.map(row => row.key.slice(prefix.length));
     const reclaimable = keys.filter(key => key !== current);
     this.ctx.storage.transactionSync(() => {
-      if (current && keys.includes(current)) {
-        this.db
-          .delete(ingestMeta)
-          .where(eq(ingestMeta.key, `${prefix}${current}`))
-          .run();
-      }
-      for (const key of reclaimable) {
+      for (const key of keys) {
         this.db
           .insert(ingestMeta)
           .values({ key: `${prefix}${key}`, value: retired })
@@ -2372,16 +2451,12 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
     if (params.replayableFrom) {
       const sourceExists = await this.env.SESSION_INGEST_R2.head(params.replayableFrom);
-      const prior = this.db
-        .select({ value: ingestMeta.value })
-        .from(ingestMeta)
-        .where(eq(ingestMeta.key, `replayableDiff/${params.key}`))
-        .get();
+      const prior = this.replayableDiffRecord(params.key);
       if (
         !sourceExists ||
         this.isDeleted() ||
         this.replayReleases.has(params.replayableFrom) ||
-        (prior?.value ?? '').startsWith('retired:')
+        (prior !== undefined && prior !== params.replayableFrom)
       ) {
         await cancelBody();
         return false;
@@ -2594,6 +2669,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     );
     for (const row of this.db.select().from(ingestMeta).all()) {
       if (row.key.startsWith('pendingR2/') && row.value) keys.add(row.value);
+      if (row.key.startsWith(REPLAY_PREFIX)) keys.add(row.key.slice(REPLAY_PREFIX.length));
     }
     const knownKeys = [...keys];
     for (let offset = 0; offset < knownKeys.length; offset += 1000) {

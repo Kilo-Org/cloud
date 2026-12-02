@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
@@ -139,7 +139,7 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
             deletedAt: organizations.deleted_at,
           })
           .from(organizations)
-          .where(inArray(organizations.id, [...heldIds]))
+          .where(sql`${organizations.id} = ANY(${sql.param([...heldIds])}::uuid[])`)
           .orderBy(organizations.id)
           .for('update');
 
@@ -169,12 +169,7 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
           const appended = await tx
             .select({ id: organizations.id })
             .from(organizations)
-            .where(
-              inArray(
-                organizations.id,
-                unseen.map(row => row.id)
-              )
-            )
+            .where(sql`${organizations.id} = ANY(${sql.param(unseen.map(row => row.id))}::uuid[])`)
             .orderBy(organizations.id)
             .for('update');
           for (const row of appended) heldIds.add(row.id);
@@ -191,7 +186,7 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
             .set({ anthropic_user_profile_id: profileId })
             .where(
               and(
-                inArray(organizations.id, targets),
+                sql`${organizations.id} = ANY(${sql.param(targets)}::uuid[])`,
                 or(liveRootOrganization(rootOrganizationId), unassignedChild),
                 isNull(organizations.anthropic_user_profile_id)
               )
@@ -241,14 +236,12 @@ export async function ensureAnthropicUserProfile(
   country: string | null = null
 ): Promise<string | null> {
   if (!isClaudeOperatorConfigured()) return null;
-  const key =
-    subject.kind === 'user' ? `user:${subject.userId}` : `organization:${subject.organizationId}`;
+  const id = subject.kind === 'user' ? subject.userId : subject.organizationId.toLowerCase();
+  const key = `${subject.kind}:${id}`;
   const pending = inFlight.get(key);
   if (pending) return await pending;
   const promise = (
-    subject.kind === 'user'
-      ? ensureUserProfile(subject.userId, country)
-      : ensureOrganizationProfile(subject.organizationId)
+    subject.kind === 'user' ? ensureUserProfile(id, country) : ensureOrganizationProfile(id)
   ).finally(() => inFlight.delete(key));
   inFlight.set(key, promise);
   return await promise;

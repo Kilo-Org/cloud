@@ -29,7 +29,7 @@ jest.mock('@kilocode/service-token-client', () => ({
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const LOCAL = {};
-const WORKER_URL = 'https://code-review.example.test';
+const WORKER_URL = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
 const LOCAL_URL = 'http://localhost:8789';
 const SECRET = 'legacy-code-review-worker-token';
 const TOKEN = 'sts-service-token';
@@ -151,8 +151,10 @@ describe('code review worker client, legacy', () => {
     ['staging', STAGING],
   ])('%s keeps the worker token when the switch is unset', async (_name, runtime) => {
     answer('statusRead');
-    const { client } = await loadClient({ runtime });
+    const url = 'https://code-review.example.test';
+    const { client } = await loadClient({ runtime, url });
     await client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${url}/reviews/${REVIEW_ID}/status`);
     expect(new Headers(mockFetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
       `Bearer ${SECRET}`
     );
@@ -273,7 +275,7 @@ describe('code review worker client, sts', () => {
     async action => {
       answer(action);
       mockTokenGet.mockResolvedValue(TOKEN);
-      const { client } = await loadClient({ auth: 'sts' });
+      const { client } = await loadClient({ auth: 'sts', url: `${WORKER_URL}/` });
       await expect(ACTIONS[action].call(client)).resolves.toBeTruthy();
 
       expect(mockCreateHttpServiceTokens).toHaveBeenCalledTimes(1);
@@ -399,15 +401,35 @@ describe('code review worker client, refused', () => {
       'sts to a plaintext worker URL',
       { auth: 'sts', url: 'http://code-review.example.test' },
       'insecure_url',
-      'needs an https receiver URL',
+      'allowed https receiver URL',
+    ],
+    [
+      'sts to an unexpected host',
+      { auth: 'sts', url: 'https://code-review.example.test' },
+      'insecure_url',
+      'allowed https receiver URL',
+    ],
+    [
+      'sts to a nondefault port',
+      { auth: 'sts', url: `${WORKER_URL}:8443` },
+      'insecure_url',
+      'allowed https receiver URL',
+    ],
+    [
+      'sts with URL userinfo',
+      { auth: 'sts', url: WORKER_URL.replace('://', '://fixture@') },
+      'insecure_url',
+      'allowed https receiver URL',
     ],
   ] as const)('%s fails every call; nothing is sent', async (_name, config, reason, message) => {
+    mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient(config);
     for (const action of ACTION_NAMES) {
       await expect(ACTIONS[action].call(client)).rejects.toThrow(message);
     }
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
+    expect(mockTokenGet).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       'code review worker client: invalid sender configuration; request refused',
       { reason }

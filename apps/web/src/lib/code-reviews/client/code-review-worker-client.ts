@@ -15,6 +15,7 @@ import * as z from 'zod';
 // request share it.
 const FETCH_TIMEOUT_MS = 10000;
 const CODE_REVIEW_WORKER_URL = process.env.CODE_REVIEW_WORKER_URL;
+const CODE_REVIEW_PRODUCTION_ORIGIN = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
 
 /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
 const STS_REQUEST: RequestInit = { redirect: 'error' };
@@ -108,9 +109,13 @@ class CodeReviewWorkerClient {
     this.sender = resolveServiceSenderAuth({
       auth: CODE_REVIEW_WORKER_SENDER_AUTH,
       url: CODE_REVIEW_WORKER_URL,
+      productionOrigin: CODE_REVIEW_PRODUCTION_ORIGIN,
       runtime: process.env,
     });
-    this.baseUrl = CODE_REVIEW_WORKER_URL;
+    this.baseUrl =
+      this.sender.kind === 'sts' && this.sender.environment === 'production'
+        ? CODE_REVIEW_PRODUCTION_ORIGIN
+        : CODE_REVIEW_WORKER_URL;
   }
 
   /**

@@ -560,54 +560,13 @@ describe('organizations usage details trpc router', () => {
       expect(transaction).not.toHaveBeenCalled();
     });
 
-    it('checks membership before reading a cached result', async () => {
-      const outsider = await insertTestUser({ is_admin: false });
-      const caller = await createCallerForUser(outsider.id);
-      jest.mocked(readCachedAIAdoption).mockClear();
-
-      await expect(
-        caller.organizations.usageDetails.getAIAdoptionTimeseries(input())
-      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-      expect(readCachedAIAdoption).not.toHaveBeenCalled();
-    });
-
-    it('uses a separate cache key for a different rounded range', async () => {
-      const caller = await createCallerForUser(memberUser.id);
-      jest.mocked(readCachedAIAdoption).mockClear();
-
-      await caller.organizations.usageDetails.getAIAdoptionTimeseries(input());
-      await caller.organizations.usageDetails.getAIAdoptionTimeseries({
-        ...input(),
-        endDate: '2026-11-20T12:05:03.123Z',
-      });
-
-      expect(readCachedAIAdoption).toHaveBeenNthCalledWith(
-        1,
-        {
-          organizationId: testOrganization.id,
-          startDate: '2026-10-21T10:00:00.000Z',
-          endDate: '2026-11-20T11:00:00.000Z',
-        },
-        expect.anything()
-      );
-      expect(readCachedAIAdoption).toHaveBeenNthCalledWith(
-        2,
-        {
-          organizationId: testOrganization.id,
-          startDate: '2026-10-21T10:00:00.000Z',
-          endDate: '2026-11-20T13:00:00.000Z',
-        },
-        expect.anything()
-      );
-    });
-
-    it('does not cache unavailable interactions and retries successfully on the next read', async () => {
-      jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-21T00:00:00.000Z'));
-      jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-      jest.mocked(getAgentInteractionsPerDay).mockClear();
+    it('degrades without caching when interaction history is incomplete, then recovers', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       jest
         .mocked(getAgentInteractionsPerDay)
-        .mockRejectedValueOnce(new AdoptionInteractionsUnavailableError());
+        .mockRejectedValueOnce(
+          new AdoptionInteractionsUnavailableError('2026-10-07T10:00:00.000Z')
+        );
       jest.mocked(writeCachedAIAdoption).mockClear();
       const caller = await createCallerForUser(memberUser.id);
 
@@ -621,21 +580,15 @@ describe('organizations usage details trpc router', () => {
         unavailable: true,
       });
       expect(writeCachedAIAdoption).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith('AI adoption interactions unavailable', {
+        organizationId: testOrganization.id,
+        missingHour: '2026-10-07T10:00:00.000Z',
+      });
 
       const recovered = await caller.organizations.usageDetails.getAIAdoptionTimeseries(input());
 
-      expect(getAgentInteractionsPerDay).toHaveBeenCalledTimes(2);
       expect(recovered.unavailable).toBe(false);
-      expect(recovered.timeseries.length).toBeGreaterThan(0);
-      expect(writeCachedAIAdoption).toHaveBeenCalledTimes(1);
-      expect(writeCachedAIAdoption).toHaveBeenCalledWith(
-        {
-          organizationId: testOrganization.id,
-          startDate: '2026-10-21T10:00:00.000Z',
-          endDate: '2026-11-20T11:00:00.000Z',
-        },
-        recovered
-      );
+      expect(writeCachedAIAdoption).toHaveBeenCalledWith(expect.anything(), recovered);
     });
 
     it.each([

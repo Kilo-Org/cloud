@@ -346,7 +346,10 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
         return result.response;
       } catch (error) {
         if (error instanceof AdoptionInteractionsUnavailableError) {
-          console.warn('AI adoption interactions unavailable');
+          console.warn('AI adoption interactions unavailable', {
+            organizationId,
+            missingHour: error.missingHour,
+          });
           return UNAVAILABLE_AI_ADOPTION;
         }
         if (!isBoundedReadError(error)) throw error;

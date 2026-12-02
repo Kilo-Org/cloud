@@ -1,12 +1,14 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import {
+  agent_configs,
   kilocode_users,
   organization_memberships,
   organizations,
   platform_access_token_credentials,
   platform_integrations,
+  work_grant_root_retirements,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -4084,7 +4086,7 @@ describe('GitLab encrypted credential persistence', () => {
     expect(credential.credential_version).toBe(2);
   });
 
-  it('revokes a legacy project token id when the connected account changes', async () => {
+  it('revokes a legacy project token and fences unattended consent when the connected account changes', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(
       { type: 'user', id: user.id },
@@ -4092,6 +4094,21 @@ describe('GitLab encrypted credential persistence', () => {
       'https://gitlab.com',
       user.id
     );
+    const root = `review-installation:${connected.integration.id}`;
+    const grant = randomUUID();
+    const [config] = await db
+      .insert(agent_configs)
+      .values({
+        agent_type: 'code_review',
+        platform: 'gitlab',
+        owned_by_user_id: user.id,
+        created_by: user.id,
+        runtime_state: {
+          uts_work_grants: { [root]: grant },
+          uts_work_grant_integrations: { [root]: connected.integration.id },
+        },
+      })
+      .returning();
     const [integration] = await db
       .select()
       .from(platform_integrations)
@@ -4138,6 +4155,19 @@ describe('GitLab encrypted credential persistence', () => {
       undefined
     );
     expect(updated.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    const [fenced] = await db
+      .select({ state: agent_configs.runtime_state })
+      .from(agent_configs)
+      .where(eq(agent_configs.id, config.id));
+    const [retired] = await db
+      .select()
+      .from(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grant));
+    expect(retired).toMatchObject({ grant_id: grant, target: root });
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, grant));
+    expect(fenced?.state?.uts_work_grants).toEqual({});
   });
 
   it('keeps a legacy project token entry when the account change cannot revoke it', async () => {

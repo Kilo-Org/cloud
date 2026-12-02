@@ -721,7 +721,9 @@ export async function deleteGitHubInstallationRecords(
           eq(platform_integrations.platform_installation_id, installationId),
           effectiveAppTypeCondition(githubAppType)
         )
-      );
+      )
+      .orderBy(platform_integrations.id)
+      .for('update');
     const cancelled: CancelledReviewRow[] = [];
     for (const association of associations) {
       cancelled.push(
@@ -736,19 +738,9 @@ export async function deleteGitHubInstallationRecords(
       );
     }
     if (associations.length > 0) {
-      const deleted = await tx
-        .delete(platform_integrations)
-        .where(
-          inArray(
-            platform_integrations.id,
-            associations.map(association => association.id)
-          )
-        )
-        .returning({ id: platform_integrations.id });
-      await fenceInstallationWorkGrants(
-        tx,
-        deleted.map(row => row.id)
-      );
+      const ids = associations.map(association => association.id);
+      await fenceInstallationWorkGrants(tx, ids);
+      await tx.delete(platform_integrations).where(inArray(platform_integrations.id, ids));
     }
     return cancelled;
   });
@@ -1248,14 +1240,16 @@ export async function deleteIntegrationForOwner(
     return;
   }
   await db.transaction(async tx => {
-    const deleted = await tx
-      .delete(platform_integrations)
+    const matches = await tx
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
       .where(and(...conditions))
-      .returning({ id: platform_integrations.id });
-    await fenceInstallationWorkGrants(
-      tx,
-      deleted.map(row => row.id)
-    );
+      .orderBy(platform_integrations.id)
+      .for('update');
+    const ids = matches.map(row => row.id);
+    if (!ids.length) return;
+    await fenceInstallationWorkGrants(tx, ids);
+    await tx.delete(platform_integrations).where(inArray(platform_integrations.id, ids));
   });
 }
 

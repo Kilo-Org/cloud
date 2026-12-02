@@ -58,7 +58,7 @@ export async function GET(request: Request) {
     // Reap start reservations left pending with no queue row (stale admissions)
     const reapedReservations = await cleanupStaleStartReservations(10);
     const grantRevocations = await drainPendingWorkGrantRevocations();
-    if (grantRevocations.failedConfigs > 0) {
+    if (grantRevocations.failedGrants > 0) {
       warn('Could not finish unattended automation revocation', grantRevocations);
     }
 

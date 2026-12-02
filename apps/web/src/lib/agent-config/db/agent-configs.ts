@@ -12,6 +12,7 @@ import {
 } from '@/lib/code-reviews/core/repository-mode';
 import type { ReviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { reconcileWorkGrants, revokePendingWorkGrants } from './unattended-work-grants';
+import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
 
 export type AgentConfigOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
 
@@ -186,6 +187,19 @@ export async function getAgentConfigForOwner(
   return config || null;
 }
 
+async function completeReviewConfigWrite(
+  tx: DrizzleTransaction,
+  row: AgentConfigRow | undefined,
+  apply?: (row: AgentConfigRow, previous?: AgentConfigRow) => Promise<WorkGrantRetirement[]>,
+  previous?: AgentConfigRow
+): Promise<WorkGrantRetirement[]> {
+  if (!row || row.agent_type !== 'code_review') return [];
+  if (apply) return apply(row, previous);
+  return row.runtime_state?.uts_work_grants
+    ? reconcileWorkGrants(tx, row.id, 'review-installation:', null)
+    : [];
+}
+
 export function gitLabReviewProjectSelected(projectId: number | SQLWrapper) {
   return sql<boolean>`COALESCE(
     (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::numeric)
@@ -205,22 +219,6 @@ export async function getGitLabReviewProjectConfig(owner: AgentConfigOwner, proj
     .where(and(...agentConfigOwnerConditions(owner, 'code_review', 'gitlab')))
     .limit(1);
   return config ?? null;
-}
-
-async function completeReviewConfigWrite(
-  tx: DrizzleTransaction,
-  row: AgentConfigRow | undefined,
-  apply?: (row: AgentConfigRow, previous?: AgentConfigRow) => Promise<void>,
-  previous?: AgentConfigRow
-) {
-  if (!row || row.agent_type !== 'code_review') return null;
-  if (apply) await apply(row, previous);
-  else if (row.runtime_state?.uts_work_grants) {
-    await reconcileWorkGrants(tx, row.id, 'review-installation:', null);
-  }
-  return row.runtime_state?.uts_work_grants || row.runtime_state?.uts_pending_work_grant_revocations
-    ? row.id
-    : null;
 }
 
 /**
@@ -256,7 +254,7 @@ export async function upsertAgentConfigForOwner(
     created_by: data.createdBy,
   };
 
-  const revokeConfigId = await db.transaction(async tx => {
+  const retirements = await db.transaction(async tx => {
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
@@ -281,7 +279,7 @@ export async function upsertAgentConfigForOwner(
       .returning();
     return completeReviewConfigWrite(tx, row, apply, previous);
   });
-  if (revokeConfigId) await revokePendingWorkGrants(revokeConfigId);
+  await revokePendingWorkGrants(retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
 }
@@ -306,7 +304,7 @@ export async function createOrEnableAgentConfigForOwner(data: {
       ? withPlatformRepositoryMode(data.platform, data.config)
       : data.config;
 
-  const revokeConfigId = await db.transaction(async tx => {
+  const retirements = await db.transaction(async tx => {
     await assertAgentConfigCanBeEnabled({
       owner: data.owner,
       platform: data.platform,
@@ -334,7 +332,7 @@ export async function createOrEnableAgentConfigForOwner(data: {
       .returning();
     return completeReviewConfigWrite(tx, row, apply);
   });
-  if (revokeConfigId) await revokePendingWorkGrants(revokeConfigId);
+  await revokePendingWorkGrants(retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
 }
@@ -369,7 +367,7 @@ export async function setAgentEnabledForOwner(
   isEnabled: boolean,
   workGrantConsent?: ReviewWorkGrantConsent
 ) {
-  const revokeConfigId = await db.transaction(async tx => {
+  const retirements = await db.transaction(async tx => {
     await assertAgentConfigCanBeEnabled({
       owner,
       platform,
@@ -387,7 +385,7 @@ export async function setAgentEnabledForOwner(
       .returning();
     return completeReviewConfigWrite(tx, row, apply);
   });
-  if (revokeConfigId) await revokePendingWorkGrants(revokeConfigId);
+  await revokePendingWorkGrants(retirements);
 }
 
 /**
@@ -418,14 +416,13 @@ export async function resetCodeReviewConfigForOwner(
       })
       .where(and(...agentConfigOwnerConditions(owner, 'code_review', platform)))
       .returning();
-    const revokeConfigId = await completeReviewConfigWrite(tx, row);
-    return row ? { revokeConfigId } : null;
+    return row ? completeReviewConfigWrite(tx, row) : null;
   });
 
   if (!updated) {
     return false;
   }
-  if (updated.revokeConfigId) await revokePendingWorkGrants(updated.revokeConfigId);
+  await revokePendingWorkGrants(updated);
 
   await ensureCodeReviewBotUser(owner, 'code_review');
 

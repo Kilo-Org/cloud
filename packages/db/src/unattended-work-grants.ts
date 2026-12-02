@@ -1,27 +1,39 @@
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { WorkerDb } from './client';
-import { agent_configs } from './schema';
+import { agent_configs, work_grant_root_retirements } from './schema';
 
 export const workGrantRuntimeKeys = {
   active: 'uts_work_grants',
-  pending: 'uts_pending_work_grant_revocations',
   integrations: 'uts_work_grant_integrations',
   removed: 'uts_work_grant_removed_repository_ids',
 } as const;
 
-const { active, pending, integrations, removed } = workGrantRuntimeKeys;
+const { active, integrations, removed } = workGrantRuntimeKeys;
 export const workGrantRuntimeSchema = z.object({
   [active]: z.record(z.string(), z.uuid()).default({}),
-  [pending]: z.record(z.uuid(), z.string()).default({}),
   [integrations]: z.record(z.string(), z.uuid()).default({}),
   [removed]: z.record(z.string(), z.array(z.string())).default({}),
 });
 
 type WorkGrantTransaction = Pick<
   Parameters<Parameters<WorkerDb['transaction']>[0]>[0],
-  'select' | 'update'
+  'select' | 'update' | 'insert'
 >;
+
+export type WorkGrantRetirement = Pick<
+  typeof work_grant_root_retirements.$inferInsert,
+  'grant_id' | 'target'
+>;
+
+export async function insertWorkGrantRetirements(
+  tx: Pick<WorkGrantTransaction, 'insert'>,
+  retirements: WorkGrantRetirement[]
+): Promise<void> {
+  if (retirements.length) {
+    await tx.insert(work_grant_root_retirements).values(retirements).onConflictDoNothing();
+  }
+}
 
 export function removedWorkGrantRepositories(
   before: readonly { id: string | number }[] | null,
@@ -54,6 +66,7 @@ export async function fenceInstallationWorkGrants(
     .for('update');
 
   const affected = new Set(integrationIds);
+  const retirements: WorkGrantRetirement[] = [];
   for (const row of rows) {
     const state = workGrantRuntimeSchema.parse(row.state);
     for (const [target, grantId] of Object.entries(state[active])) {
@@ -64,7 +77,7 @@ export async function fenceInstallationWorkGrants(
           ...new Set([...(state[removed][target] ?? []), ...removedRepositories]),
         ];
       } else {
-        state[pending][grantId] = target;
+        retirements.push({ grant_id: grantId, target });
         delete state[active][target];
         delete state[integrations][target];
         delete state[removed][target];
@@ -77,4 +90,5 @@ export async function fenceInstallationWorkGrants(
       })
       .where(eq(agent_configs.id, row.id));
   }
+  await insertWorkGrantRetirements(tx, retirements);
 }

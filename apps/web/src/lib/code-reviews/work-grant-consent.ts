@@ -11,6 +11,7 @@ import { getBitbucketCodeReviewerReadiness } from '@/lib/integrations/platforms/
 import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
 import type { agent_configs } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -22,7 +23,7 @@ const selectionSchema = z.object({
 const gitLabMetadataSchema = z.object({ gitlab_instance_url: z.string().optional() });
 
 type AgentConfig = typeof agent_configs.$inferSelect;
-type ConsentMutation = (row: AgentConfig, previous?: AgentConfig) => Promise<void>;
+type ConsentMutation = (row: AgentConfig, previous?: AgentConfig) => Promise<WorkGrantRetirement[]>;
 export type ReviewWorkGrantConsent = (tx: DrizzleTransaction) => Promise<ConsentMutation>;
 
 function noReviewTarget() {
@@ -64,14 +65,14 @@ export function reviewWorkGrantConsent(
       : null;
     return async (row, previous) => {
       if (!row.is_enabled) {
-        if (row.runtime_state?.uts_work_grants) {
-          await reconcileWorkGrants(tx, row.id, 'review-installation:', null);
-        }
-        return;
+        return row.runtime_state?.uts_work_grants
+          ? reconcileWorkGrants(tx, row.id, 'review-installation:', null)
+          : [];
       }
       if (!integration?.repositories?.length) throw noReviewTarget();
       const available = new Set(integration.repositories.map(repo => String(repo.id)));
       if (platform === 'gitlab') {
+        if (!integration.repositories_synced_at) throw noReviewTarget();
         const metadata = gitLabMetadataSchema.safeParse(integration.metadata ?? {});
         if (!metadata.success) throw noReviewTarget();
         try {
@@ -92,7 +93,7 @@ export function reviewWorkGrantConsent(
       const scopeChanged =
         previous?.is_enabled &&
         (before?.size !== next?.size || (before && next && [...before].some(id => !next.has(id))));
-      await reconcileWorkGrants(
+      return reconcileWorkGrants(
         tx,
         row.id,
         'review-installation:',

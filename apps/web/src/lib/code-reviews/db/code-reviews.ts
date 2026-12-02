@@ -2421,7 +2421,7 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
   integrationId: string;
 }): Promise<CancelledReviewRow[]> {
   try {
-    const { cancelled, revokeConfigId } = await db.transaction(async tx => {
+    const { cancelled, retirements } = await db.transaction(async tx => {
       const lockKey = bitbucketCodeReviewerLifecycleLockKey(input.integrationId);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
       const [config] = await tx
@@ -2435,9 +2435,9 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
           )
         )
         .returning({ id: agent_configs.id, state: agent_configs.runtime_state });
-      if (config?.state?.uts_work_grants) {
-        await reconcileWorkGrants(tx, config.id, 'review-installation:', null);
-      }
+      const retirements = config?.state?.uts_work_grants
+        ? await reconcileWorkGrants(tx, config.id, 'review-installation:', null)
+        : [];
       const cancelled = await cancelActiveCodeReviewsForIntegrationWithDatabase(
         tx,
         {
@@ -2447,18 +2447,12 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
         },
         'Bitbucket Code Reviewer disabled'
       );
-      return {
-        cancelled,
-        revokeConfigId:
-          config?.state?.uts_work_grants || config?.state?.uts_pending_work_grant_revocations
-            ? config.id
-            : null,
-      };
+      return { cancelled, retirements };
     });
     // Settle best-effort after commit: a settle failure must not roll back the
     // disable or the cancel.
     await settleCancelledReviews(cancelled, 'user_cancelled');
-    if (revokeConfigId) await revokePendingWorkGrants(revokeConfigId);
+    await revokePendingWorkGrants(retirements);
     return cancelled;
   } catch (error) {
     captureException(error, {

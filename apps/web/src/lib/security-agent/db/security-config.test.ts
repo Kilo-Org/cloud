@@ -1,7 +1,12 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { agent_configs, security_agent_commands, type User } from '@kilocode/db/schema';
+import {
+  agent_configs,
+  security_agent_commands,
+  work_grant_root_retirements,
+  type User,
+} from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { SECURITY_CONFIG_CONFLICT_CODE } from '@kilocode/app-shared/security-agent';
@@ -27,6 +32,9 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 }));
 
 import type * as securityConfigModule from './security-config';
+import type * as workGrantModule from '@/lib/agent-config/db/unattended-work-grants';
+
+let drainPendingWorkGrantRevocations: typeof workGrantModule.drainPendingWorkGrantRevocations;
 
 let saveSecurityAgentConfigWithRevision: typeof securityConfigModule.saveSecurityAgentConfigWithRevision;
 let setSecurityAgentEnabled: typeof securityConfigModule.setSecurityAgentEnabled;
@@ -34,6 +42,8 @@ let setSecurityAgentEnabled: typeof securityConfigModule.setSecurityAgentEnabled
 beforeAll(async () => {
   ({ saveSecurityAgentConfigWithRevision, setSecurityAgentEnabled } =
     await import('./security-config'));
+  ({ drainPendingWorkGrantRevocations } =
+    await import('@/lib/agent-config/db/unattended-work-grants'));
 });
 
 let user: User;
@@ -43,6 +53,7 @@ beforeEach(async () => {
   user = await insertTestUser();
   await db.delete(agent_configs).where(sql`true`);
   await db.delete(security_agent_commands).where(sql`true`);
+  await db.delete(work_grant_root_retirements).where(sql`true`);
 });
 
 function owner() {
@@ -105,6 +116,10 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
     return row;
   };
   const firstGrant = randomUUID();
+  const retirementQuery = db
+    .select()
+    .from(work_grant_root_retirements)
+    .where(eq(work_grant_root_retirements.grant_id, firstGrant));
   const secondGrant = randomUUID();
   const integrationId = randomUUID();
   const integration = async () => integrationId;
@@ -145,9 +160,9 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
     const live = await read();
     expect(live.is_enabled).toBe(false);
     expect(live.runtime_state?.uts_work_grants).toEqual({ [unrelated]: unrelatedGrant });
-    expect(live.runtime_state?.uts_pending_work_grant_revocations).toEqual({
-      [firstGrant]: target,
-    });
+    expect(await retirementQuery).toEqual([
+      expect.objectContaining({ grant_id: firstGrant, target }),
+    ]);
     return new Response(null, { status: published ? 204 : 503 });
   });
   try {
@@ -155,11 +170,15 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
       code: 'SERVICE_UNAVAILABLE',
     });
     expect(await readEnabled()).toBe(false);
-    expect((await read()).runtime_state?.uts_pending_work_grant_revocations).toEqual({
-      [firstGrant]: target,
-    });
+    expect(await retirementQuery).toEqual([
+      expect.objectContaining({ grant_id: firstGrant, target }),
+    ]);
     published = true;
-    await setSecurityAgentEnabled(owner(), false);
+    await expect(drainPendingWorkGrantRevocations()).resolves.toEqual({
+      pendingGrants: 1,
+      failedGrants: 0,
+    });
+    expect(await retirementQuery).toEqual([]);
     expect(requests).toEqual([
       { grant_id: firstGrant, target },
       { grant_id: firstGrant, target },
@@ -182,7 +201,6 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
     expect((await read()).runtime_state).toEqual({
       previous_state: 'preserved',
       uts_work_grants: { [target]: secondGrant, [unrelated]: unrelatedGrant },
-      uts_pending_work_grant_revocations: {},
       uts_work_grant_integrations: { [target]: integrationId },
       uts_work_grant_removed_repository_ids: {},
     });

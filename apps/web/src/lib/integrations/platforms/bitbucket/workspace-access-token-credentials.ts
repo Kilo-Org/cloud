@@ -276,6 +276,7 @@ export async function disconnectBitbucketWorkspaceAccessToken(
       workspaceUuid: integration.workspaceUuid,
       workspaceSlug: integration.workspaceSlug,
     });
+    await fenceInstallationWorkGrants(tx, [integration.id]);
     const [deleted] = await tx
       .delete(platform_integrations)
       .where(
@@ -293,7 +294,6 @@ export async function disconnectBitbucketWorkspaceAccessToken(
     if (!deleted) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
     }
-    await fenceInstallationWorkGrants(tx, [deleted.id]);
 
     return { integrationId: integration.id };
   });

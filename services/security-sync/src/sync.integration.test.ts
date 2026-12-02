@@ -7,6 +7,7 @@ import {
   kilocode_users,
   platform_integrations,
   security_findings,
+  work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import type { PlatformRepository } from '@kilocode/db/schema-types';
 import { and, eq } from 'drizzle-orm';
@@ -226,33 +227,47 @@ describe('security sync owner lease in PostgreSQL', () => {
     const otherRoot = `review-installation:${otherIntegration}`;
     const grant = randomUUID();
     const otherGrant = randomUUID();
+    const retirement = eq(work_grant_root_retirements.grant_id, grant);
+    const retirementQuery = client.db
+      .select({
+        grant_id: work_grant_root_retirements.grant_id,
+        target: work_grant_root_retirements.target,
+      })
+      .from(work_grant_root_retirements)
+      .where(retirement);
     try {
       await resetRuntimeState({
         uts_work_grants: { [root]: grant, [otherRoot]: otherGrant },
         uts_work_grant_integrations: { [root]: integration, [otherRoot]: otherIntegration },
       });
-      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 401 }))
+      );
       const deps = createSyncOwnerDeps();
-      await expect(syncOwner({ ...deps, runId: 'revoke-auth', chunkIndex: 0 }))
-        .resolves.toMatchObject({ authInvalid: 1 });
-      expect(await readRuntimeState()).toMatchObject({
-        uts_work_grants: { [otherRoot]: otherGrant },
-        uts_pending_work_grant_revocations: { [grant]: root },
-      });
-      expect((await readRuntimeState()).uts_work_grants).not.toHaveProperty(root);
+      await expect(
+        syncOwner({ ...deps, runId: 'revoke-auth', chunkIndex: 0 })
+      ).resolves.toMatchObject({ authInvalid: 1 });
+      expect((await readRuntimeState()).uts_work_grants).toEqual({ [otherRoot]: otherGrant });
+      expect(await retirementQuery).toEqual([{ grant_id: grant, target: root }]);
 
-      await client.db.update(platform_integrations)
+      await client.db
+        .update(platform_integrations)
         .set({ auth_invalid_at: '2000-01-01T00:00:00Z' })
         .where(eq(platform_integrations.id, integration));
       stubRelinkFetch([]);
-      await expect(syncOwner({ ...deps, runId: 'recovered-auth', chunkIndex: 0 }))
-        .resolves.toMatchObject({ authInvalid: 0 });
-      const [recovered] = await client.db.select({ at: platform_integrations.auth_invalid_at })
-        .from(platform_integrations).where(eq(platform_integrations.id, integration));
+      await expect(
+        syncOwner({ ...deps, runId: 'recovered-auth', chunkIndex: 0 })
+      ).resolves.toMatchObject({ authInvalid: 0 });
+      const [recovered] = await client.db
+        .select({ at: platform_integrations.auth_invalid_at })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration));
       expect(recovered?.at).toBeNull();
       expect((await readRuntimeState()).uts_work_grants).toEqual({ [otherRoot]: otherGrant });
-      expect((await readRuntimeState()).uts_pending_work_grant_revocations).toEqual({ [grant]: root });
+      expect(await retirementQuery).toEqual([{ grant_id: grant, target: root }]);
     } finally {
+      await client.db.delete(work_grant_root_retirements).where(retirement);
       await cleanupRelink(repository, [integration]);
     }
   });

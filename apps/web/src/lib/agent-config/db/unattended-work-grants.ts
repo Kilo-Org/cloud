@@ -4,12 +4,18 @@ import {
   agent_configs,
   github_app_installations,
   platform_integrations,
+  work_grant_root_retirements,
 } from '@kilocode/db/schema';
-import { workGrantRuntimeKeys, workGrantRuntimeSchema } from '@kilocode/db/unattended-work-grants';
+import {
+  insertWorkGrantRetirements,
+  workGrantRuntimeKeys,
+  workGrantRuntimeSchema,
+  type WorkGrantRetirement,
+} from '@kilocode/db/unattended-work-grants';
 import {
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
-  WorkGrantRevokeSchema,
+  WorkGrantRootRevokeSchema,
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -27,7 +33,6 @@ import type { z } from 'zod';
 
 const {
   active: activeKey,
-  pending: pendingKey,
   integrations: integrationsKey,
   removed: removedKey,
 } = workGrantRuntimeKeys;
@@ -44,7 +49,7 @@ const workScopes = {
   ],
 } satisfies Record<Purpose, WorkflowGrantRequest['scopes']>;
 
-type Target = z.infer<typeof WorkGrantRevokeSchema>['target'];
+type Target = z.infer<typeof WorkGrantRootRevokeSchema>['target'];
 export type EnrollWorkGrant = (target: Target) => Promise<string>;
 
 function unavailable() {
@@ -157,7 +162,7 @@ export async function reconcileWorkGrants(
   desired: { target: Target; integrationId?: string } | null,
   enroll?: EnrollWorkGrant,
   replace = false
-): Promise<void> {
+): Promise<WorkGrantRetirement[]> {
   const [row] = await tx
     .select({ state: agent_configs.runtime_state })
     .from(agent_configs)
@@ -166,7 +171,7 @@ export async function reconcileWorkGrants(
   if (!row) throw unavailable();
   const state = workGrantRuntimeSchema.parse(row.state ?? {});
   const active = state[activeKey];
-  const pending = state[pendingKey];
+  const retirements: WorkGrantRetirement[] = [];
   let changed = false;
   for (const [target, uuid] of Object.entries(active)) {
     if (!target.startsWith(family)) continue;
@@ -177,7 +182,10 @@ export async function reconcileWorkGrants(
         state[integrationsKey][target] === desired.integrationId)
     )
       continue;
-    pending[uuid] = WorkGrantRevokeSchema.shape.target.parse(target);
+    retirements.push({
+      grant_id: uuid,
+      target: WorkGrantRootRevokeSchema.shape.target.parse(target),
+    });
     delete active[target];
     delete state[integrationsKey][target];
     delete state[removedKey][target];
@@ -197,30 +205,30 @@ export async function reconcileWorkGrants(
         runtime_state: sql`coalesce(${agent_configs.runtime_state}, '{}'::jsonb) || ${JSON.stringify(state)}::jsonb`,
       })
       .where(eq(agent_configs.id, configId));
+    await insertWorkGrantRetirements(tx, retirements);
   }
+  return retirements;
 }
 
 export async function drainPendingWorkGrantRevocations() {
-  const rows = await db
-    .select({ id: agent_configs.id })
-    .from(agent_configs)
-    .where(sql`${agent_configs.runtime_state} -> ${pendingKey} <> '{}'::jsonb`)
-    .orderBy(agent_configs.updated_at, agent_configs.id)
+  const pending = await db
+    .select({
+      grant_id: work_grant_root_retirements.grant_id,
+      target: work_grant_root_retirements.target,
+    })
+    .from(work_grant_root_retirements)
+    .orderBy(work_grant_root_retirements.created_at, work_grant_root_retirements.grant_id)
     .limit(12);
-  const settled = await Promise.allSettled(rows.map(({ id }) => revokePendingWorkGrants(id)));
+  const settled = await Promise.allSettled(pending.map(grant => revokePendingWorkGrants([grant])));
   return {
-    pendingConfigs: rows.length,
-    failedConfigs: settled.filter(result => result.status === 'rejected').length,
+    pendingGrants: pending.length,
+    failedGrants: settled.filter(result => result.status === 'rejected').length,
   };
 }
 
-export async function revokePendingWorkGrants(configId: string): Promise<void> {
-  const [row] = await db
-    .select({ state: agent_configs.runtime_state })
-    .from(agent_configs)
-    .where(eq(agent_configs.id, configId));
-  if (!row) return;
-  const pending = Object.entries(workGrantRuntimeSchema.parse(row.state ?? {})[pendingKey]);
+export async function revokePendingWorkGrants(
+  pending: readonly WorkGrantRetirement[]
+): Promise<void> {
   if (pending.length === 0) return;
 
   const setup = browserSessionSetup(undefined, undefined, 'existing');
@@ -231,28 +239,33 @@ export async function revokePendingWorkGrants(configId: string): Promise<void> {
       setup.environment === 'development' && process.env.STS_URL
         ? await stsServiceTokenFrom(process.env.STS_URL, request)
         : await stsServiceToken(setup.environment, request);
-    for (const [grantId, target] of pending) {
+    for (const grant of pending) {
       const response = await fetch(`${setup.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ grant_id: grantId, target }),
+        body: JSON.stringify(grant),
         redirect: 'error',
         cache: 'no-store',
         signal: AbortSignal.timeout(8000),
       });
       void response.body?.cancel().catch(() => undefined);
-      if (response.status !== 204) throw unavailable();
-      await db
-        .update(agent_configs)
-        .set({
-          runtime_state: sql`jsonb_set(${agent_configs.runtime_state}, ARRAY[${pendingKey}], (${agent_configs.runtime_state} -> ${pendingKey}) - ${grantId})`,
-        })
-        .where(
-          and(
-            eq(agent_configs.id, configId),
-            sql`${agent_configs.runtime_state} -> ${pendingKey} ->> ${grantId} = ${target}`
-          )
-        );
+      const exactRetirement = and(
+        eq(work_grant_root_retirements.grant_id, grant.grant_id),
+        eq(work_grant_root_retirements.target, grant.target)
+      );
+      if (response.status === 204) {
+        await db.delete(work_grant_root_retirements).where(exactRetirement);
+        continue;
+      }
+      if (response.status === 404) {
+        const [stillPending] = await db
+          .select({ id: work_grant_root_retirements.grant_id })
+          .from(work_grant_root_retirements)
+          .where(exactRetirement)
+          .limit(1);
+        if (!stillPending) continue;
+      }
+      throw unavailable();
     }
   } catch {
     throw unavailable();

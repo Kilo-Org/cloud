@@ -12,6 +12,7 @@ import type { Owner } from '@/lib/code-reviews/core';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createSecurityAgentCommand, type SecurityAgentCommandOwner } from '@kilocode/db';
 import { agent_configs } from '@kilocode/db/schema';
+import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
 import {
   SECURITY_CONFIG_CONFLICT_CODE,
   type SecurityCommandType,
@@ -262,6 +263,7 @@ export async function saveSecurityAgentConfigWithRevision(params: {
       isEnabled: params.isEnabled,
     });
     const shouldAuthorize = row.enabled && isNowAutoAnalysisEnabled && platform === 'github';
+    let retirements: WorkGrantRetirement[] = [];
     const enroll = shouldAuthorize ? workGrant?.enroll : undefined;
     if (enroll || row.runtimeState?.uts_work_grants) {
       const previous = existingConfig?.config;
@@ -271,7 +273,7 @@ export async function saveSecurityAgentConfigWithRevision(params: {
         previous?.repository_selection_mode !== fullConfig.repository_selection_mode ||
         previousIds.length !== currentIds.length ||
         previousIds.some(id => !currentIds.includes(id));
-      await reconcileWorkGrants(
+      retirements = await reconcileWorkGrants(
         tx,
         row.id,
         'security-config:',
@@ -316,18 +318,15 @@ export async function saveSecurityAgentConfigWithRevision(params: {
     }
 
     return {
-      revokeConfigId:
-        row.runtimeState?.uts_work_grants || row.runtimeState?.uts_pending_work_grant_revocations
-          ? row.id
-          : null,
+      retirements,
       newRevision,
       existingFindingsQueuedCount,
       existingRemediationCommandId,
     };
   });
 
-  const { revokeConfigId, ...saved } = outcome;
-  if (revokeConfigId) await revokePendingWorkGrants(revokeConfigId);
+  const { retirements, ...saved } = outcome;
+  await revokePendingWorkGrants(retirements);
   return saved;
 }
 
@@ -337,7 +336,7 @@ export async function setSecurityAgentEnabled(
   platform: string = DEFAULT_PLATFORM
 ): Promise<void> {
   if (!isEnabled) {
-    const configId = await db.transaction(async tx => {
+    const retirements = await db.transaction(async tx => {
       const [row] = await tx
         .update(agent_configs)
         .set({
@@ -354,16 +353,11 @@ export async function setSecurityAgentEnabled(
           )
         )
         .returning(workGrantColumns);
-      if (!row) return null;
-      if (row.runtimeState?.uts_work_grants) {
-        await reconcileWorkGrants(tx, row.id, 'security-config:', null);
-      }
-      return row.runtimeState?.uts_work_grants ||
-        row.runtimeState?.uts_pending_work_grant_revocations
-        ? row.id
-        : null;
+      return row?.runtimeState?.uts_work_grants
+        ? reconcileWorkGrants(tx, row.id, 'security-config:', null)
+        : [];
     });
-    if (configId) await revokePendingWorkGrants(configId);
+    await revokePendingWorkGrants(retirements);
     return;
   }
   await setAgentEnabledForOwner(owner, AGENT_TYPE, platform, isEnabled);

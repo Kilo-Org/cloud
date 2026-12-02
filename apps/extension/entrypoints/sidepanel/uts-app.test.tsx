@@ -129,7 +129,7 @@ describe('UTS panel account lifecycle', () => {
     const settled = Promise.withResolvers<void>();
     renderApp();
     await screen.findByText('signed in as synthetic@example.test');
-    state.clearAccountScopedState.mockImplementation(() => settled.promise);
+    state.clearAccountScopedState.mockReturnValue(settled.promise);
     state.nextChecks = [signedIn(GRANT_2, 'other@example.test')];
 
     state.channel?.dispatchEvent(new Event('message'));

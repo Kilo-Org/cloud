@@ -1,4 +1,4 @@
-/* eslint-disable import/max-dependencies, max-lines -- one release panel composes its lifecycle, stores and signed-in surface */
+/* eslint-disable import/max-dependencies, max-lines, react/immutability -- one release panel composes its lifecycle, stores and signed-in surface; its ref mirrors each transition for async callbacks */
 import { browser, storage } from '#imports';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -32,6 +32,14 @@ import { SignedInView } from './auth-views';
 type Operation = 'checking' | 'authorizing' | 'signingOut';
 type ViewState = AccountState | { kind: Operation };
 
+const failureTextByReason: Record<string, string> = {
+  browser: 'Browser sign-in did not complete. Close the sign-in window and try again.',
+  callback: 'Kilo could not verify the sign-in response.',
+  denied: 'Access was denied.',
+  expired: 'Your Kilo session ended. Sign in again.',
+  issuer: 'Kilo sign-in is unavailable. Try again.',
+  profile: 'Kilo could not confirm the account for this session.',
+};
 const failureText = {
   browser: 'Browser sign-in did not complete. Close the sign-in window and try again.',
   callback: 'Kilo could not verify the sign-in response.',
@@ -104,8 +112,11 @@ const endedState = (status: UtsSessionStatus): AccountState => {
     case 'revocationPending': {
       return { kind: 'revocationPending' };
     }
-    default: {
-      return { canSignOut: true, kind: 'unavailable' };
+    case 'signedIn': {
+      return signedInState(status);
+    }
+    case 'unavailable': {
+      return { canSignOut: status.canSignOut, kind: 'unavailable' };
     }
   }
 };
@@ -138,9 +149,7 @@ function signedOutDetail(
   legacyDetected: boolean
 ): string | undefined {
   if (reason !== undefined) {
-    return Object.hasOwn(failureText, reason)
-      ? failureText[reason as UtsAuthFailure]
-      : reason;
+    return failureTextByReason[reason] ?? reason;
   }
   return legacyDetected
     ? 'Your old sign-in no longer works. Reconnect with your Kilo account.'
@@ -346,7 +355,8 @@ export function UtsApp({
           previous.grant.grantId === grant.grantId;
         const mustResumeCleanup = pending !== null && !sameAsPanel;
         if (mustResumeCleanup) {
-          if ((await runCleanup('switch', pending, signedInState(status))) === false) {
+          const cleaned = await runCleanup('switch', pending, signedInState(status));
+          if (!cleaned) {
             return;
           }
           await claimGrant(storage, grant);
@@ -373,7 +383,8 @@ export function UtsApp({
         });
         if (ownership === 'different' || ownership === 'same') {
           if (ownership === 'different') {
-            if ((await runCleanup('switch', owner?.grantId ?? '', null)) === false) {
+            const cleaned = await runCleanup('switch', owner?.grantId ?? '', null);
+            if (!cleaned) {
               return;
             }
             await claimGrant(storage, grant);
@@ -382,8 +393,8 @@ export function UtsApp({
           }
           await claimGrant(storage, grant);
         } else if (ownership === 'unknown' && legacyRef.current) {
-          // The returning account cannot be identified without sending its credential: keep the
-          // data, under a key no signed-in surface reads.
+          // The returning account cannot be identified without sending its credential, so its
+          // data stays under a key no signed-in surface reads.
           update({ kind: 'cleaning', reason: 'switch', retry: signedInState(status) });
           await Promise.resolve(markCleanup(storage, ''));
           try {

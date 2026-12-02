@@ -1027,6 +1027,29 @@ describe('webhook trigger variant inputs', () => {
     }
   );
 
+  it('does not use the workflow mint when scoped capabilities cannot authenticate', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
+    });
+    try {
+      const organizationId = '00000000-0000-4000-8000-000000000003';
+      mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
+      mockSelectWhere.mockResolvedValueOnce([{ id: organizationId }]);
+      await expect(createCaller({ user }).capabilities({ organizationId })).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
+      mockSelectWhere.mockResolvedValueOnce([]);
+      await expect(createCaller({ user }).capabilities({ organizationId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
   it('passes repository context through to Worker capabilities', async () => {
     const organizationId = '00000000-0000-4000-8000-000000000003';
     const capabilities = {

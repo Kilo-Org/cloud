@@ -45,10 +45,12 @@ import {
 import {
   getSandboxAllocation,
   isSandboxAllocationAvailable,
+  sandboxSelectionCapabilitiesSchema,
   sandboxAllocationSchema,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { createScopedOrganizationQuery } from '@/lib/cloud-agent-next/scoped-browser-read';
 import { resolveCloudAgentSessionIds } from '@/lib/webhook-session-resolution';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
@@ -675,6 +677,24 @@ export const webhookTriggersRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      if (process.env.WEBHOOK_SANDBOX_SELECTION_ISSUER === 'uts') {
+        const org = (await assertOrganizationExists(input.organizationId)).toLowerCase();
+        const unavailable = () => new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Sandbox selection unavailable' });
+        const query = await createScopedOrganizationQuery(ctx, {
+          scope: 'cloud-agent-next:allocation-offers.read',
+          org,
+        }, unavailable);
+        try {
+          const capabilities = sandboxSelectionCapabilitiesSchema.safeParse(
+            await query('getSandboxSelectionOptions', sandboxSelectionInput(org, input.githubRepo))
+          );
+          if (!capabilities.success) throw unavailable();
+          return { canSetSandboxAllocation: capabilities.data.enabled, sandboxSelection: capabilities.data };
+        } catch (error) {
+          if (error instanceof TRPCError) throw error;
+          throw unavailable();
+        }
       }
       const sandboxSelection = await getSandboxSelection(
         ctx.user,

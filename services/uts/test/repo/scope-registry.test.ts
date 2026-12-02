@@ -358,6 +358,7 @@ describe('the UTS scope registry', () => {
     ['kilo-chat:chat.use', ['kilo-web'], null],
     ['kilo-api:home-widget.use', ['kilo-mobile'], null],
     ['cloud-agent-next:allocation-offers.read', ['kilo-web'], 'any'],
+    ['cloud-agent-next:org-message-result.read', ['kilo-web'], 'any'],
   ] as const)(
     'lists %s for %j with a session for 10 minutes, org roles %j, no PAT and no delegation',
     (scope, clients, roles) => {
@@ -609,6 +610,7 @@ describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
     'cloud-agent-next': [
       'cloud-agent-next:allocation-offers.read',
+      'cloud-agent-next:org-message-result.read',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:sessions.delete',
       'cloud-agent-next:sessions.preview',

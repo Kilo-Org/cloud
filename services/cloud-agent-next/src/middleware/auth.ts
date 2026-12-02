@@ -104,6 +104,13 @@ const pendingInteractionsRead = {
   org: 'forbidden',
 } as const;
 
+
+const orgMessageResultRead = {
+  scope: 'cloud-agent-next:org-message-result.read',
+  requiresSession: true,
+  org: 'required',
+} as const;
+
 const allocationOffersRead = {
   scope: 'cloud-agent-next:allocation-offers.read',
   requiresSession: true,
@@ -145,6 +152,11 @@ const pendingInteractionsReaderGate = createUtsUserGate({
   routes: { getPendingInteractions: pendingInteractionsRead },
 });
 
+const orgMessageResultReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getMessageResult: orgMessageResultRead },
+});
+
 const allocationOffersReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getSandboxSelectionOptions: allocationOffersRead },
@@ -169,6 +181,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   };
   if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
     routes.getPendingInteractions = pendingInteractionsRead;
+  }
+  if (env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true') {
+    routes.getMessageResult = orgMessageResultRead;
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
@@ -239,6 +254,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      const messageResultRead =
+        pathname === '/trpc/getMessageResult' &&
+        c.env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true';
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
         c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
@@ -295,7 +313,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         (kiloApiRoute !== null ||
           scopedDelete ||
           (c.req.method === 'GET' &&
-            (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
+            (readRoute !== null || pendingInteractionsReadRoute || offersRead || messageResultRead)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
@@ -310,27 +328,13 @@ export const authMiddleware = createMiddleware<HonoContext>(
               )
             : scopedDelete
               ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
-              : offersRead
-                ? await allocationOffersReaderGate.decide(
-                    token,
-                    env,
-                    'getSandboxSelectionOptions',
-                    waitUntil
-                  )
-                : readRoute !== null
-                  ? await cloudAgentOperationGate.decide(
-                      token,
-                      env,
-                      readRoute.route,
-                      waitUntil,
-                      readRoute.requestOrg
-                    )
-                  : await pendingInteractionsReaderGate.decide(
-                      token,
-                      env,
-                      'getPendingInteractions',
-                      waitUntil
-                    );
+              : messageResultRead
+                ? await orgMessageResultReaderGate.decide(token, env, 'getMessageResult', waitUntil)
+                : offersRead
+                  ? await allocationOffersReaderGate.decide(token, env, 'getSandboxSelectionOptions', waitUntil)
+                  : readRoute !== null
+                    ? await cloudAgentOperationGate.decide(token, env, readRoute.route, waitUntil, readRoute.requestOrg)
+                    : await pendingInteractionsReaderGate.decide(token, env, 'getPendingInteractions', waitUntil);
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })

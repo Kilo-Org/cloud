@@ -88,6 +88,7 @@ describe('UTS allocation-offers admission', () => {
       c.json({
         offers: c.get('utsAllocationOffersUserId'),
         offersOrg: c.get('utsAllocationOffersOrganizationId'),
+        scopedOrg: c.get('utsSessionReaderOrganizationId'),
         scoped: c.get('utsSessionReaderUserId'),
         userId: c.get('userId'),
       })
@@ -127,6 +128,32 @@ describe('UTS allocation-offers admission', () => {
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
     expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
+  });
+
+  it('accepts an organization message-result grant only on its own exact GET', async () => {
+    const path = '/trpc/getMessageResult';
+    const token = await mint({ scope: 'cloud-agent-next:org-message-result.read' });
+    const overrides = { UTS_ORG_MESSAGE_RESULT_READ_ACCEPT: 'true' };
+    const allowed = await request(token, { path, overrides });
+    expect(allowed.response.status).toBe(200);
+    expect(await allowed.response.json()).toEqual({
+      scoped: claims.sub,
+      scopedOrg: organizationId,
+      userId: claims.sub,
+    });
+    for (const [bearer, target, status] of [
+      [token, { path }, 401],
+      [token, { path, method: 'POST', overrides }, 401],
+      [token, { path: `${path},getSession?batch=1`, overrides }, 401],
+      [token, { path: '/trpc/getSession', overrides }, 403],
+      [await mint(), { path, overrides }, 403],
+      [await mint({ scope: 'cloud-agent-next:org-message-result.read', org: undefined }), { path, overrides }, 403],
+    ] as const) {
+      const refused = await request(bearer, target);
+      expect(refused.response.status).toBe(status);
+      expect(refused.secret.get).not.toHaveBeenCalled();
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
   it.each<[string, Partial<FixtureClaims>, number]>([

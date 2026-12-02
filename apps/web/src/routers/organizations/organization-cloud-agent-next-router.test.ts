@@ -1135,6 +1135,20 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
         expect(mockSendMessage).not.toHaveBeenCalled();
       }
     });
+    if (procedure === 'getMessageResult') {
+      it('does not fall back to legacy message polling when scoped admission fails', async () => {
+        const env = jest.replaceProperty(process, 'env', {
+          ...process.env,
+          CLOUD_AGENT_ORG_MESSAGE_RESULT_TOKEN_ISSUER: 'uts',
+        });
+        try {
+          await expect(call(owner)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+          expect(mockGetMessageResult).not.toHaveBeenCalled();
+        } finally {
+          env.restore();
+        }
+      });
+    }
 
     it('rejects the wrong worktree before any Worker call', async () => {
       await expect(

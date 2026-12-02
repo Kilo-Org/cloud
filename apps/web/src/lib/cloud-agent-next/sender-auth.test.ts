@@ -145,11 +145,11 @@ describe('Cloud Agent Next Web sender', () => {
     expect(mint).toHaveBeenCalledTimes(1);
   });
 
-  it('mints the exact prepare scope from the local STS issuer to the pinned loopback Worker in development', async () => {
+  it('mints the exact prepare scope from the pinned local STS issuer to the pinned loopback Worker in development', async () => {
     const { mint, mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({
       VERCEL_ENV: undefined,
       VERCEL_TARGET_ENV: undefined,
-      STS_URL: 'http://localhost:8790',
+      STS_URL: 'http://localhost:8825',
       CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
     });
     fetch.mockResolvedValue(Response.json({ result: { data: {} } }));
@@ -161,9 +161,12 @@ describe('Cloud Agent Next Web sender', () => {
     expect(request.redirect).toBe('error');
     expect(request.headers.get(actionHeader)).toBe('Bearer cloud-agent-next:session.prepare');
     expect(request.headers.get('x-internal-api-key')).toBeNull();
+    // The isolated dev-stack grant: the local `web` identity at exactly
+    // LOCAL_STS_ISSUER holds cloud-agent-next:session.prepare (the hosted
+    // staging policy and the production grant stay untouched).
     expect(mintFrom.mock.calls).toEqual([
       [
-        'http://localhost:8790',
+        'http://localhost:8825',
         { audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' },
       ],
     ]);
@@ -171,12 +174,16 @@ describe('Cloud Agent Next Web sender', () => {
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
-  it('refuses development STS to any Worker other than the pinned loopback origin', async () => {
+  it.each([
+    ['any Worker other than the pinned loopback origin', 'http://localhost:8825', 'http://localhost:9999'],
+    ['any STS origin other than the pinned local issuer', 'http://localhost:8790', 'http://localhost:8794'],
+    ['a 127.0.0.1 spelling of the local issuer', 'http://127.0.0.1:8825', 'http://localhost:8794'],
+  ])('refuses development STS to %s', async (_label, stsUrl, workerUrl) => {
     const { mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({
       VERCEL_ENV: undefined,
       VERCEL_TARGET_ENV: undefined,
-      STS_URL: 'http://localhost:8790',
-      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:9999',
+      STS_URL: stsUrl,
+      CLOUD_AGENT_NEXT_API_URL: workerUrl,
     });
     await expect(new CloudAgentNextClient(userBearer).health()).rejects.toThrow();
     expect(mintFrom).not.toHaveBeenCalled();

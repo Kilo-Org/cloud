@@ -177,7 +177,12 @@ describe('processDiscordBotMessage session start authorization', () => {
         return { response: 'Here is an answer.', toolCallsMade: [] };
       }
       const toolResult = await input.toolExecutor(spawnToolCall(modelRequestedRepository));
-      return { response: toolResult.content, toolCallsMade: ['spawn_cloud_agent'] };
+      // Mirror runBot: a direct response ends the run verbatim and its
+      // content is never shown to the model.
+      return {
+        response: toolResult.directResponse ?? toolResult.content,
+        toolCallsMade: ['spawn_cloud_agent'],
+      };
     });
     mockRunSessionToCompletion.mockResolvedValue({
       response: 'The session finished.',
@@ -436,11 +441,22 @@ describe('processDiscordBotMessage session start authorization', () => {
     });
   });
 
-  it('issues the installation-bound consent link when no installation grant exists', async () => {
+  it('returns the installation-bound consent link directly, outside model context, when no installation grant exists', async () => {
     const { BotCloudAgentReconnectRequired } = await import('@/lib/bot/cloud-agent-authorization');
     const discordUserId = nextSnowflake();
     await linkDiscordAccount(installationOwner.id, discordUserId);
     mockBotCloudAgentToken.mockRejectedValue(new BotCloudAgentReconnectRequired());
+    let modelFacingContent: string | undefined;
+    let directResponse: string | undefined;
+    mockRunBot.mockImplementationOnce(async input => {
+      const toolResult = await input.toolExecutor(spawnToolCall(modelRequestedRepository));
+      modelFacingContent = toolResult.content;
+      directResponse = toolResult.directResponse;
+      return {
+        response: toolResult.directResponse ?? toolResult.content,
+        toolCallsMade: ['spawn_cloud_agent'],
+      };
+    });
 
     const result = await processDiscordBotMessage(
       `Change something in ${CONNECTED_REPOSITORY}`,
@@ -448,9 +464,10 @@ describe('processDiscordBotMessage session start authorization', () => {
       eventContext(discordUserId)
     );
 
-    expect(result.response).toContain(
-      'https://app.example.test/api/discord/bot-consent?state=fixture'
-    );
+    const consentLink = 'https://app.example.test/api/discord/bot-consent?state=fixture';
+    expect(result.response).toContain(consentLink);
+    expect(directResponse).toContain(consentLink);
+    expect(modelFacingContent).not.toContain(consentLink);
     expect(mockDiscordBotConsentUrl.mock.calls).toEqual([
       [
         {

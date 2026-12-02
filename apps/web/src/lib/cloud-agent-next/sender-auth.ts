@@ -6,6 +6,7 @@ import {
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import {
+  LOCAL_STS_ISSUER,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
@@ -30,8 +31,10 @@ type ResolvedSender = 'legacy' | 'sts' | 'local-sts';
 const localWorkerOrigin = resourceOriginOf('development', 'cloud-agent-next');
 
 function localStsIssuer(): string | null {
-  const issuer = getEnvVariable('STS_URL');
-  return /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(issuer) ? issuer : null;
+  // Exactly the receiver's local issuer: the isolated dev-stack STS whose
+  // local `web` workload identity holds the prepare grant. Any other
+  // loopback STS URL is a different issuer the receiver does not recognize.
+  return getEnvVariable('STS_URL') === LOCAL_STS_ISSUER ? LOCAL_STS_ISSUER : null;
 }
 
 function resolveSender(variable: SenderSwitch, url: string): ResolvedSender {

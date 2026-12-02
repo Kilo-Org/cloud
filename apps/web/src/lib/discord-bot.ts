@@ -191,7 +191,7 @@ async function spawnCloudAgentSession(
     guildId: string;
   },
   requesterInfo?: DiscordRequesterInfo
-): Promise<{ response: string; sessionId?: string }> {
+): Promise<{ response: string; sessionId?: string; direct?: boolean }> {
   console.log(
     '[DiscordBot] spawnCloudAgentSession called with args:',
     JSON.stringify(args, null, 2)
@@ -267,8 +267,11 @@ async function spawnCloudAgentSession(
           subject: sessionRequester.kiloUserId,
           providerAccountId: sessionRequester.discordUserId,
         });
+        // The link is one-time: it goes back as the handler's own reply,
+        // never through the model, which could drop or rewrite it.
         return {
           response: `Reconnect your Kilo account for this Discord server: ${consentUrl}\nThen mention Kilo again.`,
+          direct: true,
         };
       } catch (consentError) {
         console.error('[DiscordBot] Failed to issue the bot consent link:', consentError);
@@ -495,7 +498,9 @@ export async function processDiscordBotMessage(
         cloudAgentSessionId = toolResult.sessionId;
       }
 
-      return { content: toolResult.response };
+      return toolResult.direct
+        ? { content: '', directResponse: toolResult.response }
+        : { content: toolResult.response };
     },
   });
 

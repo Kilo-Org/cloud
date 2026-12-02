@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../secrets';
 import {
   ALL_SECRET_ENV_VARS,
   INTERNAL_SENSITIVE_ENV_VARS,
@@ -155,11 +156,11 @@ export async function buildEnvVars(
       }
     }
 
-    const userEnv = mergeEnvVarsWithSecrets(
-      cleanedEnvVars,
-      cleanedSecrets,
-      env.AGENT_ENV_VARS_PRIVATE_KEY
-    );
+    const privateKey =
+      cleanedSecrets || userConfig.channels || userConfig.googleCredentials
+        ? await readProviderSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY')
+        : undefined;
+    const userEnv = mergeEnvVarsWithSecrets(cleanedEnvVars, cleanedSecrets, privateKey);
 
     // User-provided decrypted secrets are sensitive (they came from encrypted envelopes).
     // User-provided plaintext env vars: classify based on SENSITIVE_KEYS.
@@ -188,8 +189,8 @@ export async function buildEnvVars(
     }
 
     // Layer 4: Decrypt channel tokens and map to container env var names
-    if (userConfig.channels && env.AGENT_ENV_VARS_PRIVATE_KEY) {
-      const channelEnv = decryptChannelTokens(userConfig.channels, env.AGENT_ENV_VARS_PRIVATE_KEY);
+    if (userConfig.channels && privateKey) {
+      const channelEnv = decryptChannelTokens(userConfig.channels, privateKey);
       // All channel tokens are sensitive
       Object.assign(sensitive, channelEnv);
     }
@@ -197,11 +198,11 @@ export async function buildEnvVars(
     // Layer 4b: Decrypt Google credentials (gog config tarball) and pass as env var.
     // Wrapped in try/catch so corrupted credentials don't block container startup —
     // the machine starts without Google access instead of failing entirely.
-    if (userConfig.googleCredentials && env.AGENT_ENV_VARS_PRIVATE_KEY) {
+    if (userConfig.googleCredentials && privateKey) {
       try {
         const tarballBase64 = decryptWithPrivateKey(
           userConfig.googleCredentials.gogConfigTarball,
-          env.AGENT_ENV_VARS_PRIVATE_KEY
+          privateKey
         );
         sensitive.KILOCLAW_GOG_CONFIG_TARBALL = tarballBase64;
         if (userConfig.googleCredentials.email) {

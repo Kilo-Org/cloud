@@ -125,6 +125,7 @@ export const INTERNAL_CALLERS: readonly string[] = [
   'kiloclaw-billing',
   'kiloclaw-inbound-email',
   'model-eval-ingest',
+  'models-health-check',
   'notifications',
   'o11y',
   'pages',

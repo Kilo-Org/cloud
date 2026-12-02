@@ -3,6 +3,16 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn(async () => 'cus_hierarchy_fixture'),
 }));
 
+jest.mock('@/lib/workos', () => ({
+  getWorkOsClient: jest.fn(async () => ({
+    organizations: {
+      getOrganization: jest.fn(async () => {
+        throw Object.assign(new Error('WorkOS organization not found'), { status: 404 });
+      }),
+    },
+  })),
+}));
+
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { createPendingAgreement } from '@/lib/kilo-pass-org/service';
@@ -517,82 +527,61 @@ describe('SSO domain authority writer contract', () => {
     await expect(row).toEqual({ ssoDomain: domain, directoryId });
   });
 
-  for (const blockedRoot of ['old', 'new'] as const) {
-    test(`queues a directory group rebind behind the ${blockedRoot} root domain key`, async () => {
-      const oldDirectoryId = `old-directory-${blockedRoot}-${suffix}`;
-      const newDirectoryId = `new-directory-${blockedRoot}-${suffix}`;
-      const groupId = `group-${blockedRoot}-${suffix}`;
-      const oldDomain = `old-root-${blockedRoot}-${suffix}.test`;
-      const newDomain = `new-root-${blockedRoot}-${suffix}.test`;
+  test('refuses a directory group rebind into another directory', async () => {
+    const oldDirectoryId = `old-directory-${suffix}`;
+    const newDirectoryId = `new-directory-${suffix}`;
+    const groupId = `group-${suffix}`;
+    const oldDomain = `old-root-${suffix}.test`;
+    const newDomain = `new-root-${suffix}.test`;
 
-      const oldRoot = await seedOrganization('Old Directory Root', oldDomain);
-      await db
-        .update(organizations)
-        .set({ directory_id: oldDirectoryId })
-        .where(eq(organizations.id, oldRoot.id));
-      const newRoot = await seedOrganization('New Directory Root', newDomain);
-      await db
-        .update(organizations)
-        .set({ directory_id: newDirectoryId })
-        .where(eq(organizations.id, newRoot.id));
+    const oldRoot = await seedOrganization('Old Directory Root', oldDomain);
+    await db
+      .update(organizations)
+      .set({ directory_id: oldDirectoryId })
+      .where(eq(organizations.id, oldRoot.id));
+    const newRoot = await seedOrganization('New Directory Root', newDomain);
+    await db
+      .update(organizations)
+      .set({ directory_id: newDirectoryId })
+      .where(eq(organizations.id, newRoot.id));
 
-      const child = await seedOrganization('Moving Directory Child', null);
-      await db
-        .update(organizations)
-        .set({
-          parent_organization_id: oldRoot.id,
-          directory_id: oldDirectoryId,
-          directory_group_id: groupId,
-          directory_idp_id: `idp-${blockedRoot}-${suffix}`,
-        })
-        .where(eq(organizations.id, child.id));
+    const child = await seedOrganization('Moving Directory Child', null);
+    await db
+      .update(organizations)
+      .set({
+        parent_organization_id: oldRoot.id,
+        directory_id: oldDirectoryId,
+        directory_group_id: groupId,
+        directory_idp_id: `idp-${suffix}`,
+      })
+      .where(eq(organizations.id, child.id));
 
-      await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toEqual({
-        status: 'required',
-        organizationId: child.id,
-        source: 'direct_parent',
-        sourceOrganizationId: oldRoot.id,
-        domain: oldDomain,
-      });
+    // Moving the child would put one tenant's members under the other tenant's
+    // root, so the write is refused rather than reparented.
+    await expect(
+      upsertDirectorySubOrganization(groupId, {
+        directoryId: newDirectoryId,
+        directoryIdpId: `idp-${suffix}`,
+        name: `Renamed Channel ${suffix}`,
+      })
+    ).rejects.toMatchObject({ code: 'sub_organization_bound_to_other_directory' });
 
-      // The child records no domain of its own, so only the roots' keys can
-      // make this write queue. Holding either one distinguishes the inherited
-      // policy this move changes.
-      const blocker = await holdSsoDomainLocks([blockedRoot === 'old' ? oldDomain : newDomain]);
-      let pending: Promise<{ id: string }> | undefined;
-      try {
-        pending = upsertDirectorySubOrganization(groupId, {
-          directoryId: newDirectoryId,
-          directoryIdpId: `idp-${blockedRoot}-${suffix}`,
-          name: `Renamed Channel ${blockedRoot} ${suffix}`,
-        });
-        await waitForSsoDomainLockWaiter();
-        await releaseLocks(blocker);
-        await pending;
-      } finally {
-        await releaseLocks(blocker);
-        await pending?.catch(() => undefined);
-      }
-
-      const [row] = await db
-        .select({
-          parentId: organizations.parent_organization_id,
-          directoryId: organizations.directory_id,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, child.id));
-      await expect(row).toEqual({ parentId: newRoot.id, directoryId: newDirectoryId });
-      // The fresh read after the waits sees the root the update bound, so the
-      // child inherits the new root's policy.
-      await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toEqual({
-        status: 'required',
-        organizationId: child.id,
-        source: 'direct_parent',
-        sourceOrganizationId: newRoot.id,
-        domain: newDomain,
-      });
+    const [row] = await db
+      .select({
+        parentId: organizations.parent_organization_id,
+        directoryId: organizations.directory_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, child.id));
+    await expect(row).toEqual({ parentId: oldRoot.id, directoryId: oldDirectoryId });
+    await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: child.id,
+      source: 'direct_parent',
+      sourceOrganizationId: oldRoot.id,
+      domain: oldDomain,
     });
-  }
+  });
 
   test.each(['hierarchy', 'row'] as const)(
     'refuses a directory group upsert when deletion wins at the %s lock',

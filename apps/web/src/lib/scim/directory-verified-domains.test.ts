@@ -14,7 +14,9 @@ const { __getOrganization: getOrganization } = jest.requireMock<{ __getOrganizat
   '@workos-inc/node'
 );
 
+import type { Organization } from '@workos-inc/node';
 import {
+  dnsVerifiedDomains,
   listVerifiedDomains,
   VerifiedDomainLookupError,
   VerifiedDomainOwnerMissingError,
@@ -29,6 +31,18 @@ function domain(name: string, state: string, verificationStrategy: string) {
     verificationStrategy,
   };
 }
+
+describe('dnsVerifiedDomains', () => {
+  test('filters an already-fetched organization without asking WorkOS again', () => {
+    getOrganization.mockClear();
+    const organization = {
+      domains: [domain('dns.test', 'verified', 'dns'), domain('manual.test', 'verified', 'manual')],
+    } as Organization;
+
+    expect(dnsVerifiedDomains(organization)).toEqual(['dns.test']);
+    expect(getOrganization).not.toHaveBeenCalled();
+  });
+});
 
 describe('listVerifiedDomains', () => {
   test('keeps every verified domain, whichever strategy reached it', async () => {

@@ -1,5 +1,6 @@
 import { getWorkOsClient } from '@/lib/workos';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
+import { linkWorkOsOrganization } from '@/lib/organizations/workos-organization-link';
 
 export async function run(organizationId: string, workosOrgId: string) {
   if (!organizationId || !workosOrgId) {
@@ -24,6 +25,7 @@ export async function run(organizationId: string, workosOrgId: string) {
     organization: workosOrgId,
     externalId: organizationId,
   });
+  await linkWorkOsOrganization(organizationId, workosOrgId);
   console.log('Successfully linked WorkOS organization to local organization');
   process.exit(0);
 }

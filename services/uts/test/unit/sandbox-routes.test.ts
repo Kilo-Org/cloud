@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  UTS_ENDPOINTS,
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
   UTS_SANDBOX_GRANT_PATH,
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
@@ -23,7 +24,7 @@ import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
  * switch, the caller admission, the request refusals, and the claims of a minted broker token.
  */
 
-const ISSUER = 'http://localhost:8800';
+const ISSUER = UTS_ENDPOINTS.development.issuer;
 const ACCOUNT = 'user-1';
 const GRANT = '0198a3f2-0000-7000-8000-000000000001';
 const ORG = '0198a3f2-0000-7000-8000-000000000002';
@@ -31,7 +32,15 @@ const NOW = 1_800_000_000;
 const PERSONAL = 'kilo-api:profile.read';
 const ORG_SCOPE = 'kilo-api:organizations.write';
 
-const config = { environment: 'development', endpoints: { issuer: ISSUER } } as UtsConfig;
+const config: UtsConfig = {
+  environment: 'development',
+  endpoints: UTS_ENDPOINTS.development,
+  jurisdiction: 'none',
+  relyingParty: { rpId: 'localhost', origins: ['http://localhost:3000'] },
+  extensionReleaseClient: false,
+  managerBaseUrl: null,
+  loginRotation: { status: 'off' },
+};
 
 const caller: ServiceTokenVerifier = async (authorization, scope) => {
   if (authorization === null) return { status: 'missing' };

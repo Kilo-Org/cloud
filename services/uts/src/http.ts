@@ -319,7 +319,12 @@ export async function handleRequest(
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
   }
   if (pathname === UTS_SANDBOX_GRANT_PATH || pathname === UTS_SANDBOX_TOKEN_PATH) {
-    return await handleSandboxRequest(request, pathname, sandboxRouteDeps(env, ctx, config, mint));
+    const sandbox = await handleSandboxRequest(
+      request,
+      pathname,
+      sandboxRouteDeps(env, ctx, config, mint)
+    );
+    if (sandbox !== null) return sandbox;
   }
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);

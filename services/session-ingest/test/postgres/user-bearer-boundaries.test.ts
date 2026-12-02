@@ -67,7 +67,10 @@ const legacySecret = crypto.randomUUID();
 const internalSecret = crypto.randomUUID();
 const shareSecret = crypto.randomUUID();
 const shareBody = { method: 'POST', body: JSON.stringify({ include_new_messages: true }) };
-const diffItem = { type: 'session_diff', data: [{ file: 'fixture.ts', additions: 1 }] };
+const diffItem = {
+  type: 'session_diff',
+  data: [{ file: 'fixture.ts', additions: 1, deletions: 0, patch: '+fixture\n' }],
+};
 
 let client: DrizzleClient;
 let connectionString: string;
@@ -169,7 +172,12 @@ async function seedSession(
   const id = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
   await client.db
     .insert(cli_sessions_v2)
-    .values({ session_id: id, kilo_user_id: owner, public_id: publicId, organization_id: organizationId });
+    .values({
+      session_id: id,
+      kilo_user_id: owner,
+      public_id: publicId,
+      organization_id: organizationId,
+    });
   return id;
 }
 
@@ -184,6 +192,7 @@ async function mintWriteBearer(claims: { org?: string; sid?: string } = {}) {
     aud: 'session-ingest',
     scope: 'session-ingest:sessions.write',
     sub: userId,
+    sid: crypto.randomUUID(),
     ...claims,
   });
 }
@@ -191,7 +200,7 @@ async function mintWriteBearer(claims: { org?: string; sid?: string } = {}) {
 function upload(
   id: string,
   bearer: string,
-  ingestMode = 'legacy-and-uts',
+  ingestMode: string | null = 'legacy-and-uts',
   items: unknown[] = [diffItem]
 ) {
   const body = JSON.stringify({ data: items });
@@ -199,7 +208,7 @@ function upload(
     `/api/session/${id}/ingest`,
     bearer,
     { method: 'POST', body, headers: { 'Content-Length': String(body.length) } },
-    makeEnv({ SESSION_INGEST_UTS_INGEST: ingestMode || undefined })
+    makeEnv({ SESSION_INGEST_UTS_INGEST: ingestMode ?? undefined })
   );
 }
 
@@ -278,6 +287,25 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(ingest).toHaveBeenCalledWith([diffItem], userId, sameOrg, 0, expect.any(Number));
   });
 
+  it('refuses a matching organization bearer after the owner loses membership', async () => {
+    const id = await seedSession(null, userId, otherOrgId);
+    const bearer = await mintWriteBearer({ org: otherOrgId });
+    expect((await upload(id, legacyBearer)).status).toBe(200);
+    await client.db.execute(sql`
+      DELETE FROM organization_memberships WHERE organization_id = ${otherOrgId} AND kilo_user_id = ${userId}
+    `);
+    try {
+      ingest.mockClear();
+      expect((await upload(id, bearer)).status).toBe(404);
+      expect(ingest).not.toHaveBeenCalled();
+    } finally {
+      await client.db.execute(sql`
+        INSERT INTO organization_memberships (organization_id, kilo_user_id, role)
+        VALUES (${otherOrgId}, ${userId}, 'owner');
+      `);
+    }
+  });
+
   it('refuses a UTS upload after the session moves despite a warm personal cache', async () => {
     const id = await seedSession();
     expect((await upload(id, legacyBearer)).status).toBe(200);
@@ -294,14 +322,20 @@ describe('Session Ingest user bearer boundaries', () => {
     const items = [metadata, diffItem];
 
     const scoped = await upload(id, writeBearer, 'legacy-and-uts', items);
-    const legacyOff = await upload(id, legacyBearer, '', items);
+    const legacyOff = await upload(id, legacyBearer, null, items);
     const legacyDual = await upload(id, legacyBearer, 'legacy-and-uts', items);
     expect(scoped.status).toBe(200);
     expect(legacyOff.status).toBe(200);
     expect(legacyDual.status).toBe(200);
     expect(await legacyDual.text()).toBe(await legacyOff.text());
     expect(ingest.mock.calls).toEqual([
-      [[{ type: 'kilo_meta', data: { platform: 'cli' } }, diffItem], userId, id, 0, expect.any(Number)],
+      [
+        [{ type: 'kilo_meta', data: { platform: 'cli' } }, diffItem],
+        userId,
+        id,
+        0,
+        expect.any(Number),
+      ],
       [items, userId, id, 0, expect.any(Number)],
       [items, userId, id, 0, expect.any(Number)],
     ]);

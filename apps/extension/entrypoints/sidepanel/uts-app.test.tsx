@@ -384,7 +384,10 @@ describe('UTS panel account lifecycle', () => {
 
   it('fences a replayed isolation to the owner that started it', async () => {
     state.session = { kind: 'signedOut' };
-    state.storageValues.set('local:kiloAccountOwner', JSON.stringify({ grantId: GRANT_2, subject: SUBJECT }));
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_2, subject: SUBJECT })
+    );
     state.storageValues.set(
       'local:kiloAccountCleanup',
       JSON.stringify({ grant: GRANT_1, label: 'old-owner', mode: 'isolate', reason: 'switch' })

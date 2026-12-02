@@ -266,10 +266,7 @@ export function utsAccessToken(
   });
 }
 
-/*
- * Revokes only the grant this transition signed out; `null` never touches an active grant. A newer
- * sign-in is left untouched, and a leftover `revoking` record (already non-active) is completed.
- */
+/* Revokes only the grant this transition signed out; `null` never touches an active grant. */
 export function signOutUts(
   target: UtsTarget,
   expectedGrantId: string | null
@@ -281,7 +278,7 @@ export function signOutUts(
       return { kind: 'signedOut' };
     }
     if (current.kind === 'active' && current.account.grantId !== expectedGrantId) {
-      // Unspecified or replaced: only the transition that signed this exact grant out may revoke it.
+      // Unspecified or replaced: only this grant's own transition may revoke it.
       return { kind: 'signedOut' };
     }
     if (current.kind === 'active') {

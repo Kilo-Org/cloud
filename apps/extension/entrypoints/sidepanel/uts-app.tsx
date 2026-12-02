@@ -419,9 +419,7 @@ export function UtsApp({
       operation.current = capture;
       void (async () => {
         try {
-          await withStoresLock(() =>
-            runBarrier({ grant, mode: 'clear', reason: 'signout' }, null)
-          );
+          await withStoresLock(() => runBarrier({ grant, mode: 'clear', reason: 'signout' }, null));
         } finally {
           if (operation.current === capture) {
             operation.current = null;
@@ -464,7 +462,10 @@ export function UtsApp({
             return;
           }
           if (pending !== null) {
-            await runBarrier({ ...pending, grant: pending.grant ?? grant.grantId }, signedInState(status));
+            await runBarrier(
+              { ...pending, grant: pending.grant ?? grant.grantId },
+              signedInState(status)
+            );
             return;
           }
           const reads = await Promise.all([readOwner(storage), loadStoredAuth(storage)]).catch(

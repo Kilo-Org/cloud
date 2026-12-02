@@ -6790,14 +6790,11 @@ export const cloud_agent_code_reviews = pgTable(
       )
       .concurrently()
       .where(sql`${table.manual_config} IS NULL`),
-    uniqueIndex('UQ_code_reviews_active_provider_publisher_identity')
-      .on(
-        table.platform_integration_id,
-        table.repo_full_name,
-        table.pr_number,
-        sql`(CASE WHEN ${table.platform} = 'gitlab' THEN COALESCE(${table.provider_repository_id}, '') ELSE '' END)`
-      )
-      .concurrently().where(sql`${table.platform_integration_id} IS NOT NULL
+    uniqueIndex('UQ_cloud_agent_code_reviews_active_provider_publisher').on(
+      table.platform_integration_id,
+      table.repo_full_name,
+      table.pr_number
+    ).where(sql`${table.platform_integration_id} IS NOT NULL
         AND ${table.status} IN ('pending', 'queued', 'running')
         AND (${table.manual_config} IS NULL OR ${table.manual_config}->>'outputMode' = 'provider')`),
     // Manual-start retry identity, one index per owner branch for the same

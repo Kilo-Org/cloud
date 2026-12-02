@@ -4649,7 +4649,7 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
 
   it('persists the NEW secret even when the access-token lookup throws', async () => {
     const configured = {
-      '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z', project_bound: true },
+      '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z', signing_key_version: 'old' },
     };
     await seedPersonalGitLabIntegration(testUser.id, {
       gitlab_instance_url: 'https://gitlab.example.com',
@@ -4668,7 +4668,10 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
       where: eq(platform_integrations.owned_by_user_id, testUser.id),
     });
     expect(integration?.metadata).toMatchObject({
-      configured_webhooks: { '505': { hook_id: 9050, project_bound: false } },
+      configured_webhooks: { '505': { hook_id: 9050 } },
+    });
+    expect(integration?.metadata).not.toMatchObject({
+      configured_webhooks: { '505': { signing_key_version: 'old' } },
     });
   });
 });

@@ -290,9 +290,6 @@ export async function createManualCodeReviewJob(params: {
       platformIntegrationId: source.integrationId,
       repoFullName: source.repoFullName,
       prNumber: source.prNumber,
-      ...(platform === PLATFORM.GITLAB
-        ? { providerRepositoryId: source.providerRepositoryId ?? null }
-        : {}),
     });
     if (activePublisher) {
       throw new TRPCError({
@@ -356,9 +353,6 @@ export async function createManualCodeReviewJob(params: {
           platformIntegrationId: source.integrationId,
           repoFullName: source.repoFullName,
           prNumber: source.prNumber,
-          ...(platform === PLATFORM.GITLAB
-            ? { providerRepositoryId: source.providerRepositoryId ?? null }
-            : {}),
         });
         if (activePublisher) {
           throw new TRPCError({

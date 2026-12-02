@@ -1,6 +1,6 @@
 {
-  "id": "01b9d80f-e283-495b-aa9f-3381d196a875",
-  "prevId": "30beb254-9ea0-4916-9363-2e30010673b9",
+  "id": "d61213c9-3242-42e8-b621-9b5c103b566c",
+  "prevId": "dec97f27-7dd3-4e84-ad34-34316f26aaec",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -6539,8 +6539,8 @@
           "method": "btree",
           "with": {}
         },
-        "UQ_code_reviews_active_provider_publisher_identity": {
-          "name": "UQ_code_reviews_active_provider_publisher_identity",
+        "UQ_cloud_agent_code_reviews_active_provider_publisher": {
+          "name": "UQ_cloud_agent_code_reviews_active_provider_publisher",
           "columns": [
             {
               "expression": "platform_integration_id",
@@ -6559,17 +6559,11 @@
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            },
-            {
-              "expression": "(CASE WHEN \"platform\" = 'gitlab' THEN COALESCE(\"provider_repository_id\", '') ELSE '' END)",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
             }
           ],
           "isUnique": true,
           "where": "\"cloud_agent_code_reviews\".\"platform_integration_id\" IS NOT NULL\n        AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')\n        AND (\"cloud_agent_code_reviews\".\"manual_config\" IS NULL OR \"cloud_agent_code_reviews\".\"manual_config\"->>'outputMode' = 'provider')",
-          "concurrently": true,
+          "concurrently": false,
           "method": "btree",
           "with": {}
         },

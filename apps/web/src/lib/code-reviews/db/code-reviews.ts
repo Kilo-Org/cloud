@@ -2078,7 +2078,6 @@ export async function findActiveProviderPublishingReview(input: {
   platformIntegrationId: string;
   repoFullName: string;
   prNumber: number;
-  providerRepositoryId?: string | null;
 }): Promise<{ id: string } | null> {
   try {
     const [review] = await db
@@ -2089,7 +2088,6 @@ export async function findActiveProviderPublishingReview(input: {
           eq(cloud_agent_code_reviews.platform_integration_id, input.platformIntegrationId),
           eq(cloud_agent_code_reviews.repo_full_name, input.repoFullName),
           eq(cloud_agent_code_reviews.pr_number, input.prNumber),
-          providerRepositoryCondition(input.providerRepositoryId),
           providerPublishingCondition(),
           inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
         )

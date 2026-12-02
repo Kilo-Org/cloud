@@ -1,3 +1,4 @@
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
 import type { MergeRequestPayload } from '../webhook-schemas';
@@ -451,6 +452,15 @@ export async function handleMergeRequestCodeReview(
       { status: 202 }
     );
   } catch (error) {
+    if (
+      getUniqueViolationConstraint(error) ===
+      'UQ_cloud_agent_code_reviews_active_provider_publisher'
+    ) {
+      return NextResponse.json(
+        { message: 'A review is already publishing for this merge request' },
+        { status: 200 }
+      );
+    }
     logExceptInTest('Error processing code review:', error);
     captureException(error, {
       tags: { source: 'merge_request_webhook' },

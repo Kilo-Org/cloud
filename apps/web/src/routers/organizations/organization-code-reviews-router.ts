@@ -1467,7 +1467,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         updatedWebhooks = Object.fromEntries(
           Object.entries(configuredWebhooks).map(([id, hook]) => [
             id,
-            { ...hook, project_bound: false },
+            { ...hook, signing_key_version: undefined },
           ])
         );
         // Re-sync failure MUST NOT lose the new secret: persist it

@@ -29,7 +29,11 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 }));
 
 import { NextRequest } from 'next/server';
-import { deriveGitLabProjectWebhookToken } from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
+import {
+  deriveGitLabProjectWebhookToken,
+  readGitLabProjectWebhookSigningKey,
+} from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { POST } from './route';
 import type { GitLabWebhookIntegration } from '@/lib/integrations/db/platform-integrations';
 
@@ -124,15 +128,22 @@ describe('GitLab webhook route', () => {
     });
   });
 
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
   it('authenticates the configured project against the instance that issued its hook', async () => {
     const row = {
       ...integration(),
       platform: 'gitlab',
       metadata: { webhook_secret: WEBHOOK_SECRET },
     };
+    const read = jest.fn(async () => 'a'.repeat(64));
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
     mockGetIntegrationById.mockResolvedValue(row);
     mockVerifyGitLabWebhookToken.mockImplementation((received, expected) => received === expected);
-    const token = await deriveGitLabProjectWebhookToken(
+    const token = deriveGitLabProjectWebhookToken(
+      await readGitLabProjectWebhookSigningKey(),
       WEBHOOK_SECRET,
       row.id,
       123,
@@ -140,6 +151,7 @@ describe('GitLab webhook route', () => {
     );
     const query = `?integration=${row.id}&project=123`;
 
+    expect(read).toHaveBeenCalledWith('GITLAB_PROJECT_WEBHOOK_SIGNING_KEY', '');
     const accepted = await POST(gitlabRequest(token, mergeRequestPayload(), query));
     expect(accepted.status).toBe(202);
 

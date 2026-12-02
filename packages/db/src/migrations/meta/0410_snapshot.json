@@ -1,5 +1,5 @@
 {
-  "id": "30beb254-9ea0-4916-9363-2e30010673b9",
+  "id": "dec97f27-7dd3-4e84-ad34-34316f26aaec",
   "prevId": "7793d1fc-8463-4a8e-b118-1d75a85948c4",
   "version": "7",
   "dialect": "postgresql",
@@ -6539,74 +6539,6 @@
           "method": "btree",
           "with": {}
         },
-        "UQ_code_reviews_active_provider_publisher_identity": {
-          "name": "UQ_code_reviews_active_provider_publisher_identity",
-          "columns": [
-            {
-              "expression": "platform_integration_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "repo_full_name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "pr_number",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "(CASE WHEN \"platform\" = 'gitlab' THEN COALESCE(\"provider_repository_id\", '') ELSE '' END)",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"cloud_agent_code_reviews\".\"platform_integration_id\" IS NOT NULL\n        AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')\n        AND (\"cloud_agent_code_reviews\".\"manual_config\" IS NULL OR \"cloud_agent_code_reviews\".\"manual_config\"->>'outputMode' = 'provider')",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha": {
-          "name": "UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha",
-          "columns": [
-            {
-              "expression": "platform_integration_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "repo_full_name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "pr_number",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "head_sha",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"cloud_agent_code_reviews\".\"manual_config\" IS NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "UQ_cloud_agent_code_reviews_active_provider_publisher": {
           "name": "UQ_cloud_agent_code_reviews_active_provider_publisher",
           "columns": [
@@ -6881,6 +6813,40 @@
           "isUnique": false,
           "where": "\"cloud_agent_code_reviews\".\"status\" IN ('completed', 'failed', 'cancelled', 'interrupted') AND \"cloud_agent_code_reviews\".\"completed_at\" IS NULL",
           "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha": {
+          "name": "UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha",
+          "columns": [
+            {
+              "expression": "platform_integration_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repo_full_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "pr_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "head_sha",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"cloud_agent_code_reviews\".\"manual_config\" IS NULL",
+          "concurrently": false,
           "method": "btree",
           "with": {}
         }

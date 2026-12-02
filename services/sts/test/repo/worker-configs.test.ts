@@ -670,6 +670,26 @@ describe('worker config rules', () => {
     ]);
   });
 
+  it('accepts a registered development caller only on its isolated local binding', () => {
+    const localName = 'kilo-chat-local';
+    const localBinding = stsBinding('sts-local', { props: { caller: localName } });
+    const policies = [workerBindingPolicy('kilo-chat', ['production'])];
+    const config = consumer({
+      name: 'kilo-chat',
+      env: { local: { name: localName, services: [localBinding] } },
+    });
+    expect(workerConfigProblems([config], policies)).toEqual([]);
+    const staging = consumer({
+      name: 'kilo-chat',
+      env: {
+        staging: { services: [{ ...localBinding, service: 'sts-staging' }] },
+      },
+    });
+    expect(workerConfigProblems([staging], policies)).toContain(
+      `${PATH} (env.staging): STS sets props.caller "kilo-chat-local"; expected the top-level name kilo-chat`
+    );
+  });
+
   it('requires every env block of a config that binds STS to deploy as <name>-<env>', () => {
     const config = consumer({
       services: [stsBinding('sts')],

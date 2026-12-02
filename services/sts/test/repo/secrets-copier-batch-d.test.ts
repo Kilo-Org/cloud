@@ -91,9 +91,10 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
     if (worker.reader.source === 'sts') {
       // The retired binding remains in the manifest under the same name as the bundle key.
       binding = name;
-      expect(storeEntries.map(entry => entry.binding), `${worker.workload}: ${name}`).toContain(
-        binding
-      );
+      expect(
+        storeEntries.map(entry => entry.binding),
+        `${worker.workload}: ${name}`
+      ).toContain(binding);
       const bundle = testBundle(worker.workload, { [name]: `sentinel:${name}` });
       await expect(
         worker.reader.read({ STS: { getBundle: async () => bundle } }, name)

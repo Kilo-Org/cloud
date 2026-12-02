@@ -23,11 +23,15 @@ function rpc(method: string, params: object = {}) {
   });
 }
 
-function caller(exchange: UtsForwardedAuth['kiloApiAuthorization']): UtsForwardedAuth {
+function caller(
+  exchange: UtsForwardedAuth['kiloApiAuthorization'],
+  canInvoke = false
+): UtsForwardedAuth {
   return {
     credential: 'uts',
     kiloUserId: subject,
     clientId: 'kilo-cli',
+    canInvoke,
     kiloApiAuthorization: exchange,
   };
 }
@@ -74,6 +78,43 @@ describe('UTS MCP route authority', () => {
       });
     }
   );
+
+  it('exchanges one invoke target and forwards it for an ordinary call', async () => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: 'ok' } }));
+    await expect(
+      fetchCatalogCall({
+        row: { ...row('models.list') },
+        auth: caller(exchange, true),
+        input: { country: 'RS' },
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).resolves.toBe('ok');
+    expect(exchange).toHaveBeenCalledWith('models.list');
+    expect(fetchImpl).toHaveBeenCalledWith(
+      `${webBaseUrl}/api/trpc/models.list?input=${encodeURIComponent(JSON.stringify({ country: 'RS' }))}`,
+      {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { Accept: 'application/json', Authorization: 'Bearer delegated' },
+      }
+    );
+  });
+
+  it('refuses a guarded row even with the invoke consent', async () => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    await expect(
+      fetchCatalogCall({
+        row: { ...row('debug.badInputError'), debug: true },
+        auth: caller(exchange, true),
+        input: undefined,
+        webBaseUrl,
+        fetchImpl: vi.fn<typeof fetch>(),
+      })
+    ).rejects.toThrow('cannot call');
+    expect(exchange).not.toHaveBeenCalled();
+  });
 
   it.each([
     { route: row('models.list'), input: undefined },
@@ -327,4 +368,55 @@ it('exchanges with the pinned issuer, narrow resource and separate service ident
     expiresInSeconds: 300,
   });
   expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://localhost:8800/token');
+});
+
+it('exchanges one exact invoke target with the call scope', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+    if (typeof init?.body !== 'string') throw new Error('Expected a form body');
+    expect(Object.fromEntries(new URLSearchParams(init.body))).toEqual({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: 'mcp-user',
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      resource: webBaseUrl,
+      scope: 'kilo-api:mcp.call',
+      target: 'models.list',
+    });
+    return Response.json({
+      access_token: 'delegated',
+      issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      token_type: 'Bearer',
+      expires_in: 300,
+      scope: 'kilo-api:mcp.call',
+    });
+  });
+  const exchange = createUtsTokenExchange({
+    environment: 'development',
+    callerToken: async () => ({ status: 'ok', token: 'sts-kilo-mcp' }),
+    fetch: fetchImpl,
+  });
+  await expect(
+    exchange({
+      subjectToken: 'mcp-user',
+      signal: new AbortController().signal,
+      target: 'models.list',
+    })
+  ).resolves.toEqual({ status: 'issued', accessToken: 'delegated', expiresInSeconds: 300 });
+});
+
+it('refuses a malformed invoke target before calling UTS', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const exchange = createUtsTokenExchange({
+    environment: 'development',
+    callerToken: async () => ({ status: 'ok', token: 'sts-kilo-mcp' }),
+    fetch: fetchImpl,
+  });
+  await expect(
+    exchange({
+      subjectToken: 'mcp-user',
+      signal: new AbortController().signal,
+      target: 'models.list,user.getMe',
+    })
+  ).resolves.toEqual({ status: 'failed' });
+  expect(fetchImpl).not.toHaveBeenCalled();
 });

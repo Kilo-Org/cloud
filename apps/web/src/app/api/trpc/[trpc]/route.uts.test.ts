@@ -87,7 +87,11 @@ import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
-import { KILO_API_MCP_READ_SCOPE, UTS_TOKEN_EXCHANGE_ACTOR } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  UTS_TOKEN_EXCHANGE_ACTOR,
+} from '@kilocode/uts-contracts';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
@@ -142,11 +146,13 @@ const registeredPolicy: UtsFixtureScopePolicy = (audience, scope) => {
 };
 
 beforeAll(async () => {
-  fixture = await createUtsFixture([
+  const scopes = [
     ...Object.values(KILO_API_UTS_SCOPES),
     KILO_API_MCP_READ_SCOPE,
-  ]);
-  policyFixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES), registeredPolicy);
+    KILO_API_MCP_CALL_SCOPE,
+  ];
+  fixture = await createUtsFixture(scopes);
+  policyFixture = await createUtsFixture(scopes, registeredPolicy);
 });
 
 beforeEach(() => {
@@ -375,7 +381,7 @@ describe('/api/trpc with an MCP exchange token', () => {
   });
 
   test.each([
-    ['models.list', 401],
+    ['models.list', 403],
     ['user.getMe', 403],
   ])('%s refuses the MCP token', async (path, status) => {
     const response = await query(path, await mcpToken(await insertTestUser()));
@@ -493,6 +499,123 @@ describe('/api/trpc with an MCP exchange token', () => {
       await Promise.all(before.map(response => response.text()))
     );
     expect(mockVerifierState).not.toHaveBeenCalled();
+  });
+});
+
+describe('/api/trpc with an MCP invoke token', () => {
+  function invokeToken(user: User, target: string, claims: Record<string, unknown> = {}) {
+    const iat = Math.floor(Date.now() / 1000);
+    return fixture.token({
+      sub: user.id,
+      client_id: 'https://mcp-client.example.com/client.json',
+      scope: KILO_API_MCP_CALL_SCOPE,
+      act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
+      req: UTS_TOKEN_EXCHANGE_ACTOR,
+      target,
+      sid: crypto.randomUUID(),
+      iat,
+      exp: iat + 300,
+      ...claims,
+    });
+  }
+
+  function getSingle(path: string, token: string, organizationId?: string) {
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+    if (organizationId !== undefined) headers.set(ORGANIZATION_ID_HEADER, organizationId);
+    return trpcGet(new Request(`http://localhost:3000/api/trpc/${path}`, { headers }));
+  }
+
+  function postSingle(
+    path: string,
+    input: unknown,
+    token: string,
+    headers: Record<string, string> = {}
+  ) {
+    return trpcPost(
+      new Request(`http://localhost:3000/api/trpc/${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+          ...headers,
+        },
+        body: JSON.stringify(input),
+      })
+    );
+  }
+
+  test('one ordinary query answers its signed target', async () => {
+    const response = await getSingle('models.list', await invokeToken(await insertTestUser(), 'models.list'));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ result: { data: expect.any(Array) } });
+  });
+
+  test('one ordinary mutation answers its signed target', async () => {
+    const user = await insertTestUser();
+    const response = await postSingle(
+      'agentProfiles.create',
+      { name: `invoke-${crypto.randomUUID()}` },
+      await invokeToken(user, 'agentProfiles.create')
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toHaveProperty('result');
+  });
+
+  test('a token for another target is refused before the procedure runs', async () => {
+    const response = await getSingle(
+      'models.list',
+      await invokeToken(await insertTestUser(), 'models.providerNames')
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  test('a one-entry batch is refused even with a matching target', async () => {
+    const response = await trpcBatch(
+      ['models.list'],
+      await invokeToken(await insertTestUser(), 'models.list')
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  test('a method override is refused even with a matching target', async () => {
+    const response = await postSingle(
+      'models.list',
+      {},
+      await invokeToken(await insertTestUser(), 'models.list'),
+      { 'x-http-method-override': 'GET' }
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  test('a debug procedure is never invokable', async () => {
+    const response = await getSingle(
+      'debug.badInputError',
+      await invokeToken(await insertTestUser(), 'debug.badInputError')
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  test('an org-bound token refuses a procedure input naming another organization', async () => {
+    const user = await insertTestUser();
+    const bound = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const other = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const response = await postSingle(
+      'agentProfiles.create',
+      { name: `invoke-${crypto.randomUUID()}`, organizationId: other.id },
+      await invokeToken(user, 'agentProfiles.create', { org: bound.id }),
+      { [ORGANIZATION_ID_HEADER]: bound.id }
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { data: { bearerRefusal: { error: 'org_mismatch' } } },
+    });
   });
 });
 

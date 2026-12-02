@@ -377,7 +377,9 @@ export async function fetchCatalogCall(options: {
   if (
     auth.credential === 'uts' &&
     (isGuardedRow(row) ||
-      (!auth.canInvoke && (row.kind !== 'query' || !isMcpDelegatedReadPath(row.path))))
+      (row.kind !== 'query' && !auth.canInvoke) ||
+      (!auth.canInvoke && !isMcpDelegatedReadPath(row.path)) ||
+      (isMcpDelegatedReadPath(row.path) && input !== undefined))
   ) {
     throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
   }

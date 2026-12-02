@@ -1,5 +1,7 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   TokenExchangeResponseSchema,
   TokenExchangeSlowDownSchema,
@@ -189,6 +191,71 @@ describe('the broker exchange', () => {
     // The statement named the token id in its audit row, and the signed token carries it.
     expect(claims.jti).toBe(tokenId);
     expect(grants.calls).toHaveLength(1);
+  });
+
+  it('issues a target-bound kilo-api:mcp.call for an invoke consent and signs the target', async () => {
+    const sid = crypto.randomUUID();
+    const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE, sid });
+    const grants = issuedStore();
+    const response = await call(
+      await exchangeRequest(subject, { scope: KILO_API_MCP_CALL_SCOPE, target: 'models.list' }),
+      grants
+    );
+    expect(response.status).toBe(200);
+    const body = TokenExchangeResponseSchema.parse(await response.json());
+    expect(body.scope).toBe(KILO_API_MCP_CALL_SCOPE);
+    const claims = UtsAccessTokenClaimsSchema.parse(
+      (await jwtVerify(body.access_token, createLocalJWKSet(await keySet()))).payload
+    );
+    expect(claims).toMatchObject({
+      sub: ACCOUNT,
+      sid,
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'models.list',
+      act: { sub: 'kilo-mcp' },
+      req: 'kilo-mcp',
+    });
+    const input = grants.calls[0]?.input as DelegatedExchangeInput;
+    expect(input).toMatchObject({
+      subjectScope: KILO_MCP_CATALOG_INVOKE_SCOPE,
+      scope: KILO_API_MCP_CALL_SCOPE,
+      actor: 'kilo-mcp',
+      lifetimeSeconds: 300,
+    });
+  });
+
+  it('lets an invoke consent exchange the two model reads without a target', async () => {
+    const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE });
+    const response = await call(await exchangeRequest(subject));
+    expect(response.status).toBe(200);
+    const body = TokenExchangeResponseSchema.parse(await response.json());
+    expect(body.scope).toBe(KILO_API_MCP_READ_SCOPE);
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    ['the call scope without a target', { scope: KILO_API_MCP_CALL_SCOPE }, 'invalid_request'],
+    [
+      'a malformed target',
+      { scope: KILO_API_MCP_CALL_SCOPE, target: 'models list' },
+      'invalid_request',
+    ],
+    [
+      'a target on the read scope',
+      { target: 'models.list' },
+      'invalid_request',
+    ],
+  ])('refuses %s with no statement', async (_name, fields, error) => {
+    const grants = issuedStore();
+    const response = await call(
+      await exchangeRequest(
+        await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE }),
+        fields
+      ),
+      grants
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe(error);
+    expect(grants.calls).toEqual([]);
   });
 
   it('carries no org when the subject has none, never a new one, and serves a kilo-cli subject', async () => {

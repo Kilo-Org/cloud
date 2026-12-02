@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { STS_BYOK_KMS_CREATE, STS_BYOK_KMS_DECRYPT } from '@kilocode/sts-contracts';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import {
   cacheByokDataKey,
@@ -12,6 +13,7 @@ import {
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { stsServiceToken, stsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const KMS_REQUEST_TIMEOUT_MS = 5000;
 /** One attempt plus two retries for a transient failure. */
@@ -24,10 +26,10 @@ const KMS_TOTAL_BUDGET_MS = 8000;
  * only abort and would replace the specific error of the attempt before it with a timeout. */
 const KMS_MIN_ATTEMPT_BUDGET_MS = 500;
 
-type ByokKmsClientConfig = {
-  url: string;
-  token: string;
-};
+type ByokKmsClientConfig = { url: string } & (
+  | { auth: 'sts' }
+  | { auth: 'legacy'; token: string }
+);
 
 const CreatedDataKeySchema = z.object({
   data_key: z.string().min(1),
@@ -42,11 +44,31 @@ async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
   if (!url) throw new Error('BYOK_KMS_SERVICE_URL is required');
 
+  const auth = getEnvVariable('BYOK_KMS_SENDER_AUTH');
+  if (auth === 'sts') {
+    if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
+      throw new Error('BYOK_KMS_SENDER_AUTH=sts requires Vercel production');
+    }
+    const target = URL.canParse(url) ? new URL(url) : null;
+    if (
+      target?.protocol !== 'https:' ||
+      target.origin !== getEnvVariable('BYOK_KMS_EXPECTED_ORIGIN') ||
+      target.username ||
+      target.password ||
+      target.search ||
+      target.hash
+    ) {
+      throw new Error('BYOK KMS URL must match BYOK_KMS_EXPECTED_ORIGIN for STS auth');
+    }
+    return { url: `${target.origin}${target.pathname.replace(/\/+$/, '')}`, auth };
+  }
+  if (auth && auth !== 'legacy') throw new Error('BYOK_KMS_SENDER_AUTH must be legacy or sts');
+
   const token = await readServerSecret('BYOK_KMS_SERVICE_TOKEN').catch(() => '');
   if (!token)
     throw new Error('BYOK_KMS_SERVICE_TOKEN is required when BYOK_KMS_SERVICE_URL is set');
 
-  return { url: url.replace(/\/+$/, ''), token };
+  return { url: url.replace(/\/+$/, ''), auth: 'legacy', token };
 }
 
 /** A timeout or a connection failure: the only transport failures a repeat can change. */
@@ -75,15 +97,44 @@ function retryAfterMs(response: Response, now: number): number | null {
 async function attemptKmsRequest(
   config: ByokKmsClientConfig,
   url: string,
+  route: '/data-key' | '/decrypt',
   init: RequestInit,
   timeoutMs: number
 ): Promise<KmsAttempt> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  let token: string;
+  if (config.auth === 'legacy') {
+    token = config.token;
+  } else {
+    const timeout = Promise.withResolvers<never>();
+    const onAbort = () => timeout.reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      token = await Promise.race([
+        stsServiceToken(
+          'production',
+          route === '/data-key' ? STS_BYOK_KMS_CREATE : STS_BYOK_KMS_DECRYPT
+        ),
+        timeout.promise,
+      ]);
+    } catch (error) {
+      const failure = stsTokenFailure(error);
+      return {
+        kind: 'error',
+        error: new Error('BYOK KMS STS credential unavailable'),
+        retryable: failure.reason === 'unavailable' || isTransientKmsError(error),
+      };
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
   try {
     const response = await fetch(url, {
       ...init,
       cache: 'no-store',
-      headers: { ...init.headers, authorization: `Bearer ${config.token}` },
-      signal: AbortSignal.timeout(timeoutMs),
+      headers: { ...init.headers, authorization: `Bearer ${token}` },
+      ...(config.auth === 'sts' ? { redirect: 'manual' } : {}),
+      signal,
     });
     return { kind: 'response', response };
   } catch (error) {
@@ -93,16 +144,17 @@ async function attemptKmsRequest(
 
 async function sendToKms(
   config: ByokKmsClientConfig,
-  url: string,
+  route: '/data-key' | '/decrypt',
   init: RequestInit
 ): Promise<unknown> {
   const deadline = Date.now() + KMS_TOTAL_BUDGET_MS;
+  const url = `${config.url}${route}`;
   let failure: unknown;
   for (let attempt = 1; ; attempt++) {
     const remainingMs = deadline - Date.now();
     if (attempt > 1 && remainingMs < KMS_MIN_ATTEMPT_BUDGET_MS) throw failure;
     const timeoutMs = Math.min(KMS_REQUEST_TIMEOUT_MS, remainingMs);
-    const outcome = await attemptKmsRequest(config, url, init, timeoutMs);
+    const outcome = await attemptKmsRequest(config, url, route, init, timeoutMs);
 
     let error: unknown;
     let retryable: boolean;
@@ -155,7 +207,7 @@ export async function createByokDataKey({
   const config = await getByokKmsClientConfig();
 
   return CreatedDataKeySchema.parse(
-    await sendToKms(config, `${config.url}/data-key`, {
+    await sendToKms(config, '/data-key', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...context, actor_user_id: actorUserId }),
@@ -195,7 +247,7 @@ export async function decryptByokEnvelope(
 
   // The KMS request is always sent, in parallel with the cache read, so every decrypt reaches the
   // service. A cache hit does not wait for it and ignores its result; a miss uses it.
-  const kmsRequest = sendToKms(config, `${config.url}/decrypt`, {
+  const kmsRequest = sendToKms(config, '/decrypt', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(byokDataKeyBinding(envelope, context)),

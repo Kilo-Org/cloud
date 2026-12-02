@@ -51,8 +51,6 @@ export type UtsTicketRedeemer = {
   ): Promise<{ status: string; redemption?: unknown }>;
 };
 
-import { z } from 'zod';
-
 const redemptionSchema = z.strictObject({
   sub: z.string().min(1).max(255),
   sid: z.uuid(),

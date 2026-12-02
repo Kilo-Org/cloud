@@ -83,7 +83,10 @@ notifications.get('/notifications', async c => {
       );
     } catch (thrown) {
       if (thrown instanceof LiveTicketError)
-        return c.json({ error: { code: thrown.code, message: thrown.message } }, thrown.status);
+        return c.json(
+          { error: { code: thrown.code, message: thrown.message } },
+          thrown.status === 503 ? 503 : thrown.status === 401 ? 401 : 400
+        );
       throw thrown;
     }
     const headers = new Headers(c.req.raw.headers);

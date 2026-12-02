@@ -454,7 +454,10 @@ describe('authorize with a UTS access token', () => {
   });
   const fixture = createUtsFixture();
 
-  async function utsAuthorize(claims: Partial<FixtureClaims> = {}, overrides: Partial<AuthEnv> = {}) {
+  async function utsAuthorize(
+    claims: Partial<FixtureClaims> = {},
+    overrides: Partial<AuthEnv> = {}
+  ) {
     const { feed, mint } = await fixture;
     const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER, ...claims });
     const pending: Promise<unknown>[] = [];
@@ -496,7 +499,14 @@ describe('authorize with a UTS access token', () => {
   it('never falls back between bearer families', async () => {
     // A legacy Worker grant is refused in uts-only mode.
     expect(
-      await errorCode(await authorize(dataRequest(await grant()), env({ USER_BEARER_ACCEPT: 'uts-only' }), undefined, gate))
+      await errorCode(
+        await authorize(
+          dataRequest(await grant()),
+          env({ USER_BEARER_ACCEPT: 'uts-only' }),
+          undefined,
+          gate
+        )
+      )
     ).toEqual({ status: 401, code: 'invalid_grant' });
     // A UTS token is refused in legacy-only mode.
     expect(await errorCode(await utsAuthorize({}, { USER_BEARER_ACCEPT: undefined }))).toEqual({

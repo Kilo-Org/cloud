@@ -3,12 +3,7 @@ import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import {
-  AUTH_CLOCK_SKEW_SECONDS,
-  syncSigningKey,
-  verifySyncToken,
-  type Principal,
-} from '../auth';
+import { AUTH_CLOCK_SKEW_SECONDS, syncSigningKey, verifySyncToken, type Principal } from '../auth';
 import type { Env } from '../env';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
 import {

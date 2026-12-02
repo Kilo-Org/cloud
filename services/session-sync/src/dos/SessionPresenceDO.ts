@@ -21,7 +21,7 @@ import {
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { verifyLiveTicket, type LiveTicket } from '../live/ticket';
+import { verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import {
   isBoundedJson,
   sessionIDSchema,

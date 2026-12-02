@@ -154,7 +154,8 @@ live.get('/sessions/:id/live', async c => {
         : error('invalid_ticket', 'A valid session ticket is required', 401);
     }
     const principal = redeemedPrincipal(redeemed.redemption.sub, redeemed.redemption.org);
-    if (!principal.success) return error('invalid_ticket', 'A valid session ticket is required', 401);
+    if (!principal.success)
+      return error('invalid_ticket', 'A valid session ticket is required', 401);
     const denied =
       (await rateLimit(c.env.USER_REQUEST_LIMITER, principal.data.userID)) ??
       (await authorizeSession(c.env, principal.data, id.data));
@@ -285,9 +286,7 @@ live.get('/presence', async c => {
       'presenceConnect',
       'rpc',
       () =>
-        getPresenceStub(c.env, principal.data.userID).fetch(
-          withTicket(c.req.raw, internal.ticket)
-        ),
+        getPresenceStub(c.env, principal.data.userID).fetch(withTicket(c.req.raw, internal.ticket)),
       principal.data.tenant.type
     );
   }

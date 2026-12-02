@@ -3,7 +3,7 @@ import {
   type MintBinding,
   type ServiceTokens,
 } from '@kilocode/service-token-client';
-import { STS_WEB_MODELS_HEALTH_READ } from '@kilocode/sts-contracts';
+import { MODELS_HEALTH_OUTCOME_HEADER, STS_WEB_MODELS_HEALTH_READ } from '@kilocode/sts-contracts';
 
 type Env = {
   STS: MintBinding;
@@ -25,8 +25,12 @@ export default {
       redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
     });
+    const verdict = response.headers.get(MODELS_HEALTH_OUTCOME_HEADER);
+    let outcome = 'failed';
+    if (response.status === 200) outcome = verdict === 'healthy' ? 'healthy' : 'indeterminate';
+    else if (response.status === 503 && verdict === 'unhealthy') outcome = 'unhealthy';
     await response.body?.cancel();
-    console.log(JSON.stringify({ event: 'models_health_probe', status: response.status }));
-    if (!response.ok) throw new Error('Model health probe did not return a success status');
+    console.log(JSON.stringify({ event: 'models_health_probe', status: response.status, outcome }));
+    if (outcome !== 'healthy') throw new Error(`Model health probe: ${outcome}`);
   },
 } satisfies ExportedHandler<Env>;

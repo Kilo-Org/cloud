@@ -4,6 +4,12 @@ import { z } from 'zod';
 import { queryAnalyticsEngine, sqlDateTime, sqlString } from '@/lib/cloudflare/analytics-engine';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import { MODELS_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
@@ -160,6 +166,14 @@ export async function GET(request: Request): Promise<Response> {
     }
   );
   if (auth instanceof Response) return auth;
+  if (auth.credential === 'legacy') {
+    observeInternalAuth(
+      'web',
+      'models_health',
+      'legacy_shared_secret',
+      callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
+    );
+  }
 
   const { searchParams } = new URL(request.url);
   // Optional `at` parameter: ISO 8601 timestamp to anchor the query window.
@@ -239,7 +253,13 @@ export async function GET(request: Request): Promise<Response> {
           queryExecutionTimeMs,
         },
       },
-      { status, headers: NO_STORE_HEADERS }
+      {
+        status,
+        headers: {
+          ...NO_STORE_HEADERS,
+          [MODELS_HEALTH_OUTCOME_HEADER]: hasSignificantDrop ? 'unhealthy' : 'healthy',
+        },
+      }
     );
   } catch (error) {
     captureException(error, {
@@ -257,7 +277,10 @@ export async function GET(request: Request): Promise<Response> {
           queryExecutionTimeMs: -1,
         },
       },
-      { status: 200, headers: NO_STORE_HEADERS }
+      {
+        status: 200,
+        headers: { ...NO_STORE_HEADERS, [MODELS_HEALTH_OUTCOME_HEADER]: 'indeterminate' },
+      }
     );
   }
 }

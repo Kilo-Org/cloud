@@ -719,6 +719,8 @@ export const STS_WEB_MODELS_HEALTH_READ = {
   scope: 'web:models-health.read',
 } as const;
 
+export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
+
 /** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
 export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   audience: 'web',

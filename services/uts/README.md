@@ -753,9 +753,10 @@ for an organization). It replaces the web app's `/api/internal/bot-token` and it
   (`botTokenCallers` in `src/sts-callers.ts`). A valid token from a workload with no policy gets a
   bare `403 insufficient_scope`. The development entry takes the stand-in bearer
   `uts-dev-sts:<workload>:uts:bot-token.mint`.
-- **Request.** JSON `{ "account": "bot-internal-…" | "bot-webhook-…", "audience":
-  "kilo-gateway", "scope": "kilo-gateway:inference" }`: one account, one audience and one scope of
-  it per call. A workload that calls two services mints one token per audience.
+- **Request.** JSON `{ "account": "bot-internal-bouncer-watch", "audience": "kilo-gateway",
+  "scope": "kilo-gateway:inference" }`: one account, one audience and one scope of it per call.
+  The account is an internal bot id or a product bot id (`bot-webhook-<organization uuid>`). A
+  workload that calls two services mints one token per audience.
 - **Answer.** `200 { access_token, token_type: "Bearer", expires_in, audience, scope }`, no refresh
   token. The token carries `sub` (the bot account), `client_id` and `req` (the workload), `org`
   (the policy's organization), `scope`, `aud`, `env`, `jti` and `bot_user: true`; no `sid`,

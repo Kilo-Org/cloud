@@ -856,6 +856,22 @@ describe('server runtime credential proxy', () => {
       vi.unstubAllGlobals();
     }
   });
+  it('restores only the bot lease root through the ingest binding without forwarding the bearer', async () => {
+    const root = 'ses_12345678901234567890123456';
+    const binding = vi.fn<(request: Request) => Promise<Response>>().mockResolvedValue(new Response(null, { status: 404 }));
+    const env = Object.assign(createEnv(), { SESSION_INGEST: { fetch: binding } });
+    const lease = { token: 'fixture-runtime-bearer', botRuntime: true, runtimeAuthorization: { userId: 'usr_proxy', authorizationId: '11111111-1111-4111-8111-111111111111', resourceId: 'workspace_proxy' } };
+    env.SANDBOX_SESSION.get.mockReturnValue({
+      resolveRuntimeCredentialProxyGrant: async (_handle: string, _proof: string, destination: string) => destination === 'ingest-binding' ? lease : null,
+    });
+    const authorization = `Bearer ${await handle(root)}`;
+    const request = (id: string) => new Request(`https://worker.test/api/runtime-credential-proxy/ingest/api/session/${id}/export`, { headers: { Authorization: authorization, 'X-Kilo-User-Id': 'not-the-owner' } });
+    expect((await fetchWorker(request('ses_99999999999999999999999999'), env)).status).toBe(401);
+    expect((await fetchWorker(request(root), env)).status).toBe(404);
+    const requests = binding.mock.calls.map(([sent]) => ({ path: new URL(sent.url).pathname, headers: Object.fromEntries(sent.headers) }));
+    expect(requests).toEqual([{ path: `/internal/session/${root}/export`, headers: { 'x-kilo-user-id': 'usr_proxy' } }]);
+  });
+
 
   it('routes verified facade requests and leaves non-handles to ordinary routing', async () => {
     const env = Object.assign(createEnv(), { WORKER_URL: 'https://worker.test' });

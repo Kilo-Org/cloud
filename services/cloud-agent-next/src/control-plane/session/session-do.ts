@@ -1672,11 +1672,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async resolveRuntimeCredentialProxyGrant(
     handle: string,
     originProof?: string,
-    destination?: RuntimeTokenDestination | 'session-sync'
+    destination?: RuntimeTokenDestination | 'ingest-binding'
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
-    const target = destination === 'session-sync'
-      ? this.metadata && hasBotRuntimeAuthorization(this.metadata) ? 'kilo-gateway' : 'session-ingest'
+    const botRuntime = this.metadata !== null && hasBotRuntimeAuthorization(this.metadata);
+    const target = destination === 'ingest-binding'
+      ? botRuntime ? 'kilo-gateway' : 'session-ingest'
       : RuntimeTokenDestinationSchema.optional().parse(destination);
     let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
@@ -1727,8 +1728,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // that scope resolution serves, through a surviving member.
       localDenial = fenceOutcome;
     }
-    if (local)
-      return localScopeView === undefined ? local : { ...local, scopeView: localScopeView };
+    if (local) {
+      if (!botRuntime && localScopeView === undefined) return local;
+      return { ...local, ...(botRuntime ? { botRuntime: true } : {}), ...(localScopeView === undefined ? {} : { scopeView: localScopeView }) };
+    }
     if (this.hasSharedScope()) {
       // A caller without a destination cannot be served under a split issuer
       // mode, so it never asks the scope members. An invalid mode throws here.

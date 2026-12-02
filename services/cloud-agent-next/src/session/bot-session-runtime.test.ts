@@ -26,8 +26,8 @@ const session = vi.hoisted(() => ({
 
 vi.mock(import('../internal-service-auth.js'), async importOriginal => ({
   ...(await importOriginal()),
-  verifyServiceToken: async (_env: Env, credential: string | null) =>
-    credential === 'Bearer web-fixture' ? { ok: true, workload: 'web' } : { ok: false, status: 401, reason: 'invalid' },
+  verifyServiceToken: async (_env, credential) =>
+    credential === 'Bearer web-fixture' ? { ok: true, workload: 'web' } : { ok: false, status: 401, reason: 'invalid', response: new Response(null, { status: 401 }) },
 }));
 vi.mock(import('@kilocode/worker-utils/sts-sender'), async importOriginal => ({
   ...(await importOriginal()),
@@ -138,6 +138,7 @@ const doCtx = {
 } as unknown as DurableObjectState;
 
 function resetRuntime() {
+  session.reserve.mockReset();
   stored.clear();
   session.metadata = null;
   session.send.mockReset().mockResolvedValue({ type: 'queued' });
@@ -187,6 +188,13 @@ beforeAll(() => {
 afterAll(() => { vi.unstubAllGlobals(); });
 
 describe('installation grants at the Cloud Agent Worker boundary', () => {
+  it('does not reserve a runtime while the receiver is off', async () => {
+    resetRuntime();
+    const response = await request('prepareSession', await launchToken(), prepareBody, { ...env, UTS_BOT_WORK_GRANT_ACCEPT: undefined });
+    expect(response.status).not.toBe(200);
+    expect(stored.size).toBe(0);
+  });
+
   it('prepares and initiates a prompt using the session delegation, not the incoming JWT', async () => {
     resetRuntime();
     const token = await launchToken();
@@ -211,6 +219,18 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     const response = await request('initiateFromKilocodeSessionV2', await launchToken(overrides), { cloudAgentSessionId: sessionId });
     expect(response.status).toBe(403);
     expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it('continues only under the same active grant, without creating a second delegation', async () => {
+    resetRuntime();
+    expect((await request('prepareSession', await launchToken(), prepareBody)).status).toBe(200);
+    const scope = 'cloud-agent-next:slack.session.continue';
+    const input = { cloudAgentSessionId: sessionId, prompt: 'Continue the review' };
+    const reenrolled = await launchToken({ scope, sid: 'b017737e-487c-4ea7-87dc-740fc87cd982' });
+    expect((await request('sendMessageV2', reenrolled, input)).status).toBe(403);
+    const sameGrant = await launchToken({ scope });
+    expect((await request('sendMessageV2', sameGrant, input)).status).toBe(200);
+    expect(session.reserve).toHaveBeenCalledTimes(1);
   });
 
   it('refuses renewal for another session without replacing its backing lease', async () => {

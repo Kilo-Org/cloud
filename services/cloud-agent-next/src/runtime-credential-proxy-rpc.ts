@@ -41,6 +41,7 @@ export type RuntimeProxyBacking = Pick<RuntimeAuthorization, 'id' | 'userId' | '
 export type RuntimeProxyCredential = {
   token: string;
   organizationId?: string;
+  botRuntime?: true;
   runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
   scopeView?: ScopeGrantView;
 };

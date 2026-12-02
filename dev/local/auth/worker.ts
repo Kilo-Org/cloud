@@ -45,6 +45,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       BENCHMARK_ROUTING_TABLES_SENDER_AUTH: 'sts',
       BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts',
+      AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
     },
   },
   'auto-routing-benchmark': {
@@ -61,7 +62,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: { BACKEND_CREDENTIAL_ACCEPT: 'sts-only' },
   },
   'event-service': { feed: true },
-  'git-token-service': { caller: 'git-token-service-dev', profile: 'dev' },
+  'git-token-service': {
+    caller: 'git-token-service-dev',
+    profile: 'dev',
+    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
+  },
   'kilo-chat': {
     caller: 'kilo-chat-local',
     profile: 'local',
@@ -94,7 +99,12 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
     },
   },
-  'session-sync': { caller: 'session-sync', feed: true, profile: 'local' },
+  'session-sync': {
+    caller: 'session-sync',
+    feed: true,
+    profile: 'local',
+    vars: { SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'false' },
+  },
   'user-data-export': {
     caller: 'user-data-export',
     feed: true,

@@ -515,9 +515,9 @@ export type Env = {
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
-   * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
-   * bundle over the `STS` binding). Absent means `secrets-store`; see secrets.ts. Never read the
-   * credential fields below directly.
+   * Where every runtime secret read goes outside production: `secrets-store` (the bindings below)
+   * or `sts` (the bundle over the `STS` binding). Absent means `secrets-store`. Production ignores
+   * it and always reads STS; see secrets.ts. Never read the credential fields below directly.
    */
   SECRETS_SOURCE?: string;
   /**

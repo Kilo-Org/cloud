@@ -1,33 +1,26 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  jest,
-} from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { Organization, User } from '@kilocode/db/schema';
-import {
-  platform_integrations,
-  platform_oauth_credentials,
-} from '@kilocode/db/schema';
+import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import type * as KiloTokenSigningModule from '@/lib/auth/kilo-token-signing';
-import type { ForgeBrowserSession } from './forge-token-mint';
+import type { ForgeAccountToken, ForgeBrowserSession } from './forge-token-mint';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual = jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server');
   return { ...actual, GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test' };
 });
 
-const mockMint = jest.fn();
-const mockSignLegacy = jest.fn(async () => 'legacy-bounded-token');
+const mockMint = jest.fn<
+  (session: ForgeBrowserSession, organizationId: string) => Promise<ForgeAccountToken>
+>();
+const mockSignLegacy = jest.fn<(kiloUserId: string, options: unknown) => Promise<string>>(
+  async () => 'legacy-bounded-token'
+);
 jest.mock('./forge-token-mint', () => ({ mintForgeAccountToken: mockMint }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   ...jest.requireActual<typeof KiloTokenSigningModule>('@/lib/auth/kilo-token-signing'),
@@ -142,7 +135,10 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
       mint: session(user.id),
     });
 
-    expect(mockMint).toHaveBeenCalledWith(expect.objectContaining({ deferred: true }), organization.id);
+    expect(mockMint).toHaveBeenCalledWith(
+      expect.objectContaining({ deferred: true }),
+      organization.id
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(String(url)).toBe(

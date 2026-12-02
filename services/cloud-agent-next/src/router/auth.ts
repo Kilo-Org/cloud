@@ -40,7 +40,9 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-function customerProcedure(utsPath?: 'getPreparationAttempts' | 'deleteWorktree') {
+type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
+
+function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
     if (ctx.cloudAgentAuthority) {
       throw new TRPCError({
@@ -52,9 +54,11 @@ function customerProcedure(utsPath?: 'getPreparationAttempts' | 'deleteWorktree'
       path === utsPath
         ? utsPath === 'deleteWorktree'
           ? ctx.utsSoleWorktreeDeleteUserId
-          : ctx.utsSessionReaderUserId
+          : utsPath === 'getSandboxSelectionOptions'
+            ? ctx.utsAllocationOffersUserId
+            : ctx.utsSessionReaderUserId
         : undefined;
-    if (!scopedUserId && (!ctx.userId || !ctx.authToken)) {
+    if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'Authentication required',
@@ -67,6 +71,9 @@ function customerProcedure(utsPath?: 'getPreparationAttempts' | 'deleteWorktree'
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
 export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
+export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
+  'getSandboxSelectionOptions'
+);
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority

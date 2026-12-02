@@ -9,6 +9,7 @@ import {
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserRecoveryBinding,
+  UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -137,7 +138,6 @@ export type KiloWebClient = {
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
 
-// Deploy Web before UTS; the previous issuer does not send the deadline.
 const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
 
 /** The clock-free order of a session's times, and its liveness by this server's clock. */
@@ -393,6 +393,7 @@ export function createKiloWebClient(config: {
           UTS_BROWSER_SESSION_TOKEN_PATH,
           {
             session_handle: handle,
+            [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
             scope: UTS_BROWSER_SESSION_READ_SCOPE,
             resource: config.issuer,
           },
@@ -431,6 +432,7 @@ export function createKiloWebClient(config: {
           UTS_BROWSER_SESSION_TOKEN_PATH,
           {
             session_handle: handle,
+            [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
             scope: target.scope,
             resource,
             ...(target.org === undefined ? {} : { org: target.org }),

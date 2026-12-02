@@ -128,6 +128,7 @@ const minted = (scopes: string[], sessionOverrides: Partial<WebSession> = {}) =>
   const value = session(sessionOverrides);
   return {
     session: value,
+    mintTime: new Date(),
     subjectId: value.subject,
     orgId: null,
     orgRole: null,
@@ -721,6 +722,7 @@ describe('browser-session API', () => {
       mint: async () => ({
         outcome: 'issued',
         sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt * 1000),
         sessionDeadline: new Date((mintedAt + 30) * 1000 + 999),
         subjectId: SUBJECT,
         orgId: null,
@@ -734,7 +736,11 @@ describe('browser-session API', () => {
     const ok = await call(
       formRequest(
         path('token'),
-        await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
+        await fields('token', {
+          scope: 'uts:browser-session.read',
+          resource: ISSUER,
+          include_session_deadline: 'true',
+        })
       ),
       webDeps(sessions, { now: () => mintedAt * 1000 })
     );
@@ -750,6 +756,18 @@ describe('browser-session API', () => {
       scope: 'uts:browser-session.read',
       stepUp: false,
     });
+
+    const legacy = await call(
+      formRequest(
+        path('token'),
+        await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
+      ),
+      webDeps(sessions, { now: () => mintedAt * 1000 })
+    );
+    const oldResponse = BrowserSessionTokenSchema.omit({ session_deadline: true }).parse(
+      await legacy.json()
+    );
+    expect(decodeJwt(oldResponse.access_token).exp).toBe(mintedAt + 30);
 
     for (const [extra, error] of [
       [{ scope: 'kilo-api:profile.read', resource: 'http://localhost:3000' }, 'invalid_scope'],
@@ -770,7 +788,7 @@ describe('browser-session API', () => {
       );
       expect(await errorOf(refused)).toBe(error);
     }
-    expect(sessions.calls).toHaveLength(1);
+    expect(sessions.calls).toHaveLength(2);
   });
 
   it('refuses a session with no positive token lifetime before signing', async () => {
@@ -781,6 +799,7 @@ describe('browser-session API', () => {
         ...minted([scope]),
         outcome: 'issued',
         sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt * 1000),
         sessionDeadline: new Date(mintedAt * 1000),
       }),
     });
@@ -797,6 +816,26 @@ describe('browser-session API', () => {
     expect(await errorOf(refused)).toBe('invalid_session');
   });
 
+  it('refuses a token that expires between the mint check and the signer', async () => {
+    const signedAt = now();
+    const scope = 'uts:browser-session.read';
+    const sessions = fakeSessions({
+      mint: async () => ({
+        ...minted([scope]),
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        mintTime: new Date((signedAt - 30) * 1000),
+        sessionDeadline: new Date((signedAt - 1) * 1000),
+      }),
+    });
+    const response = await call(
+      formRequest(path('token'), await fields('token', { scope, resource: ISSUER })),
+      webDeps(sessions, { now: () => (signedAt - 5) * 1000 })
+    );
+    expect(response.status).toBe(401);
+    expect(await errorOf(response)).toBe('invalid_session');
+  });
+
   it('mints an organization-bound token only as the statement allows, and refuses a bad org', async () => {
     const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
     const scope = 'git-token-service:bitbucket.repositories.read';
@@ -805,6 +844,7 @@ describe('browser-session API', () => {
       mint: async () => ({
         outcome: 'issued',
         sessionId: SESSION_ID,
+        mintTime: new Date(),
         sessionDeadline: session().idleExpiresAt,
         subjectId: SUBJECT,
         orgId: org,
@@ -816,7 +856,10 @@ describe('browser-session API', () => {
       }),
     });
     const ok = await call(
-      formRequest(path('token'), await fields('token', { scope, resource, org })),
+      formRequest(
+        path('token'),
+        await fields('token', { scope, resource, org, include_session_deadline: 'true' })
+      ),
       webDeps(sessions)
     );
     const body = BrowserSessionTokenSchema.parse(await ok.json());

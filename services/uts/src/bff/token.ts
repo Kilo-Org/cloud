@@ -74,7 +74,7 @@ function stepUpRefusal(scopes: readonly string[], deps: WebClientDeps): Response
 /** Signs the session's tokens with the session id as `sid`, then answers with the session. */
 async function sessionGrant(
   deps: WebClientDeps,
-  minted: Minted,
+  minted: Minted & { mintTime: Date },
   session: WebSession,
   handle: string,
   extra: Record<string, string>
@@ -84,6 +84,7 @@ async function sessionGrant(
   if (stepUp !== null) return stepUp;
   const signed = await signMinted(deps, WEB_CLIENT, session.sessionId, minted, {
     nowMs: deps.now(),
+    issuedAtSeconds: Math.floor(minted.mintTime.getTime() / 1000),
     deadlineSeconds: Math.floor(
       Math.min(session.idleExpiresAt.getTime(), session.expiresAt.getTime()) / 1000
     ),

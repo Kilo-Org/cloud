@@ -68,7 +68,7 @@ export function accessTokenClaims(
 export type SignOutcome =
   | { status: 'signed'; tokens: string[] }
   | { status: 'unavailable' }
-  | { status: 'misconfigured' };
+  | { status: 'misconfigured'; reason?: string };
 
 export type SignerAccess = (
   grantId: string,
@@ -96,7 +96,7 @@ export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
     console.error(
       JSON.stringify({ event: 'uts.mint.sign_refused', signer, reason: result.reason })
     );
-    return { status: 'misconfigured' };
+    return { status: 'misconfigured', reason: result.reason };
   };
 }
 

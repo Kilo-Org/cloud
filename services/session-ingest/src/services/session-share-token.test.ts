@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { testSts } from '../sts-test-fixture';
 import { jwtVerify, SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
 import { eq, inArray } from 'drizzle-orm';
@@ -37,6 +37,8 @@ const input = { org, target: `finding:${finding}`, grant_id: randomUUID() };
 const configId = randomUUID();
 const root = `security-config:${configId}`;
 const rootGrantId = randomUUID();
+const claimToken = randomUUID();
+const attemptTarget = (claim: string) => `${input.target}:${createHash('sha256').update(claim).digest('hex')}`;
 const blockedAt = '2024-01-01T00:00:00Z';
 let key: CryptoKey;
 let olderOwner: string;
@@ -140,7 +142,7 @@ beforeAll(async () => {
     finding_id: finding,
     owned_by_organization_id: org,
     queue_status: 'running',
-    claim_token: randomUUID(),
+    claim_token: claimToken,
     severity_rank: 1,
     queued_at: new Date().toISOString(),
   });
@@ -153,6 +155,7 @@ afterAll(() => {
 it('validates only the enrolled root on an active job under the actual owner', async () => {
   const requestBody = {
     ...input,
+    target: attemptTarget(claimToken),
     grant_id: rootGrantId,
     root,
     scope: 'cloud-agent-next:security-analysis.control',
@@ -178,11 +181,16 @@ it('validates only the enrolled root on an active job under the actual owner', a
     404
   );
   expect((await request({ ...requestBody, org: otherOrg })).status).toBe(404);
+  const nextClaim = randomUUID();
+  await db.update(security_analysis_queue).set({ claim_token: nextClaim }).where(eq(security_analysis_queue.finding_id, finding));
+  expect((await request(requestBody)).status).toBe(404);
+  const nextRequest = { ...requestBody, target: attemptTarget(nextClaim) };
+  expect((await request(nextRequest)).status).toBe(204);
   await db
     .update(security_analysis_queue)
     .set({ queue_status: 'completed' })
     .where(eq(security_analysis_queue.finding_id, finding));
-  expect((await request(requestBody)).status).toBe(404);
+  expect((await request(nextRequest)).status).toBe(404);
 });
 
 describe('security analysis principal resolution', () => {

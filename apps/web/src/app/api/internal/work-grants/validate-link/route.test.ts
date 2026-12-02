@@ -29,9 +29,14 @@ jest.mock('@/lib/internal-api-auth', () => ({
 const START = 'cloud-agent-next:review-session.start';
 const RESUME = 'cloud-agent-next:review-session.resume';
 const installationId = '4242424242';
-const gitlabRepositoryId = '987654321';
+const gitlabProject = 987654321;
+const gitlabInstance = 'https://gitlab.example.test/company';
+const gitlabRepositoryId = `${gitlabInstance}/-/projects/${gitlabProject}`;
 const githubRepositoryId = '555000111';
-const orgRepositoryId = '24681012';
+const orgProject = 24681012;
+const orgRepositoryId = `https://gitlab.com/-/projects/${orgProject}`;
+const repository = (id: number) => ({ id, name: 'review-repository', full_name: 'fixture/review-repository', private: false });
+const githubRepositories = [repository(Number(githubRepositoryId))];
 
 const gitlabIntegrationId = randomUUID();
 const githubIntegrationId = randomUUID();
@@ -236,6 +241,7 @@ beforeAll(async () => {
     github_app_type: 'standard',
     installation_id: installationId,
     lifecycle_state: 'active',
+    repositories: githubRepositories,
   });
   await db.insert(integrations).values([
     {
@@ -244,6 +250,8 @@ beforeAll(async () => {
       platform: 'gitlab',
       integration_type: 'oauth',
       integration_status: 'active',
+      metadata: { gitlab_instance_url: gitlabInstance },
+      repositories: [repository(gitlabProject)],
     },
     {
       id: githubIntegrationId,
@@ -262,6 +270,7 @@ beforeAll(async () => {
       platform: 'gitlab',
       integration_type: 'oauth',
       integration_status: 'active',
+      repositories: [repository(orgProject)],
     },
   ]);
   await db.insert(reviews).values([
@@ -339,6 +348,33 @@ it('validates a reserved queued attempt for a user and for an organization', asy
 
 it('validates a running resume session on the canonical GitHub installation', async () => {
   await expectValid(githubResumed);
+});
+
+it('refuses a GitHub repository removed from the installation or deselected for review', async () => {
+  const installation = eq(installations.id, githubInstallationId);
+  const config = eq(agent_configs.id, githubConfigId);
+  try {
+    await db.update(installations).set({ repositories: [repository(42)] }).where(installation);
+    await expectNotFound(githubResumed);
+    await db.update(installations).set({ repositories: githubRepositories }).where(installation);
+    await db.update(agent_configs).set({ config: { repository_selection_mode: 'selected', selected_repository_ids: [42] } }).where(config);
+    await expectNotFound(githubResumed);
+    await db.update(agent_configs).set({ config: { repository_selection_mode: 'selected', selected_repository_ids: [Number(githubRepositoryId)] } }).where(config);
+    await expectValid(githubResumed);
+  } finally {
+    await db.update(installations).set({ repositories: githubRepositories }).where(installation);
+    await db.update(agent_configs).set({ config: {} }).where(config);
+  }
+});
+
+it('refuses a GitLab integration reconnected to another instance with the same project number', async () => {
+  const integration = eq(integrations.id, gitlabIntegrationId);
+  try {
+    await db.update(integrations).set({ metadata: { gitlab_instance_url: 'https://other.example.test/company' } }).where(integration);
+    await expectNotFound(gitlabQueued);
+  } finally {
+    await db.update(integrations).set({ metadata: { gitlab_instance_url: gitlabInstance } }).where(integration);
+  }
 });
 
 it('refuses a foreign grant, attempt, root, repository or tenant', async () => {

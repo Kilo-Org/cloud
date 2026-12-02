@@ -1,3 +1,7 @@
+import {
+  buildGitLabPlatformRepositoryId,
+  GitLabInstanceUrlError,
+} from '@/lib/integrations/platforms/gitlab/instance-url';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
 import {
@@ -13,15 +17,21 @@ import { UTS_WORK_GRANT_LINK_SCOPE, WorkGrantLinkSchema } from '@kilocode/uts-co
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { alias } from 'drizzle-orm/pg-core';
 import { and, eq, gt, inArray, isNotNull, isNull, ne, notExists, or, sql } from 'drizzle-orm';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 const GRANTS = [{ scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
 const NO_STORE = { 'Cache-Control': 'no-store' };
 const laterAttempt = alias(attempts, 'later_attempt');
+const selectionSchema = z.object({
+  repository_selection_mode: z.enum(['all', 'selected']).optional(),
+  selected_repository_ids: z.array(z.union([z.number(), z.string()])).optional(),
+});
+const gitLabMetadataSchema = z.object({ gitlab_instance_url: z.string().optional() });
 
 type WorkGrantLink = z.infer<typeof WorkGrantLinkSchema>;
 
 async function activeFinding(input: WorkGrantLink): Promise<boolean> {
+  const [, findingId, attemptId] = input.target.split(':');
   const [config] = await db
     .select({ config: agent_configs.config })
     .from(findings)
@@ -35,7 +45,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
     )
     .where(
       and(
-        eq(findings.id, input.target.slice('finding:'.length)),
+        eq(findings.id, findingId),
         input.org === null
           ? isNull(findings.owned_by_organization_id)
           : eq(findings.owned_by_organization_id, input.org),
@@ -43,6 +53,8 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
         sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
         sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
         inArray(queue.queue_status, ['pending', 'running']),
+        sql`encode(sha256(convert_to(${queue.claim_token}, 'UTF8')), 'hex') = ${attemptId}`,
+        sql`${queue.claim_token} ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'`,
         eq(agent_configs.id, input.root.slice('security-config:'.length)),
         eq(agent_configs.agent_type, 'security_scan'),
         eq(agent_configs.platform, 'github'),
@@ -55,11 +67,20 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
 }
 
 async function activeReview(input: WorkGrantLink): Promise<boolean> {
-  const [, integrationId, repositoryId] = input.root.split(':');
+  const offset = 'review-installation:'.length;
+  const separator = input.root.indexOf(':', offset);
+  const integrationId = input.root.slice(offset, separator);
+  const repositoryId = input.root.slice(separator + 1);
   if (!integrationId || !repositoryId) return false;
   const attemptId = input.target.slice('review-attempt:'.length);
   const [match] = await db
-    .select({ id: attempts.id })
+    .select({
+      platform: integrations.platform,
+      metadata: integrations.metadata,
+      integrationRepositories: integrations.repositories,
+      githubRepositories: installations.repositories,
+      config: agent_configs.config,
+    })
     .from(attempts)
     .innerJoin(reviews, eq(reviews.id, attempts.code_review_id))
     .innerJoin(
@@ -133,7 +154,34 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
       )
     )
     .limit(1);
-  return match !== undefined;
+  if (!match) return false;
+  const selection = selectionSchema.safeParse(match.config);
+  if (!selection.success) return false;
+  const repositories =
+    match.platform === 'github' ? match.githubRepositories : match.integrationRepositories;
+  let localRepositoryId = repositoryId;
+  if (match.platform === 'gitlab') {
+    const metadata = gitLabMetadataSchema.safeParse(match.metadata ?? {});
+    const projectId = Number(repositoryId.slice(repositoryId.lastIndexOf('/') + 1));
+    if (!metadata.success || !Number.isSafeInteger(projectId) || projectId <= 0) return false;
+    try {
+      if (
+        buildGitLabPlatformRepositoryId({ instanceUrl: metadata.data.gitlab_instance_url, projectId }) !==
+        repositoryId
+      ) {
+        return false;
+      }
+    } catch (error) {
+      if (error instanceof GitLabInstanceUrlError) return false;
+      throw error;
+    }
+    localRepositoryId = String(projectId);
+  }
+  if (!repositories?.some(repository => String(repository.id) === localRepositoryId)) return false;
+  const selected = selection.data.repository_selection_mode === 'selected';
+  return selected
+    ? selection.data.selected_repository_ids?.some(id => String(id) === localRepositoryId) === true
+    : match.platform !== 'bitbucket';
 }
 
 export async function POST(request: Request): Promise<Response> {

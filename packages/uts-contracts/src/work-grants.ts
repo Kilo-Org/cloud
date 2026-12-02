@@ -21,6 +21,12 @@ export const UtsWorkGrantTargetSchema = z
   .max(512)
   .regex(/^[^\s\p{Cc}]+$/u);
 export const UtsFindingTargetSchema = z.templateLiteral(['finding:', z.uuid()]);
+const SecurityAttemptTargetSchema = z.templateLiteral([
+  'finding:',
+  z.uuid(),
+  ':',
+  z.string().regex(/^[0-9a-f]{64}$/),
+]).refine(target => target === target.toLowerCase());
 export const UtsInstallationTargetSchema = z.templateLiteral(['installation:', z.uuid()]);
 export const BotRuntimeSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
 export const BotRuntimeIssueSchema = z.strictObject({
@@ -47,7 +53,11 @@ export const UtsReviewInstallationTargetSchema = z.templateLiteral([
   'review-installation:',
   z.uuid(),
   ':',
-  z.union([z.string().regex(/^[1-9][0-9]{0,19}$/), z.uuid()]),
+  z.union([
+    z.string().regex(/^[1-9][0-9]{0,19}$/),
+    z.uuid(),
+    z.string().regex(/^https:\/\/[^\s\p{Cc}]+\/-\/projects\/[1-9][0-9]*$/u),
+  ]),
 ]);
 export const UtsReviewAttemptTargetSchema = z.templateLiteral(['review-attempt:', z.uuid()]);
 
@@ -58,7 +68,7 @@ export const UtsWorkGrantRootTargetSchema = z.union([
 
 const SecurityRunInput = z.strictObject({
   grant_id: z.uuid(),
-  target: UtsFindingTargetSchema,
+  target: SecurityAttemptTargetSchema,
   scope: z.enum([
     'cloud-agent-next:security-analysis.control',
     'kilo-gateway:security-analysis.inference',

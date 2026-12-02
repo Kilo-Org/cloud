@@ -139,7 +139,8 @@ describe('work source exchange', () => {
   const scope = 'cloud-agent-next:security-analysis.control';
   const actor = 'security-auto-analysis';
   const grant = crypto.randomUUID();
-  const target = `finding:${crypto.randomUUID()}`;
+  const finding = `finding:${crypto.randomUUID()}`;
+  const target = `${finding}:${'a'.repeat(64)}`;
   const parent = crypto.randomUUID();
   const root = `security-config:${crypto.randomUUID()}`;
   const org = crypto.randomUUID();
@@ -183,7 +184,7 @@ describe('work source exchange', () => {
             ? 'valid'
             : 'not_found',
         resolvePrincipal: async input =>
-          input.org === org && input.target === target && input.grant_id === grant
+          input.org === org && input.target === finding && input.grant_id === grant
             ? { status: 'resolved', subject: resolved }
             : { status: 'not_found' },
       },
@@ -205,7 +206,7 @@ describe('work source exchange', () => {
   }
 
   it('binds the selected principal, actor and grant target, and refuses exchanging the issued JWT', async () => {
-    const response = await exchangeBound(grant);
+    const response = await exchangeBound(grant.toUpperCase());
     expect(response.status).toBe(200);
     const body = TokenExchangeResponseSchema.parse(await response.json());
     const { payload } = await jwtVerify(body.access_token, createLocalJWKSet(await keySet()), {
@@ -231,7 +232,7 @@ describe('work source exchange', () => {
   });
 
   it('refuses a changed target and a destination for another actor', async () => {
-    const otherTarget = await exchangeBound(grant, { target: `finding:${crypto.randomUUID()}` });
+    const otherTarget = await exchangeBound(grant, { target: `${finding}:${'b'.repeat(64)}` });
     expect(await errorOf(otherTarget)).toBe('invalid_grant');
     const otherActor = await exchangeBound(grant, {
       scope: 'cloud-agent-next:webhook.org-bot.execute',

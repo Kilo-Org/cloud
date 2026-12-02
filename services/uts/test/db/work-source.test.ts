@@ -115,7 +115,7 @@ it('enrolls only with live browser authority and single-use client assertion', a
   expect(await enroll(hash)).toEqual({ outcome: 'invalid_session', grant_id: null });
 });
 
-it('binds exchange to the exact source and prevents unbound mint and direct table writes', async () => {
+it('refuses exchange of parentless review sources and disallows direct table writes', async () => {
   const account = await insertAccount(owner);
   const { hash } = await browserAuthority(account);
   const grant = await enrolled(hash);
@@ -146,11 +146,7 @@ it('binds exchange to the exact source and prevents unbound mint and direct tabl
   ]) {
     expect(await sqlStateOf(() => app.query(statement, [grant]))).toBe('42501');
   }
-  expect(await exchange(grant)).toMatchObject({
-    outcome: 'issued',
-    subject_id: account,
-    org_id: null,
-  });
+  expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
 });
 
 it('derives the Webhook bot at the issuer from the enrolled organization', async () => {
@@ -214,8 +210,15 @@ it('requires Web resolution of a Security organization principal and rechecks me
     org,
   };
   await membership(authorizer, org, 'owner');
-  const grant = await enrolled(hash, source);
-  expect(await exchange(grant, source)).toMatchObject({
+  const root = await enrolled(hash, { ...source, kind: 'root', target: `security-config:${randomUUID()}` });
+  const { rows } = await app.query<{ grant_id: string }>(
+    `SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id`,
+    [environment, root, source.actor, source.purpose, source.scope, source.kind, source.target]
+  );
+  const grant = rows[0]?.grant_id;
+  if (!grant) throw new Error('Missing derived grant');
+  expect(await exchange(grant, source)).toMatchObject({ outcome: 'validate_link', parent_grant_id: root });
+  expect(await exchange(grant, source, null, true)).toMatchObject({
     outcome: 'resolve_principal',
     token_id: null,
     subject_id: null,
@@ -223,12 +226,12 @@ it('requires Web resolution of a Security organization principal and rechecks me
   });
   const resolved = await insertAccount(owner);
   await membership(resolved, randomUUID(), 'owner');
-  expect(await exchange(grant, source, resolved)).toMatchObject({
+  expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
     token_id: null,
   });
   await membership(resolved, org, 'admin');
-  expect(await exchange(grant, source, resolved)).toMatchObject({
+  expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
     token_id: null,
   });
@@ -236,7 +239,7 @@ it('requires Web resolution of a Security organization principal and rechecks me
     "UPDATE uts.org_memberships SET role = 'member' WHERE org_id = $1 AND account_id = $2",
     [org, resolved]
   );
-  expect(await exchange(grant, source, resolved)).toMatchObject({
+  expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'issued',
     subject_id: resolved,
     org_id: org,
@@ -245,7 +248,7 @@ it('requires Web resolution of a Security organization principal and rechecks me
     "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1 AND account_id = $2",
     [org, resolved]
   );
-  expect(await exchange(grant, source, resolved)).toMatchObject({
+  expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
     token_id: null,
   });
@@ -268,7 +271,6 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
     outcome: 'not_found',
     feed_entries: [],
   });
-  expect(await exchange(grant)).toMatchObject({ outcome: 'issued' });
   const first = await revoke(review.actor, review.target);
   expect(first).toMatchObject({
     outcome: 'revoked',

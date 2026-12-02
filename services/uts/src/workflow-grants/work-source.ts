@@ -9,9 +9,7 @@ import {
   UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
-  UtsFindingTargetSchema,
   UtsInstallationTargetSchema,
-  UtsReviewAttemptTargetSchema,
   UtsReviewInstallationTargetSchema,
   UtsSecurityConfigTargetSchema,
   WorkGrantDeriveSchema,
@@ -50,14 +48,7 @@ export function workSourceEnrollment(input: {
     (purpose === 'security-auto-analysis' &&
       UtsSecurityConfigTargetSchema.safeParse(target).success) ||
     (purpose === 'code-review' && UtsReviewInstallationTargetSchema.safeParse(target).success);
-  if (
-    !root &&
-    purpose === 'security-auto-analysis' &&
-    !UtsFindingTargetSchema.safeParse(target).success
-  )
-    return null;
-  if (!root && purpose === 'code-review' && !UtsReviewAttemptTargetSchema.safeParse(target).success)
-    return null;
+  if (!root && (purpose === 'security-auto-analysis' || purpose === 'code-review')) return null;
   if (
     (purpose === 'slack-bot' || purpose === 'github-bot' || purpose === 'discord-bot') &&
     !UtsInstallationTargetSchema.safeParse(target).success
@@ -210,7 +201,7 @@ export async function exchangeWorkSource(input: {
     if (stored.outcome === 'resolve_principal') {
       const request = SecurityPrincipalRequestSchema.parse({
         org: stored.org_id,
-        target,
+        target: target.split(':', 2).join(':'),
         grant_id: grantId,
       });
       const resolved = await service.resolvePrincipal(request);

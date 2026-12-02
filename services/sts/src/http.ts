@@ -37,7 +37,7 @@ import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs
 import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
-import { JWKS_SNAPSHOT_PATH } from './jwks-snapshot';
+import { importSnapshotKey, JWKS_SNAPSHOT_PATH, signJwksSnapshot } from './jwks-snapshot';
 import {
   IdentityVerifier,
   type DeniedReason,
@@ -309,6 +309,10 @@ async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
   return keys === null ? unavailableResponse() : jsonResponse({ keys }, 200, 'no-store');
 }
 
+let signedSnapshotCache:
+  | { issuer: string; version: string; revokedKids: string; jws: string; expiresAt: number }
+  | undefined;
+
 /**
  * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
  * with the dedicated Ed25519 key as a compact JWS (`application/jose`). `issued_at` is fixed
@@ -323,6 +327,33 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
     return new Response('not found', { status: 404, headers: { 'cache-control': 'no-store' } });
   }
 
+  if (config.jwksSnapshotSigner === 'worker') {
+    const issuedAt = Date.now();
+    const key = await importSnapshotKey(env.JWKS_SNAPSHOT_SIGNING_KEY_PKCS8);
+    if (key === null) return unavailableResponse();
+    const keys = await tokenKeySetKeys(env, config);
+    if (keys === null) return unavailableResponse();
+    const jws = await signJwksSnapshot({
+      issuer: config.issuer,
+      keyVersion,
+      issuedAt,
+      keys,
+      signingKey: key,
+    });
+    return jws === null ? unavailableResponse() : snapshotResponse(jws);
+  }
+
+  const revokedKids = config.revokedTokenKids.join(',');
+  const cached = signedSnapshotCache;
+  if (
+    cached?.issuer === config.issuer &&
+    cached.version === keyVersion &&
+    cached.revokedKids === revokedKids &&
+    cached.expiresAt > Date.now()
+  ) {
+    return snapshotResponse(cached.jws);
+  }
+
   const result = await callWithDeadline(
     () =>
       withDORetry(
@@ -332,11 +363,25 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
       ),
     TOKEN_KEY_SET_DEADLINE_MS
   );
-  if (result.status !== 'answered' || result.value.jws === null) {
+  if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
     console.warn('sts: jwks snapshot is unavailable');
     return unavailableResponse();
   }
-  return new Response(result.value.jws, {
+  const { jws, cacheUntil } = result.value;
+  if (cacheUntil !== undefined && cacheUntil > Date.now()) {
+    signedSnapshotCache = {
+      issuer: config.issuer,
+      version: keyVersion,
+      revokedKids,
+      jws,
+      expiresAt: Math.min(cacheUntil, Date.now() + 5_000),
+    };
+  }
+  return snapshotResponse(jws);
+}
+
+function snapshotResponse(jws: string): Response {
+  return new Response(jws, {
     status: 200,
     headers: { 'content-type': 'application/jose', 'cache-control': 'no-store' },
   });

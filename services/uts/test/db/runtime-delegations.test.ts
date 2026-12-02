@@ -18,6 +18,7 @@ import {
   resourceOriginOf,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -242,6 +243,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   if (!grant) throw new Error('Missing consent fixture grant');
   const id = randomUUID();
   const workspace = `workspace_${id}`;
+  const botDeadline = now + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
   const publish = vi.fn(async () => 'published' as const);
   let current = true;
   const botRuntime: BotRuntime = {
@@ -259,14 +261,14 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
         ? 'valid'
         : 'invalid',
   };
-  async function register(scope = launchScope, cutoff = deadline) {
+  async function register({ scope = launchScope, cutoff = botDeadline, sessionId = workspace, jti = id, bundle = cachedBundle } = {}) {
     const launch = await new SignJWT({
       iss: config.endpoints.issuer,
       aud: 'cloud-agent-next',
       sub: account,
       sid: grant,
       client_id: 'kilo-web',
-      jti: randomUUID(),
+      jti,
       scope,
       target,
       workflow_grant: true,
@@ -284,7 +286,7 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
         headers: { Authorization: 'Bearer workspace.fixture' },
         body: JSON.stringify({
           launch_token: launch,
-          session_id: workspace,
+          session_id: sessionId,
           session_deadline: cutoff,
         }),
       }),
@@ -295,14 +297,15 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
             ? { status: 'verified', workload: actor }
             : { status: 'invalid' },
         keys: async () => ({ status: 'found', key }),
-        pepper,
+        pepper: delegationId => pepper(delegationId, bundle),
         windows: newExchangeWindows(),
         now: () => now * 1000,
       }
     );
   }
 
-  await invalidGrant(await register('cloud-agent-next:slack.session.continue'));
+  await invalidGrant(await register({ scope: 'cloud-agent-next:slack.session.continue' }));
+  await invalidGrant(await register({ sessionId: `workspace_${randomUUID()}` }));
   const first = await register();
   expect(first.status).toBe(200);
   const reply = TokenExchangeResponseSchema.parse(await first.json());
@@ -314,11 +317,12 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     target: workspace,
     scope: KILO_GATEWAY_INFERENCE_SCOPE,
     act: { sub: 'cloud-agent-next' },
-    exp: deadline,
+    exp: now + 300,
   });
   const retry = await register();
   expect(TokenExchangeResponseSchema.parse(await retry.json()).delegation_id).toBe(id);
-  await invalidGrant(await register(launchScope, deadline + 1));
+  await invalidGrant(await register({ cutoff: botDeadline + 1 }));
+  await invalidGrant(await register({ cutoff: botDeadline - 1 }));
 
   current = false;
   await invalidGrant(await act(id, { botRuntime }));
@@ -331,12 +335,32 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     sid: id,
     workflow_root: grant,
     target: workspace,
-    exp: deadline,
+    exp: now + 390,
   });
   expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
   expect(publish).toHaveBeenCalledWith([expect.objectContaining({ kind: 'workflow_grant', id })]);
   await invalidGrant(await act(id, { botRuntime }));
   await invalidGrant(await register());
+
+  const stoppedId = randomUUID();
+  expect((await act(stoppedId, { operation: 'revoke', botRuntime })).status).toBe(204);
+  await invalidGrant(await register({ jti: stoppedId, sessionId: `workspace_${stoppedId}` }));
+
+  const oldId = randomUUID();
+  expect((await register({ jti: oldId, sessionId: `workspace_${oldId}` })).status).toBe(200);
+  try {
+    await owner.query('SELECT uts.advance_runtime_delegation_pepper($1, 1)', [environment]);
+    await invalidGrant(await act(oldId, { botRuntime, bundle: cachedBundle }));
+    await invalidGrant(await act(oldId, { botRuntime, bundle: rotatedBundle }));
+    const newId = randomUUID();
+    expect((await register({ jti: newId, sessionId: `workspace_${newId}`, bundle: rotatedBundle })).status).toBe(200);
+    const stale = await act(newId, { botRuntime, bundle: cachedBundle });
+    expect(stale.status).toBe(503);
+    expect(await stale.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect((await act(newId, { botRuntime, bundle: rotatedBundle })).status).toBe(200);
+  } finally {
+    await owner.query('UPDATE uts.runtime_delegation_pepper_generations SET generation = 1 WHERE environment = $1', [environment]);
+  }
 });
 
 describe('Cloud Agent runtime delegation', () => {

@@ -68,6 +68,7 @@ AS $$
 DECLARE
   lease uts.bot_runtime_delegations%ROWTYPE;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('bot_runtime:' || p_environment || ':' || p_id::text, 0));
   PERFORM FROM uts.runtime_delegation_pepper_generations
   WHERE environment = p_environment AND generation = p_generation FOR SHARE;
   IF NOT FOUND THEN
@@ -75,6 +76,7 @@ BEGIN
   END IF;
   IF p_id = p_grant OR p_deadline <= clock_timestamp() OR uts.subject_revoked_since(p_subject, p_issued_at)
     OR EXISTS (SELECT FROM uts.runtime_delegation_revoked_keys WHERE kid = p_kid)
+    OR EXISTS (SELECT FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = p_id::text)
     OR NOT EXISTS (
       SELECT FROM uts.bot_runtime_source(p_environment, p_grant, p_scope) AS source
       WHERE source.subject = p_subject AND source.target = p_target
@@ -116,26 +118,34 @@ $$;
 
 CREATE FUNCTION uts.renew_bot_runtime_delegation(
   p_environment text, p_id uuid, p_generation integer, p_tag bytea, p_issued_at timestamptz
-) RETURNS TABLE (grant_id uuid, subject text, organization_id uuid, token_id uuid, lifetime_seconds integer)
+) RETURNS TABLE (outcome text, grant_id uuid, subject text, organization_id uuid, token_id uuid, lifetime_seconds integer)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   lease uts.bot_runtime_delegations%ROWTYPE;
   principal record;
+  active_generation integer;
 BEGIN
-  PERFORM FROM uts.runtime_delegation_pepper_generations
-  WHERE environment = p_environment AND generation = p_generation FOR SHARE;
+  SELECT generation INTO active_generation FROM uts.runtime_delegation_pepper_generations
+  WHERE environment = p_environment FOR SHARE;
   IF NOT FOUND THEN RETURN; END IF;
   SELECT * INTO lease FROM uts.bot_runtime_delegations
-  WHERE id = p_id AND environment = p_environment
-    AND pepper_generation = p_generation AND pepper_tag = p_tag
+  WHERE id = p_id AND environment = p_environment AND pepper_generation = active_generation
   FOR SHARE;
   IF NOT FOUND THEN RETURN; END IF;
   SELECT * INTO principal FROM uts.read_bot_runtime_delegation(p_environment, p_id);
   IF NOT FOUND THEN RETURN; END IF;
   lifetime_seconds := least(300, floor(extract(epoch FROM lease.deadline - p_issued_at)))::integer;
   IF lifetime_seconds < 1 THEN RETURN; END IF;
+  IF active_generation IS DISTINCT FROM p_generation THEN
+    outcome := 'pepper_unavailable';
+    lifetime_seconds := NULL;
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  IF lease.pepper_tag IS DISTINCT FROM p_tag THEN RETURN; END IF;
+  outcome := 'issued';
   grant_id := principal.grant_id;
   subject := principal.subject;
   organization_id := principal.organization_id;
@@ -158,17 +168,13 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('bot_runtime:' || p_environment || ':' || p_id::text, 0));
   UPDATE uts.bot_runtime_delegations SET revoked_at = now()
   WHERE id = p_id AND environment = p_environment AND revoked_at IS NULL;
-  IF FOUND THEN
-    INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-    VALUES ('workflow_grant', p_id::text, now() + interval '20 minutes')
-    ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING;
-  END IF;
-  IF EXISTS (SELECT FROM uts.bot_runtime_delegations WHERE id = p_id AND environment = p_environment) THEN
-    RETURN uts.live_feed_entries('workflow_grant', ARRAY[p_id::text]);
-  END IF;
-  RETURN '[]'::jsonb;
+  INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+  VALUES ('workflow_grant', p_id::text, now() + interval '20 minutes')
+  ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING;
+  RETURN uts.live_feed_entries('workflow_grant', ARRAY[p_id::text]);
 END
 $$;
 

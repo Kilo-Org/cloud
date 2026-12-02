@@ -657,7 +657,9 @@ resource and revoke it when that authorization ends. A replacement or resumed re
 new grant ID.
 
 Unattended Security Analysis and Code Review enroll a root on configuration or installation
-enablement. Security targets are `security-config:<config UUID>` → `finding:<finding UUID>`.
+enablement. Security targets are `security-config:<config UUID>` →
+`finding:<finding UUID>:<attempt digest>`, with a lowercase SHA-256 hex digest of the current
+random queue claim. A retry changes the attempt target; never send the claim itself.
 Review targets are `review-installation:<integration UUID>:<provider repository ID>` →
 `review-attempt:<attempt UUID>`. The enrolled root cannot mint. The exact workload sends
 `{grant_id,target,scope}` to `POST /internal/work-grants/derive` with `uts:work-grant.derive`;
@@ -683,9 +685,11 @@ resource checks ship.
 Bot launch grants are ingress credentials, not runtime tokens. Once Cloud Agent has durably
 reserved the workspace, it can issue a lease through `POST /internal/work-grants/runtime` with
 `uts:work-grant.runtime` and `{launch_token,session_id,session_deadline}`. The response follows
-the runtime delegation exchange contract and includes `delegation_id`. The regular delegation
-renew/revoke routes apply. Renewal must still pass the current Web installation link, and the
-lease cannot change the workspace or outlive its original deadline. Enable separately through
+the runtime delegation exchange contract and includes `delegation_id`. The only accepted workspace
+is `workspace_<launch jti>` with deadline `launch iat + 24 hours`. An exact reservation may retry;
+it cannot extend the deadline or mint for another workspace. The regular delegation renew/revoke
+routes apply. Renewal still checks the current Web installation link. Session stop remains effective
+when issuance is disabled, including if stop arrives before the first mint. Enable separately through
 `UTS_BOT_RUNTIME_DELEGATIONS=on` only after the paired Web and Cloud Agent/Gateway paths ship.
 
 ## CI token exchange

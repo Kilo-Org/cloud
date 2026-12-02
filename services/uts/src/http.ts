@@ -297,7 +297,8 @@ export async function handleRequest(
       config.environment !== 'staging';
     if (botIssue && !botEnabled) return jsonResponse({ error: 'not_found' }, 404);
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const binding = botEnabled ? identityStoreBinding(env) : null;
+    const needsBotStore = botEnabled || delegationOperation === 'revoke';
+    const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
         ? {
@@ -308,6 +309,7 @@ export async function handleRequest(
             sign: oauth.deps.sign,
           }
         : undefined;
+    if (needsBotStore && botRuntime === undefined) return temporarilyUnavailable();
     const runtime = oauth.deps.exchange?.runtime;
     if (botIssue) {
       const keys = oauth.deps.exchange?.keys;

@@ -6,6 +6,8 @@ export type HonoContext = {
   Variables: {
     cloudAgentAuthority?: CloudAgentAuthority;
     utsSessionReaderUserId?: string;
+    /** The token's organization, for a scoped read that named one. */
+    utsSessionReaderOrganizationId?: string;
     userId?: string;
     authToken?: string;
     botId?: string;

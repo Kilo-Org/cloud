@@ -4,16 +4,9 @@ import { decodeJwt } from 'jose';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_WEB_CLIENT_ID, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
-import {
-  NEXTAUTH_URL,
-  isResourceTokenIssuanceEnabled,
-} from '@kilocode/web-shared/lib/config.server';
-import {
-  browserSessionSetup,
-  decodeBrowserSessionCookie,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import type { CloudAgentControlScope } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
@@ -43,8 +36,13 @@ const operationSchema = z.enum([
   'sessions.delete',
 ]);
 const legacyRequestSchema = z.object({ organizationId: z.uuid().optional() }).strict();
+/** A mixed-case organization id is canonicalized before it is validated. */
+const canonicalOrganizationIdSchema = z
+  .string()
+  .transform(value => value.toLowerCase())
+  .pipe(z.uuid());
 const utsRequestSchema = z
-  .object({ organizationId: z.uuid().optional(), operation: operationSchema })
+  .object({ organizationId: canonicalOrganizationIdSchema.optional(), operation: operationSchema })
   .strict();
 const responseHeaders = { 'Cache-Control': 'no-store' };
 
@@ -118,14 +116,8 @@ async function postUtsTokenHandler(request: Request) {
     return errorResponse(400, 'Expected an operation and an optional organizationId');
   }
 
-  const {
-    user,
-    authFailedResponse,
-    organizationId,
-    scopedUtsBrowserSession,
-    webSessionId,
-    webSessionPepper,
-  } = await getUserFromAuth({ adminOnly: false });
+  const { user, authFailedResponse, scopedUtsBrowserSession, webSessionId, utsBrowserSession } =
+    await getUserFromAuth({ adminOnly: false });
   if (authFailedResponse) {
     authFailedResponse.headers.set('Cache-Control', 'no-store');
     return authFailedResponse;
@@ -133,40 +125,37 @@ async function postUtsTokenHandler(request: Request) {
   if (
     scopedUtsBrowserSession !== true ||
     webSessionId === undefined ||
-    webSessionPepper === undefined
+    utsBrowserSession === undefined
   ) {
     return errorResponse(401, 'A live browser session is required');
   }
-  if (input.data.organizationId && organizationId && organizationId !== input.data.organizationId) {
+
+  const rawHeaderOrg = request.headers.get(ORGANIZATION_ID_HEADER);
+  const headerOrg =
+    rawHeaderOrg === null ? undefined : canonicalOrganizationIdSchema.safeParse(rawHeaderOrg);
+  if (headerOrg !== undefined && !headerOrg.success) {
+    return errorResponse(400, 'Expected a valid organization id in the organization header');
+  }
+  if (
+    input.data.organizationId !== undefined &&
+    headerOrg?.success === true &&
+    input.data.organizationId !== headerOrg.data
+  ) {
     return errorResponse(400, 'organizationId does not match the organization header');
+  }
+  const org = input.data.organizationId ?? headerOrg?.data;
+  const sessionDeadline = Math.floor(Date.parse(utsBrowserSession.expiresAt) / 1000);
+  if (!Number.isFinite(sessionDeadline)) {
+    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
   }
 
   const setup = browserSessionSetup(undefined, undefined, 'existing');
   if (setup === null) {
     return errorResponse(503, 'Cloud Agent token issuance is unavailable');
   }
-  const authority = await readBrowserAuthority(
-    request.headers.get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
-  );
-  if (authority.kind === 'unavailable') {
-    return errorResponse(503, 'Cloud Agent token issuance is unavailable');
-  }
-  if (
-    authority.kind !== 'current' ||
-    authority.authority.family !== 'uts' ||
-    authority.authority.user_id !== user.id
-  ) {
-    return errorResponse(401, 'A live browser session is required');
-  }
-  const credential = decodeBrowserSessionCookie(authority.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)) {
-    return errorResponse(401, 'A live browser session is required');
-  }
 
   const scope = OPERATION_SCOPES[input.data.operation];
-  const org = input.data.organizationId ?? organizationId;
-  const minted = await setup.client.mintAccountToken(credential.handle, {
+  const minted = await setup.client.mintAccountToken(utsBrowserSession.handle, {
     scope,
     ...(org === undefined ? {} : { org }),
   });
@@ -204,7 +193,8 @@ async function postUtsTokenHandler(request: Request) {
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    claims.exp <= now
+    claims.exp <= now ||
+    claims.exp > sessionDeadline
   ) {
     return errorResponse(503, 'Cloud Agent token issuance is unavailable');
   }

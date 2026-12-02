@@ -713,6 +713,8 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   utsSessionReaderUserId?: string;
+  /** The organization a scoped UTS read named; absent for a personal read. */
+  utsSessionReaderOrganizationId?: string;
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`

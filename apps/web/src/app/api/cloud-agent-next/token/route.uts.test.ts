@@ -1,36 +1,26 @@
 import jwt from 'jsonwebtoken';
-import { NextRequest } from 'next/server';
+import { NextResponse, NextRequest } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   browserSessionSetup,
-  decodeBrowserSessionCookie,
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { POST } from './route';
 
 const ENV_KEY = 'CLOUD_AGENT_CONTROL_TOKEN_ISSUER';
 const WEB_SESSION_ID = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f';
-const PEPPER = 'session-pepper';
+const SESSION_EXPIRES_AT = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 const originalEnv = process.env;
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_URL: 'https://example.test',
   isResourceTokenIssuanceEnabled: jest.fn(() => true),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: jest.fn(),
-  decodeBrowserSessionCookie: jest.fn(),
-}));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
-  isBrowserSessionBindingCurrent: jest.fn(() => true),
-}));
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
-  readBrowserAuthority: jest.fn(),
 }));
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(),
@@ -72,12 +62,10 @@ function token(overrides: Record<string, unknown> = {}) {
   );
 }
 
-function request(body: unknown, authorization?: string) {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (authorization) headers.authorization = authorization;
+function request(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest('https://example.test/api/cloud-agent-next/token', {
     method: 'POST',
-    headers,
+    headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
 }
@@ -88,30 +76,16 @@ function authenticated(overrides: Record<string, unknown> = {}) {
     authFailedResponse: null,
     scopedUtsBrowserSession: true,
     webSessionId: WEB_SESSION_ID,
-    webSessionPepper: PEPPER,
+    utsBrowserSession: { handle: 'synthetic-handle', expiresAt: SESSION_EXPIRES_AT },
     ...overrides,
   } as never);
-}
-
-function liveBrowserSession() {
-  jest.mocked(readBrowserAuthority).mockResolvedValue({
-    kind: 'current',
-    authority: { family: 'uts', user_id: user.id },
-    credential: 'synthetic-credential',
-  } as never);
-  jest.mocked(browserSessionSetup).mockReturnValue(setup() as unknown as BrowserSessionSetup);
-  jest.mocked(isBrowserSessionBindingCurrent).mockReturnValue(true);
-  jest
-    .mocked(decodeBrowserSessionCookie)
-    .mockReturnValue({ handle: 'synthetic-handle', binding: 'b' });
 }
 
 beforeEach(() => {
   process.env = { ...originalEnv, [ENV_KEY]: 'uts' };
   jest.clearAllMocks();
-  jest.mocked(isBrowserSessionBindingCurrent).mockReturnValue(true);
   authenticated();
-  liveBrowserSession();
+  jest.mocked(browserSessionSetup).mockReturnValue(setup() as unknown as BrowserSessionSetup);
   mint.mockResolvedValue({ kind: 'ok', value: token() });
 });
 
@@ -172,8 +146,63 @@ it('binds an organization operation to the requested organization', async () => 
   expect(createControlTokenForRequest).not.toHaveBeenCalled();
 });
 
+it('binds the organization the header alone names', async () => {
+  const org = crypto.randomUUID();
+  mint.mockResolvedValue({ kind: 'ok', value: token({ org }) });
+
+  const response = await POST(
+    request({ operation: 'sessions.read' }, { [ORGANIZATION_ID_HEADER]: org })
+  );
+
+  expect(response.status).toBe(200);
+  expect(mint).toHaveBeenCalledWith('synthetic-handle', {
+    scope: 'cloud-agent-next:sessions.read',
+    org,
+  });
+});
+
+it('canonicalizes a mixed-case organization id in both the header and the body', async () => {
+  const org = crypto.randomUUID();
+  mint.mockResolvedValue({ kind: 'ok', value: token({ org }) });
+
+  const response = await POST(
+    request({ operation: 'sessions.read', organizationId: org.toUpperCase() }, {
+      [ORGANIZATION_ID_HEADER]: org.toUpperCase(),
+    })
+  );
+
+  expect(response.status).toBe(200);
+  expect(mint).toHaveBeenCalledWith('synthetic-handle', {
+    scope: 'cloud-agent-next:sessions.read',
+    org,
+  });
+});
+
+it('refuses a body organization that conflicts with the header', async () => {
+  const response = await POST(
+    request(
+      { operation: 'sessions.read', organizationId: crypto.randomUUID() },
+      { [ORGANIZATION_ID_HEADER]: crypto.randomUUID() }
+    )
+  );
+
+  expect(response.status).toBe(400);
+  expect(mint).not.toHaveBeenCalled();
+});
+
+it('refuses an organization header that is not an organization id', async () => {
+  const response = await POST(
+    request({ operation: 'sessions.read' }, { [ORGANIZATION_ID_HEADER]: 'not-an-organization' })
+  );
+
+  expect(response.status).toBe(400);
+  expect(mint).not.toHaveBeenCalled();
+});
+
 it('retires a bearer caller with 410 and mints nothing', async () => {
-  const response = await POST(request({ operation: 'sessions.read' }, 'Bearer legacy-token'));
+  const response = await POST(
+    request({ operation: 'sessions.read' }, { authorization: 'Bearer legacy-token' })
+  );
 
   expect(response.status).toBe(410);
   expect(await response.json()).toMatchObject({ error: 'use_uts_direct' });
@@ -203,8 +232,8 @@ it('refuses a request with no live scoped browser session', async () => {
   expect(createControlTokenForRequest).not.toHaveBeenCalled();
 });
 
-it('refuses a browser authority that is not the current scoped session', async () => {
-  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended' } as never);
+it('refuses a session the auth resolver did not return', async () => {
+  authenticated({ utsBrowserSession: undefined });
 
   const response = await POST(request({ operation: 'sessions.read' }));
 
@@ -212,12 +241,16 @@ it('refuses a browser authority that is not the current scoped session', async (
   expect(mint).not.toHaveBeenCalled();
 });
 
-it('refuses a stale session binding', async () => {
-  jest.mocked(isBrowserSessionBindingCurrent).mockReturnValue(false);
+it('returns the auth refusal unchanged', async () => {
+  authenticated({
+    user: undefined,
+    authFailedResponse: NextResponse.json({ error: 'refused' }, { status: 401 }),
+  });
 
   const response = await POST(request({ operation: 'sessions.read' }));
 
   expect(response.status).toBe(401);
+  expect(response.headers.get('cache-control')).toBe('no-store');
   expect(mint).not.toHaveBeenCalled();
 });
 
@@ -265,6 +298,23 @@ it('refuses a mint whose claims do not bind this request', async () => {
   expect(createControlTokenForRequest).not.toHaveBeenCalled();
 });
 
+it('refuses a mint that outlives the browser session', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const deadline = now + 300;
+  authenticated({
+    utsBrowserSession: {
+      handle: 'synthetic-handle',
+      expiresAt: new Date(deadline * 1000).toISOString(),
+    },
+  });
+  mint.mockResolvedValue({ kind: 'ok', value: token({ iat: now, exp: deadline + 60 }) });
+
+  const response = await POST(request({ operation: 'sessions.read' }));
+
+  expect(response.status).toBe(503);
+  expect(createControlTokenForRequest).not.toHaveBeenCalled();
+});
+
 it('keeps the legacy exchange when the issuer switch is off', async () => {
   process.env = { ...originalEnv };
   jest.mocked(createControlTokenForRequest).mockResolvedValue({
@@ -273,7 +323,7 @@ it('keeps the legacy exchange when the issuer switch is off', async () => {
     user,
   });
 
-  const response = await POST(request({}, 'Bearer legacy-source'));
+  const response = await POST(request({}, { authorization: 'Bearer legacy-source' }));
 
   expect(response.status).toBe(200);
   expect(mint).not.toHaveBeenCalled();

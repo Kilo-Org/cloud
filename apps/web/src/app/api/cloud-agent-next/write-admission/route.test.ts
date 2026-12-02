@@ -3,7 +3,6 @@ import { TRPCError } from '@trpc/server';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { utsSignedOrganizationId } from '@/lib/trpc/kilo-api-uts-procedures';
 import { POST } from './route';
 

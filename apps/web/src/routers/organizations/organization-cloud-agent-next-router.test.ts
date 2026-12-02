@@ -107,7 +107,8 @@ const mockGenerateCloudAgentAttachmentUploadUrl = jest.fn<
   }) => Promise<{ signedUrl: string; key: string; expiresAt: string }>
 >(() => Promise.resolve({ signedUrl: 'signed', key: 'key', expiresAt: 'expires' }));
 
-const mockGetSession = jest.fn<(cloudAgentSessionId: string) => Promise<{ model?: string }>>();
+const mockGetSession =
+  jest.fn<(cloudAgentSessionId: string, organizationId?: string) => Promise<{ model?: string }>>();
 const mockGetPendingInteractions =
   jest.fn<
     (
@@ -367,6 +368,7 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
 });
 
 let createCaller: (ctx: { user: User; headersList?: Headers; controlPlaneStartedAt?: number }) => {
+  getSession: (input: { organizationId: string; cloudAgentSessionId: string }) => Promise<unknown>;
   getSessionMessagesPage: (
     input: Parameters<CloudAgentNextClient['getSessionMessagesPage']>[0] & {
       organizationId: string;
@@ -1297,6 +1299,32 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
       hasUserByokAvailable: false,
     });
     mockGetSession.mockResolvedValue({ model: 'kilo/paid-model' });
+  });
+
+  it('forwards the canonical organization on a session read without delegated authority', async () => {
+    const user = { id: 'user-1', is_admin: false } as User;
+    const session = {
+      sessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+      userId: user.id,
+      orgId: ORGANIZATION_ID,
+      model: 'kilo/paid-model',
+      execution: null,
+      timestamp: 1,
+      version: 1,
+    };
+    mockGetSession.mockResolvedValueOnce(session);
+    await expect(
+      createCaller({ user }).getSession({
+        organizationId: ORGANIZATION_ID.toUpperCase(),
+        cloudAgentSessionId: session.sessionId,
+      })
+    ).resolves.toMatchObject(session);
+    expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
+      user,
+      'cloud-agent-next',
+      expect.objectContaining({ organizationId: ORGANIZATION_ID })
+    );
+    expect(mockGetSession).toHaveBeenCalledWith(session.sessionId, ORGANIZATION_ID);
   });
 
   it('denies an inaccessible organization session before calling the Worker', async () => {
@@ -2269,7 +2297,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     });
 
     await caller.prepareSession({
-      organizationId: ORGANIZATION_ID,
+      organizationId: ORGANIZATION_ID.toUpperCase(),
       prompt: 'Test prompt',
       mode: 'code',
       model: 'kilo/test-model',

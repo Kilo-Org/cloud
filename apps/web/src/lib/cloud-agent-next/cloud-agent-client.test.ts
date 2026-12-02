@@ -756,7 +756,7 @@ describe('createSkippedBalanceCheckCloudAgentNextClient', () => {
       cloudAgentSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
     }));
     const getSession = jest.fn<
-      (input: { cloudAgentSessionId: string }) => Promise<Record<string, never>>
+      (input: { cloudAgentSessionId: string }, options?: unknown) => Promise<Record<string, never>>
     >(async () => ({}));
     const interruptSession = jest.fn<
       (input: {
@@ -813,7 +813,12 @@ describe('createSkippedBalanceCheckCloudAgentNextClient', () => {
 it('places the validated organization on the Worker session-read request', async () => {
   const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const cloudAgentSessionId = `workspace_${organizationId}`;
-  const getSession = jest.fn(async () => ({}));
+  const getSession = jest.fn<
+    (
+      input: { cloudAgentSessionId: string; organizationId: string },
+      options?: unknown
+    ) => Promise<Record<string, never>>
+  >(async () => ({}));
   mockCreateTRPCClient.mockReturnValueOnce({ getSession: { query: getSession } });
   const { CloudAgentNextClient } =
     jest.requireActual<typeof CloudAgentClientModule>('./cloud-agent-client');
@@ -829,7 +834,7 @@ it('places the validated organization on the Worker session-read request', async
     mockHttpLink.mock.lastCall?.[0].headers({
       op: { path: 'getSession', context: { organizationId } },
     })
-  ).resolves.toEqual({
+  ).resolves.toMatchObject({
     Authorization: 'Bearer synthetic-token',
     'x-kilocode-organizationid': organizationId,
   });

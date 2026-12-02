@@ -1295,13 +1295,13 @@ export class SandboxContainers extends DurableObject<Env> {
     command: ProviderStartupCommand,
     deadlineAt: number
   ): Promise<MainProcessObservation> {
-    let phase: MainProcessProbePhase = 'exec';
+    let phase: MainProcessProbePhase | undefined = Date.now() < deadlineAt ? 'exec' : undefined;
     try {
       const proc = await this.awaitContainerCall(
         container.exec(['cat', '/proc/1/cmdline']),
         deadlineAt
       );
-      phase = 'output';
+      phase = Date.now() < deadlineAt ? 'output' : undefined;
       const output = await this.awaitContainerCall(proc.output(), deadlineAt);
       if (output.exitCode !== 0) {
         return { kind: 'exit_code', identity: 'ambiguous', exitCode: output.exitCode };

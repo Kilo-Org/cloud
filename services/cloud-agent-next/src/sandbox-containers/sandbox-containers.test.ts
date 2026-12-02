@@ -2276,6 +2276,72 @@ describe('SandboxContainers native start confirmation', () => {
     ]);
   });
 
+  it('omits the phase when the next PID 1 exec starts at the deadline', async () => {
+    vi.useFakeTimers();
+    const { diagnostics } = captureLogs();
+    const { instance, container } = setup();
+    container.identityAfterStart = 'sleep';
+    const exec = vi.spyOn(container, 'exec');
+    const deadlineAt = Date.now() + 500;
+    const failed = expect(
+      instance.launchWrapper({
+        command: supervisorStartup(),
+        allocationRef: REF_A,
+        env: {},
+        instance: 'standard-4',
+        deadlineAt,
+      })
+    ).rejects.toThrow('wrapper exec timed out');
+
+    await vi.advanceTimersByTimeAsync(499);
+    expect(exec).toHaveBeenCalledTimes(1);
+    const lateExec = vi.fn(() => new Promise<ExecProcess>(() => {}));
+    exec.mockImplementationOnce(lateExec);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(Date.now()).toBe(deadlineAt);
+    expect(lateExec).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+
+    const lines = diagnostics('supervisor_confirm');
+    expect(lines).toMatchObject([
+      {
+        level: 'warn',
+        fields: { result: 'timeout', checks: 2, finalCutOff: true, lastSeen: 'cmdline' },
+      },
+    ]);
+    expect(lines[0]?.fields).not.toHaveProperty('timeoutPhase');
+  });
+
+  it('omits the phase when PID 1 output starts at the deadline', async () => {
+    vi.useFakeTimers();
+    const { diagnostics } = captureLogs();
+    const { instance, container } = setup();
+    const process = makeExecProcess();
+    const output = vi.spyOn(process, 'output').mockReturnValue(new Promise(() => {}));
+    const admission = new Promise<ExecProcess>(resolve => {
+      setTimeout(() => resolve(process), 90_000);
+    });
+    vi.spyOn(container, 'exec').mockReturnValue(admission);
+    const failed = expect(launch(instance, REF_A)).rejects.toThrow('wrapper exec timed out');
+
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(output).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(output).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+
+    const lines = diagnostics('supervisor_confirm');
+    expect(lines).toMatchObject([
+      {
+        level: 'warn',
+        fields: { result: 'timeout', checks: 1, finalCutOff: true, lastSeen: 'none' },
+      },
+    ]);
+    expect(lines[0]?.fields).not.toHaveProperty('timeoutPhase');
+  });
+
   it('fences a failed running-record write after native startup and never starts or execs on retry', async () => {
     const { instance, container, readRecord, setPutGate } = setup();
     setPutGate(value => {

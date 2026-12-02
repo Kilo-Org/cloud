@@ -26,7 +26,7 @@ export type MainProcessProbePhase = 'exec' | 'output';
 export type MainProcessObservation =
   | { kind: 'cmdline'; identity: MainProcessIdentity; cmdline: Uint8Array }
   | { kind: 'exit_code'; identity: 'ambiguous'; exitCode: number }
-  | { kind: 'deadline'; identity: 'ambiguous'; phase: MainProcessProbePhase }
+  | { kind: 'deadline'; identity: 'ambiguous'; phase: MainProcessProbePhase | undefined }
   | { kind: 'error'; identity: 'ambiguous'; error: unknown };
 
 const MAIN_PROCESS_SLEEP_CMDLINE = new TextEncoder().encode('sleep\0infinity');

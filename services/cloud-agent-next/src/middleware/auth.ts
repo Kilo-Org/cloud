@@ -2,7 +2,11 @@ import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import { createUtsUserGate, type UserBearerEnv } from '@kilocode/worker-uts-auth';
+import {
+  createUtsUserGate,
+  type UserBearerEnv,
+  type UtsUserRoute,
+} from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
@@ -12,26 +16,51 @@ import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
 
-const personalSessionRead = {
-  scope: 'cloud-agent-next:sessions.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRoute {
+  return { scope, requiresSession: true, org };
+}
 
-const sessionReaderRoutes = {
-  getSession: personalSessionRead,
-  getPreparationAttempts: personalSessionRead,
-};
+/**
+ * One route per Cloud Agent control operation, and one for its organization-bound call. The
+ * control-token exchange mints exactly one of these scopes per request; a personal token names no
+ * organization, an organization-bound one names the request's organization.
+ */
+const cloudAgentOperationRoutes = {
+  'sessions.read': operationRoute('cloud-agent-next:sessions.read', 'forbidden'),
+  'sessions.write': operationRoute('cloud-agent-next:sessions.write', 'forbidden'),
+  'sessions.terminal': operationRoute('cloud-agent-next:sessions.terminal', 'forbidden'),
+  'sessions.preview': operationRoute('cloud-agent-next:sessions.preview', 'forbidden'),
+  'sessions.delete': operationRoute('cloud-agent-next:sessions.delete', 'forbidden'),
+  'sessions.read.org': operationRoute('cloud-agent-next:sessions.read', 'required'),
+  'sessions.write.org': operationRoute('cloud-agent-next:sessions.write', 'required'),
+  'sessions.terminal.org': operationRoute('cloud-agent-next:sessions.terminal', 'required'),
+  'sessions.preview.org': operationRoute('cloud-agent-next:sessions.preview', 'required'),
+  'sessions.delete.org': operationRoute('cloud-agent-next:sessions.delete', 'required'),
+} as const satisfies Record<string, UtsUserRoute>;
 
-const sessionReaderGate = createUtsUserGate({
+const cloudAgentOperationGate = createUtsUserGate({
   audience: 'cloud-agent-next',
-  routes: sessionReaderRoutes,
+  routes: cloudAgentOperationRoutes,
 });
+
+/**
+ * The read procedures a verified UTS identity serves today. Each later operation adds its own
+ * procedures here as its handler learns to resolve the caller from the verified identity.
+ */
+function readOperationOf(
+  pathname: string,
+  env: HonoContext['Bindings']
+): 'sessions.read' | null {
+  if (pathname === '/trpc/getSession') return 'sessions.read';
+  if (pathname === '/trpc/getPreparationAttempts' && env.UTS_PREPARATION_READ_ACCEPT === 'true') {
+    return 'sessions.read';
+  }
+  return null;
+}
 
 const pendingInteractionsReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: {
-    ...sessionReaderRoutes,
     getPendingInteractions: {
       scope: 'cloud-agent-next:pending-interactions.read',
       requiresSession: true,
@@ -48,7 +77,7 @@ export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
   const gate =
     c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
       ? pendingInteractionsReaderGate
-      : sessionReaderGate;
+      : cloudAgentOperationGate;
   const response = gate.metadata(sessionReaderEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
@@ -84,37 +113,41 @@ export const authMiddleware = createMiddleware<HonoContext>(
     try {
       const mode = c.env.USER_BEARER_ACCEPT;
       // Only these exact, single GET paths may carry a scoped user identity into tRPC.
-      const sessionRead =
-        pathname === '/trpc/getSession'
-          ? 'getSession'
-          : pathname === '/trpc/getPreparationAttempts' &&
-              c.env.UTS_PREPARATION_READ_ACCEPT === 'true'
-            ? 'getPreparationAttempts'
-            : null;
-      const scopedRead =
+      const readOperation = readOperationOf(pathname, c.env);
+      const pendingInteractionsRead =
         pathname === '/trpc/getPendingInteractions' &&
-        c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
-          ? 'getPendingInteractions'
-          : sessionRead;
-      if (mode && mode !== 'legacy-only' && c.req.method === 'GET' && scopedRead !== null) {
-        const decision = await pendingInteractionsReaderGate.decide(
-          extractBearerToken(authHeader ?? null),
-          sessionReaderEnv(c.env),
-          scopedRead,
-          promise => executionCtx?.waitUntil(promise)
-        );
+        c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      if (
+        mode &&
+        mode !== 'legacy-only' &&
+        c.req.method === 'GET' &&
+        (readOperation !== null || pendingInteractionsRead)
+      ) {
+        const token = extractBearerToken(authHeader ?? null);
+        const env = sessionReaderEnv(c.env);
+        const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
+        const decision =
+          readOperation !== null
+            ? await cloudAgentOperationGate.decide(token, env, readOperation, waitUntil)
+            : await pendingInteractionsReaderGate.decide(
+                token,
+                env,
+                'getPendingInteractions',
+                waitUntil
+              );
+        const refusedProcedure = procedureName ?? undefined;
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
             .warn('Session reader authentication refused');
-          return sessionReaderRefusal(decision.response, scopedRead);
+          return sessionReaderRefusal(decision.response, refusedProcedure);
         }
         if (decision.kind === 'uts') {
           // Keep the current app account check even while a block propagates to the UTS feed.
           const { userId } = decision.caller;
           const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
           if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', scopedRead);
+            return buildTrpcErrorResponse(401, 'Invalid or expired token', refusedProcedure);
           }
           c.set('utsSessionReaderUserId', userId);
           return next();

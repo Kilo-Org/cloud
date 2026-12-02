@@ -45,7 +45,7 @@ vi.mock('../logger.js', () => {
   };
 });
 
-const { authMiddleware } = await import('./auth.js');
+const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 const { logger } = await import('../logger.js');
 
@@ -386,6 +386,38 @@ describe('UTS session-reader admission', () => {
     ]) {
       expect((await request(token, { ...options, overrides })).response.status).toBe(401);
     }
+  });
+
+  it('advertises the five control operation scopes of the gate', async () => {
+    const app = new Hono<HonoContext>();
+    app.get('/metadata', sessionReaderResourceMetadata);
+    const response = await app.request(
+      '/metadata',
+      {},
+      {
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { scopes_supported: string[] };
+    expect(new Set(body.scopes_supported)).toEqual(
+      new Set([
+        'cloud-agent-next:sessions.read',
+        'cloud-agent-next:sessions.write',
+        'cloud-agent-next:sessions.terminal',
+        'cloud-agent-next:sessions.preview',
+        'cloud-agent-next:sessions.delete',
+      ])
+    );
+  });
+
+  it('does not admit a control token on an operation the Worker does not serve', async () => {
+    const token = await mint();
+    const { response } = await request(token, { path: '/trpc/start', method: 'POST' });
+    expect(response.status).toBe(401);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
   it('does not offer UTS admission to other procedures, non-GET requests, or mixed batches', async () => {

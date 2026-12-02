@@ -269,6 +269,10 @@ describe('the UTS scope registry', () => {
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.write', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.preview', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.delete', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:pending-interactions.read', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
@@ -550,7 +554,11 @@ describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
     'cloud-agent-next': [
       'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:sessions.delete',
+      'cloud-agent-next:sessions.preview',
       'cloud-agent-next:sessions.read',
+      'cloud-agent-next:sessions.terminal',
+      'cloud-agent-next:sessions.write',
     ],
     'event-service': ['event-service:events.subscribe'],
     'kilo-chat': ['kilo-chat:chat.use'],

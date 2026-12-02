@@ -4,6 +4,7 @@ import type { BouncerUsageContext } from '@kilocode/web-shared/lib/ai-gateway/pr
 import {
   decide,
   releaseDecideLease,
+  type DecideRequest,
   type DecideResponse,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import {
@@ -110,7 +111,7 @@ describe('signedInBouncerRequest', () => {
       accountCreatedAt: payer.bouncer.createdAt,
       usedMicrodollars: payer.bouncer.microdollarsUsed,
       acquiredMicrodollars: payer.bouncer.totalMicrodollarsAcquired,
-      trustedEnterprise: true,
+      trustedOrganization: true,
     });
     expect(await bouncer.usage(usageFields, payer)).toMatchObject({
       accountId: 'org:org-root',
@@ -133,10 +134,13 @@ describe('signedInBouncerRequest', () => {
       usedMicrodollars: payer.microdollarsUsed,
       acquiredMicrodollars: payer.totalMicrodollarsAcquired,
     });
-    expect(mockedDecide.mock.calls[0]?.[0]?.trustedEnterprise).toBeUndefined();
+    const decision = mockedDecide.mock.calls[0]?.[0] as
+      | Extract<DecideRequest, { accountId: string }>
+      | undefined;
+    expect(decision?.trustedOrganization).toBeUndefined();
   });
 
-  it('sends a family that is not an established enterprise as untrusted', async () => {
+  it('sends a family that is not an established organization as untrusted', async () => {
     const bouncer = signedIn();
     const payer = {
       createdAt: '2026-02-01T00:00:00.000Z',
@@ -147,14 +151,14 @@ describe('signedInBouncerRequest', () => {
         createdAt: '2026-01-01T00:00:00.000Z',
         microdollarsUsed: 0,
         totalMicrodollarsAcquired: 0,
-        trustedEnterprise: false,
+        trustedOrganization: false,
       },
     };
     await bouncer.decide({ tier: 'team', payer });
 
     expect(mockedDecide.mock.calls[0]?.[0]).toMatchObject({
       accountId: 'org:org-root',
-      trustedEnterprise: false,
+      trustedOrganization: false,
     });
   });
 

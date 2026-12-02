@@ -120,7 +120,7 @@ describe('UTS endpoints', () => {
 });
 
 describe('the AI gateway resource', () => {
-  it('has one fixed origin per environment, naming kilo-gateway and its one scope', () => {
+  it('has one fixed origin per environment for kilo-gateway', () => {
     const origins = {
       production: 'https://ai-gateway.kilo.ai',
       staging: 'https://staging-ai-gateway.kilo.ai',
@@ -529,6 +529,34 @@ describe('revocation feed shapes', () => {
     await expect(failing.feed.head(signal)).rejects.toThrow('HTTP 503');
   });
 
+  it.each([
+    [429, '10', 10],
+    [503, '120', 60],
+    [503, '0', 1],
+    [503, '10.5', undefined],
+    [500, '10', undefined],
+  ])(
+    'propagates a bounded Retry-After from HTTP %s with header %s',
+    async (status, header, seconds) => {
+      const sources = httpsFeedSources(
+        'https://feed.example',
+        async () => new Response('unavailable', { status, headers: { 'Retry-After': header } })
+      );
+      const signal = new AbortController().signal;
+      for (const read of [
+        () => sources.feed.head(signal),
+        () => sources.feed.list(THUMBPRINT, signal),
+        () => sources.bootstrap(signal),
+      ]) {
+        if (seconds === undefined) {
+          await expect(read()).rejects.not.toHaveProperty('retryAfterSeconds');
+        } else {
+          await expect(read()).rejects.toMatchObject({ retryAfterSeconds: seconds });
+        }
+      }
+    }
+  );
+
   it('ask for the head with the last ETag, answer a 304 with the held head, and keep the newest', async () => {
     const sent: Array<string | undefined> = [];
     const answers: Array<() => Response> = [
@@ -579,9 +607,8 @@ describe('revocation feed shapes', () => {
   it('name the STS audience, scope and admitted workloads of the HTTPS feed', () => {
     expect(UTS_FEED_AUDIENCE).toBe('uts-feed');
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
-    // The STS policy's workload names (decision Q84); the gateway's policy is p2's, not yet here.
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
-      production: [],
+      production: ['ai-gateway'],
       staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });

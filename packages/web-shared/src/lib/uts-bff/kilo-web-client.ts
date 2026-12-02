@@ -22,6 +22,7 @@ import {
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import {
+  CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_CHAT_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -101,6 +102,7 @@ type AccountTokenTarget =
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
+  | { scope: 'cloud-agent-next:sessions.read'; org?: never }
   | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
 
 export type KiloWebClient = {
@@ -391,14 +393,18 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
-        const audience =
-          target.scope === KILO_CHAT_USE_SCOPE
-            ? KILO_CHAT_AUDIENCE
-            : target.scope === USER_DATA_EXPORT_DOWNLOAD_SCOPE
-              ? USER_DATA_EXPORT_AUDIENCE
-              : null;
-        const resource =
-          audience === null ? config.issuer : resourceOriginOf(config.environment, audience);
+        let resource: string | null = config.issuer;
+        switch (target.scope) {
+          case KILO_CHAT_USE_SCOPE:
+            resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
+            break;
+          case 'cloud-agent-next:sessions.read':
+            resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
+            break;
+          case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
+            resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
+            break;
+        }
         if (resource === null) {
           return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
         }

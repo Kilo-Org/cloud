@@ -338,6 +338,18 @@ export const STS_CODE_REVIEW_RETRY_FRESH = {
   scope: 'code-review:review.retry-fresh',
 } as const;
 
+/** The web app dispatches a user data export; the user assertion is verified separately. */
+export const STS_USER_DATA_EXPORT_DISPATCH = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.dispatch',
+} as const;
+
+/** The web app requests a download URL for a user data export. */
+export const STS_USER_DATA_EXPORT_DOWNLOAD = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:internal.download',
+} as const;
+
 /**
  * The web app invalidates a user's session access at Session Ingest's service-only
  * `POST /internal/session-access/invalidate`. Only the `web` workload may send it. UTS's user
@@ -448,6 +460,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
   scope: 'auto-routing:decide',
 } as const;
 
+/** Auto Routing reads the gateway's organization model policy for a member. */
+export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:auto-routing.denied-models.read',
+} as const;
+
 /**
  * Reads the Auto Routing Benchmark's routing tables. Only the `web`, `ai-gateway` and
  * `auto-routing` workloads may send it: Auto Routing from
@@ -460,6 +478,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
 export const STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ = {
   audience: 'auto-routing-benchmark',
   scope: 'auto-routing-benchmark:routing-tables.read',
+} as const;
+
+/** Auto Routing forwards an authenticated client's evaluation request to the benchmark Worker. */
+export const STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:client-eval.execute',
 } as const;
 
 /** The web app reads the Auto Routing Benchmark's admin routes. Only the `web` workload may send it. */
@@ -652,6 +676,12 @@ export const STS_WEB_MCP_CATALOG_TOKEN_MINT = {
   scope: 'web:mcp-catalog-token.mint',
 } as const;
 
+/** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
+export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
+  audience: 'web',
+  scope: 'web:bot-token.watch.mint',
+} as const;
+
 /**
  * Kilo-Org/kilocode's watch-opencode-releases job asks the community contributions dashboard to
  * sync a new upstream opencode release (`POST /api/opencode/sync`).
@@ -749,6 +779,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+      STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },
@@ -815,6 +846,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CODE_REVIEW_RETRY_FRESH.scope,
     ],
   },
+  'user-data-export': {
+    scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
+  },
   'session-ingest': {
     scopes: [STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope],
   },
@@ -833,12 +867,14 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
+  'ai-gateway': { scopes: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope] },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
       STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL.scope,
     ],
   },
   'cloud-agent-next': {

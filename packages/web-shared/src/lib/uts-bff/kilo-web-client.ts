@@ -14,10 +14,14 @@ import {
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
+  KILO_CHAT_USE_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
+  type UtsEnvironment,
+  resourceOriginOf,
 } from '@kilocode/uts-contracts';
+import { KILO_CHAT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
 import {
   signClientAssertion,
@@ -88,7 +92,9 @@ export type KiloWebOutcome<T> =
 
 type AccountTokenTarget =
   | { scope: typeof UTS_PATS_MANAGE_SCOPE; org?: never }
-  | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string };
+  | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
+  /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
+  | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -160,6 +166,7 @@ async function readBounded(response: Response, limit: number): Promise<string | 
 }
 
 export function createKiloWebClient(config: {
+  environment: UtsEnvironment;
   issuer: string;
   signingKey: KiloWebSigningKeyProvider;
   fetch?: typeof fetch;
@@ -377,12 +384,21 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
+        // Account credentials name the issuer; the Kilo Chat credential names that service's
+        // canonical origin, which this deployment's environment table owns.
+        const resource =
+          target.scope === KILO_CHAT_USE_SCOPE
+            ? resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE)
+            : config.issuer;
+        if (resource === null) {
+          return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
+        }
         const answer = await call(
           UTS_BROWSER_SESSION_TOKEN_PATH,
           {
             session_handle: handle,
             scope: target.scope,
-            resource: config.issuer,
+            resource,
             ...(target.org === undefined ? {} : { org: target.org }),
           },
           BrowserSessionTokenSchema

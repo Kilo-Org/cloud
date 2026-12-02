@@ -289,8 +289,9 @@ const EXCEPTIONS = {
     signals: { 'helper-call': 1, 'helper-import': 1 },
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/auto-routing-denied-models.ts': {
-    reason: sharedWeb,
-    signals: { primitive: 1 },
+    reason: `${sharedWeb}: checks the legacy bearer or constructs the scoped Auto Routing STS verifier`,
+    signals: { primitive: 1, 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
     reason: sharedWeb,

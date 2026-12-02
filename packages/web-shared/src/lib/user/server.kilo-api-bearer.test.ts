@@ -182,6 +182,46 @@ describe('kilo-api bearer acceptance: legacy-only (default)', () => {
   });
 });
 
+describe('kilo-api bearer acceptance: legacy-and-uts-additive', () => {
+  test.each<{ name: string; route: RequiredPermissions }>([
+    { name: 'opted-in route', route: ROUTE },
+    { name: 'mixed scopes', route: { adminOnly: false, uts: KILO_API_UTS_MIXED_SCOPES } },
+    { name: 'non-opted-in route', route: { adminOnly: false } },
+  ])('preserves legacy authentication on $name', async ({ route }) => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    bearer(legacyTokenWithClaims(user, { aud: ['kilo-api', 'kilo-gateway'] }));
+    setMode('legacy-only');
+    const legacy = await getUserFromAuth(route);
+    expect(legacy.user?.id).toBe(user.id);
+
+    setMode('legacy-and-uts-additive');
+    expect(await getUserFromAuth(route)).toEqual(legacy);
+    expect(mockVerifierState).not.toHaveBeenCalled();
+
+    setMode('legacy-and-uts');
+    const strict = await getUserFromAuth(route);
+    expect(strict.utsRefusal).toEqual(route.uts ? { error: 'invalid_token' } : undefined);
+  });
+
+  test('accepts a recognized UTS bearer but refuses a malformed one without fallback', async () => {
+    setMode('legacy-and-uts-additive');
+    const user = await insertTestUser();
+    const token = await utsToken({ sub: user.id });
+    bearer(token);
+    expect(await getUserFromAuth(ROUTE)).toMatchObject({
+      user: { id: user.id },
+      userBearerFamily: 'uts',
+    });
+
+    bearer(`${token.split('.')[0]}.`, { cookie: 'next-auth.session-token=fixture' });
+    const refused = await getUserFromAuth(ROUTE);
+    expect(refused.user).toBeNull();
+    expect(refused.authFailedResponse?.status).toBe(401);
+    expect(refused.utsRefusal).toEqual({ error: 'invalid_token' });
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+});
+
 describe('kilo-api bearer acceptance: legacy-and-uts', () => {
   beforeEach(() => setMode('legacy-and-uts'));
 

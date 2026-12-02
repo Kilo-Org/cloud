@@ -153,12 +153,8 @@ export function signInUts(
         try {
           await revokeGrant(target, refreshToken);
         } catch {
-          await writeSession(target.environment, {
-            grantId: account.grantId,
-            kind: 'revoking',
-            refreshToken,
-          });
-          return { grantId: account.grantId, kind: 'revocationPending' };
+          await writeSession(target.environment, { grantId: null, kind: 'revoking', refreshToken });
+          return { grantId: null, kind: 'revocationPending' };
         }
         if (signal.aborted) {
           return { kind: 'signedOut' };

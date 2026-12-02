@@ -211,7 +211,7 @@ describe('extension account session commitment', () => {
       grantId: null,
       kind: 'revocationPending',
     });
-    const pending = { grantId: subject, kind: 'revoking', refreshToken: canonical } satisfies Parameters<
+    const pending = { grantId: null, kind: 'revoking', refreshToken: canonical } satisfies Parameters<
       typeof writeSession
     >[1];
     expect(store.writeSession.mock.calls).toStrictEqual([['development', pending]]);

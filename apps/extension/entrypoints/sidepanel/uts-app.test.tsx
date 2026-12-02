@@ -35,6 +35,7 @@ const state = vi.hoisted(() => ({
   clearStoredAuth: vi.fn<() => Promise<void>>(),
   failingRemovals: new Set<string>(),
   isolate: vi.fn<() => Promise<void>>(),
+  migrate: vi.fn<() => Promise<void>>(),
   loadStoredAuth: vi.fn<() => Promise<unknown>>(),
   lockNames: [] as string[],
   nextChecks: [] as unknown[],
@@ -87,6 +88,7 @@ vi.mock('./account-state', () => ({
 
 vi.mock('@/src/shared/account-storage', () => ({
   isolateAccountStorage: () => state.isolate(),
+  migrateAccountStorage: () => state.migrate(),
 }));
 
 vi.mock('@/src/shared/uts-session-store', () => ({
@@ -159,6 +161,8 @@ beforeEach(() => {
   state.loadStoredAuth.mockResolvedValue(null);
   state.isolate.mockReset();
   state.isolate.mockResolvedValue();
+  state.migrate.mockReset();
+  state.migrate.mockResolvedValue();
   state.nextChecks = [];
   state.session = signedIn(GRANT_1);
   state.signOutUts.mockReset();

@@ -1,10 +1,8 @@
 import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
-  ClawBrowserGrantClaimsSchema,
   type ClawBrowserGrantTarget,
   LEGACY_SESSION_AMR,
-  UTS_ACCESS_TOKEN_TYPE,
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
@@ -13,8 +11,9 @@ import {
   firstPartyClient,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { createRemoteJWKSet, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
+import { verifyClawBrowserGrant } from './claw-browser-grant';
 import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
@@ -786,28 +785,13 @@ export async function admitClawBrowserGrant(
     keys = createRemoteJWKSet(new URL(UTS_ENDPOINTS[setup.environment].jwksUri));
     clawGrantKeys.set(setup.environment, keys);
   }
-  let payload: unknown;
-  try {
-    ({ payload } = await jwtVerify(minted.value.access_token, keys, {
-      algorithms: ['EdDSA'],
-      typ: UTS_ACCESS_TOKEN_TYPE,
-      issuer: setup.issuer,
-      audience: 'kilo-api',
-      maxTokenAge: 30,
-    }));
-  } catch (error) {
-    return error instanceof errors.JWKSTimeout || !(error instanceof errors.JOSEError)
-      ? 'unavailable'
-      : 'denied';
-  }
-  const grant = ClawBrowserGrantClaimsSchema.safeParse(payload);
-  if (!grant.success) return 'denied';
-  const claims = grant.data;
-  return claims.env === setup.environment && claims.sub === userId &&
-    claims.sid === live.session.session_id && claims.scope === target.scope &&
-    claims.claw_instance === target.claw_instance && claims.org === target.org
-    ? 'admitted'
-    : 'denied';
+  return verifyClawBrowserGrant(minted.value.access_token, keys, {
+    ...target,
+    issuer: setup.issuer,
+    environment: setup.environment,
+    actor: userId,
+    sessionId: live.session.session_id,
+  });
 }
 
 /**

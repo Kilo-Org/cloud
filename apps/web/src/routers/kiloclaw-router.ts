@@ -3156,8 +3156,13 @@ export const kiloclawRouter = createTRPCRouter({
         let status: string | null = null;
         let botName: string | null = null;
         let botEmoji: string | null = null;
+        await requireClawBrowserGrant(
+          ctx.user.id,
+          instance,
+          instance.organizationId,
+          CLAW_STATUS_READ_SCOPE
+        );
         try {
-          await requireClawBrowserGrant(ctx.user.id, instance, instance.organizationId, CLAW_STATUS_READ_SCOPE);
           const workerStatus = await client.getStatus(ctx.user.id, workerInstanceId(instance));
           status = workerStatus.status;
           botName = workerStatus.botName;

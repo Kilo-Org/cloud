@@ -382,12 +382,17 @@ export function startBrowserSignIn(setup: BrowserSessionSetup, returnTo: string 
 }
 
 /** Recovery fails before setting any transaction cookie if the BFF cannot sign its request. */
-export async function startBrowserRecovery(setup: BrowserSessionSetup, returnTo: string | null) {
+export async function startBrowserRecovery(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  staff = false
+) {
   const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(setup, returnTo);
   const signed = await setup.client.signRecoveryRequest({
     state: transaction.state,
     codeChallenge,
     freshAfterMs: startedAt,
+    ...(staff && { staff: true }),
   });
   if (signed.kind !== 'ok') return null;
   query.set(UTS_BROWSER_RECOVERY_REQUEST_PARAM, signed.value);
@@ -808,6 +813,7 @@ export function staffBrowserAuthority(
       const signInUrl = `/api/auth/uts/start?${new URLSearchParams({
         callbackPath: '/admin',
         reauth: credentialSessionRef(generation),
+        staff: '1',
       })}`;
       if (answer.error === 'insufficient_user_authentication') return { kind: 'denied', signInUrl };
       const continuation = await setup.client.signStaffContinuation({

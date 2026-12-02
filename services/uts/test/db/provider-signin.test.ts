@@ -10,6 +10,7 @@ import {
   type FlowProvider,
   type ProviderIdentity,
   type ProviderSignInStore,
+  type StartFlowInput,
   identityStoreProviderSignIn,
 } from '../../src/signin/providers/store';
 import { newAccountId } from '../../src/signin/flows';
@@ -94,7 +95,7 @@ type Flow = { state: string; binder: string; provider: FlowProvider };
 
 async function startFlow(
   provider: FlowProvider,
-  options: { intent?: FlowIntent; ssoDomain?: string; returnTo?: string } = {}
+  options: { intent?: FlowIntent; ssoDomain?: string; returnTo?: string; staffCompany?: StartFlowInput['staffCompany'] } = {}
 ) {
   const flow: Flow = { state: token(), binder: token(), provider };
   const result = await store.startFlow({
@@ -104,6 +105,7 @@ async function startFlow(
     provider,
     intent: options.intent ?? { kind: 'sign_in' },
     ssoDomain: options.ssoDomain ?? null,
+    staffCompany: options.staffCompany,
     returnTo: options.returnTo ?? '/authorize?client_id=kilo-cli',
   });
   return { flow, result };
@@ -521,6 +523,26 @@ describe('WorkOS SSO', () => {
       outcome: 'no_sso_connection',
     });
     await ssoFlow();
+  });
+
+  it('selects the staff pin with multiple active WorkOS connections', async () => {
+    const staffCompany = { organizationId: randomUUID(), connection: `conn_${randomUUID()}`, organization: 'org_Company' };
+    const otherConnection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+        VALUES ($1, $2, $3), ($1, $4, $3)`,
+      [staffCompany.organizationId, staffCompany.connection, staffCompany.organization, otherConnection]
+    );
+    const { result, flow } = await startFlow('workos', { staffCompany });
+    expect(result).toEqual({ outcome: 'started', workosConnectionId: staffCompany.connection });
+    const selected = await owner.query<{ workos_connection_id: string }>(
+      `SELECT c.workos_connection_id FROM uts.sign_in_flows AS f
+        JOIN uts.sso_connections AS c ON c.id = f.sso_connection_id WHERE f.state_hash = $1`,
+      [sha256(flow.state)]
+    );
+    expect(selected.rows).toEqual([{ workos_connection_id: staffCompany.connection }]);
+    await owner.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`, [staffCompany.connection]);
+    expect((await startFlow('workos', { staffCompany })).result).toEqual({ outcome: 'no_sso_connection' });
   });
 
   it('does not attach a new WorkOS subject even to an existing required-SSO mailbox', async () => {

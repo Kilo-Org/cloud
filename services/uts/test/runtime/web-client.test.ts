@@ -211,7 +211,7 @@ describe('kilo-web client authentication', () => {
     code_verifier: verifier,
   };
 
-  it('requires both signed recovery proofs and passes the bound challenge and exact freshness to SQL', async () => {
+  it.each([false, true])('requires both signed recovery proofs and passes the correct policy to SQL (staff=%s)', async staff => {
     const state = randomCredential();
     const freshAfter = Date.now() - 100;
     const issuedAt = Math.floor(freshAfter / 1000);
@@ -225,12 +225,16 @@ describe('kilo-web client authentication', () => {
         exp: issuedAt + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
         state,
         fresh_after: freshAfter,
+        ...(staff && { staff: true }),
         code_challenge: await s256Challenge(verifier),
       },
       { typ: KILO_WEB_RECOVERY_REQUEST_TYP }
     );
     const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
-    const web = webDeps(sessions);
+    const staffCompany = {
+      organizationId: crypto.randomUUID(), connection: 'conn_Company', organization: 'org_Company',
+    };
+    const web = webDeps(sessions, { config: { ...config, staffCompany } });
     const recovery = { state, subject: SUBJECT };
     const recoveryFields = { ...exchangeFields, grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE };
     const missing = await call(
@@ -293,7 +297,7 @@ describe('kilo-web client authentication', () => {
         method: 'exchangeCode',
         input: expect.objectContaining({
           codeChallenge: await browserRecoveryCodeChallenge(request),
-          recovery: { subject: SUBJECT, freshAfter: new Date(freshAfter) },
+          recovery: { subject: SUBJECT, freshAfter: new Date(freshAfter), ...(staff && { staffCompany }) },
         }),
       },
     ]);
@@ -1188,6 +1192,41 @@ describe('authorize for kilo-web', () => {
       client: { kind: 'confidential_web', clientId: 'kilo-web' },
       browserSessionId: SESSION_ID,
     });
+  });
+
+  it('does not issue a staff recovery code after another method', async () => {
+    const state = randomCredential();
+    const challenge = randomCredential();
+    const freshAfter = Date.now() - 1_000;
+    const iat = Math.floor(freshAfter / 1000);
+    const request = await signed(KEY, {
+      iss: 'kilo-web', sub: 'kilo-web', aud: `${ISSUER}/authorize`, iat,
+      exp: iat + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS, state,
+      fresh_after: freshAfter, code_challenge: challenge, staff: true,
+    }, { typ: KILO_WEB_RECOVERY_REQUEST_TYP });
+    const url = authorizeUrl({ state, code_challenge: challenge, recovery_request: request });
+    const staffConfig = {
+      ...config,
+      staffCompany: {
+        organizationId: crypto.randomUUID(), connection: 'conn_Company', organization: 'org_Company',
+      },
+    };
+    const grants = fakeGrants();
+    const response = await handleOAuthRequest(new Request(url), '/authorize', oauthDeps(grants.access, {
+      config: staffConfig,
+      web: webDeps(fakeSessions()),
+      handoff: async () => ({
+        status: 'approved',
+        approval: {
+          clientKind: 'first_party', accountId: SUBJECT, browserSessionId: SESSION_ID,
+          authTime: new Date(freshAfter + 1), amr: ['passkey'], orgId: null,
+        },
+      }),
+    }));
+    const callback = new URL(response?.headers.get('Location') ?? '');
+    expect(callback.searchParams.get('error')).toBe('access_denied');
+    expect(callback.searchParams.has('code')).toBe(false);
+    expect(grants.calls).toEqual([]);
   });
 
   it('shows a wrong redirect on the page and never redirects', async () => {

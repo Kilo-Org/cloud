@@ -23,6 +23,79 @@ $$;
 
 REVOKE ALL ON FUNCTION uts.staff_sso_matches(uuid, text, text) FROM PUBLIC;
 
+CREATE FUNCTION uts.start_staff_sign_in_flow(
+  p_state_hash bytea, p_binder_hash bytea, p_return_to text,
+  p_company_org_id uuid, p_company_connection text, p_company_organization text
+) RETURNS TABLE (outcome text, workos_connection_id text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  connection_id uuid;
+BEGIN
+  SELECT c.id INTO connection_id FROM uts.sso_connections AS c
+  WHERE c.org_id = p_company_org_id AND c.status = 'active'
+    AND c.workos_connection_id = p_company_connection
+    AND c.workos_organization_id = p_company_organization
+  FOR SHARE;
+  IF NOT FOUND THEN
+    outcome := 'no_sso_connection'; RETURN NEXT; RETURN;
+  END IF;
+  INSERT INTO uts.sign_in_flows (state_hash, provider, binder_hash, intent, sso_connection_id,
+    return_to, expires_at)
+  VALUES (p_state_hash, 'workos', p_binder_hash, 'sign_in', connection_id,
+    p_return_to, now() + interval '10 minutes');
+  outcome := 'started';
+  workos_connection_id := p_company_connection;
+  RETURN NEXT;
+END
+$$;
+
+CREATE FUNCTION uts.exchange_web_staff_recovery_code(
+  p_environment text, p_code_hash bytea, p_client_id text, p_redirect_uri text,
+  p_code_challenge text, p_assertion_jkt bytea, p_assertion_jti text,
+  p_assertion_expires_at timestamptz, p_handle_hash bytea, p_scopes text[], p_resources text[],
+  p_subject text, p_fresh_after timestamptz,
+  p_company_org_id uuid, p_company_connection text, p_company_organization text
+) RETURNS TABLE (outcome text, subject_id text, web_session_id uuid, signed_in_at timestamptz,
+  sign_in_methods text[], sso_connection text, sso_organization text, handle_issued timestamptz,
+  idle_end timestamptz, session_end timestamptz, token_ids uuid[], token_scopes text[],
+  bound_org_id uuid, org_role uts.org_role)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  code_session_id uuid;
+  live uts.browser_sessions%ROWTYPE;
+BEGIN
+  SELECT code.browser_session_id INTO code_session_id FROM uts.authorization_codes AS code
+  WHERE code.code_hash = p_code_hash AND code.client_id = 'kilo-web' AND p_client_id = 'kilo-web'
+    AND code.code_challenge = p_code_challenge AND code.account_id = p_subject
+    AND 'sso' = ANY(code.amr) AND NOT ('legacy_session' = ANY(code.amr))
+  FOR UPDATE;
+  SELECT s.* INTO live FROM uts.browser_sessions AS s WHERE s.id = code_session_id FOR UPDATE;
+  IF NOT FOUND OR 'sso' <> ALL(live.amr) OR 'legacy_session' = ANY(live.amr)
+    OR live.sso_connection_id IS DISTINCT FROM p_company_connection
+    OR live.sso_organization_id IS DISTINCT FROM p_company_organization
+    OR NOT uts.staff_sso_matches(p_company_org_id, p_company_connection, p_company_organization)
+  THEN
+    outcome := 'invalid_grant'; RETURN NEXT; RETURN;
+  END IF;
+  RETURN QUERY SELECT * FROM uts.exchange_web_recovery_code(
+    p_environment, p_code_hash, p_client_id, p_redirect_uri, p_code_challenge,
+    p_assertion_jkt, p_assertion_jti, p_assertion_expires_at, p_handle_hash,
+    p_scopes, p_resources, p_subject, p_fresh_after
+  );
+END
+$$;
+
+REVOKE ALL ON FUNCTION
+  uts.start_staff_sign_in_flow(bytea, bytea, text, uuid, text, text),
+  uts.exchange_web_staff_recovery_code(text, bytea, text, text, text, bytea, text, timestamptz,
+    bytea, text[], text[], text, timestamptz, uuid, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+  uts.start_staff_sign_in_flow(bytea, bytea, text, uuid, text, text),
+  uts.exchange_web_staff_recovery_code(text, bytea, text, text, text, bytea, text, timestamptz,
+    bytea, text[], text[], text, timestamptz, uuid, text, text) TO uts_app;
+
 CREATE FUNCTION uts.create_staff_webauthn_challenge(
   p_challenge_hash bytea, p_rp_id text, p_session_token_hash bytea,
   p_handle_hash bytea, p_continuation_exp timestamptz

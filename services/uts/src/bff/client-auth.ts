@@ -300,6 +300,7 @@ export async function verifyBrowserRecoveryRequest(
       state: BrowserRecoveryBindingSchema.shape.state,
       code_challenge: CodeChallengeSchema,
       fresh_after: z.int().positive(),
+      staff: z.literal(true).optional(),
     })
     .safeParse(verified.claims);
   if (!claims.success) return null;
@@ -311,7 +312,7 @@ export async function verifyBrowserRecoveryRequest(
     fresh_after > nowMs + CLIENT_ASSERTION_SKEW_SECONDS * 1000
   )
     return null;
-  return { state, codeChallenge: code_challenge, freshAfterMs: fresh_after };
+  return { state, codeChallenge: code_challenge, freshAfterMs: fresh_after, staff: claims.data.staff };
 }
 
 export async function verifyBrowserStaffContinuation(

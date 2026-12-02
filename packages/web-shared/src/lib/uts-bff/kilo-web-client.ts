@@ -100,6 +100,7 @@ export type KiloWebClient = {
     state: string;
     codeChallenge: string;
     freshAfterMs: number;
+    staff?: true;
   }): Promise<KiloWebOutcome<string>>;
   signStaffContinuation(binding: BrowserStaffBinding): Promise<KiloWebOutcome<string>>;
   exchangeCode(input: {

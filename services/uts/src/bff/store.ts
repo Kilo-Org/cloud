@@ -38,7 +38,7 @@ export type WebCodeInput = {
   handleHash: Uint8Array;
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
-  recovery?: { subject: string; freshAfter: Date };
+  recovery?: { subject: string; freshAfter: Date; staffCompany?: StaffCompany };
 };
 
 export type WebCodeResult =
@@ -284,13 +284,18 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
         input.scopes,
         input.resources,
       ];
+      const recovery = input.recovery;
+      const company = recovery?.staffCompany;
       const row = await one(
-        input.recovery === undefined
+        recovery === undefined
           ? 'SELECT * FROM uts.exchange_web_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)'
-          : 'SELECT * FROM uts.exchange_web_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-        input.recovery === undefined
+          : company === undefined
+            ? 'SELECT * FROM uts.exchange_web_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)'
+            : 'SELECT * FROM uts.exchange_web_staff_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
+        recovery === undefined
           ? values
-          : [...values, input.recovery.subject, input.recovery.freshAfter],
+          : [...values, recovery.subject, recovery.freshAfter,
+            ...(company === undefined ? [] : [company.organizationId, company.connection, company.organization])],
         WebCodeRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome };

@@ -125,13 +125,14 @@ export async function signClientAssertion(
 export function signBrowserRecoveryRequest(
   key: KiloWebSigningKey,
   authorizationUrl: string,
-  input: { state: string; codeChallenge: string; freshAfterMs: number }
+  input: { state: string; codeChallenge: string; freshAfterMs: number; staff?: true }
 ): Promise<string> {
   const issuedAt = Math.floor(input.freshAfterMs / 1000);
   return new SignJWT({
     state: input.state,
     code_challenge: input.codeChallenge,
     fresh_after: input.freshAfterMs,
+    ...(input.staff && { staff: true }),
   })
     .setProtectedHeader({ alg: 'EdDSA', kid: key.kid, typ: KILO_WEB_RECOVERY_REQUEST_TYP })
     .setIssuer(KILO_WEB_CLIENT_ID)

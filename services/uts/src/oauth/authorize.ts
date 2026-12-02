@@ -105,6 +105,7 @@ export type PendingAuthorization = {
   orgHint: string | null;
   /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
   freshAfterMs?: number;
+  staffRecovery?: true;
 };
 
 type ApprovalSubject = {
@@ -336,6 +337,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
 
   let recoveryRequest: string | undefined;
   let freshAfterMs: number | undefined;
+  let staffRecovery: true | undefined;
   if (webKeys !== undefined) {
     if (
       params.one('max_age').status !== 'absent' ||
@@ -364,6 +366,10 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       }
       recoveryRequest = requestObject.value;
       freshAfterMs = proof.freshAfterMs;
+      staffRecovery = proof.staff;
+      if (staffRecovery && !deps.config.staffCompany) {
+        return refuse('access_denied', 'staff sign-in is unavailable');
+      }
     }
   }
 
@@ -374,6 +380,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     audiences,
     orgHint,
     ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
+    ...(staffRecovery && { staffRecovery }),
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
@@ -383,6 +390,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     (approval.authTime.getTime() <= freshAfterMs || approval.orgId !== null)
   ) {
     return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (staffRecovery && (!approval.amr.includes('sso') || approval.amr.includes('legacy_session'))) {
+    return fail('access_denied', 'company SSO is required');
   }
   if (client.clientId === KILO_EXTENSION_CLIENT_ID && approval.orgId !== null) {
     return fail('access_denied', 'extension authorization is personal only');

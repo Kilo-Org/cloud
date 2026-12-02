@@ -7,6 +7,7 @@ import {
   startBrowserRecovery,
   startBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isUtsStaffFederationEnabled } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
@@ -28,6 +29,11 @@ import {
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
+  const staff = request.nextUrl.searchParams.getAll('staff');
+  const staffRecovery = staff.length === 1 && staff[0] === '1';
+  if (staff.length > 0 && (!staffRecovery || reauth.length !== 1 || !isUtsStaffFederationEnabled())) {
+    return browserSessionResponse({ status: 400, text: 'Start staff sign-in from the staff tools.' });
+  }
   const setup = browserSessionSetup();
   if (setup === null) {
     return reauth.length === 0
@@ -99,7 +105,11 @@ export async function GET(request: NextRequest): Promise<Response> {
       const pending =
         reauth.length === 0
           ? startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null)
-          : await startBrowserRecovery(setup, returnTo.length === 1 ? returnTo[0] : null);
+          : await startBrowserRecovery(
+              setup,
+              staffRecovery ? '/admin' : returnTo.length === 1 ? returnTo[0] : null,
+              staffRecovery
+            );
       if (pending === null) {
         return browserSessionResponse({
           status: 503,

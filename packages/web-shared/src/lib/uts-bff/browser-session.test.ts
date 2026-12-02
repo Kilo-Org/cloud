@@ -251,9 +251,9 @@ describe('startBrowserSignIn', () => {
 });
 
 describe('completeBrowserSignIn', () => {
-  test('a recent-sign-in callback cannot replace the session with another account', async () => {
+  test.each([false, true])('a recovery callback cannot replace the session with another account (staff=%s)', async staff => {
     const prior = await signIn();
-    const signed = await startBrowserRecovery(setup, '/profile');
+    const signed = await startBrowserRecovery(setup, '/profile', staff);
     if (signed === null) throw new Error('expected a signed recovery start');
     const pending = pendingOf(signed);
     const proof = pending.location.searchParams.get('recovery_request');
@@ -269,6 +269,8 @@ describe('completeBrowserSignIn', () => {
       code_challenge: pending.location.searchParams.get('code_challenge'),
       fresh_after: expect.any(Number),
     });
+    expect(checked.payload.staff).toBe(staff ? true : undefined);
+    expect(pending.location.searchParams.has('staff')).toBe(false);
     expect(pending.location.searchParams.has('fresh_after')).toBe(false);
     expect(pending.location.searchParams.has('login_hint')).toBe(false);
     expect(JSON.stringify(checked.payload)).not.toContain(SUBJECT);

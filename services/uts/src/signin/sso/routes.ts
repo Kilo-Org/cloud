@@ -14,6 +14,28 @@ import { messagePage, unavailablePage } from '../pages';
 import { logMisconfigured } from '../providers/config';
 import { normalizeEmail, workosAuthorizationUrl, workosIdentity } from '../providers/exchange';
 
+export async function beginStaffSsoRecovery(
+  request: Request,
+  methods: SignInMethods,
+  returnTo: string
+) {
+  const company = methods.config.staffCompany;
+  const sso = methods.settings.sso;
+  if (!company || sso.status === 'off') {
+    return messagePage('Staff sign-in', 'Company SSO is not available.', 403, null);
+  }
+  if (sso.status !== 'ready') return unavailablePage(sso.status === 'unavailable');
+  const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
+  return beginFlow(
+    request,
+    methods,
+    'workos',
+    { returnTo, intent: null, gatePass: null, ssoDomain: null, staffCompany: company, answer: 'redirect' },
+    ({ state }, connection) =>
+      connection === null ? null : workosAuthorizationUrl(sso, redirectUri, state, connection)
+  );
+}
+
 /**
  * WorkOS SSO (design 5.1, 5.2, 5.8).
  *

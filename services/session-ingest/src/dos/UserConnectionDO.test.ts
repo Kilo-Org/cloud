@@ -10,6 +10,7 @@ import {
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
 import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
+import type { RecordCheckResult } from '@kilocode/verify';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../../../notifications/src/index';
 import {
@@ -22,6 +23,7 @@ import {
 } from '../../../notifications/src/lib/expo-push';
 import type * as ExpoPushModule from '../../../notifications/src/lib/expo-push';
 import type { Env } from '../env';
+import * as utsGate from '../uts-user-gate';
 
 // Mock only the runtime base classes; the producers, coordinator, and delivery adapter stay real.
 vi.mock('cloudflare:workers', () => {
@@ -790,6 +792,10 @@ describe('UserConnectionDO', () => {
         fixture.setHeadAgeSeconds(28);
         try {
           await doInstance.alarm();
+          expect(viewer.close).not.toHaveBeenCalled();
+          expect(viewer.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 30_000 });
+          clock.mockReturnValue(start + 30_000);
+          await doInstance.alarm();
           expect(viewer.close).toHaveBeenCalledWith(1013, 'Sign-in unavailable');
         } finally {
           fixture.setHeadAgeSeconds(0);
@@ -809,7 +815,7 @@ describe('UserConnectionDO', () => {
         }
       });
 
-      it('keeps the existing wake time and closes if a due feed refresh cannot confirm the grant', async () => {
+      it('retries an unavailable feed within the signed lease without closing the viewer', async () => {
         const { doInstance, ctx, mockCtx, viewer, fixture, start, clock } = await openViewer(90);
         const cli = addCliSocket(mockCtx, 'cli-1');
         await doInstance.webSocketMessage(
@@ -819,15 +825,43 @@ describe('UserConnectionDO', () => {
         expect(allSent(viewer)).toContainEqual({ type: 'pong', nonce: 'warm' });
         fixture.setAvailable(false);
         try {
-          clock.mockReturnValue(start + 28_000);
+          clock.mockReturnValue(start + 20_000);
           sendHeartbeat(doInstance, cli, [makeSession('s1')]);
           await flushAsync();
-          expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(start + 28_000);
+          expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(start + 20_000);
           await doInstance.alarm();
-          expect(viewer.close).toHaveBeenCalledWith(1013, 'Sign-in unavailable');
+          expect(viewer.close).not.toHaveBeenCalled();
+          expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(start + 25_000);
+          await doInstance.webSocketMessage(
+            viewer as never,
+            JSON.stringify({ type: 'ping', nonce: 'during-retry' })
+          );
+          expect(allSent(viewer)).toContainEqual({ type: 'pong', nonce: 'during-retry' });
+
+          fixture.setAvailable(true);
+          clock.mockReturnValue(start + 25_000);
+          await doInstance.alarm();
+          expect(viewer.close).not.toHaveBeenCalled();
+          expect(viewer.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 55_000 });
         } finally {
           fixture.setAvailable(true);
         }
+      });
+
+      it('keeps a lease renewed by a concurrent check when an earlier refresh fails', async () => {
+        const { doInstance, viewer, start, clock } = await openViewer(90);
+        const refused = Promise.withResolvers<RecordCheckResult>();
+        vi.spyOn(utsGate, 'checkUtsSession')
+          .mockImplementationOnce(() => refused.promise)
+          .mockResolvedValueOnce({ ok: true, feedHeadAt: start + 20_000 });
+        clock.mockReturnValue(start + 20_000);
+        const earlier = doInstance.alarm();
+        await doInstance.alarm();
+        refused.resolve({ ok: false, status: 503, reason: 'revocation_unavailable' });
+        await earlier;
+
+        expect(viewer.close).not.toHaveBeenCalled();
+        expect(viewer.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 50_000 });
       });
     });
 

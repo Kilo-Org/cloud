@@ -123,6 +123,7 @@ type WSAttachment =
       // DO rechecks it against the live revocation feed before each control frame.
       grant?: LiveGrant;
       grantCheckBy?: number;
+      grantRetryAt?: number;
     };
 
 type CliAttachment = Extract<WSAttachment, { role: 'cli' }>;
@@ -450,7 +451,8 @@ export const CLI_ABSENCE_ATTENTION_RESET_MS = 600_000;
 export class UserConnectionDO extends DurableObject<Env> {
   private static readonly HEARTBEAT_TIMEOUT_MS = 30_000;
   private static readonly WEB_GRANT_CHECK_MS = 30_000;
-  private static readonly WEB_GRANT_REFRESH_LEAD_MS = 2_000;
+  private static readonly WEB_GRANT_REFRESH_LEAD_MS = 10_000;
+  private static readonly WEB_GRANT_RETRY_MS = 5_000;
   private static readonly PENDING_COMMAND_TTL_MS = 35_000;
   private static readonly MAX_PENDING_COMMANDS = 128;
   private static readonly CLI_ABSENCE_ATTENTION_RESET_MS = CLI_ABSENCE_ATTENTION_RESET_MS;
@@ -2966,13 +2968,20 @@ export class UserConnectionDO extends DurableObject<Env> {
     return current;
   }
 
+  private webGrantRefreshAt(attachment: WebAttachment): number {
+    const deadline = attachment.grantCheckBy ?? 0;
+    return Math.min(
+      deadline,
+      Math.max(deadline - UserConnectionDO.WEB_GRANT_REFRESH_LEAD_MS, attachment.grantRetryAt ?? 0)
+    );
+  }
+
   private async recheckWebGrants(now: number): Promise<void> {
     const due: Promise<void>[] = [];
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
-      const renewAt = (attachment.grantCheckBy ?? 0) - UserConnectionDO.WEB_GRANT_REFRESH_LEAD_MS;
-      if (now >= renewAt || now >= attachment.grant.expiresAt * 1000) {
+      if (now >= this.webGrantRefreshAt(attachment) || now >= attachment.grant.expiresAt * 1000) {
         due.push(this.recheckWebGrant(ws, attachment.grant));
       }
     }
@@ -2987,8 +2996,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.closeWebGrant(ws, 'revoked');
       return;
     }
-    const requireFresh =
-      now >= (current.grantCheckBy ?? 0) - UserConnectionDO.WEB_GRANT_REFRESH_LEAD_MS;
+    if (current.grantCheckBy !== undefined && now >= current.grantCheckBy) {
+      this.closeWebGrant(ws, 'unavailable');
+      return;
+    }
+    if (now < (current.grantRetryAt ?? 0)) return;
+    const requireFresh = now >= this.webGrantRefreshAt(current);
     const { sub, sid, issuedAt } = grant;
     const result = await checkUtsSession(
       this.env,
@@ -2998,27 +3011,41 @@ export class UserConnectionDO extends DurableObject<Env> {
     );
     const latest = this.currentWebGrant(ws, grant);
     if (!latest) return;
-    if (!result.ok || grant.expiresAt * 1000 <= Date.now()) {
-      this.closeWebGrant(ws, !result.ok && result.status === 503 ? 'unavailable' : 'revoked');
+    const checkedAt = Date.now();
+    if (grant.expiresAt * 1000 <= checkedAt || (!result.ok && result.status === 401)) {
+      this.closeWebGrant(ws, 'revoked');
       return;
     }
-    if (requireFresh && (latest.grantCheckBy ?? 0) <= (current.grantCheckBy ?? 0)) {
-      const previousDeadline = latest.grantCheckBy ?? 0;
-      const refreshedDeadline = (result.feedHeadAt ?? 0) + UserConnectionDO.WEB_GRANT_CHECK_MS;
-      if (
-        result.feedHeadAt === undefined ||
-        refreshedDeadline <= previousDeadline ||
-        (previousDeadline !== 0 && Date.now() >= previousDeadline)
-      ) {
-        this.closeWebGrant(ws, 'unavailable');
-        return;
-      }
+    const deadline = latest.grantCheckBy ?? 0;
+    if (deadline !== 0 && checkedAt >= deadline) {
+      this.closeWebGrant(ws, 'unavailable');
+      return;
+    }
+    if (deadline > (current.grantCheckBy ?? 0) || (result.ok && !requireFresh)) return;
+
+    const refreshedDeadline =
+      result.ok && result.feedHeadAt !== undefined
+        ? result.feedHeadAt + UserConnectionDO.WEB_GRANT_CHECK_MS
+        : 0;
+    if (refreshedDeadline > Math.max(deadline, checkedAt)) {
       ws.serializeAttachment({
         ...latest,
         grantCheckBy: refreshedDeadline,
+        grantRetryAt: undefined,
       });
-      this.scheduleNextAlarm(Date.now());
+    } else {
+      if (deadline === 0) {
+        this.closeWebGrant(ws, 'unavailable');
+        return;
+      }
+      if ((latest.grantRetryAt ?? 0) > checkedAt) return;
+      const delay =
+        !result.ok && result.retryAfterSeconds !== undefined
+          ? result.retryAfterSeconds * 1000
+          : UserConnectionDO.WEB_GRANT_RETRY_MS;
+      ws.serializeAttachment({ ...latest, grantRetryAt: Math.min(deadline, checkedAt + delay) });
     }
+    this.scheduleNextAlarm(checkedAt);
   }
 
   private findWebByConnectionId(connectionId: string): WebSocket | undefined {
@@ -3597,8 +3624,10 @@ export class UserConnectionDO extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
-      const renewAt = (attachment.grantCheckBy ?? 0) - UserConnectionDO.WEB_GRANT_REFRESH_LEAD_MS;
-      const checkAt = Math.max(1, Math.min(attachment.grant.expiresAt * 1000, renewAt));
+      const checkAt = Math.max(
+        1,
+        Math.min(attachment.grant.expiresAt * 1000, this.webGrantRefreshAt(attachment))
+      );
       if (nextAlarmAt === undefined || checkAt < nextAlarmAt) nextAlarmAt = checkAt;
     }
 

@@ -15,8 +15,8 @@ import type * as StsContracts from '@kilocode/sts-contracts';
 import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { POST } from './route';
-import { POST as validateLink } from '../../work-grants/validate-link/route';
+import type { POST as PrincipalPost } from './route';
+import type { POST as LinkPost } from '../../work-grants/validate-link/route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
@@ -41,6 +41,8 @@ const blockedAt = '2024-01-01T00:00:00Z';
 let key: CryptoKey;
 let olderOwner: string;
 let newerOwner: string;
+let POST: typeof PrincipalPost;
+let validateLink: typeof LinkPost;
 let member: string;
 
 async function bearer(workload = 'uts', grantedScope = scope) {
@@ -97,6 +99,9 @@ beforeAll(async () => {
     if (url === `${LOCAL_STS_ISSUER}${JWKS_PATH}`) return Response.json(jwks);
     throw new Error('Unexpected network request in principal resolution test');
   });
+  // Load the routes after Jest has installed the loopback deployment fixture.
+  POST = (await import('./route')).POST;
+  validateLink = (await import('../../work-grants/validate-link/route')).POST;
 
   await db.insert(organizations).values(orgIds.map(id => ({ id, name: 'Principal fixture' })));
   newerOwner = await addUser(org, 'owner', '2023-01-01T00:00:00Z');

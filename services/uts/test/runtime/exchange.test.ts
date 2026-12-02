@@ -140,6 +140,8 @@ describe('work source exchange', () => {
   const actor = 'security-auto-analysis';
   const grant = crypto.randomUUID();
   const target = `finding:${crypto.randomUUID()}`;
+  const parent = crypto.randomUUID();
+  const root = `security-config:${crypto.randomUUID()}`;
   const org = crypto.randomUUID();
   const resolved = 'exchange/resolved-owner';
 
@@ -157,19 +159,25 @@ describe('work source exchange', () => {
           exchange: async input => {
             if (input.grantId !== grant || input.target !== target)
               return { outcome: 'invalid_grant' };
+            if (!input.linkValidated) {
+              return { outcome: 'validate_link', parent_grant_id: parent, org_id: org, root };
+            }
             return input.resolvedSubject === resolved
               ? {
                   outcome: 'issued',
                   token_id: crypto.randomUUID(),
                   org_id: org,
                   subject_id: resolved,
-                  parent_grant_id: null,
+                  parent_grant_id: parent,
                 }
               : { outcome: 'resolve_principal', org_id: org };
           },
           revoke: async () => ({ outcome: 'not_found', feed_entries: [] }),
         },
-        validateLink: async () => 'not_found',
+        validateLink: async input =>
+          input.org === org && input.target === target && input.root === root && input.grant_id === parent && input.scope === scope
+            ? 'valid'
+            : 'not_found',
         resolvePrincipal: async input =>
           input.org === org && input.target === target && input.grant_id === grant
             ? { status: 'resolved', subject: resolved }
@@ -204,6 +212,7 @@ describe('work source exchange', () => {
     expect(UtsAccessTokenClaimsSchema.parse(payload)).toMatchObject({
       workflow_grant: true,
       sid: grant,
+      workflow_root: parent,
       target,
       sub: resolved,
       org,

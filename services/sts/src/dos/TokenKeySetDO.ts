@@ -2,6 +2,7 @@ import { withDORetry } from '@kilocode/worker-utils';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
+import { importPKCS8 } from 'jose';
 import { z } from 'zod';
 import {
   TOKEN_JWKS_CACHE_MS,
@@ -11,6 +12,7 @@ import {
   TOKEN_SIGNER_SHARDS,
 } from '../constants';
 import { KidSchema, readConfig, type Env, type StsConfig } from '../env';
+import { signJwksSnapshot } from '../jwks-snapshot';
 import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
 import { getTokenKeySetId, getTokenSignerStub } from './stubs';
@@ -18,6 +20,7 @@ import type { TokenJwks } from './TokenSignerDO';
 
 /** KV storage key prefix of the stored documents: one per revoked-kid list (see `documentName`). */
 export const DOCUMENT_PREFIX = 'token-key-set:';
+export const SNAPSHOT_KEY_PREFIX = 'snapshot-signing-key:';
 
 /**
  * Documents kept, one per revoked-kid list, newest first: a rollout of a new list mixes two lists
@@ -113,6 +116,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
   /** The kept documents by revoked-kid list. */
   readonly #documents = new Map<string, KeySetDocument>();
   readonly #rebuilds = new Map<string, Promise<KeySetDocument | null>>();
+  #snapshotKey: { version: string; key: CryptoKey } | null = null;
   /**
    * `invalidate` calls per shard. A build notes each shard's count when that shard answers; a
    * count that moved by the end means the shard changed after its answer, so the build is stale.
@@ -167,6 +171,44 @@ export class TokenKeySetDO extends DurableObject<Env> {
       builtAt: document.builtAt,
       stale: document.stale,
     };
+  }
+
+  async signSnapshot(version: string, revokedKids: readonly string[]): Promise<string | null> {
+    const issuedAt = Date.now();
+    const key = await this.#loadSnapshotKey(version);
+    if (key === null) return null;
+    const keySet = await this.read(revokedKids);
+    if (keySet.status !== 'ok' || keySet.builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) return null;
+    return await signJwksSnapshot({
+      issuer: this.#config.issuer,
+      keyVersion: version,
+      issuedAt,
+      keys: keySet.keys.filter(jwk => !revokedKids.includes(jwk.kid)),
+      signingKey: key,
+    });
+  }
+
+  async #loadSnapshotKey(version: string): Promise<CryptoKey | null> {
+    if (this.#snapshotKey?.version === version) return this.#snapshotKey.key;
+    const name = `${SNAPSHOT_KEY_PREFIX}${version}`;
+    const stored = await this.ctx.storage.get<string>(name);
+    const pkcs8 =
+      stored ??
+      (version === this.#config.jwksSnapshotKeyVersion
+        ? this.env.JWKS_SNAPSHOT_SIGNING_KEY_PKCS8
+        : undefined);
+    if (!pkcs8) return null;
+    let key: CryptoKey;
+    try {
+      const imported = await importPKCS8(pkcs8, ACCESS_TOKEN_ALGORITHM);
+      if (!(imported instanceof CryptoKey)) return null;
+      key = imported;
+    } catch {
+      return null;
+    }
+    if (stored === undefined) await this.ctx.storage.put(name, pkcs8);
+    this.#snapshotKey = { version, key };
+    return key;
   }
 
   /** Shard `shard` changed its ring: every document stops serving; the alarm rebuilds them now. */

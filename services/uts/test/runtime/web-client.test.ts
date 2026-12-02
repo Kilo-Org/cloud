@@ -864,7 +864,7 @@ describe('browser-session API', () => {
       webDeps(sessions, { now: () => now })
     );
     expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('60');
+    expect(response.headers.get('Retry-After')).toBe('2');
     expect(await errorOf(response)).toBe('temporarily_unavailable');
   });
 

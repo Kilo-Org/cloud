@@ -1,5 +1,6 @@
 import {
   SessionHandleSchema,
+  UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
@@ -91,6 +92,13 @@ async function mintSessionToken(
   if (scopeParam.status !== 'present' || resourceParam.status !== 'present') {
     return oauthError('invalid_request', 400, 'scope and resource are required once');
   }
+  const deadlineParam = params.one(UTS_BROWSER_SESSION_DEADLINE_PARAM);
+  if (
+    deadlineParam.status === 'repeated' ||
+    (deadlineParam.status === 'present' && deadlineParam.value !== 'true')
+  ) {
+    return oauthError('invalid_request', 400, 'include_session_deadline must be true once');
+  }
   const orgParam = params.one('org');
   const org = orgParam.status === 'present' ? OrgSchema.safeParse(orgParam.value) : null;
   if (orgParam.status === 'repeated' || (org !== null && !org.success)) {
@@ -111,6 +119,10 @@ async function mintSessionToken(
   if (entry.requiresOrgClaim && orgId === null) {
     return oauthError('invalid_scope', 400, 'this scope needs an organization');
   }
+  // An account-only scope acts for the account alone; an org-bound token would be unusable.
+  if (entry.accountOnly === true && orgId !== null) {
+    return oauthError('invalid_scope', 400, 'this scope is account-only');
+  }
   const origins = UTS_RESOURCE_ORIGINS[deps.config.environment];
   if (
     !Object.hasOwn(origins, resourceParam.value) ||
@@ -122,14 +134,21 @@ async function mintSessionToken(
     sessions.mint({ ...input, scope: scope.data, stepUp: entry.stepUp, orgId })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
-  const signed = await signMinted(deps, client, result.sessionId, result);
+  const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);
+  const signed = await signMinted(deps, client, result.sessionId, result, {
+    now: deps.now,
+    issuedAtSeconds: Math.floor(result.mintTime.getTime() / 1000),
+    deadlineSeconds,
+    ended: invalidSession,
+  });
   if (signed instanceof Response) return signed;
   const [claims] = signed.claims;
   return jsonResponse(
     {
       access_token: signed.tokens[0],
       token_type: 'Bearer',
-      expires_in: claims.exp - claims.iat,
+      expires_in: claims.exp - Math.ceil(signed.nowMs / 1000),
+      ...(deadlineParam.status === 'present' ? { session_deadline: deadlineSeconds } : {}),
       scope: claims.scope,
     },
     200,

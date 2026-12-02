@@ -170,7 +170,7 @@ function sourceApp(
   return { call, env, getBundle, storeGet };
 }
 
-it('admits legacy trigger traffic and isolates execution callbacks in the production dual mode', async () => {
+it('admits legacy trigger and callback traffic in the production dual modes', async () => {
   const config = fileURLToPath(new URL('../../wrangler.jsonc', import.meta.url).href);
   const { vars } = unstable_readConfig({ config });
   const { call, env, getBundle, storeGet } = sourceApp('production', undefined, vars);
@@ -184,7 +184,7 @@ it('admits legacy trigger traffic and isolates execution callbacks in the produc
     bearer_methods_supported: ['header'],
     scopes_supported: ['webhook-agent-ingest:internal.call'],
   });
-  expect(vars).not.toHaveProperty('EXECUTION_CALLBACK_CREDENTIAL_ACCEPT');
+  expect(vars).toHaveProperty('EXECUTION_CALLBACK_CREDENTIAL_ACCEPT', 'legacy-and-sts');
   const callback = await call(undefined, '/api/callbacks/execution');
   await expect(callback.json()).resolves.toEqual({ reached: 'callbacks' });
 

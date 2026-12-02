@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type * as UserServer from '@kilocode/web-shared/lib/user/server';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type * as DomainGates from '@kilocode/web-shared/lib/user/domain-gates';
@@ -10,7 +11,10 @@ import type * as CommonModule from './common';
 import type * as SignedToken from '@/lib/signed-token';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromAuth: jest.fn(),
+  readScopedUtsBrowserSession: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(),
@@ -25,7 +29,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
 // mocks are registered.
-const { getUserFromAuth } = jest.requireMock<typeof UserServer>(
+const { getUserFromAuth, readScopedUtsBrowserSession } = jest.requireMock<typeof UserServer>(
   '@kilocode/web-shared/lib/user/server'
 );
 const { findUserById } = jest.requireMock<typeof FindUserById>(
@@ -57,9 +61,12 @@ function callbackRequest(cookie?: string): NextRequest {
   );
 }
 
-async function flowCookie(webSessionPepper: string | null = null): Promise<string> {
+async function flowCookie(
+  webSessionPepper: string | null = null,
+  utsSessionId: string | null = null
+): Promise<string> {
   const token = await createAppShellFlowToken({
-    session: bindAppShellSession(USER_ID, webSessionPepper),
+    session: bindAppShellSession(USER_ID, webSessionPepper, utsSessionId),
     state: RAW_STATE,
   });
   return `kilo_app_shell_flow=${token}`;
@@ -69,7 +76,10 @@ beforeEach(() => {
   jest.resetAllMocks();
   // The in-app browser has no web session: only the shell's state and its flow
   // cookie can identify the caller.
-  mockGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse: null } as never);
+  mockGetUserFromAuth.mockResolvedValue({
+    user: null,
+    authFailedResponse: NextResponse.json(failureResult('unauthenticated'), { status: 401 }),
+  });
   mockIsUserBlacklistedByDomain.mockResolvedValue(false);
 });
 
@@ -84,6 +94,36 @@ describe('resolveOAuthCallbackActor', () => {
     });
 
     expect(actor).toMatchObject({ status: 'app_shell', user: { id: USER_ID } });
+  });
+
+  test('requires the original live UTS session even when the same user has a web login', async () => {
+    const user = shellUser(USER_ID);
+    mockGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+    const input = {
+      request: callbackRequest(await flowCookie(null, 'original-session')),
+      rawState: RAW_STATE,
+      verified: VERIFIED,
+    };
+    const mockScoped = jest.mocked(readScopedUtsBrowserSession);
+    mockScoped.mockResolvedValue({
+      status: 'active',
+      sessionId: 'other-session',
+      userId: USER_ID,
+      user,
+    });
+    await expect(resolveOAuthCallbackActor(input)).resolves.toEqual({ status: 'unauthenticated' });
+    mockScoped.mockResolvedValue({
+      status: 'active',
+      sessionId: 'original-session',
+      userId: USER_ID,
+      user,
+    });
+    await expect(resolveOAuthCallbackActor(input)).resolves.toMatchObject({
+      status: 'app_shell',
+      user: { id: USER_ID },
+    });
+    mockScoped.mockResolvedValue(null);
+    await expect(resolveOAuthCallbackActor(input)).resolves.toEqual({ status: 'unauthenticated' });
   });
 
   test('refuses a flow started before the web-session pepper rotated', async () => {

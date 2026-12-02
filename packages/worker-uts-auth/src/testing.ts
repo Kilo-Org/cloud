@@ -71,7 +71,7 @@ export type FixtureClaims = {
   client_id?: string;
   sid?: string | undefined;
   org?: string | undefined;
-  act?: { sub: string; client_id?: string } | undefined;
+  act?: { sub: string; client_id?: string; act?: { sub: string; client_id?: string } } | undefined;
   iat?: number;
   exp?: number;
   iss?: string;

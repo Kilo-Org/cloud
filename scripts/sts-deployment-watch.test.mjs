@@ -795,18 +795,18 @@ test('a full first page of unrelated runs is paged to the scheduled success', as
 
 test('a queued run that started after a newer-created page still supplies the baseline', async () => {
   // The listing is ordered by creation: the first page's rows were created later but started
-  // long before the success on page 2, so a start-time cutoff would stop too early.
+  // before the old floor, while the success on page 2 was created earlier and started after it.
   const queued = Array.from({ length: 100 }, (_, index) =>
     scheduleRow({
       id: 3000 + index,
       event: 'workflow_dispatch',
-      created_at: '2026-11-27T11:50:00Z',
-      run_started_at: '2026-11-01T00:00:00Z',
+      created_at: '2026-11-19T00:00:00Z',
+      run_started_at: '2026-11-19T01:00:00Z',
     })
   );
   const success = scheduleRow({
     id: 48,
-    created_at: '2026-11-27T10:00:00Z',
+    created_at: '2026-11-18T00:00:00Z',
     run_started_at: '2026-11-27T11:45:00Z',
   });
   const stub = stubFetch({ schedulePages: [queued, [success]] });

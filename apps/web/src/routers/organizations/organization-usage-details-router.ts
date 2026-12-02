@@ -33,7 +33,6 @@ import {
 } from '@kilocode/web-shared/lib/organizations/bounded-replica-read';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
 import { readCachedAIAdoption, writeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
-import { getAutocompleteAcceptedSuggestionsPerDay } from '@/lib/organizations/posthog-autocomplete-queries';
 import {
   buildActivityDataMaps,
   generateDailyTimeseries,
@@ -189,33 +188,22 @@ async function computeAIAdoptionTimeseries(
   extendedStartDate.setUTCDate(extendedStartDate.getUTCDate() - 14);
   const extendedStartDateStr = extendedStartDate.toISOString();
 
-  // Get user emails for PostHog query
-  const userEmails = members.map(m => m.email);
-
   // Fetch all component data in parallel
-  const [agentInteractionsData, autocompleteData, cloudAgentSessionsData, codeReviewsData] =
-    await Promise.all([
-      withBoundedReplicaRead(tx =>
-        getAgentInteractionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
-      ),
-      getAutocompleteAcceptedSuggestionsPerDay({
-        organizationId,
-        userEmails,
-        startDate: extendedStartDateStr,
-        endDate,
-      }),
-      withBoundedReplicaRead(tx =>
-        getCloudAgentSessionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
-      ),
-      withBoundedReplicaRead(tx =>
-        getCodeReviewsPerDay(organizationId, extendedStartDateStr, endDate, tx)
-      ),
-    ]);
+  const [agentInteractionsData, cloudAgentSessionsData, codeReviewsData] = await Promise.all([
+    withBoundedReplicaRead(tx =>
+      getAgentInteractionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    ),
+    withBoundedReplicaRead(tx =>
+      getCloudAgentSessionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    ),
+    withBoundedReplicaRead(tx =>
+      getCodeReviewsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    ),
+  ]);
 
   // Build activity data maps
   const activityData = buildActivityDataMaps(
     agentInteractionsData,
-    autocompleteData,
     cloudAgentSessionsData,
     codeReviewsData
   );
@@ -242,7 +230,6 @@ async function computeAIAdoptionTimeseries(
   // Look at the earliest activity across all data sources
   const allDates = [
     ...agentInteractionsData.map(d => d.date),
-    ...autocompleteData.map(d => d.date),
     ...cloudAgentSessionsData.map(d => d.date),
     ...codeReviewsData.map(d => d.date).filter(Boolean),
   ].sort();

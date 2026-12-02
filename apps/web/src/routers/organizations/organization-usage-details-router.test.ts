@@ -26,10 +26,6 @@ import {
 import { eq } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 
-jest.mock('@/lib/organizations/posthog-autocomplete-queries', () => ({
-  getAutocompleteAcceptedSuggestionsPerDay: jest.fn().mockResolvedValue([]),
-}));
-
 jest.mock('@/lib/organizations/ai-adoption-cache', () => ({
   readCachedAIAdoption: jest.fn().mockResolvedValue(null),
   writeCachedAIAdoption: jest.fn().mockResolvedValue(undefined),

@@ -76,12 +76,17 @@ afterEach(() => {
 });
 
 /** An env whose legacy secret read is counted, plus the switch settings under test. */
-function makeEnv(vars: Record<string, string | undefined> = {}, secret = LEGACY_SECRET) {
+function makeEnv(
+  vars: Record<string, string | undefined> = {},
+  secret = LEGACY_SECRET,
+  readFailure?: Error
+) {
   let secretReads = 0;
   const env = {
     INTERNAL_API_SECRET_PROD: {
       async get() {
         secretReads += 1;
+        if (readFailure !== undefined) throw readFailure;
         return secret;
       },
     },
@@ -277,6 +282,20 @@ describe('legacy-and-sts', () => {
       expect(response.status).toBe(200);
       expect(fetches).toEqual([]);
     }
+  });
+
+  it('verifies a compact STS bearer when the shared-secret read fails', async () => {
+    const { env } = makeEnv(DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+    const response = await call(testApp(), 'decide', env, bearer(await token('decide')));
+    expect(response.status).toBe(200);
+    expect(counterLines()).toEqual([expect.objectContaining({ auth: 'sts', route: 'decide' })]);
+  });
+
+  it('keeps the shared-secret read failure for a legacy-shaped bearer', async () => {
+    const { env } = makeEnv(DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+    const response = await call(testApp(), 'decide', env, bearer('not-a-jws'));
+    expect(response.status).toBe(500);
+    expect(counterLines()).toEqual([]);
   });
 
   it('refuses a wrong secret that is not a JWS as before', async () => {

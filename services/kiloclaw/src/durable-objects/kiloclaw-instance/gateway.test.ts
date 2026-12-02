@@ -7,6 +7,7 @@ import {
   getAgent,
   getFileTree,
   getGatewayProcessStatus,
+  getGatewayReady,
   getMorningBriefingStatus,
   listAgents,
   runMorningBriefing,
@@ -212,6 +213,22 @@ describe('gateway controller routing', () => {
         FLY_APP_NAME: 'fallback-app',
       } as never)
     ).rejects.toBeInstanceOf(GatewayControllerError);
+  });
+
+  it('does not treat missing signing configuration as ordinary gateway warm-up', async () => {
+    const state = createMutableState();
+    state.provider = 'fly';
+    state.status = 'running';
+    state.sandboxId = 'sandbox-1';
+    state.flyAppName = 'test-app';
+    state.flyMachineId = 'machine-1';
+
+    await expect(
+      getGatewayReady(state, { FLY_APP_NAME: 'fallback-app' } as never)
+    ).rejects.toMatchObject({
+      status: 503,
+      message: 'GATEWAY_TOKEN_SECRET is not configured',
+    });
   });
 
   it('accepts run response with delivery metadata', async () => {

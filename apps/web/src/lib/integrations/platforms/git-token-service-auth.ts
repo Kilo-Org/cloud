@@ -33,13 +33,17 @@ export async function gitTokenServiceAuth(
   path: GitTokenRoute,
   kiloUserId: string,
   organizationId?: string,
-  body?: string
+  body?: string,
+  utsBearer?: string
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
   const sender = resolveServiceSenderAuth({
     auth: process.env[SENDER_AUTH],
     url: GIT_TOKEN_SERVICE_API_URL,
     runtime: process.env,
   });
+  if (utsBearer !== undefined && sender.kind !== 'sts') {
+    throw new Error('Git token service browser issuer requires STS workload authentication');
+  }
   if (sender.kind === 'sts') {
     const url = new URL(GIT_TOKEN_SERVICE_API_URL);
     if (
@@ -77,6 +81,10 @@ export async function gitTokenServiceAuth(
     },
   });
   if (sender.kind !== 'sts') return { headers };
+  if (utsBearer !== undefined) {
+    headers.Authorization = `Bearer ${utsBearer}`;
+    return { headers, redirect: 'error' };
+  }
   try {
     const key = await readGitAssertionSigningKey(await readBundleSecret(SIGNING_KEY_NAME));
     headers[GIT_TOKEN_USER_ASSERTION_HEADER] = await signGitUserAssertion(

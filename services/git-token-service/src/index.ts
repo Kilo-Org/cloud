@@ -17,6 +17,7 @@ import type {
   GitHubTaskPolicyFailure,
 } from '@kilocode/worker-utils/github-task-grant';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { extractBearerToken, verifyKiloToken } from '@kilocode/worker-utils';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
@@ -34,6 +35,7 @@ import {
 } from '@kilocode/worker-utils/git-token-assertion';
 import {
   admitGitAssertion,
+  gitBrowserResourceMetadata,
   gitServiceReceiver,
   type GitAssertionEnv,
 } from './git-assertion-auth.js';
@@ -1557,6 +1559,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 export default {
   async fetch(request: Request, env: ServiceHttpEnv, ctx?: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if (path === RESOURCE_METADATA_PATH && (request.method === 'GET' || request.method === 'HEAD')) {
+      return gitBrowserResourceMetadata(env);
+    }
     if (request.method === 'GET' && path === gitServiceReceiver.metadataPath) {
       return (
         gitServiceReceiver.protectedResourceMetadata(env) ?? new Response(null, { status: 404 })
@@ -1585,7 +1590,7 @@ export default {
     const admission = await admitGitAssertion(request, env, path, ctx);
     if (admission.kind === 'refused') return admission.response;
     let authorization: GitAssertionActor;
-    if (admission.kind === 'sts') {
+    if (admission.kind === 'sts' || admission.kind === 'uts') {
       authorization = admission.actor;
     } else {
       const token = extractBearerToken(request.headers.get('Authorization'));

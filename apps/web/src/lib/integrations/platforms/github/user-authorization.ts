@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
-import { disconnectStoredGitHubUserAuthorization } from './user-authorization-client';
+import { disconnectStoredGitHubUserAuthorization, type DisconnectBrowserSession } from './user-authorization-client';
 import { evictGitHubUserAccessTokenCache } from './user-token-client';
 import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
 import { storeGitHubIdentity } from './identity-store';
@@ -225,10 +225,11 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
 
 export async function disconnectGitHubUserAuthorization(
   kiloUserId: string,
-  expected: GitHubIdentityPrecondition
+  expected: GitHubIdentityPrecondition,
+  session?: DisconnectBrowserSession
 ): Promise<void> {
   try {
-    await disconnectStoredGitHubUserAuthorization(kiloUserId, expected);
+    await disconnectStoredGitHubUserAuthorization(kiloUserId, expected, session);
   } catch (error) {
     // A stale precondition is an expected outcome. The user reloads and retries.
     if (!(error instanceof GitHubIdentityConflictError)) {

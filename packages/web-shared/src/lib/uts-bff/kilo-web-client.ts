@@ -109,7 +109,8 @@ type AccountTokenTarget =
         | 'cloud-agent-next:pending-interactions.read'
         | 'cloud-agent-next:worktrees.delete-sole-session'
         | 'session-ingest:sessions.read'
-        | 'session-ingest:sessions.share';
+        | 'session-ingest:sessions.share'
+        | 'git-token-service:github-user-authorizations.disconnect';
       org?: never;
     }
   /** One tenant's allocation offers; the grant names that organization and only that one. */
@@ -418,6 +419,9 @@ export function createKiloWebClient(config: {
           case 'session-ingest:sessions.read':
           case 'session-ingest:sessions.share':
             resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+            break;
+          case 'git-token-service:github-user-authorizations.disconnect':
+            resource = resourceOriginOf(config.environment, 'git-token-service');
             break;
           case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
             resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);

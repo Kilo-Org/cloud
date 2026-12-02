@@ -289,9 +289,9 @@ Every authenticated callback can update only the named request while it is `inpr
 
 STS rollout order:
 
-1. Deploy this receiver revision. `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` stays unset (`legacy-only`).
-2. Set the receiver to `legacy-and-sts` and confirm the serving version reports it.
-3. Before setting `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=sts`, confirm that the serving STS policy grants the exact scope only to `cloud-agent-next`. In an isolated test, use the exact receiver origin configured in the sender's route table and a test STS issuer the isolated receiver trusts. Verify the callback arrives with the scoped token and neither stored credential, returns `200`, and settles the request.
+1. Deploy the receiver with `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT=legacy-and-sts` and verify that version is serving before deploying the sender.
+2. Verify the serving STS policy grants the exact callback scope only to `cloud-agent-next`. In an isolated test, use the sender's configured receiver origin and a test STS issuer the receiver trusts. Verify the callback arrives with the scoped token and neither stored credential, returns `200`, and settles the request.
+3. Deploy Cloud Agent Next with `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=sts` through the normal Worker deploy. Keep dual acceptance until every sender version uses STS and legacy delivery is drained.
 
 After the sender switch, record the following for the exact serving versions of both Workers, compared with a baseline window taken just before the sender switch while the same receiver version was serving:
 
@@ -299,6 +299,8 @@ After the sender switch, record the following for the exact serving versions of 
 2. For this route and sender, over a stated UTC window with traffic: receiver acceptances with `auth=sts` and verified caller `cloud-agent-next`, legacy acceptances, and sender credential misses (`Callback delivery has no credential` on the serving Cloud Agent Next version) are counted with the query used. Credential misses are zero. A window without traffic, with unknown attribution or with missing telemetry is unmeasured, not a pass.
 
 Any STS refusal, credential miss, or STS callback that does not settle its request means rolling back: set the sender back to `legacy` (or unset it) first, while the receiver still accepts both; then, only if needed and only after no STS callback delivery or redelivery is still pending, redeploy the receiver with `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` unset. This change does not stop issuing the legacy HMAC or authorize retiring legacy acceptance.
+
+Switch the receiver to `sts-only` only after all sender versions that could deliver with the legacy credential have stopped serving, all of their pending callbacks and retries have drained, and an observed window with successful STS settlements has no legacy acceptances. If reverting a strict receiver and sender, restore `legacy-and-sts` on the receiver before reverting the sender.
 
 An unread claim can resume through native queue redelivery; if the native retry budget is exhausted, there is no automatic redrive.
 

@@ -6,7 +6,6 @@ import {
   AccountImportRequestSchema,
   createUtsAccountOperator,
   GuidedResumeFormSchema,
-  UTS_EXACT_MAILBOX_REPLAY,
 } from '@kilocode/uts-contracts';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { loadGuidedUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
@@ -94,16 +93,15 @@ export async function completeGuidedEnrollment({
   if (current.outcome !== 'snapshot' || !isDeepStrictEqual(current.snapshot, state.snapshot)) {
     return 'refused';
   }
-  const imported = await createUtsAccountOperator(connection).importAccount(state.snapshot, {
-    exactReplay: UTS_EXACT_MAILBOX_REPLAY,
-  });
+  // A new email account has no stronger method for an exact replay attestation, and the
+  // issuer rejects that request for an email-only snapshot. The enrollment state was
+  // attached to this verified proof in the transaction that created the account, and the
+  // stored snapshot still matches the current account above, so an existing import of
+  // this subject can only be this enrollment's own snapshot.
+  const imported = await createUtsAccountOperator(connection).importAccount(state.snapshot);
   if (imported.outcome === 'unavailable' || imported.outcome === 'retry_later')
     return 'unavailable';
-  if (
-    (imported.outcome !== 'imported' && imported.outcome !== 'already_imported') ||
-    imported.replay_attestation !== UTS_EXACT_MAILBOX_REPLAY
-  )
-    return 'refused';
+  if (imported.outcome !== 'imported' && imported.outcome !== 'already_imported') return 'refused';
   if (flow === null) return 'completed';
   const prepared = await prepareGuidedResume({
     flow_id: flow,

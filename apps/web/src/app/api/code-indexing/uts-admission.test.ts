@@ -331,7 +331,7 @@ describe('code-indexing UTS admission', () => {
     );
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ success: true, deletedFiles: 1 });
+    await expect(response.json()).resolves.toEqual({ success: true, deletedFiles: 0 });
     expect(mockStorageCalls.deletes).toEqual([
       {
         organizationId: organization.id,

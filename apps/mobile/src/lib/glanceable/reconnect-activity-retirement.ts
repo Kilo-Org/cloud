@@ -46,10 +46,11 @@ export function rememberActivityRecovery(
     }
     assertOwner();
     const initial = await readCurrentScope();
+    const scopeIsCurrent = initial.isCurrent();
     if (Platform.OS === 'android' && dispatched.size > 0) {
       forgetRetiredAndroidActivityTokens(dispatched);
     }
-    if (initial.isCurrent() && initial.ctx === undefined) {
+    if (scopeIsCurrent && initial.ctx === undefined) {
       return;
     }
     if (Platform.OS === 'ios') {

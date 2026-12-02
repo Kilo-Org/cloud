@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Android token ordering and reconnect recovery share the transport fixture */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';

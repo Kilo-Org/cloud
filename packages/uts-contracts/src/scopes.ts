@@ -170,6 +170,15 @@ export const AUTO_ROUTING_UTS_SCOPES = {
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
 
+/**
+ * The account-wide live instance roster of `kilo remote` (the web and native instance picker).
+ * Explicitly account-wide: the answer lists every CLI attached to the account, including
+ * heartbeats that no session names, so no single session can bound it. Only a first-party
+ * client of the caller's live browser session mints it; ending that session (`sid`) or the
+ * account revokes it.
+ */
+export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
+
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
@@ -321,6 +330,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   'session-ingest:live.connect': firstPartyScope('session-ingest', [CLI, BFF], {
+    requiresSession: true,
+  }),
+  // The other half of the live picker: the account-wide roster, not one session. The token names
+  // its browser session in `sid`, which is what makes the account-wide read revocable.
+  [SESSION_INGEST_INSTANCES_READ_SCOPE]: firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {

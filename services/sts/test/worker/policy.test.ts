@@ -1630,7 +1630,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:decide': 'phase 4',
     'bouncer:usage.write': 'phase 4',
     'bouncer:signup.decide': 'phase 4',
-    'bouncer:signup.history': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
     'github-relay:migration-proxy.read': 'staging-only relay',

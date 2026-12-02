@@ -14,6 +14,7 @@ if (!Array.isArray(matrix)) {
   console.error('matrix is not an array');
   process.exit(1);
 }
-const separate =
-  environment === 'production' && pagesSource === 'sts' && deploySource === 'sts';
-console.log(JSON.stringify(separate ? matrix.filter(worker => worker !== 'services/pages') : matrix));
+const separate = environment === 'production' && pagesSource === 'sts' && deploySource === 'sts';
+console.log(
+  JSON.stringify(separate ? matrix.filter(worker => worker !== 'services/pages') : matrix)
+);

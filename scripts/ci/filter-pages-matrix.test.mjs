@@ -28,7 +28,11 @@ test('keeps Pages when either selector is off, wrong case or not production', ()
     ['production', 'sts', 'STS'],
     ['staging', 'sts', 'sts'],
   ]) {
-    assert.deepEqual(filter(matrix, environment, pages, deploy), matrix, String([environment, pages, deploy]));
+    assert.deepEqual(
+      filter(matrix, environment, pages, deploy),
+      matrix,
+      String([environment, pages, deploy])
+    );
   }
 });
 

@@ -4524,7 +4524,11 @@ test('the opt-in separates Pages into a gated job and leaves the matrix alone ot
   };
   assert.equal(evaluateExpression(pages.if, context), true, 'a successful sync uploads Pages');
   context.needs['sync-pages-secrets'].result = 'skipped';
-  assert.equal(evaluateExpression(pages.if, context), false, 'an unset opt-in keeps it in the matrix');
+  assert.equal(
+    evaluateExpression(pages.if, context),
+    false,
+    'an unset opt-in keeps it in the matrix'
+  );
   context.needs['sync-pages-secrets'].result = 'success';
   context.cancelled = true;
   assert.equal(evaluateExpression(pages.if, context), false, 'a cancelled sync uploads nothing');

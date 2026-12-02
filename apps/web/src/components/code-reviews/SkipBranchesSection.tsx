@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,7 +21,7 @@ export type BranchExclusionRepositoryEntry = {
   branches: string[];
 };
 
-export type BranchExclusionsSectionProps = {
+type SkipBranchesSectionProps = {
   availableRepositories: Array<{ id: number | string; full_name: string }>;
   excludedBaseBranches: string[];
   onExcludedBaseBranchesChange: (branches: string[]) => void;
@@ -41,15 +41,18 @@ function BranchAdder({
   onAccept,
   disabled,
   label,
+  inputRef,
 }: {
   decide: (value: string) => BranchExclusionAddDecision;
   onAccept: (branch: string) => void;
   disabled: boolean;
   label: string;
+  inputRef?: (input: HTMLInputElement | null) => void;
 }) {
   const [value, setValue] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const errorId = useId();
+  const inputId = useId();
+  const errorId = `${inputId}-error`;
 
   const submit = () => {
     const decision = decide(value);
@@ -64,38 +67,42 @@ function BranchAdder({
       setError(null);
       return;
     }
-    // Keep the text so the person can correct it.
     setError(decision.error);
   };
 
   return (
-    <div className="space-y-1">
-      <div className="flex flex-col gap-2 sm:flex-row">
+    <div className="space-y-1.5">
+      <Label htmlFor={inputId} className="min-w-0 wrap-anywhere" title={label}>
+        {label}
+      </Label>
+      <div className="flex max-w-sm items-center gap-1.5">
         <Input
+          ref={inputRef}
+          id={inputId}
           value={value}
           onChange={event => {
             setValue(event.target.value);
             if (error) setError(null);
           }}
           onKeyDown={event => {
-            if (event.key === 'Enter') {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
               event.preventDefault();
               submit();
             }
           }}
           placeholder="branch-name"
-          aria-label={label}
           aria-invalid={error !== null}
           aria-describedby={error !== null ? errorId : undefined}
           disabled={disabled}
-          className="min-h-11 sm:min-h-9"
+          className="h-11 min-w-0 sm:h-8"
         />
         <Button
           type="button"
-          variant="outline"
+          size="sm"
+          variant="ghost"
           onClick={submit}
           disabled={disabled || value.trim() === ''}
-          className="min-h-11 sm:min-h-9 sm:w-auto"
+          className="h-11 shrink-0 sm:h-8"
         >
           <Plus />
           Add
@@ -121,22 +128,28 @@ function BranchChips({
 }) {
   if (branches.length === 0) return null;
   return (
-    <div className="flex flex-wrap gap-2">
+    <ul className="flex flex-wrap gap-1.5">
       {branches.map(branch => (
-        <Badge key={branch} variant="secondary" className="gap-1">
-          {branch}
-          <button
-            type="button"
-            onClick={() => onRemove(branch)}
-            disabled={disabled}
-            aria-label={`Remove ${branch}`}
-            className="disabled:opacity-50"
+        <li key={branch} className="max-w-full">
+          <Badge
+            asChild
+            variant="secondary"
+            className="min-h-11 max-w-full border-transparent hover:bg-accent disabled:opacity-50 sm:min-h-6"
           >
-            <X className="size-3" />
-          </button>
-        </Badge>
+            <button
+              type="button"
+              onClick={() => onRemove(branch)}
+              disabled={disabled}
+              aria-label={`Remove ${branch}`}
+              title={branch}
+            >
+              <span className="truncate">{branch}</span>
+              <X aria-hidden="true" className="shrink-0" />
+            </button>
+          </Badge>
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }
 
@@ -149,15 +162,17 @@ function BranchChips({
  * first branch is added and dropped when its last branch is removed, so an empty
  * entry is never submitted.
  */
-export function BranchExclusionsSection({
+export function SkipBranchesSection({
   availableRepositories,
   excludedBaseBranches,
   onExcludedBaseBranchesChange,
   repositoryExcludedBaseBranches,
   onRepositoryExcludedBaseBranchesChange,
   disabled = false,
-}: BranchExclusionsSectionProps) {
+}: SkipBranchesSectionProps) {
   const [pendingRepositoryKey, setPendingRepositoryKey] = useState<string | null>(null);
+  const focusRepositoryKey = useRef<string | null>(null);
+  const repositoryPickerId = useId();
 
   const listedRepositoryKeys = new Set(
     repositoryExcludedBaseBranches.map(entry => repositoryKey(entry.repositoryId))
@@ -189,6 +204,7 @@ export function BranchExclusionsSection({
       candidate => repositoryKey(candidate.id) === pendingRepositoryKey
     );
     if (!repository) return;
+    focusRepositoryKey.current = repositoryKey(repository.id);
     onRepositoryExcludedBaseBranchesChange([
       ...repositoryExcludedBaseBranches,
       { repositoryId: repository.id, repoFullName: repository.full_name, branches: [branch] },
@@ -197,28 +213,22 @@ export function BranchExclusionsSection({
   };
 
   return (
-    <div className="space-y-4 rounded-lg border p-4">
-      <div className="space-y-1">
-        <Label className="text-base font-semibold">Target branches</Label>
+    <div className="space-y-4">
+      <div className="space-y-0.5">
+        <h3 className="text-base font-semibold">Skip branches</h3>
         <p className="text-muted-foreground text-sm">
-          Automatic reviews are skipped when a pull request targets one of these branches. Matching
-          is exact and case-sensitive. Manual reviews and retries still run on excluded branches. An
-          excluded branch gets no new Kilo check, which can block merging where that check is
+          Code Reviewer does not automatically review pull requests into these branches. Use exact,
+          case-sensitive names. You can still start reviews and retries manually.
+        </p>
+        <p className="text-muted-foreground text-sm">
+          Skipped reviews do not create a Kilo check. This can block merging if the check is
           required.
         </p>
       </div>
 
       <div className="space-y-2">
-        <Label>Target branches (all repositories)</Label>
-        <BranchChips
-          branches={excludedBaseBranches}
-          onRemove={branch =>
-            onExcludedBaseBranchesChange(excludedBaseBranches.filter(item => item !== branch))
-          }
-          disabled={disabled}
-        />
         <BranchAdder
-          label="Excluded branch for all repositories"
+          label="All repositories"
           disabled={disabled}
           decide={value =>
             decideBranchExclusionAdd({
@@ -230,27 +240,29 @@ export function BranchExclusionsSection({
           }
           onAccept={branch => onExcludedBaseBranchesChange([...excludedBaseBranches, branch])}
         />
+        <BranchChips
+          branches={excludedBaseBranches}
+          onRemove={branch =>
+            onExcludedBaseBranchesChange(excludedBaseBranches.filter(item => item !== branch))
+          }
+          disabled={disabled}
+        />
       </div>
 
-      <div className="space-y-3 border-t pt-4">
-        <Label>Target branches (per repository)</Label>
+      <div className="space-y-3">
+        {repositoryExcludedBaseBranches.length > 0 && (
+          <h4 className="text-sm font-medium">Per repository</h4>
+        )}
         {repositoryExcludedBaseBranches.map(entry => (
-          <div key={repositoryKey(entry.repositoryId)} className="space-y-2 rounded-md border p-3">
-            <span className="truncate text-sm" title={entry.repoFullName}>
-              {entry.repoFullName}
-            </span>
-            <BranchChips
-              branches={entry.branches}
-              onRemove={branch =>
-                setRepositoryBranches(
-                  entry,
-                  entry.branches.filter(item => item !== branch)
-                )
-              }
-              disabled={disabled}
-            />
+          <div key={repositoryKey(entry.repositoryId)} className="space-y-2">
             <BranchAdder
-              label={`Excluded branch for ${entry.repoFullName}`}
+              label={entry.repoFullName}
+              inputRef={input => {
+                if (input && focusRepositoryKey.current === repositoryKey(entry.repositoryId)) {
+                  focusRepositoryKey.current = null;
+                  input.focus();
+                }
+              }}
               disabled={disabled}
               decide={value =>
                 decideBranchExclusionAdd({
@@ -262,46 +274,64 @@ export function BranchExclusionsSection({
               }
               onAccept={branch => setRepositoryBranches(entry, [...entry.branches, branch])}
             />
+            <BranchChips
+              branches={entry.branches}
+              onRemove={branch =>
+                setRepositoryBranches(
+                  entry,
+                  entry.branches.filter(item => item !== branch)
+                )
+              }
+              disabled={disabled}
+            />
           </div>
         ))}
 
         {addableRepositories.length > 0 && (
-          <div className="flex flex-col gap-2 pt-1 sm:flex-row">
-            <Select
-              value={pendingRepositoryKey ?? ''}
-              onValueChange={setPendingRepositoryKey}
-              disabled={disabled}
-            >
-              <SelectTrigger className="min-h-11 w-full sm:min-h-9">
-                <SelectValue placeholder="Add a repository" />
-              </SelectTrigger>
-              <SelectContent>
-                {addableRepositories.map(repository => (
-                  <SelectItem
-                    key={repositoryKey(repository.id)}
-                    value={repositoryKey(repository.id)}
-                  >
-                    {repository.full_name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {/* Keyed by the selection so changing or resetting it clears any half-typed branch. */}
-            <BranchAdder
-              key={pendingRepositoryKey ?? 'no-repository'}
-              label="Excluded branch for the selected repository"
-              disabled={disabled || pendingRepositoryKey === null}
-              decide={value =>
-                decideBranchExclusionAdd({
-                  value,
-                  scope: 'repository',
-                  existingBranches: [],
-                  createsRepositoryEntry: true,
-                  repositoryEntryCount: repositoryExcludedBaseBranches.length,
-                })
-              }
-              onAccept={addBranchToPendingRepository}
-            />
+          <div className="space-y-2">
+            <div className="space-y-1.5">
+              <Label htmlFor={repositoryPickerId}>Add a repository</Label>
+              <Select
+                value={pendingRepositoryKey ?? ''}
+                onValueChange={setPendingRepositoryKey}
+                disabled={disabled}
+              >
+                <SelectTrigger
+                  id={repositoryPickerId}
+                  size="sm"
+                  className="min-h-11 w-full max-w-sm sm:min-h-8"
+                >
+                  <SelectValue placeholder="Choose a repository" />
+                </SelectTrigger>
+                <SelectContent>
+                  {addableRepositories.map(repository => (
+                    <SelectItem
+                      key={repositoryKey(repository.id)}
+                      value={repositoryKey(repository.id)}
+                    >
+                      {repository.full_name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {pendingRepositoryKey !== null && (
+              <BranchAdder
+                key={pendingRepositoryKey}
+                label="Branch to skip"
+                disabled={disabled}
+                decide={value =>
+                  decideBranchExclusionAdd({
+                    value,
+                    scope: 'repository',
+                    existingBranches: [],
+                    createsRepositoryEntry: true,
+                    repositoryEntryCount: repositoryExcludedBaseBranches.length,
+                  })
+                }
+                onAccept={addBranchToPendingRepository}
+              />
+            )}
           </div>
         )}
       </div>

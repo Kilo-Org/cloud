@@ -12,7 +12,7 @@ function rejectDuplicateBranchNames(branches: string[], ctx: z.RefinementCtx): v
   const seen = new Set<string>();
   for (const branch of branches) {
     if (seen.has(branch)) {
-      ctx.addIssue({ code: 'custom', message: 'Duplicate target branch in the same list' });
+      ctx.addIssue({ code: 'custom', message: 'List each branch to skip only once per list' });
       return;
     }
     seen.add(branch);
@@ -47,7 +47,7 @@ const RepositoryExcludedBaseBranchesInputSchema = z
       if (seen.has(entry.repositoryId)) {
         ctx.addIssue({
           code: 'custom',
-          message: 'Duplicate repository in target branch exclusions',
+          message: 'List each repository only once in Skip branches',
         });
         return;
       }

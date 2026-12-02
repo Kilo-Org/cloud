@@ -91,7 +91,11 @@ describe('decideBranchExclusionAdd', () => {
         scope: 'global',
         existingBranches,
       })
-    ).toMatchObject({ accepted: false, silent: false });
+    ).toEqual({
+      accepted: false,
+      silent: false,
+      error: `You can skip up to ${MAX_EXCLUDED_BASE_BRANCHES} branches across all repositories.`,
+    });
   });
 
   it('rejects a new branch at the per-repository cap', () => {
@@ -106,7 +110,11 @@ describe('decideBranchExclusionAdd', () => {
         scope: 'repository',
         existingBranches,
       })
-    ).toMatchObject({ accepted: false, silent: false });
+    ).toEqual({
+      accepted: false,
+      silent: false,
+      error: `You can skip up to ${MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY} branches per repository.`,
+    });
   });
 
   it('rejects the first branch of a new repository entry at the entry cap', () => {
@@ -118,7 +126,11 @@ describe('decideBranchExclusionAdd', () => {
         existingBranches: [],
         createsRepositoryEntry: true,
       })
-    ).toMatchObject({ accepted: false, silent: false });
+    ).toEqual({
+      accepted: false,
+      silent: false,
+      error: `You can use Skip branches for up to ${MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES} individual repositories.`,
+    });
   });
 
   it('still accepts a branch for an existing repository entry at the entry cap', () => {

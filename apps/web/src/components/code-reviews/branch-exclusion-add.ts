@@ -57,7 +57,7 @@ export function decideBranchExclusionAdd(
     return {
       accepted: false,
       silent: false,
-      error: `At most ${MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES} repositories can be configured.`,
+      error: `You can use Skip branches for up to ${MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES} individual repositories.`,
     };
   }
 
@@ -65,7 +65,7 @@ export function decideBranchExclusionAdd(
     return {
       accepted: false,
       silent: false,
-      error: `At most ${MAX_EXCLUDED_BASE_BRANCHES} target branches can be excluded for all repositories.`,
+      error: `You can skip up to ${MAX_EXCLUDED_BASE_BRANCHES} branches across all repositories.`,
     };
   }
 
@@ -76,7 +76,7 @@ export function decideBranchExclusionAdd(
     return {
       accepted: false,
       silent: false,
-      error: `At most ${MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY} target branches can be excluded for one repository.`,
+      error: `You can skip up to ${MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY} branches per repository.`,
     };
   }
 

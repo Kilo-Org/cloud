@@ -66,10 +66,7 @@ import {
 import { CodeReviewActionRequiredAlert } from './CodeReviewActionRequiredAlert';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
 import { parseGuidelineSourceRepositories } from './guideline-source-repositories';
-import {
-  BranchExclusionsSection,
-  type BranchExclusionRepositoryEntry,
-} from './BranchExclusionsSection';
+import { SkipBranchesSection, type BranchExclusionRepositoryEntry } from './SkipBranchesSection';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -1188,9 +1185,9 @@ export function ReviewConfigForm({
                 </div>
               )}
 
-              {/* Target branch exclusions — available in every mode, including when the provider
+              {/* Skip branches stays available in every mode, including when the provider
                 repository list is unavailable, so stored entries stay visible and editable. */}
-              <BranchExclusionsSection
+              <SkipBranchesSection
                 availableRepositories={selectableRepositories}
                 excludedBaseBranches={excludedBaseBranches}
                 onExcludedBaseBranchesChange={setExcludedBaseBranches}

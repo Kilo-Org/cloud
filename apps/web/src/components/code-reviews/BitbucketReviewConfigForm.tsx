@@ -31,10 +31,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { RepositoryMultiSelect } from './RepositoryMultiSelect';
 import { FOCUS_AREAS, REVIEW_STYLES } from './ReviewConfigForm';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
-import {
-  BranchExclusionsSection,
-  type BranchExclusionRepositoryEntry,
-} from './BranchExclusionsSection';
+import { SkipBranchesSection, type BranchExclusionRepositoryEntry } from './SkipBranchesSection';
 
 type ReviewStyle = (typeof REVIEW_STYLES)[number]['value'];
 
@@ -586,7 +583,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
               )}
             </div>
 
-            <BranchExclusionsSection
+            <SkipBranchesSection
               availableRepositories={repositories}
               excludedBaseBranches={draft.excludedBaseBranches}
               onExcludedBaseBranchesChange={excludedBaseBranches =>

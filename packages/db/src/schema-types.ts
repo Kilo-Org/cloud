@@ -2678,11 +2678,8 @@ export const ExcludedBaseBranchNameSchema = z
   .trim()
   .min(1)
   .max(255)
-  .refine(value => !/\s/.test(value), 'Target branch name must not contain whitespace')
-  .refine(
-    value => !/\p{Cc}/u.test(value),
-    'Target branch name must not contain control characters'
-  );
+  .refine(value => !/\s/.test(value), 'Use a branch name with no whitespace')
+  .refine(value => !/\p{Cc}/u.test(value), 'Use a branch name with no control characters');
 
 // Bound each list so a caller cannot grow the JSONB config unbounded. The per-repository list is
 // larger because it covers every repository the owner configures.

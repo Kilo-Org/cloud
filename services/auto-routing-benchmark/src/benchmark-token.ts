@@ -20,7 +20,6 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
-import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readAutoRoutingBenchmarkSecret, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
 
@@ -44,7 +43,7 @@ export type BenchmarkTokenAudience = typeof KILO_API_AUDIENCE | typeof KILO_GATE
 export const UNSPLIT_CLI_TOKEN = 'unsplit-cli';
 
 export type BenchmarkBotTokenEnv = Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> &
-  Pick<WebInternalAuthEnv, 'STS'> & {
+  Pick<Env, 'STS'> & {
     KILO_CLI_API_URL: string;
     KILO_WEB_API_BASE_URL: string;
     BENCHMARK_BOT_TOKEN_SOURCE?: string;

@@ -1383,7 +1383,6 @@ services/sts/policy/ci-deploy-cloud-mcp-catalog.yaml	cfb2e53ab7fe148372a8436a8f7
 services/sts/policy/ci-deploy-cloud-runtime.yaml	1d44c909f54e5d21a0767dc21ceb9e38aefae3b48cd0f5b13effb8400625b82f	none
 services/sts/policy/ci-deploy-cloud-staging.yaml	ddbff6d36e38a39139403d582ddc656cbd0fe6a73059fe2933aa566ededa412a	none
 services/sts/policy/ci-deploy-cloud.yaml	3c33627a7724e5bc8fad932589d572eecd885f33b4b36c8e862086e42424e412	none
-services/sts/policy/ci-kilocode-opencode-watch.yaml	8d2a2d713985891748603ecf083f56464237f26de6e31d99c3197d4a51eccc7d	none
 services/sts/policy/cloud-agent-next.yaml	9fa5ec416a7049be6b6d171a2f4ea48fc693cce9b3173c0b980aeaa47ceb11aa	none
 services/sts/policy/git-token-service.yaml	7d5e05913f0d9a29c0b1d05dd2a0023e6767a75b53fa51f5b3b2a5e43b319f04	none
 services/sts/policy/kilo-mcp.yaml	824aa0607351e0ab02025464391820eeec0bf6a43017cbfa268206e1e05d48f7	none

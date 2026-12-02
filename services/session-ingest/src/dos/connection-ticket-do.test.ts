@@ -64,37 +64,62 @@ describe('ConnectionTicketDO', () => {
     const { instance, store, getAlarm } = makeDO();
     const expiresAt = Date.now() + 60_000;
 
-    await instance.mint({ userId: 'usr_1', expiresAt, secret: SECRET });
+    await instance.mint({ tenant: 'account', userId: 'usr_1', expiresAt, secret: SECRET });
 
-    expect(store.get('ticket')).toEqual({ userId: 'usr_1', expiresAt, secret: SECRET });
+    expect(store.get('ticket')).toEqual({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt,
+      secret: SECRET,
+    });
     expect(getAlarm()).toBe(expiresAt);
   });
 
   it('consumes a fresh ticket once and returns the userId', async () => {
     const { instance } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
 
-    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1' });
+    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
   });
 
   it('rejects a replay of an already-consumed ticket', async () => {
     const { instance } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
 
-    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1' });
+    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
     await expect(instance.consume(SECRET)).resolves.toBeNull();
   });
 
   it('rejects an expired ticket', async () => {
     const { instance } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() - 1, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() - 1,
+      secret: SECRET,
+    });
 
     await expect(instance.consume(SECRET)).resolves.toBeNull();
   });
 
   it('rejects a wrong secret and burns the ticket', async () => {
     const { instance, store } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
 
     await expect(instance.consume('wrong-secret')).resolves.toBeNull();
     expect(store.get('ticket')).toBeUndefined();
@@ -103,7 +128,7 @@ describe('ConnectionTicketDO', () => {
 
   it('rejects a stored ticket without a secret', async () => {
     const { instance, store } = makeDO();
-    store.set('ticket', { userId: 'usr_1', expiresAt: Date.now() + 60_000 });
+    store.set('ticket', { tenant: 'account', userId: 'usr_1', expiresAt: Date.now() + 60_000 });
 
     await expect(instance.consume(SECRET)).resolves.toBeNull();
   });
@@ -111,12 +136,17 @@ describe('ConnectionTicketDO', () => {
   it('deletes ticket storage and alarm after a successful consume', async () => {
     const { instance, store, getAlarm } = makeDO();
     const expiresAt = Date.now() + 60_000;
-    await instance.mint({ userId: 'usr_1', expiresAt, secret: SECRET });
+    await instance.mint({ tenant: 'account', userId: 'usr_1', expiresAt, secret: SECRET });
 
-    expect(store.get('ticket')).toEqual({ userId: 'usr_1', expiresAt, secret: SECRET });
+    expect(store.get('ticket')).toEqual({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt,
+      secret: SECRET,
+    });
     expect(getAlarm()).toBe(expiresAt);
 
-    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1' });
+    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
 
     expect(store.get('ticket')).toBeUndefined();
     expect(getAlarm()).toBeNull();
@@ -124,10 +154,20 @@ describe('ConnectionTicketDO', () => {
 
   it('deletes unconsumed expired ticket storage when the alarm runs', async () => {
     const { instance, store } = makeDO();
-    await instance.mint({ userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+    await instance.mint({
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() + 60_000,
+      secret: SECRET,
+    });
 
     // Simulate expiry before the alarm fires.
-    store.set('ticket', { userId: 'usr_1', expiresAt: Date.now() - 1, secret: SECRET });
+    store.set('ticket', {
+      tenant: 'account',
+      userId: 'usr_1',
+      expiresAt: Date.now() - 1,
+      secret: SECRET,
+    });
     await instance.alarm();
 
     expect(store.get('ticket')).toBeUndefined();

@@ -4116,6 +4116,8 @@ describe('api routes', () => {
     const forwardedUrl = new URL(forwardedReq.url);
     expect(forwardedUrl.pathname).toBe('/web');
     expect(forwardedUrl.searchParams.get('connectionId')).toBe('viewer-1');
+    expect(forwardedUrl.searchParams.get('tenant')).toBe('account');
+    expect(forwardedUrl.searchParams.get('incarnation')).toMatch(/^[0-9a-f-]{36}$/);
   });
 
   it('POST /user/web-ticket mints seconds for the body and milliseconds for the DO store', async () => {
@@ -4136,13 +4138,15 @@ describe('api routes', () => {
     now.mockRestore();
 
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { ticket: string; expiresAt: number };
+    const body = (await res.json()) as { ticket: string; expiresAt: number; scope: string };
     expect(body).toEqual({
       ticket: expect.stringMatching(new RegExp(`^${objectId}\\.[0-9a-f-]{36}$`)),
       expiresAt: 1_700_000_060,
+      scope: 'account',
     });
     expect(Number.isInteger(body.expiresAt)).toBe(true);
     expect(mint).toHaveBeenCalledWith({
+      tenant: 'account',
       userId: 'usr_test',
       expiresAt: 1_700_000_060_000,
       secret: body.ticket.split('.')[1],

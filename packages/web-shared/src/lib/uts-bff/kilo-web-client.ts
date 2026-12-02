@@ -15,6 +15,7 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
+  SESSION_INGEST_LIVE_CONNECT_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_TOKEN_PATH,
@@ -109,7 +110,8 @@ type AccountTokenTarget =
         | 'cloud-agent-next:pending-interactions.read'
         | 'cloud-agent-next:worktrees.delete-sole-session'
         | 'session-ingest:sessions.read'
-        | 'session-ingest:sessions.share';
+        | 'session-ingest:sessions.share'
+        | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE;
       org?: never;
     }
   /** One tenant's allocation offers; the grant names that organization and only that one. */

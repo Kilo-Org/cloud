@@ -14,11 +14,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
-import {
-  createUtsUserGate,
-  userBearerAcceptance,
-  userBearerFamily,
-} from '@kilocode/worker-uts-auth';
+import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
 import { signerOfTokenKid } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
 
@@ -26,28 +22,28 @@ import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
+import {
+  checkUtsSession,
+  userBearerEnv,
+  userGate,
+  type SessionIngestUtsRoute,
+} from '../uts-user-gate';
+
+/** The verified grant a relay ticket was minted for, as the ticket and its socket keep it. */
+export type TicketSession = { sub: string; sid: string; issuedAt: number; expiresAt: number };
 
 export type KiloJwtAuthVariables = {
   user_id: string;
   deletionAudience?: boolean;
-  utsRoute?: 'read' | 'write' | 'share';
+  utsRoute?: SessionIngestUtsRoute;
   userBearer?: 'uts';
+  /** The verified `live.connect` grant of a minted relay ticket (UTC seconds). */
+  utsSession?: { sid: string; issuedAt: number; expiresAt: number };
+  /** The grant a redeemed relay ticket names, after the redemption re-check. */
+  ticketSession?: TicketSession;
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
-
-const userGate = createUtsUserGate({
-  audience: SESSION_INGEST_AUDIENCE,
-  routes: {
-    read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
-    write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
-    share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
-  },
-});
-
-function userBearerEnv(env: Env) {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
-}
 
 export function userBearerMetadata(env: Env): Response | null {
   if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
@@ -153,6 +149,33 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
     }
 
+    // A ticket minted for a UTS `live.connect` grant is one-use and short-lived, but the grant
+    // may be revoked in the seconds between mint and redemption. Recheck it against the live
+    // feed before the socket exists; an unverifiable feed is retryable, never admitted.
+    if (consumed.session) {
+      const ctx = requestContext(c);
+      const check = await checkUtsSession(
+        c.env,
+        {
+          sub: consumed.session.sub,
+          sid: consumed.session.sid,
+          issuedAt: consumed.session.issuedAt,
+        },
+        promise => ctx?.waitUntil(promise)
+      );
+      if (!check.ok) {
+        console.warn({ event: 'session_ingest_relay_ticket_refused', reason: check.reason });
+        if (check.status === 503) {
+          return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+            'cache-control': 'no-store',
+            'retry-after': String(check.retryAfterSeconds ?? 5),
+          });
+        }
+        return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+      }
+      c.set('ticketSession', consumed.session);
+    }
+
     c.set('user_id', consumed.userId);
     return next();
   }
@@ -186,6 +209,16 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
       c.set('user_id', userId);
       c.set('userBearer', 'uts');
+      // The verified grant behind this token: `live.connect` mints a relay ticket from it, and
+      // the ticket carries it so redemption can recheck the same grant.
+      const sid = decision.claims.sid;
+      if (typeof sid === 'string') {
+        c.set('utsSession', {
+          sid,
+          issuedAt: decision.claims.iat,
+          expiresAt: decision.claims.exp,
+        });
+      }
       return next();
     }
   }

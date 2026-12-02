@@ -383,7 +383,7 @@ function connectCliSocket(doInstance: UserConnectionDO, connectionId: string): M
   );
 
   doInstance.fetch(
-    new Request(`http://local/cli?connectionId=${connectionId}`, {
+    new Request(`http://local/cli?connectionId=${connectionId}&kiloUserId=usr_1`, {
       headers: { Upgrade: 'websocket' },
     })
   );
@@ -401,7 +401,7 @@ function addCliSocket(
     platform?: string;
   }> = [],
   instance?: Instance,
-  kiloUserId?: string
+  kiloUserId: string | null = 'usr_1'
 ): MockWS {
   const attachment: {
     role: 'cli';
@@ -411,7 +411,7 @@ function addCliSocket(
     kiloUserId?: string;
   } = { role: 'cli', connectionId, sessions };
   if (instance) attachment.instance = instance;
-  if (kiloUserId) attachment.kiloUserId = kiloUserId;
+  if (kiloUserId !== null) attachment.kiloUserId = kiloUserId;
   const ws = createMockWs(['cli'], attachment);
   mockCtx.addSocket(ws);
   return ws;

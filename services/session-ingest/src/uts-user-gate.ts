@@ -1,0 +1,46 @@
+import { createUtsUserGate } from '@kilocode/worker-uts-auth';
+import { SESSION_INGEST_LIVE_CONNECT_SCOPE } from '@kilocode/uts-contracts';
+import type { BrowserSessionRecord, RecordCheckResult } from '@kilocode/verify';
+
+import type { Env } from './env';
+
+/**
+ * The one user-route gate of this Worker, at module scope so its verifier, key set and held feed
+ * copy serve every later request of the isolate (the middleware and the connection DO share it).
+ *
+ * `connect` is the account-wide live relay ticket mint. It is personal by construction: the
+ * account-wide roster is explicit and revocable through the same `sid`, and no organization token
+ * can act for it.
+ */
+export type SessionIngestUtsRoute = 'read' | 'write' | 'share' | 'connect';
+
+export const userGate = createUtsUserGate<SessionIngestUtsRoute>({
+  audience: 'session-ingest',
+  routes: {
+    read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
+    write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
+    share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
+    connect: {
+      scope: SESSION_INGEST_LIVE_CONNECT_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+  },
+});
+
+export function userBearerEnv(env: Env) {
+  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+}
+
+/**
+ * Re-check a record this Worker authenticated earlier against the live revocation feed. Only a
+ * record that already names a verified subject and grant reaches here; a check that cannot run is
+ * unavailable, never allowed.
+ */
+export function checkUtsSession(
+  env: Env,
+  record: BrowserSessionRecord,
+  waitUntil: (promise: Promise<unknown>) => void
+): Promise<RecordCheckResult> {
+  return userGate.checkSession(record, userBearerEnv(env), { waitUntil });
+}

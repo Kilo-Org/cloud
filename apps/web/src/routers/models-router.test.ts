@@ -58,7 +58,7 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetPreferredModels.mockResolvedValue([]);
-  mockGetCustomPricingConfig.mockReturnValue({});
+  mockGetCustomPricingConfig.mockReturnValue({ free_models: [] });
   mockRequestCountryCode.mockReturnValue(null);
   mockAddAutoRoutingModels.mockImplementation(async (data: unknown[]) => data);
   mockResolveOrganizationAccess.mockResolvedValue({ kind: 'member', role: 'member' });

@@ -812,7 +812,6 @@ A delayed receipt can still permit another charged attempt; this check does not 
 Settlement waits for every recorded receipt, within the existing delivery window.
 A later receipt reopens settlement after an earlier attempt settled.
 The displayed cost sums usage rows once, including rows delivered after another attempt.
-Tiered custom pricing uses the highest tier reachable from the request’s bounded input length.
 The default summary model is `~deepseek/deepseek-flash-latest`.
 
 The protected cron routes are `/api/cron/agent-briefing` and `/api/cron/agent-briefing-summaries`.

@@ -24,5 +24,5 @@ export async function isKiloCatalogModelId(modelId: string): Promise<boolean> {
  * as the catalog can drift between syncs.
  */
 export async function isByokServableCatalogModelId(modelId: string): Promise<boolean> {
-  return !isKiloFundedModel(modelId) && (await isKiloCatalogModelId(modelId));
+  return !(await isKiloFundedModel(modelId)) && (await isKiloCatalogModelId(modelId));
 }

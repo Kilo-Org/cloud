@@ -63,7 +63,6 @@ import {
   emitGatewayApiMetrics,
   type ApiMetricsParams,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   responseUsageContext,
   rewriteModelResponse_UsageEndpoint,
@@ -191,9 +190,10 @@ export async function handleUsageEndpointRequest<Body>(
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
   const auth = await getGatewayUserFromAuth(request.headers, gatewayBearer);
+  const requestedModelIsFree = await isFreeModel(requestedModelLowerCased);
   const caller = endpoint.allowAnonymousFreeModels
     ? resolveGatewayCaller(auth, {
-        allowAnonymous: isFreeModel(requestedModelLowerCased),
+        allowAnonymous: requestedModelIsFree,
         ipAddress,
       })
     : resolveGatewayCaller(auth, { allowAnonymous: false, passThroughAuthFailure: true });
@@ -214,7 +214,7 @@ export async function handleUsageEndpointRequest<Body>(
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) || endpoint.defaultFeature
   );
-  if (isFreeModel(requestedModelLowerCased)) {
+  if (requestedModelIsFree) {
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller,
@@ -482,7 +482,7 @@ export async function accountAndRewriteUsageResponse(
 
   return await rewriteModelResponse_UsageEndpoint({
     response,
-    usageContext: responseUsageContext(usageContext, await getCustomPricingConfig()),
+    usageContext: responseUsageContext(usageContext),
     vercelRequestId: upstream.vercelRequestId,
   });
 }

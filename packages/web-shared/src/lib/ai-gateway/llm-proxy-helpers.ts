@@ -65,7 +65,6 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
@@ -1639,7 +1638,7 @@ export function countAndStoreEmbeddingUsage(
 
     // Keeps the real upstream cost as `market_cost`, then applies custom pricing and the free-model
     // or BYOK zeroing, as chat does.
-    applyUsagePricing(usageStats, usageContext, await getCustomPricingConfig());
+    applyUsagePricing(usageStats, usageContext);
     return usageStats;
   });
 

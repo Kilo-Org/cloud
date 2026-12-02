@@ -22,9 +22,8 @@ import {
   reportUsageEvent,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import type { OpenRouterGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { calculateCustomCost_mUsd } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
+import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import { calculateTieredCost_mUsd } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { verifyApproval } from '@kilocode/web-shared/tests/helpers/approval.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -93,10 +92,6 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
 jest.mock('./providers/upstream-request', () => ({
   ...(jest.requireActual('./providers/upstream-request') as Record<string, unknown>),
   fetchGeneration: jest.fn(async () => undefined),
-}));
-
-jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
-  getCustomPricingConfig: jest.fn(async () => ({ models: [] })),
 }));
 
 const mockedReportUsageEvent = jest.mocked(reportUsageEvent);
@@ -2960,24 +2955,37 @@ describe('logMicrodollarUsage', () => {
     expect(metadataRecord?.non_inference_cost).toBeNull();
   });
 
-  test('charges BYOK non-inference costs on top of custom pricing', async () => {
+  test('charges BYOK non-inference costs on top of custom LLM pricing', async () => {
     const user = await insertTestUser({
       id: 'test-byok-non-inference-custom-pricing',
       microdollars_used: 0,
       google_user_email: 'byok-non-inference-custom-pricing@example.com',
     });
     const usageStats = { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 12_316 };
-    const customInferenceCost_mUsd = calculateCustomCost_mUsd(
-      TEST_CUSTOM_PRICING_CONFIG,
-      'google/gemini-3.8-flash',
+    const customLlmPricing: CustomPricingTiers = [
+      {
+        start_context_length: 0,
+        pricing: {
+          prompt_per_million: 2,
+          completion_per_million: 8,
+          input_cache_read_per_million: 0.5,
+          input_cache_write_per_million: null,
+        },
+      },
+    ];
+    const customInferenceCost_mUsd = calculateTieredCost_mUsd(
+      customLlmPricing,
+      'acme/custom-priced',
       { ...usageStats, cost_mUsd: 5316 }
     );
-    assert(customInferenceCost_mUsd !== undefined);
-    jest.mocked(getCustomPricingConfig).mockResolvedValueOnce(TEST_CUSTOM_PRICING_CONFIG);
 
     const result = await processTokenData(
       { ...usageStats, nonInferenceCost_mUsd: 7000 },
-      { ...createBaseUsageContext(user), requested_model: 'google/gemini-3.8-flash' }
+      {
+        ...createBaseUsageContext(user),
+        requested_model: 'acme/custom-priced',
+        custom_llm_pricing: customLlmPricing,
+      }
     );
 
     assert(result);

@@ -96,7 +96,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
 
   if (!isAnonymousContext(user)) {
     const allowedProviderIds = await getAllowedGatewayRoutedByokProviders(requestedModel, {
-      includeGatewayKeys: isGatewayUserByokEligibleModel(requestedModel),
+      includeGatewayKeys: await isGatewayUserByokEligibleModel(requestedModel),
       getAllowedProviders: async () => input.allowedProviders,
     });
     if (allowedProviderIds.length > 0) {
@@ -154,7 +154,7 @@ export async function resolveTranscriptionRoute(input: {
   organizationId: string | undefined;
 }): Promise<NonChatRoute> {
   const { requestedModel, user, organizationId } = input;
-  if (!isAnonymousContext(user) && isGatewayUserByokEligibleModel(requestedModel)) {
+  if (!isAnonymousContext(user) && (await isGatewayUserByokEligibleModel(requestedModel))) {
     const { keys, decrypt } = await loadEnabledKeysInRouteOrder(user, organizationId);
     const key = keys.find(candidate => candidate.providerId === 'openrouter');
     if (key) {

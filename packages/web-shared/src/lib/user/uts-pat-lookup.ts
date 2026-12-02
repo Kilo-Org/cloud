@@ -67,7 +67,9 @@ async function boundedBody(response: Response, signal: AbortSignal): Promise<str
       chunks.push(value);
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
+    // Cancellation is cleanup, never a wait: a stream whose cancel never settles must not hold the
+    // lookup past its deadline. The rejection handler keeps that promise from surfacing.
+    void reader.cancel().catch(() => undefined);
   }
   const bounded = new Uint8Array(length);
   let offset = 0;
@@ -102,7 +104,8 @@ export function httpsPatLookup(issuer: string, readToken: () => Promise<string>)
       });
       const statuses = answerStatuses(response.status);
       if (statuses === null) {
-        await response.body?.cancel().catch(() => undefined);
+        // The body of a status this transport does not read is cancelled without being awaited.
+        void response.body?.cancel().catch(() => undefined);
         throw new Error(`the PAT lookup answered ${response.status}`);
       }
       // The body read is counted in bytes and runs inside the same deadline.

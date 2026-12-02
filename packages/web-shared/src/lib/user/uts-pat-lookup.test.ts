@@ -31,6 +31,19 @@ function streamed(
   };
 }
 
+/** A response whose body never yields and whose cancel never settles, recording the cancel. */
+function stuck(status: number): Streamed {
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull: () => new Promise<void>(() => {}),
+    cancel() {
+      cancelled = true;
+      return Promise.withResolvers<void>().promise;
+    },
+  });
+  return { response: new Response(body, { status }), cancelled: () => cancelled };
+}
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -129,6 +142,18 @@ describe('the HTTPS PAT lookup transport', () => {
     await expect(lookup.lookup(HASH)).rejects.toThrow(/too large/);
     expect(body.cancelled()).toBe(true);
   });
+
+  test.each([200, 401] as const)(
+    'settles inside the deadline when a %i body cancels without ever settling',
+    async status => {
+      const body = stuck(status);
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(body.response);
+
+      await expect(lookup.lookup(HASH, AbortSignal.timeout(40))).rejects.toBeDefined();
+      expect(body.cancelled()).toBe(true);
+    },
+    10_000
+  );
 
   test('reads nothing when the verifier deadline aborts the credential wait', async () => {
     const fetchSpy = jest.spyOn(globalThis, 'fetch');

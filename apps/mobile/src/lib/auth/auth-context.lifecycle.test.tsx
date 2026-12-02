@@ -1262,6 +1262,48 @@ it('ends the restored session when its grant cannot mint the scope the restore a
 });
 
 const incumbentUserId = 'incumbent-fixture';
+const utsStorageKey = 'mobile.uts.credentials.v1.development';
+
+function mockUtsCredentialStore(beforeWrite?: (write: number) => Promise<void>) {
+  vi.stubEnv('FIXTURE_UTS_ORIGIN', 'http://localhost:3000');
+  const originalRead = hoisted.secureStore.getItemAsync.getMockImplementation();
+  const originalWrite = hoisted.secureStore.setItemAsync.getMockImplementation();
+  const originalDelete = hoisted.secureStore.deleteItemAsync.getMockImplementation();
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    if (originalRead) {
+      hoisted.secureStore.getItemAsync.mockImplementation(originalRead);
+    }
+    if (originalWrite) {
+      hoisted.secureStore.setItemAsync.mockImplementation(originalWrite);
+    }
+    if (originalDelete) {
+      hoisted.secureStore.deleteItemAsync.mockImplementation(originalDelete);
+    }
+  });
+  uts.authorize.mockReset();
+  uts.renew.mockReset();
+  uts.revoke.mockReset().mockResolvedValue(undefined);
+  const records = new Map<string, string>();
+  hoisted.secureStore.getItemAsync.mockImplementation(async (name: string) => {
+    await Promise.resolve();
+    return records.get(name) ?? null;
+  });
+  let writes = 0;
+  hoisted.secureStore.setItemAsync.mockImplementation(async (name: string, value: string) => {
+    if (name === utsStorageKey) {
+      writes += 1;
+      await beforeWrite?.(writes);
+    }
+    records.set(name, value);
+  });
+  hoisted.secureStore.deleteItemAsync.mockImplementation(async (name: string) => {
+    await Promise.resolve();
+    records.delete(name);
+  });
+  return { records, writes: () => writes };
+}
+
 const incumbentToken = makeToken({ kiloUserId: incumbentUserId });
 
 function fixtureReconnect({

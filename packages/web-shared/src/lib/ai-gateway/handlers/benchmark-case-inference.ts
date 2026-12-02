@@ -135,6 +135,7 @@ async function authenticateCaseInference(request: Request): Promise<BenchmarkAss
   const authorization = request.headers.get('authorization');
   const metadata = `resource_metadata="${metadataUrl}"`;
   if (authorization?.includes(',')) {
+    if (!mode.sts) return refused();
     return refused(400, { 'www-authenticate': `Bearer error="invalid_request", ${metadata}` });
   }
   if (mode.legacy && (!mode.sts || !authorization || !JWS_BEARER.test(authorization))) {
@@ -147,7 +148,7 @@ async function authenticateCaseInference(request: Request): Promise<BenchmarkAss
         };
       }
       const checked = await verifyBenchmarkAssignment(request.headers, secret);
-      if (!checked.ok && checked.response.status === 401) {
+      if (mode.sts && !checked.ok && checked.response.status === 401) {
         checked.response.headers.set(
           'www-authenticate',
           authorization ? `Bearer error="invalid_token", ${metadata}` : `Bearer ${metadata}`

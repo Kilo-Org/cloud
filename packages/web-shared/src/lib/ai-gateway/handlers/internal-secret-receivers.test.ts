@@ -317,9 +317,18 @@ describe('denied-models service-token admission', () => {
       }
       expect(request.bodyUsed).toBe(status === 200);
     }
-    expect((await caseInference(DELIVERED)).status).toBe(401);
+    const invalid = await caseInference(DELIVERED);
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(handleLlmProxyRequest).toHaveBeenCalledTimes(1);
     expect(installedRead).not.toHaveBeenCalled();
+  });
+
+  it('does not advertise an STS challenge when benchmark inference only accepts legacy', async () => {
+    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'legacy-only';
+    const invalid = await caseInference('wrong');
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.get('www-authenticate')).toBeNull();
   });
 
   it('publishes the canonical metadata only on the production STS arm', async () => {

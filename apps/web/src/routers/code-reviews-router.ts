@@ -42,6 +42,14 @@ import {
   type CodeReviewStoredConfig,
 } from '@kilocode/app-shared/code-review';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
+import {
+  excludedBaseBranchesForFullSave,
+  excludedBaseBranchesInputSchema,
+  repositoryExcludedBaseBranchesForFullSave,
+  repositoryExcludedBaseBranchesFromStored,
+  repositoryExcludedBaseBranchesInputSchema,
+  repositoryExcludedBaseBranchesToStored,
+} from '@/lib/code-reviews/core/branch-exclusion-config';
 
 const PlatformSchema = z.enum(['github', 'gitlab']).default('github');
 
@@ -103,6 +111,8 @@ const SaveReviewConfigInputSchema = z.object({
     .max(MAX_REPOSITORY_MODEL_OVERRIDES)
     .superRefine(rejectDuplicateRepositoryModelOverrides)
     .optional(),
+  excludedBaseBranches: excludedBaseBranchesInputSchema,
+  repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
   disableReviewMd: z.boolean().optional(),
   reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
   skipBotPullRequests: z.boolean().optional(),
@@ -139,6 +149,8 @@ const PatchReviewConfigInputSchema = z.object({
     .max(MAX_REPOSITORY_MODEL_OVERRIDES)
     .superRefine(rejectDuplicateRepositoryModelOverrides)
     .optional(),
+  excludedBaseBranches: excludedBaseBranchesInputSchema,
+  repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
   disableReviewMd: z.boolean().optional(),
   reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
   // GitHub only: skip automated reviews of bot-authored PRs. Omission preserves
@@ -277,6 +289,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
           selectedRepositoryIds: [],
           manuallyAddedRepositories: [],
           repositoryModelOverrides: [],
+          excludedBaseBranches: [],
+          repositoryExcludedBaseBranches: [],
           council: null,
           councilEnabledRepositoryIds: [],
           disableReviewMd: true,
@@ -314,6 +328,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
             modelSlug: override.model_slug,
             thinkingEffort: override.thinking_effort ?? null,
           })),
+        excludedBaseBranches: cfg.excluded_base_branches ?? [],
+        repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
+          cfg.repository_excluded_base_branches
+        ),
         disableReviewMd: cfg.disable_review_md ?? true,
         reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
         skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
@@ -350,6 +368,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
         const previousRepoIds =
           (previousConfig?.config as CodeReviewAgentConfig | undefined)?.selected_repository_ids ||
           [];
+        // An older or non-web client may omit the exclusion lists on a full save. Each omitted
+        // field keeps the previously stored value; only an explicit array replaces it.
+        const previousCfg = previousConfig?.config as CodeReviewAgentConfig | undefined;
 
         // Per-repository model overrides are independent of the trigger selection —
         // they apply in both 'all' and 'selected' modes. IDs are numeric for personal
@@ -379,6 +400,14 @@ export const personalReviewAgentRouter = createTRPCRouter({
             selected_repository_ids: input.selectedRepositoryIds || [],
             manually_added_repositories: input.manuallyAddedRepositories || [],
             repository_model_overrides: repositoryModelOverrides,
+            excluded_base_branches: excludedBaseBranchesForFullSave(
+              input.excludedBaseBranches,
+              previousCfg?.excluded_base_branches
+            ),
+            repository_excluded_base_branches: repositoryExcludedBaseBranchesForFullSave(
+              input.repositoryExcludedBaseBranches,
+              previousCfg?.repository_excluded_base_branches
+            ),
             disable_review_md: input.disableReviewMd ?? true,
             review_guideline_source_repositories: input.reviewGuidelineSourceRepositories ?? [],
             skip_bot_pull_requests: input.skipBotPullRequests ?? true,
@@ -558,6 +587,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
             modelSlug: o.model_slug,
             thinkingEffort: o.thinking_effort ?? null,
           })),
+          excludedBaseBranches: prevCfg.excluded_base_branches ?? [],
+          repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
+            prevCfg.repository_excluded_base_branches
+          ),
           disableReviewMd: prevCfg.disable_review_md ?? true,
           reviewGuidelineSourceRepositories: prevCfg.review_guideline_source_repositories ?? [],
           skipBotPullRequests: prevCfg.skip_bot_pull_requests ?? true,
@@ -615,6 +648,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
             ),
             manually_added_repositories: merged.manuallyAddedRepositories ?? [],
             repository_model_overrides: repositoryModelOverrides,
+            excluded_base_branches: merged.excludedBaseBranches ?? [],
+            repository_excluded_base_branches: repositoryExcludedBaseBranchesToStored(
+              merged.repositoryExcludedBaseBranches ?? []
+            ),
             disable_review_md: merged.disableReviewMd ?? true,
             review_guideline_source_repositories: merged.reviewGuidelineSourceRepositories ?? [],
             // `skipBotPullRequests` is GitHub-only. Mobile exposes it, so the

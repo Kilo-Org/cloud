@@ -3796,13 +3796,185 @@ describe('review agent config repository model overrides', () => {
   });
 });
 
-describe('personalReviewAgent.patchReviewConfig', () => {
+describe('review agent config target branch exclusions', () => {
   let testUser: User;
 
   beforeAll(async () => {
     testUser = await insertTestUser();
   });
 
+  afterEach(async () => {
+    await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, testUser.id));
+  });
+
+  const basePersonalSave = {
+    platform: 'github' as const,
+    reviewStyle: 'balanced' as const,
+    focusAreas: [] as string[],
+    modelSlug: 'test-model',
+    autoConfigureWebhooks: false,
+  };
+
+  it('round-trips trimmed names, same display names, and numeric vs string IDs', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      excludedBaseBranches: ['  release  ', 'production'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 17, repoFullName: 'acme/one', branches: [' main '] },
+        { repositoryId: '17', repoFullName: 'acme/one', branches: ['develop'] },
+        { repositoryId: 18, repoFullName: 'acme/one', branches: ['release'] },
+      ],
+    });
+
+    const returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual(['release', 'production']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([
+      { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+      { repositoryId: '17', repoFullName: 'acme/one', branches: ['develop'] },
+      { repositoryId: 18, repoFullName: 'acme/one', branches: ['release'] },
+    ]);
+  });
+
+  it('preserves each list omitted from a full save and clears only the explicit empty list', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const savedRepositoryEntry = {
+      repositoryId: 17,
+      repoFullName: 'acme/one',
+      branches: ['main'],
+    };
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      excludedBaseBranches: ['release'],
+      repositoryExcludedBaseBranches: [savedRepositoryEntry],
+    });
+
+    // Full save omitting both lists preserves both.
+    await caller.personalReviewAgent.saveReviewConfig(basePersonalSave);
+    let returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual(['release']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([savedRepositoryEntry]);
+
+    // Full save with one explicit empty list clears only that list.
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      excludedBaseBranches: [],
+    });
+    returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual([]);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([savedRepositoryEntry]);
+  });
+
+  it('preserves both lists when a patch omits them and clears only the patched list', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const savedRepositoryEntry = {
+      repositoryId: 17,
+      repoFullName: 'acme/one',
+      branches: ['main'],
+    };
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      excludedBaseBranches: ['release'],
+      repositoryExcludedBaseBranches: [savedRepositoryEntry],
+    });
+
+    await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      reviewStyle: 'strict',
+    });
+    let returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual(['release']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([savedRepositoryEntry]);
+
+    await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      repositoryExcludedBaseBranches: [],
+    });
+    returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual(['release']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([]);
+  });
+
+  it.each([
+    { name: 'an internal whitespace branch name', branch: 'ma in' },
+    { name: 'an over-long branch name', branch: 'a'.repeat(256) },
+    { name: 'a control character', branch: 'main\u0007' },
+  ])('rejects $name', async ({ branch }) => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        excludedBaseBranches: [branch],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects too many owner-wide branches', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const branches = Array.from({ length: 101 }, (_, index) => `branch-${index}`);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        excludedBaseBranches: branches,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects duplicate branch names after trimming, within one list', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        excludedBaseBranches: ['main', ' main '],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/one', branches: ['main', 'main'] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects a duplicate typed repository ID and an empty branch list', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+          { repositoryId: 17, repoFullName: 'acme/two', branches: ['develop'] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/one', branches: [] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+describe('personalReviewAgent.patchReviewConfig', () => {
+  let testUser: User;
+
+  beforeAll(async () => {
+    testUser = await insertTestUser();
+  });
   afterEach(async () => {
     await db
       .delete(agent_configs)

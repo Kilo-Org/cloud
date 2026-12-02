@@ -1328,3 +1328,270 @@ describe.each(['false', 'true'])(
     });
   }
 );
+
+describe('organization review agent router: target branch exclusions', () => {
+  afterAll(async () => {
+    for (const organizationId of createdOrganizationIds) {
+      await db
+        .delete(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationId));
+      await db
+        .delete(agent_configs)
+        .where(eq(agent_configs.owned_by_organization_id, organizationId));
+      await db.delete(organizations).where(eq(organizations.id, organizationId));
+    }
+  });
+
+  const baseSave = {
+    platform: 'github' as const,
+    reviewStyle: 'balanced' as const,
+    focusAreas: [] as string[],
+    modelSlug: 'test-model',
+    autoConfigureWebhooks: false,
+  };
+
+  it('round-trips trimmed names, same display names, and numeric vs string IDs', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseSave,
+      excludedBaseBranches: ['  release  '],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 17, repoFullName: 'acme/one', branches: [' main '] },
+        { repositoryId: '17', repoFullName: 'acme/one', branches: ['develop'] },
+      ],
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: ['release'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['main'] },
+          { repository_id: '17', repo_full_name: 'acme/one', branches: ['develop'] },
+        ],
+      })
+    );
+
+    const returned = await caller.organizations.reviewAgent.getReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+    });
+    expect(returned.excludedBaseBranches).toEqual(['release']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([
+      { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+      { repositoryId: '17', repoFullName: 'acme/one', branches: ['develop'] },
+    ]);
+  });
+
+  it('preserves omitted lists on full save and patch and clears only the explicit list', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    const savedRepositoryEntry = { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] };
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseSave,
+      excludedBaseBranches: ['release'],
+      repositoryExcludedBaseBranches: [savedRepositoryEntry],
+    });
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseSave,
+    });
+    let stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: ['release'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['main'] },
+        ],
+      })
+    );
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      reviewStyle: 'strict',
+    });
+    stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: ['release'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['main'] },
+        ],
+      })
+    );
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      excludedBaseBranches: [],
+    });
+    stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: [],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['main'] },
+        ],
+      })
+    );
+  });
+
+  it('round-trips a non-empty patch and clears each list explicitly', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    const read = () =>
+      caller.organizations.reviewAgent.getReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+      });
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      excludedBaseBranches: ['release'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+      ],
+    });
+    let returned = await read();
+    expect(returned.excludedBaseBranches).toEqual(['release']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([
+      { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+    ]);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      excludedBaseBranches: [],
+    });
+    returned = await read();
+    expect(returned.excludedBaseBranches).toEqual([]);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([
+      { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+    ]);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      excludedBaseBranches: ['develop'],
+      repositoryExcludedBaseBranches: [],
+    });
+    returned = await read();
+    expect(returned.excludedBaseBranches).toEqual(['develop']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([]);
+  });
+
+  it('rejects invalid branch names, too many branches, and duplicate IDs', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    const save = (overrides: Record<string, unknown>) =>
+      caller.organizations.reviewAgent.saveReviewConfig({
+        organizationId: organization.id,
+        ...baseSave,
+        ...overrides,
+      });
+
+    await expect(save({ excludedBaseBranches: ['ma in'] })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(
+      save({ excludedBaseBranches: Array.from({ length: 101 }, (_, index) => `b-${index}`) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(save({ excludedBaseBranches: ['main', ' main '] })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(
+      save({
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+          { repositoryId: 17, repoFullName: 'acme/two', branches: ['develop'] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      save({
+        repositoryExcludedBaseBranches: [
+          {
+            repositoryId: 17,
+            repoFullName: 'acme/one',
+            branches: Array.from({ length: 101 }, (_, index) => `b-${index}`),
+          },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      save({
+        repositoryExcludedBaseBranches: Array.from({ length: 1001 }, (_, index) => ({
+          repositoryId: index,
+          repoFullName: `acme/r${index}`,
+          branches: ['main'],
+        })),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      save({
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/one', branches: ['main', ' main '] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('refuses an ordinary member on save and patch and keeps the stored lists', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const ownerCaller = await createCallerForUser(owner.id);
+    await ownerCaller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseSave,
+      excludedBaseBranches: ['release'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+      ],
+    });
+    const seeded = await getAgentConfig(organization.id, 'code_review', 'github');
+
+    const member = await insertTestUser();
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+    const memberCaller = await createCallerForUser(member.id);
+
+    await expect(
+      memberCaller.organizations.reviewAgent.saveReviewConfig({
+        organizationId: organization.id,
+        ...baseSave,
+        excludedBaseBranches: ['member-save'],
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 18, repoFullName: 'acme/member', branches: ['member-branch'] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    await expect(
+      memberCaller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        excludedBaseBranches: ['member-patch'],
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 19, repoFullName: 'acme/patch', branches: ['patch-branch'] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    expect((await getAgentConfig(organization.id, 'code_review', 'github'))?.config).toEqual(
+      seeded?.config
+    );
+  });
+});

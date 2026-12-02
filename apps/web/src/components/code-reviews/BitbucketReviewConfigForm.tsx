@@ -31,6 +31,10 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { RepositoryMultiSelect } from './RepositoryMultiSelect';
 import { FOCUS_AREAS, REVIEW_STYLES } from './ReviewConfigForm';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
+import {
+  BranchExclusionsSection,
+  type BranchExclusionRepositoryEntry,
+} from './BranchExclusionsSection';
 
 type ReviewStyle = (typeof REVIEW_STYLES)[number]['value'];
 
@@ -41,6 +45,8 @@ type BitbucketReviewConfig = {
   modelSlug: string;
   thinkingEffort: string | null;
   selectedRepositoryIds: string[];
+  excludedBaseBranches: string[];
+  repositoryExcludedBaseBranches: BranchExclusionRepositoryEntry[];
 };
 
 type BitbucketReviewConfigFormProps = {
@@ -54,6 +60,8 @@ const DEFAULT_CONFIG: BitbucketReviewConfig = {
   modelSlug: PRIMARY_DEFAULT_MODEL,
   thinkingEffort: null,
   selectedRepositoryIds: [],
+  excludedBaseBranches: [],
+  repositoryExcludedBaseBranches: [],
 };
 
 function configFingerprint(config: BitbucketReviewConfig): string {
@@ -61,6 +69,12 @@ function configFingerprint(config: BitbucketReviewConfig): string {
     ...config,
     focusAreas: config.focusAreas.toSorted(),
     selectedRepositoryIds: config.selectedRepositoryIds.toSorted(),
+    excludedBaseBranches: config.excludedBaseBranches.toSorted(),
+    repositoryExcludedBaseBranches: config.repositoryExcludedBaseBranches
+      .map(entry => ({ ...entry, branches: entry.branches.toSorted() }))
+      .toSorted((left, right) =>
+        String(left.repositoryId).localeCompare(String(right.repositoryId))
+      ),
   });
 }
 
@@ -105,6 +119,8 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       selectedRepositoryIds: configQuery.data.selectedRepositoryIds.filter(
         (repositoryId): repositoryId is string => typeof repositoryId === 'string'
       ),
+      excludedBaseBranches: configQuery.data.excludedBaseBranches ?? [],
+      repositoryExcludedBaseBranches: configQuery.data.repositoryExcludedBaseBranches ?? [],
     };
     setDraft(nextConfig);
     setBaseline(nextConfig);
@@ -317,6 +333,8 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       gateThreshold: 'off',
       repositorySelectionMode: 'selected',
       selectedRepositoryIds: draft.selectedRepositoryIds,
+      excludedBaseBranches: draft.excludedBaseBranches,
+      repositoryExcludedBaseBranches: draft.repositoryExcludedBaseBranches,
       disableReviewMd: true,
     });
   };
@@ -567,6 +585,19 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
                 </p>
               )}
             </div>
+
+            <BranchExclusionsSection
+              availableRepositories={repositories}
+              excludedBaseBranches={draft.excludedBaseBranches}
+              onExcludedBaseBranchesChange={excludedBaseBranches =>
+                setDraft(current => ({ ...current, excludedBaseBranches }))
+              }
+              repositoryExcludedBaseBranches={draft.repositoryExcludedBaseBranches}
+              onRepositoryExcludedBaseBranchesChange={repositoryExcludedBaseBranches =>
+                setDraft(current => ({ ...current, repositoryExcludedBaseBranches }))
+              }
+              disabled={!readiness.canManage}
+            />
 
             <div className="space-y-3 border-t border-border pt-6">
               <Label>Review style</Label>

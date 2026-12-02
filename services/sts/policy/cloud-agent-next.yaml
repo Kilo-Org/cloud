@@ -30,6 +30,7 @@ scopes:
   - web:bot-session.callback
   - web:security-analysis.callback
   - web:code-review.agent-callback
+  - web:cloud-agent-automation.authorize
   - webhook-agent-ingest:execution.callback
   - security-auto-analysis:analysis.callback
   - security-auto-analysis:remediation.callback

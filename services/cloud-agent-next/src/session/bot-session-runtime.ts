@@ -92,8 +92,9 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     if (!parsed.success) return { kind: 'denied' };
     let reservation = parsed.data;
     const now = Math.floor(Date.now() / 1000);
+    const automation = 'scope' in reservation.binding;
     if (
-      env.UTS_BOT_WORK_GRANT_ACCEPT !== 'true' ||
+      (automation ? env.UTS_AUTOMATION_WORK_GRANT_ACCEPT : env.UTS_BOT_WORK_GRANT_ACCEPT) !== 'true' ||
       reservation.deadline <= now ||
       reservation.sessionId !== sessionId ||
       ctx.id.name !== sessionDoName(reservation.binding.subject, reservation.sessionId)
@@ -110,7 +111,8 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
       const current = botReservationSchema.safeParse(saved);
       if (
         !current.success ||
-        current.data.deadline !== reservation.deadline ||
+        (!automation && current.data.deadline !== reservation.deadline) ||
+        current.data.deadline <= now ||
         !sameBotGrant(current.data.binding, reservation.binding) ||
         current.data.intentFingerprint !== reservation.intentFingerprint
       )

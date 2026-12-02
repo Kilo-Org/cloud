@@ -527,6 +527,7 @@ export type Env = {
   UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_BOT_WORK_GRANT_ACCEPT?: string;
+  UTS_AUTOMATION_WORK_GRANT_ACCEPT?: string;
   /**
    * `on`: a session whose runtime lease recorded a Session Ingest parent
    * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the

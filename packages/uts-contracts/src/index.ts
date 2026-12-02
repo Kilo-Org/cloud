@@ -2,6 +2,7 @@ export * from './account';
 export * from './account-import-continuity';
 export * from './account-operator';
 export * from './attestation';
+export * from './automation-runtime';
 export * from './bot-token';
 export * from './browser-sessions';
 export * from './ci';

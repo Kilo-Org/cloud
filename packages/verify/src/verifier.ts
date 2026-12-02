@@ -70,6 +70,7 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   workflow_root: z.uuid().optional(),
   bot_purpose: z.string().optional(),
   bot_provider: z.string().optional(),
+  workflow_source: z.uuid().optional(),
   sandbox_grant: z.literal(true).optional(),
   target: z.string().min(1).max(512).optional(),
 }).refine(
@@ -78,6 +79,16 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
     (claims.workflow_grant === true &&
       claims.sid !== undefined &&
       claims.sid !== claims.workflow_root)
+).refine(
+  claims =>
+    claims.workflow_source === undefined ||
+    (claims.workflow_root !== undefined &&
+      claims.workflow_source !== claims.workflow_root &&
+      claims.workflow_source !== claims.sid &&
+      claims.aud === 'kilo-gateway' &&
+      claims.scope === 'kilo-gateway:inference' &&
+      claims.act?.sub === 'cloud-agent-next' &&
+      claims.req === 'cloud-agent-next')
 );
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 
@@ -586,7 +597,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     if (
       (claims.sid !== undefined && list.revokedSids.has(claims.sid)) ||
-      (claims.workflow_root !== undefined && list.revokedSids.has(claims.workflow_root))
+      (claims.workflow_root !== undefined && list.revokedSids.has(claims.workflow_root)) ||
+      (claims.workflow_source !== undefined && list.revokedSids.has(claims.workflow_source))
     ) {
       return failures.invalidToken('revoked_session');
     }

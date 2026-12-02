@@ -5,6 +5,7 @@ import {
   createCloudAgentNextClient,
   createCloudAgentNextClientForModel,
   rethrowCloudAgentError,
+  type GetSessionOutput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
@@ -13,6 +14,10 @@ import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
+import {
+  readPersonalUtsSession,
+  usesPersonalUtsRuntimeRead,
+} from '@/lib/cloud-agent-next/personal-session-read';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { resolveGitHubPrepareParams } from '@/lib/cloud-agent-next/github-prepare-params';
 import {
@@ -992,17 +997,25 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(baseGetSessionNextSchema)
     .output(baseGetSessionNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      const [, authToken] = await Promise.all([
-        assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId),
-        createCloudAgentControlToken(ctx.user, ctx.headersList),
-      ]);
-      const client = createCloudAgentNextClient(authToken);
+      const ownership = assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+      let read: () => Promise<GetSessionOutput>;
+      if (usesPersonalUtsRuntimeRead(ctx, null)) {
+        await ownership;
+        read = () => readPersonalUtsSession(ctx, input.cloudAgentSessionId);
+      } else {
+        const [, authToken] = await Promise.all([
+          ownership,
+          createCloudAgentControlToken(ctx.user, ctx.headersList),
+        ]);
+        const client = createCloudAgentNextClient(authToken);
+        read = () => client.getSession(input.cloudAgentSessionId);
+      }
 
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
           message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-          read: () => client.getSession(input.cloudAgentSessionId),
+          read,
         });
       } catch (error) {
         throw (

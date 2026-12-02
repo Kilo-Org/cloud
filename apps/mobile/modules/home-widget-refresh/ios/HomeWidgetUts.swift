@@ -9,7 +9,7 @@ enum HomeWidgetUts {
   static let renewalMargin: Double = 30_000
   static let replacementMargin: Double = 7 * 86_400_000
   static var now: Double { Date().timeIntervalSince1970 * 1000 }
-  enum Failure: Error { case unavailable, invalidResponse, refused }
+  enum Failure: Error { case unavailable, invalidResponse, refused, expired }
 
   struct Target {
     let environment: String
@@ -110,7 +110,10 @@ enum HomeWidgetUts {
   }
 
   static func status(_ current: [String: Any]) -> String {
-    guard let expiry = current["refreshExpiresAt"] as? Double, expiry > now else { return "refused" }
+    guard let expiry = current["refreshExpiresAt"] as? Double else { return "refused" }
+    // A child grant that expired locally is replaced through the app's parent
+    // grant. Only the token endpoint can refuse the replacement.
+    guard expiry > now else { return "exchange" }
     return current["refreshLimited"] as? Bool == true || expiry - now > replacementMargin ? "reuse" : "exchange"
   }
 
@@ -139,7 +142,10 @@ enum HomeWidgetUts {
   static func renew(_ grant: [String: Any], config: [String: Any]) async throws -> [String: Any] {
     guard let id = grant["key"] as? String, let target = Target(key: id),
           let token = grant["refreshToken"] as? String,
-          let expiry = grant["refreshExpiresAt"] as? Double, expiry > now else { throw Failure.refused }
+          let expiry = grant["refreshExpiresAt"] as? Double else { throw Failure.refused }
+    // Local expiry means the app must exchange a replacement, not that the
+    // session was refused. The caller keeps the cached snapshot for it.
+    guard expiry > now else { throw Failure.expired }
     guard var request = post(target, path: "/token", fields: [
       URLQueryItem(name: "grant_type", value: "refresh_token"),
       URLQueryItem(name: "refresh_token", value: token),

@@ -206,6 +206,7 @@ internal object HomeWidgetStore {
     val scopeKey = config.text("scopeKey") ?: return null
     val accountEpoch = config.number("accountEpoch") ?: return null
     val token = (try { widgetToken(context, config, scopeKey, accountEpoch, generation) }
+      catch (_: HomeWidgetUts.Expired) { return null }
       catch (_: HomeWidgetUts.Refused) { return terminal(context, config, scopeKey, accountEpoch, generation) }) ?: return null
     if (!current(context, scopeKey, accountEpoch, generation)) return null
     val connection = endpoint.openConnection() as HttpURLConnection

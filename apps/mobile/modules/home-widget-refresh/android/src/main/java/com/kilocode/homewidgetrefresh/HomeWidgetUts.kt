@@ -23,6 +23,7 @@ internal object HomeWidgetUts {
   private val aliasPattern = Regex("native:(production|staging|development):[a-f0-9-]{36}")
   private const val BASE64 = Base64.NO_PADDING or Base64.NO_WRAP or Base64.URL_SAFE
   class Refused : Exception()
+  class Expired : Exception()
 
   data class Target(val key: String, val environment: String, val issuer: String, val web: String)
 
@@ -124,13 +125,17 @@ internal object HomeWidgetUts {
   }
 
   fun grantState(grant: JSONObject): String {
-    val remaining = grant.getLong("refreshExpiresAt") - System.currentTimeMillis()
-    if (remaining <= 0) return "refused"
+    // A child grant that expired locally is replaced through the app's parent
+    // grant. Only the token endpoint can refuse the replacement.
+    val remaining = grant.optLong("refreshExpiresAt", 0) - System.currentTimeMillis()
+    if (remaining <= 0) return "exchange"
     return if (grant.getBoolean("refreshLimited") || remaining > REPLACEMENT_MARGIN) "reuse" else "exchange"
   }
 
   fun renew(grant: JSONObject, config: JSONObject): JSONObject {
-    if (grant.getLong("refreshExpiresAt") <= System.currentTimeMillis()) throw Refused()
+    // Local expiry means the app must exchange a replacement, not that the
+    // session was refused. The caller keeps the cached snapshot for it.
+    if (grant.optLong("refreshExpiresAt", 0) <= System.currentTimeMillis()) throw Expired()
     val target = target(grant.getString("key"))
     val connection = post(target, "/token", mapOf(
       "grant_type" to "refresh_token", "refresh_token" to grant.getString("refreshToken"),

@@ -11,7 +11,7 @@ import { resError, resSuccess } from '@kilocode/worker-utils';
 import { authMiddleware, identityMiddleware } from './util/auth';
 import { attributionRateLimitMiddleware } from './util/rate-limit';
 import { adminAuthMiddleware } from './util/admin-auth';
-import { adminReceiver, adminReceiverEnv } from './util/admin-credential';
+import { adminReceiver, adminReceiverEnv, type AdminCredentialEnv } from './util/admin-credential';
 import {
   AdminAttributionsQueryParams,
   AdminDeleteAttributionParams,
@@ -23,7 +23,7 @@ import {
 export { AttributionTrackerDO };
 
 export type HonoContext = {
-  Bindings: Env;
+  Bindings: Env & AdminCredentialEnv;
   Variables: {
     user_id: string;
     token: string;

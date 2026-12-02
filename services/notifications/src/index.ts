@@ -26,7 +26,8 @@ import {
 import {
   createInternalServiceReceiver,
   internalCredentialAcceptance,
-  peekBearerScope,
+  inspectBearerScope,
+  type BearerInspection,
   type InternalReceiverEnv,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
@@ -90,7 +91,10 @@ const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://local
 // The production overlay supplies these optional settings. Session Ingest tests
 // also compile this Worker with their own ambient Env, without the overlay.
 type NotificationsReceiverEnv = Env &
-  InternalReceiverEnv & { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT?: string };
+  InternalReceiverEnv & {
+    LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT?: string;
+    INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding;
+  };
 
 const app = new Hono<{ Bindings: NotificationsReceiverEnv; Variables: AuthContext }>();
 
@@ -259,11 +263,13 @@ function gatewayReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv 
 async function internalAdmission(
   c: {
     req: { raw: Request; header(name: string): string | undefined };
-    env: NotificationsReceiverEnv & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
+    env: NotificationsReceiverEnv;
     executionCtx: SecretsExecutionContext;
   },
   route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES] | typeof LOW_BALANCE_DISPATCH_ROUTE,
-  receiverEnv: InternalReceiverEnv = c.env
+  receiverEnv: InternalReceiverEnv = c.env,
+  bearerInspection?: BearerInspection,
+  onStsVerified?: (workload: string) => void
 ): Promise<Response | null> {
   return internalReceiver.admit(
     c.req.raw,
@@ -278,6 +284,8 @@ async function internalAdmission(
     {
       waitUntil: promise => c.executionCtx.waitUntil(promise),
       sink: internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
+      bearerInspection,
+      onStsVerified,
     }
   );
 }
@@ -297,12 +305,15 @@ app.get(internalReceiver.metadataPath, c => {
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
   const gatewayEnv = gatewayReceiverEnv(c.env);
-  const gateway =
-    gatewayEnv !== null &&
-    peekBearerScope(c.req.header('authorization') ?? null) === LOW_BALANCE_DISPATCH_ROUTE.scope;
+  const inspection =
+    gatewayEnv === null ? null : inspectBearerScope(c.req.header('authorization') ?? null);
+  const gateway = gatewayEnv !== null && inspection?.scopeHint === LOW_BALANCE_DISPATCH_ROUTE.scope;
+  let gatewayWorkload: string | undefined;
   const refusal = gateway
-    ? await internalAdmission(c, LOW_BALANCE_DISPATCH_ROUTE, gatewayEnv)
-    : await internalAdmission(c, WEB_ROUTES.dispatch);
+    ? await internalAdmission(c, LOW_BALANCE_DISPATCH_ROUTE, gatewayEnv, inspection, workload => {
+        gatewayWorkload = workload;
+      })
+    : await internalAdmission(c, WEB_ROUTES.dispatch, c.env, inspection ?? undefined);
   if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
@@ -328,6 +339,15 @@ app.post('/internal/v1/dispatch', async c => {
     return c.json(
       { error: 'insufficient_scope', scope: LOW_BALANCE_DISPATCH_ROUTE.scope },
       { status: 403, headers: { 'cache-control': 'no-store' } }
+    );
+  }
+  if (gatewayWorkload !== undefined) {
+    observeInternalAuth(
+      'notifications',
+      LOW_BALANCE_DISPATCH_ROUTE.label,
+      'sts',
+      gatewayWorkload,
+      internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER)
     );
   }
 

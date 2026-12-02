@@ -1,5 +1,6 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatchInternalPushCore } from '../lib/internal-dispatch-push';
 import { NotificationsService } from '../index';
@@ -49,6 +50,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  resetInternalAuthObservation();
   dispatchCore.mockClear();
   vi.stubGlobal(
     'fetch',
@@ -76,20 +78,24 @@ function stsEnv(vars: Record<string, string | undefined> = {}) {
   return { ...env, WORKER_ENV: 'development', ...STS_MODE, ...vars };
 }
 
+async function sendRaw(serviceEnv: object, body: string, credentials?: Record<string, string>) {
+  const request = new Request(`${ORIGIN}${DISPATCH_PATH}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...credentials },
+    body,
+  });
+  const ctx = createExecutionContext();
+  const response = await new NotificationsService(ctx, serviceEnv as never).fetch(request);
+  await waitOnExecutionContext(ctx);
+  return response;
+}
+
 async function send(
   serviceEnv: object,
   init: { body: unknown; credentials?: Record<string, string> }
 ) {
-  const request = new Request(`${ORIGIN}${DISPATCH_PATH}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...init.credentials },
-    body: JSON.stringify(init.body),
-  });
-  const ctx = createExecutionContext();
-  const response = await new NotificationsService(ctx, serviceEnv as never).fetch(request);
-  const body: unknown = await response.json().catch(() => null);
-  await waitOnExecutionContext(ctx);
-  return { status: response.status, body };
+  const response = await sendRaw(serviceEnv, JSON.stringify(init.body), init.credentials);
+  return { status: response.status, body: await response.json().catch(() => null) };
 }
 
 async function metadata(serviceEnv: object) {
@@ -177,6 +183,63 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
       })
     ).toMatchObject({ status: 200 });
     expect(dispatchCore).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('Gateway dispatch authorization precedes parsing and is counted only after kind admission', () => {
+  it('keeps the raw auth failure ahead of malformed JSON', async () => {
+    const signed = await bearer('ai-gateway', LOW_BALANCE_SCOPE);
+    const [header, payload, signature] = signed.split('.');
+    if (signature === undefined) throw new Error('Malformed test token');
+    const replacement = signature.startsWith('A') ? 'B' : 'A';
+    const tampered = `${header}.${payload}.${replacement}${signature.slice(1)}`;
+    const refused = await sendRaw(stsEnv(LOW_BALANCE_DUAL), '{', {
+      authorization: `Bearer ${tampered}`,
+    });
+
+    expect(refused.status).toBe(401);
+    expect(await refused.text()).toBe('{"error":"invalid_token"}');
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(refused.headers.get('www-authenticate')).toBe(
+      `Bearer error="invalid_token", resource_metadata="${ORIGIN}${METADATA_PATH}"`
+    );
+    expect(dispatchCore).not.toHaveBeenCalled();
+  });
+
+  it('does not count malformed bodies or forbidden kinds, but counts low-balance dispatch', async () => {
+    const counter = { writeDataPoint: vi.fn() };
+    const vars = { ...stsEnv(LOW_BALANCE_DUAL), INTERNAL_AUTH_COUNTER: counter };
+    const credentials = {
+      authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}`,
+    };
+    const malformed = await sendRaw(vars, '{', credentials);
+    expect({
+      status: malformed.status,
+      body: await malformed.text(),
+      challenge: malformed.headers.get('www-authenticate'),
+      cache: malformed.headers.get('cache-control'),
+      contentType: malformed.headers.get('content-type'),
+    }).toEqual({
+      status: 400,
+      body: '{"error":"Invalid body"}',
+      challenge: null,
+      cache: null,
+      contentType: 'application/json',
+    });
+    expect((await send(vars, { body: OTHER_KIND_BODY, credentials })).status).toBe(403);
+    expect({
+      dispatches: dispatchCore.mock.calls.length,
+      writes: counter.writeDataPoint.mock.calls.length,
+    }).toEqual({ dispatches: 0, writes: 0 });
+    expect((await send(vars, { body: LOW_BALANCE_BODY, credentials })).status).toBe(200);
+    expect(counter.writeDataPoint.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          blobs: ['notifications', 'low_balance_dispatch', 'sts', 'ai-gateway'],
+          doubles: [1],
+        }),
+      ],
+    ]);
   });
 });
 

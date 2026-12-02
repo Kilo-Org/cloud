@@ -8,9 +8,6 @@ declare namespace Cloudflare {
   }
   interface Env {
     ENVIRONMENT: 'production' | 'development';
-    AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT?: string;
-    STS_ENVIRONMENT?: string;
-    STS_RESOURCE_ORIGIN?: string;
     ATTRIBUTION_TRACKER: DurableObjectNamespace<
       import('./src/ai-attribution.worker').AttributionTrackerDO
     >;

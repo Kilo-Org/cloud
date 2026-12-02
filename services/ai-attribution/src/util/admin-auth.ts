@@ -64,7 +64,6 @@ async function legacyAdminCheck(c: Context<HonoContext>) {
 const NO_STORE = { 'cache-control': 'no-store' };
 
 export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next) => {
-  const ctx = requestContext(c);
   const receiverEnv = adminReceiverEnv(c.env);
   const route = adminRouteFor(c.req.method, c.req.path);
 
@@ -78,6 +77,7 @@ export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next)
         // Hono's `executionCtx` getter throws outside a request context, which is how unit tests
         // call the routes; a missing context only drops the verifier's waitUntil keep-alive.
         waitUntil: promise => {
+          const ctx = requestContext(c);
           if (ctx !== undefined) ctx.waitUntil(promise);
           else void promise.catch(() => undefined);
         },

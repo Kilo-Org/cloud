@@ -66,7 +66,7 @@ export const adminReceiver = createInternalServiceReceiver({
 });
 
 /** The deployment settings this Worker reads; only the selector is its own name. */
-export type AdminCredentialEnv = {
+export type AdminCredentialEnv = Pick<Env, 'ENVIRONMENT'> & {
   AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
@@ -76,7 +76,10 @@ export type AdminCredentialEnv = {
 export function adminReceiverEnv(env: AdminCredentialEnv): InternalReceiverEnv {
   return {
     INTERNAL_CREDENTIAL_ACCEPT: env.AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT,
-    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_ENVIRONMENT:
+      env.ENVIRONMENT === 'production' && env.STS_ENVIRONMENT === 'production'
+        ? 'production'
+        : undefined,
     STS_RESOURCE_ORIGIN: env.STS_RESOURCE_ORIGIN,
   };
 }

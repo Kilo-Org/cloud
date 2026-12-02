@@ -381,7 +381,7 @@ const EXCEPTIONS = {
     pins: [
       'export function createInternalServiceReceiver(',
       'INTERNAL_CREDENTIAL_ACCEPT_MODES',
-      "export { peekBearerScope } from '@kilocode/verify'",
+      "export { inspectBearerScope, type BearerInspection } from '@kilocode/verify'",
     ],
   },
   'packages/worker-utils/src/kilo-token-auth.ts': {

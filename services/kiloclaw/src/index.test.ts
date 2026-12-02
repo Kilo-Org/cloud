@@ -761,7 +761,8 @@ describe('proxy routing target usage', () => {
     vi.unstubAllGlobals();
   });
 
-  it('proxies through the provider routing target headers for /i routes', async () => {
+  const sources = ['legacy', 'sts', 'missing', 'unavailable'] as const;
+  it.each(sources)('gateway custody: %s', async source => {
     const registryStub = {
       listInstances: vi.fn(),
     };
@@ -790,11 +791,30 @@ describe('proxy routing target usage', () => {
       })
     );
 
+    const brokerKey = 'broker-gateway-fixture';
+    const legacyKey = 'legacy-gateway-fixture';
+    const getBundle = vi.fn(async () => {
+      if (source === 'unavailable') throw new Error('Synthetic broker outage');
+      return {
+        status: 'ok',
+        workload: 'kiloclaw',
+        environment: 'production',
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-01-01T00:00:00.000Z',
+        secrets:
+          source === 'missing' ? {} : { GATEWAY_TOKEN_SECRET: { value: brokerKey, version: 1 } },
+        missing: source === 'missing' ? ['GATEWAY_TOKEN_SECRET'] : [],
+      };
+    });
+
     const response = await app.fetch(
       new Request('https://example.com/i/550e8400-e29b-41d4-a716-446655440000/api/foo?bar=baz'),
       {
         NEXTAUTH_SECRET: 'nextauth-secret',
-        GATEWAY_TOKEN_SECRET: 'gateway-secret',
+        GATEWAY_TOKEN_SECRET: legacyKey,
+        PROVIDER_SECRETS_SOURCE: source === 'legacy' ? 'legacy' : 'sts',
+        STS: { getBundle },
         KILOCLAW_INSTANCE_HOST_SUFFIX: '.kiloclaw.ai',
         KILOCLAW_INSTANCE_URL_SCHEME: 'https',
         FLY_API_TOKEN: 'fly-token',
@@ -811,6 +831,14 @@ describe('proxy routing target usage', () => {
       { waitUntil: vi.fn() } as never
     );
 
+    if (source === 'missing' || source === 'unavailable') {
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('5');
+      await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      return;
+    }
+
     expect(response.status).toBe(200);
     const { input, init } = getFetchCall(fetchMock);
     expect(input).toBe('https://test-app.fly.dev/api/foo?bar=baz');
@@ -824,7 +852,9 @@ describe('proxy routing target usage', () => {
     }
     expect(headers.get('fly-force-instance-id')).toBe('machine-1');
     expect(headers.get('x-provider-route')).toBe('provider-hop');
-    expect(headers.get('x-kiloclaw-proxy-token')).toBeTruthy();
+    expect(headers.get('x-kiloclaw-proxy-token')).toBe(
+      await deriveGatewayToken('sandbox-1', source === 'legacy' ? legacyKey : brokerKey)
+    );
   });
 
   it('returns 503 for an owned cookie-routed instance when the routing target is unavailable', async () => {

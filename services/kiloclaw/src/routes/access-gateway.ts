@@ -1,3 +1,4 @@
+import { readGatewayTokenSecret } from '../secrets';
 import { type Context, Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { AppEnv } from '../types';
@@ -193,10 +194,11 @@ async function buildRedirectUrl(
   userId: string,
   instanceId?: string
 ): Promise<string> {
-  if (!c.env.GATEWAY_TOKEN_SECRET) return '/';
+  const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+  if (!gatewayTokenSecret) return '/';
   const hostSandboxId = await resolveHostSandboxId(c, userId);
   const sandboxId = hostSandboxId ?? (await resolveSandboxId(userId, c.env, instanceId));
-  const token = await deriveGatewayToken(sandboxId, c.env.GATEWAY_TOKEN_SECRET);
+  const token = await deriveGatewayToken(sandboxId, gatewayTokenSecret);
   // Always redirect to '/' — the catch-all proxy routes via Host header
   // (per-instance virtual hosts) or the active-instance cookie (legacy
   // hosts). Exposing an /i/{instanceId}/ prefix would leak it to the

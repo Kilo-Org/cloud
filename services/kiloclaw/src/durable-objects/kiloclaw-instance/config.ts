@@ -1,3 +1,4 @@
+import { readGatewayTokenSecret } from '../../secrets';
 import { signKiloToken, withTimeout } from '@kilocode/worker-utils';
 import type { KiloClawEnv } from '../../types';
 import { buildEnvVars } from '../../gateway/env';
@@ -137,7 +138,8 @@ export async function buildUserEnvVars(
   bootstrapEnv: Record<string, string>;
   minSecretsVersion: number;
 }> {
-  if (!state.sandboxId || !env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = state.sandboxId ? await readGatewayTokenSecret(env) : undefined;
+  if (!state.sandboxId || !gatewayTokenSecret) {
     throw new Error('Cannot build env vars: sandboxId or GATEWAY_TOKEN_SECRET missing');
   }
   if (!state.userId) {
@@ -183,7 +185,7 @@ export async function buildUserEnvVars(
   const { env: plainEnv, sensitive } = await buildEnvVars(
     env,
     state.sandboxId,
-    env.GATEWAY_TOKEN_SECRET,
+    gatewayTokenSecret,
     {
       envVars: state.envVars ?? undefined,
       encryptedSecrets: state.encryptedSecrets ?? undefined,

@@ -1,3 +1,4 @@
+import { readGatewayTokenSecret } from '../../secrets';
 import { z, type ZodType } from 'zod';
 import type { KiloClawEnv } from '../../types';
 import { deriveGatewayToken } from '../../auth/gateway-token';
@@ -96,11 +97,12 @@ export async function callGatewayController<T>(
 ): Promise<T> {
   const { routingTarget, sandboxId } = await requireGatewayControllerContext(state, env);
 
-  if (!env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = await readGatewayTokenSecret(env);
+  if (!gatewayTokenSecret) {
     throw new GatewayControllerError(503, 'GATEWAY_TOKEN_SECRET is not configured');
   }
 
-  const gatewayToken = await deriveGatewayToken(sandboxId, env.GATEWAY_TOKEN_SECRET);
+  const gatewayToken = await deriveGatewayToken(sandboxId, gatewayTokenSecret);
   const url = `${routingTarget.origin}${path}`;
 
   const headers: Record<string, string> = {
@@ -197,11 +199,12 @@ async function callGatewayControllerBinary(
 ): Promise<OpenclawWorkspaceExportResult> {
   const { routingTarget, sandboxId } = await requireGatewayControllerContext(state, env);
 
-  if (!env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = await readGatewayTokenSecret(env);
+  if (!gatewayTokenSecret) {
     throw new GatewayControllerError(503, 'GATEWAY_TOKEN_SECRET is not configured');
   }
 
-  const gatewayToken = await deriveGatewayToken(sandboxId, env.GATEWAY_TOKEN_SECRET);
+  const gatewayToken = await deriveGatewayToken(sandboxId, gatewayTokenSecret);
   const url = `${routingTarget.origin}${path}`;
 
   const headers: Record<string, string> = {
@@ -1220,8 +1223,11 @@ export async function waitForHealthy(
   const deadline = Date.now() + HEALTH_PROBE_TIMEOUT_SECONDS * 1000;
 
   let gatewayToken: string | undefined;
-  if (state.sandboxId && env.GATEWAY_TOKEN_SECRET) {
-    gatewayToken = await deriveGatewayToken(state.sandboxId, env.GATEWAY_TOKEN_SECRET);
+  if (state.sandboxId) {
+    const gatewayTokenSecret = await readGatewayTokenSecret(env);
+    if (gatewayTokenSecret) {
+      gatewayToken = await deriveGatewayToken(state.sandboxId, gatewayTokenSecret);
+    }
   }
 
   while (Date.now() < deadline) {

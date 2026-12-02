@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../secrets';
+import { readGatewayTokenSecret, readProviderSecret } from '../secrets';
 /**
  * Platform API routes -- backend-to-backend only (x-internal-api-key).
  *
@@ -4390,7 +4390,8 @@ platform.post('/inbound-email', async c => {
     console.error('[platform] inbound email database unavailable', logContext);
     return jsonError('Database is not configured', 503);
   }
-  if (!c.env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+  if (!gatewayTokenSecret) {
     console.error('[platform] inbound email gateway token secret unavailable', logContext);
     return jsonError('GATEWAY_TOKEN_SECRET is not configured', 503);
   }
@@ -4489,7 +4490,7 @@ platform.post('/inbound-email', async c => {
       hasFlyForceInstanceId: 'fly-force-instance-id' in routingTarget.headers,
     });
 
-    const gatewayToken = await deriveGatewayToken(status.sandboxId, c.env.GATEWAY_TOKEN_SECRET);
+    const gatewayToken = await deriveGatewayToken(status.sandboxId, gatewayTokenSecret);
     const sessionKey = inboundEmailSessionKey(delivery.subject, delivery.receivedAt);
     console.log('[platform] inbound email forwarding to controller', {
       ...logContext,
@@ -4667,7 +4668,8 @@ platform.get('/gateway-token', async c => {
   if ('error' in iidResult) return iidResult.error;
   const { instanceId } = iidResult;
 
-  if (!c.env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+  if (!gatewayTokenSecret) {
     return c.json({ error: 'GATEWAY_TOKEN_SECRET is not configured' }, 503);
   }
 
@@ -4684,7 +4686,7 @@ platform.get('/gateway-token', async c => {
       return c.json({ error: 'Instance not provisioned' }, 404);
     }
 
-    const gatewayToken = await deriveGatewayToken(status.sandboxId, c.env.GATEWAY_TOKEN_SECRET);
+    const gatewayToken = await deriveGatewayToken(status.sandboxId, gatewayTokenSecret);
     return c.json({ gatewayToken });
   } catch (err) {
     const { message, status } = sanitizeError(err, 'gateway-token');

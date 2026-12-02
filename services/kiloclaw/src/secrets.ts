@@ -4,6 +4,7 @@ import type { KiloClawEnv } from './types';
 const BINDINGS = {
   AGENT_ENV_VARS_PRIVATE_KEY: 'AGENT_ENV_VARS_PRIVATE_KEY',
   FLY_API_TOKEN: 'FLY_API_TOKEN',
+  GATEWAY_TOKEN_SECRET: 'GATEWAY_TOKEN_SECRET',
   GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET: 'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
   GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY: 'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY',
   NF_API_TOKEN: 'NF_API_TOKEN',
@@ -36,5 +37,14 @@ export async function readProviderSecret(
     }
     default:
       throw new Error('Invalid PROVIDER_SECRETS_SOURCE');
+  }
+}
+
+export async function readGatewayTokenSecret(env: ProviderSecretsEnv): Promise<string | undefined> {
+  try {
+    return await readProviderSecret(env, 'GATEWAY_TOKEN_SECRET');
+  } catch {
+    console.error('[CONFIG] Gateway token secret unavailable from STS');
+    return undefined;
   }
 }

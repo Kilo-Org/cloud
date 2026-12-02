@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../secrets';
+import { readGatewayTokenSecret, readProviderSecret } from '../secrets';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
@@ -282,11 +282,12 @@ async function authorizeGoogleControllerRequest(c: Context<AppEnv>, sandboxId: s
     return { error: c.json({ error: 'Unauthorized' }, 401) };
   }
 
-  if (!c.env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+  if (!gatewayTokenSecret) {
     return { error: c.json({ error: 'Configuration error' }, 503) };
   }
 
-  const expectedGatewayToken = await deriveGatewayToken(sandboxId, c.env.GATEWAY_TOKEN_SECRET);
+  const expectedGatewayToken = await deriveGatewayToken(sandboxId, gatewayTokenSecret);
   if (!timingSafeEqual(gatewayToken, expectedGatewayToken)) {
     return { error: c.json({ error: 'Forbidden' }, 403) };
   }
@@ -341,11 +342,12 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
 
   const data = parsed.data;
 
-  if (!c.env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+  if (!gatewayTokenSecret) {
     return c.json({ error: 'Configuration error' }, 503);
   }
 
-  const expectedGatewayToken = await deriveGatewayToken(data.sandboxId, c.env.GATEWAY_TOKEN_SECRET);
+  const expectedGatewayToken = await deriveGatewayToken(data.sandboxId, gatewayTokenSecret);
   if (!timingSafeEqual(gatewayToken, expectedGatewayToken)) {
     return c.json({ error: 'Forbidden' }, 403);
   }

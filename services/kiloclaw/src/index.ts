@@ -1,4 +1,4 @@
-import { readProviderSecret } from './secrets';
+import { readGatewayTokenSecret, readProviderSecret } from './secrets';
 /**
  * KiloClaw - Multi-tenant OpenClaw runtimes
  *
@@ -133,7 +133,6 @@ function safeClose(ws: WebSocket, code: number, reason: string): void {
 function validateRequiredEnv(env: KiloClawEnv): string[] {
   const missing: string[] = [];
   if (!env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
-  if (!env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
   // Per-instance virtual-hosting config. Canonical values live in
   // wrangler.jsonc `vars`; when unset (e.g. a misconfigured preview),
   // reject requests rather than silently fall back to prod defaults.
@@ -338,7 +337,6 @@ async function requireEnvVars(c: Context<AppEnv>, next: Next) {
     if (!c.env.INTERNAL_API_SECRET) missing.push('INTERNAL_API_SECRET');
     if (!c.env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
     if (!c.env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
-    if (!c.env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
     if (missing.length > 0) {
       console.error('[CONFIG] Platform route missing bindings:', missing.join(', '));
       return c.json(
@@ -457,7 +455,8 @@ app.all('/i/:instanceId/*', async c => {
   }
   const instanceId = parsed.data;
 
-  if (!c.env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+  if (!gatewayTokenSecret) {
     return c.json(
       { error: 'Configuration error' },
       { status: 503, headers: { 'Retry-After': '5' } }
@@ -535,7 +534,7 @@ app.all('/i/:instanceId/*', async c => {
   const forwardHeaders = await buildForwardHeaders({
     requestHeaders: c.req.raw.headers,
     sandboxId: status.sandboxId,
-    gatewayTokenSecret: c.env.GATEWAY_TOKEN_SECRET,
+    gatewayTokenSecret,
     providerHeaders: routingTarget.headers,
   });
 
@@ -726,7 +725,8 @@ async function handleHostBasedRoute(c: Context<AppEnv>): Promise<Response | null
     return c.json({ error: 'Instance not found' }, 404);
   }
 
-  if (!c.env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+  if (!gatewayTokenSecret) {
     return c.json(
       { error: 'Configuration error' },
       { status: 503, headers: { 'Retry-After': '5' } }
@@ -818,7 +818,7 @@ async function handleHostBasedRoute(c: Context<AppEnv>): Promise<Response | null
   const forwardHeaders = await buildForwardHeaders({
     requestHeaders: request.headers,
     sandboxId: status.sandboxId,
-    gatewayTokenSecret: c.env.GATEWAY_TOKEN_SECRET,
+    gatewayTokenSecret,
     providerHeaders: routingTarget.headers,
   });
 
@@ -954,7 +954,8 @@ app.all('*', async c => {
           const url = new URL(request.url);
           const targetUrl = routingTargetUrl(routingTarget, url.pathname, url.search);
 
-          if (!c.env.GATEWAY_TOKEN_SECRET) {
+          const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+          if (!gatewayTokenSecret) {
             return c.json(
               { error: 'Configuration error' },
               { status: 503, headers: { 'Retry-After': '5' } }
@@ -964,7 +965,7 @@ app.all('*', async c => {
           const forwardHeaders = await buildForwardHeaders({
             requestHeaders: request.headers,
             sandboxId: instanceStatus.sandboxId,
-            gatewayTokenSecret: c.env.GATEWAY_TOKEN_SECRET,
+            gatewayTokenSecret,
             providerHeaders: routingTarget.headers,
           });
 
@@ -1065,7 +1066,8 @@ app.all('*', async c => {
 
   console.log('[PROXY] Handling request:', url.pathname, 'runtime:', runtimeId);
 
-  if (!c.env.GATEWAY_TOKEN_SECRET) {
+  const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+  if (!gatewayTokenSecret) {
     console.error('[CONFIG] Missing required environment variables: GATEWAY_TOKEN_SECRET');
     return c.json(
       { error: 'Configuration error' },
@@ -1080,7 +1082,7 @@ app.all('*', async c => {
   const forwardHeaders = await buildForwardHeaders({
     requestHeaders: request.headers,
     sandboxId,
-    gatewayTokenSecret: c.env.GATEWAY_TOKEN_SECRET,
+    gatewayTokenSecret,
     providerHeaders: routingTarget.headers,
   });
 
@@ -1223,19 +1225,20 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
     }
     const targetUrl = `${routingTarget.origin}/plugins/kilo-chat/webhook`;
 
-    if (!this.env.GATEWAY_TOKEN_SECRET) {
+    const gatewayTokenSecret = await readGatewayTokenSecret(this.env);
+    if (!gatewayTokenSecret) {
       throw new Error('GATEWAY_TOKEN_SECRET not configured');
     }
 
     const forwardHeaders = await buildForwardHeaders({
       requestHeaders: new Headers({ 'content-type': 'application/json' }),
       sandboxId: status.sandboxId,
-      gatewayTokenSecret: this.env.GATEWAY_TOKEN_SECRET,
+      gatewayTokenSecret,
       providerHeaders: routingTarget.headers,
     });
     forwardHeaders.set(
       'authorization',
-      `Bearer ${await deriveGatewayToken(status.sandboxId, this.env.GATEWAY_TOKEN_SECRET)}`
+      `Bearer ${await deriveGatewayToken(status.sandboxId, gatewayTokenSecret)}`
     );
 
     // Forward the webhook payload (without targetBotId) to the controller

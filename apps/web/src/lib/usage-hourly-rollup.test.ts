@@ -3,17 +3,28 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 
 import {
+  auto_model,
+  feature,
   kilocode_users,
   microdollar_usage,
   microdollar_usage_metadata,
   mode,
   organizations,
+  routing_model,
+  routing_table_version,
+  routing_variant,
   usage_hourly,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
+import {
+  ROUTING_OUTCOME_CODES,
+  SUBTASK_TYPE_CODES,
+  TASK_TYPE_CODES,
+} from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
+import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -54,6 +65,21 @@ type UsageInput = {
   cache_write_tokens?: number;
   cache_hit_tokens?: number;
   cost?: number;
+  routingMetadata?: Partial<
+    Pick<
+      typeof microdollar_usage_metadata.$inferInsert,
+      | 'auto_model_id'
+      | 'feature_id'
+      | 'session_id'
+      | 'parent_session_id'
+      | 'task_type'
+      | 'subtask_type'
+      | 'routing_outcome'
+      | 'picked_model_id'
+      | 'picked_variant_id'
+      | 'routing_table_version_id'
+    >
+  >;
 };
 
 let userId: string;
@@ -101,6 +127,7 @@ async function insertUsage(input: UsageInput): Promise<void> {
     latency: input.latency ?? null,
     generation_time: input.generation_time ?? null,
     market_cost: input.market_cost ?? null,
+    ...input.routingMetadata,
   });
 }
 
@@ -219,6 +246,166 @@ describe('usage hourly rollup', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  test('prepares routing dimensions and session identity on each usage row before aggregation', async () => {
+    const org = await createOrganization('Auto Org');
+    const [strategy] = await db
+      .insert(auto_model)
+      .values({ auto_model: 'kilo-auto/efficient' })
+      .returning();
+    const [product] = await db.insert(feature).values({ feature: 'cli' }).returning();
+    const [picked] = await db
+      .insert(routing_model)
+      .values({ routing_model: 'acme/pick' })
+      .returning();
+    const [variant] = await db
+      .insert(routing_variant)
+      .values({ routing_variant: 'high' })
+      .returning();
+    const [version] = await db
+      .insert(routing_table_version)
+      .values({ routing_table_version: '2026-11-10' })
+      .returning();
+    const start = '2026-11-10T08:00:00.000Z';
+    const end = '2026-11-10T08:05:00.000Z';
+    const dimensions = {
+      auto_model_id: strategy.auto_model_id,
+      feature_id: product.feature_id,
+      session_id: 'child/session',
+      parent_session_id: 'root/session',
+    };
+    await insertUsage({
+      created_at: start,
+      organization_id: org.id,
+      requested_model: 'acme/dispatch',
+      model: 'acme/served',
+      mode: 'plan',
+      routingMetadata: {
+        ...dimensions,
+        task_type: TASK_TYPE_CODES.debugging,
+        subtask_type: SUBTASK_TYPE_CODES.bug_fixing,
+        routing_outcome: ROUTING_OUTCOME_CODES.fallback,
+        picked_model_id: picked.routing_model_id,
+        picked_variant_id: variant.routing_variant_id,
+        routing_table_version_id: version.routing_table_version_id,
+      },
+    });
+    await insertUsage({
+      created_at: '2026-11-10T08:01:00.000Z',
+      organization_id: org.id,
+      routingMetadata: {
+        ...dimensions,
+        task_type: 999,
+        subtask_type: SUBTASK_TYPE_CODES.bug_fixing,
+      },
+    });
+    await insertUsage({ created_at: '2026-11-10T08:02:00.000Z', withMetadata: false });
+    await insertUsage({
+      created_at: '2026-11-10T08:03:00.000Z',
+      routingMetadata: { session_id: '', parent_session_id: '' },
+    });
+    await insertUsage({ created_at: end, routingMetadata: dimensions });
+
+    const { rows } = await db.execute(sql`
+      SELECT * FROM (${usageHourlyRequestSource(start, end)}) AS requests ORDER BY created_at
+    `);
+
+    expect(rows).toEqual([
+      expect.objectContaining({
+        ...dimensions,
+        kilo_user_id: userId,
+        organization_id: org.id,
+        model: 'acme/served',
+        requested_model: 'acme/dispatch',
+        provider: 'openrouter',
+        inference_provider: 'acme-cloud',
+        mode_id: await modeId('plan'),
+        client_request_id: null,
+        task_type: TASK_TYPE_CODES.debugging,
+        subtask_type: SUBTASK_TYPE_CODES.bug_fixing,
+        routing_outcome: ROUTING_OUTCOME_CODES.fallback,
+        picked_model_id: picked.routing_model_id,
+        picked_variant_id: variant.routing_variant_id,
+        routing_table_version_id: version.routing_table_version_id,
+      }),
+      expect.objectContaining({
+        ...dimensions,
+        task_type: null,
+        subtask_type: SUBTASK_TYPE_CODES.bug_fixing,
+        client_request_id: null,
+        routing_outcome: null,
+      }),
+      expect.objectContaining({
+        organization_id: null,
+        auto_model_id: null,
+        feature_id: null,
+        mode_id: null,
+        task_type: null,
+        subtask_type: null,
+        session_id: null,
+        parent_session_id: null,
+        client_request_id: null,
+      }),
+      expect.objectContaining({
+        session_id: null,
+        parent_session_id: null,
+        client_request_id: null,
+      }),
+    ]);
+  });
+
+  test('reconciles answer counts and classifier charges with the existing hourly totals', async () => {
+    const start = '2026-11-10T08:00:00.000Z';
+    const end = '2026-11-10T09:00:00.000Z';
+    await insertUsage({ created_at: start, cost: 110 });
+    await insertUsage({ created_at: '2026-11-10T08:12:00.000Z', cost: 80, has_error: true });
+    await insertUsage({
+      created_at: '2026-11-10T08:13:00.000Z',
+      model: 'auto-routing/classifier',
+      cost: 12,
+    });
+    await insertUsage({
+      created_at: '2026-11-10T08:14:00.000Z',
+      model: 'auto-routing/classifier',
+      cost: 3,
+      withMetadata: false,
+    });
+    await insertUsage({
+      created_at: '2026-11-10T08:15:00.000Z',
+      model: null,
+      cost: 15,
+      withMetadata: false,
+    });
+
+    await rebuildUsageHourlyHour(start, { db });
+    const {
+      rows: [totals],
+    } = await db.execute(sql`
+      SELECT count(*)::text AS usage_count,
+        count(*) FILTER (WHERE is_classifier)::text AS classifier_count,
+        sum(non_classifier_request_count)::text AS answer_count,
+        sum(non_classifier_cost_microdollars)::text AS answer_cost,
+        sum(classifier_cost_microdollars)::text AS classifier_cost,
+        sum(cost_microdollars)::text AS usage_cost
+      FROM (${usageHourlyRequestSource(start, end)}) AS requests
+    `);
+
+    expect(totals).toEqual({
+      usage_count: '5',
+      classifier_count: '2',
+      answer_count: '3',
+      answer_cost: '205',
+      classifier_cost: '15',
+      usage_cost: '220',
+    });
+    const hourly = await rollupRows();
+    expect(hourly.reduce((total, row) => total + row.request_count, 0)).toBe(
+      Number(totals.usage_count)
+    );
+    expect(hourly.reduce((total, row) => total + row.cost_microdollars, 0)).toBe(
+      Number(totals.usage_cost)
+    );
   });
 
   test('aggregates one UTC hour across slices, keyed by user, organization and every dimension', async () => {

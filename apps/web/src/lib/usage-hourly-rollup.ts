@@ -4,6 +4,7 @@ import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
+import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 
 /**
  * The first hour built into `usage_hourly`. Hours before it are never built.
@@ -38,8 +39,6 @@ export const MIN_HOUR_START_BUDGET_MS = 35_000;
 const SLICE_STATEMENT_TIMEOUT_MS = 60_000;
 // The default 32MB spills the usage-side hash join to disk at a busy hour.
 const SLICE_WORK_MEM = '128MB';
-// Matches the 256-character cap the lookup tables assume.
-const DIMENSION_MAX_LENGTH = 256;
 
 type UsageHourlyKey = {
   user_numeric_id: number | null;
@@ -113,9 +112,6 @@ async function aggregateSlice(
   start: string,
   end: string
 ): Promise<SliceAggregateRow[]> {
-  // The metadata row is written in the same statement as its usage row with the
-  // same `created_at`, so bounding both sides by the slice lets the planner range
-  // scan each `created_at` index instead of probing metadata by id.
   // `latency` and `generation_time` are gateway-measured milliseconds stored as
   // `real`; they are rounded per row so the sums are whole milliseconds.
   // Grouping by the text user and organization ids before mapping them to
@@ -134,38 +130,32 @@ async function aggregateSlice(
     const result = await tx.execute<SliceAggregateRow>(sql`
       WITH slice AS (
         SELECT
-          mu.kilo_user_id,
-          mu.organization_id,
-          left(mu.model, ${DIMENSION_MAX_LENGTH}) AS model,
-          left(mu.requested_model, ${DIMENSION_MAX_LENGTH}) AS requested_model,
-          meta.auto_model_id,
-          left(mu.provider, ${DIMENSION_MAX_LENGTH}) AS provider,
-          left(mu.inference_provider, ${DIMENSION_MAX_LENGTH}) AS inference_provider,
-          meta.feature_id,
-          meta.mode_id,
-          left(mu.project_id, ${DIMENSION_MAX_LENGTH}) AS project,
-          COALESCE(meta.is_user_byok, false) AS is_user_byok,
-          COALESCE(meta.is_free, false) AS is_free,
+          kilo_user_id,
+          organization_id,
+          model,
+          requested_model,
+          auto_model_id,
+          provider,
+          inference_provider,
+          feature_id,
+          mode_id,
+          project,
+          is_user_byok,
+          is_free,
           COUNT(*) AS request_count,
-          SUM(mu.input_tokens) AS input_tokens,
-          SUM(mu.output_tokens) AS output_tokens,
-          SUM(mu.cache_write_tokens) AS cache_write_tokens,
-          SUM(mu.cache_hit_tokens) AS cache_hit_tokens,
-          SUM(mu.cost) AS cost_microdollars,
-          COALESCE(SUM(meta.market_cost), 0) AS market_cost_microdollars,
-          COUNT(*) FILTER (WHERE mu.has_error) AS error_count,
-          COUNT(*) FILTER (WHERE meta.cancelled) AS cancelled_count,
-          COALESCE(SUM(round(meta.latency)::bigint), 0) AS latency_ms_sum,
-          COUNT(meta.latency) AS latency_count,
-          COALESCE(SUM(round(meta.generation_time)::bigint), 0) AS generation_time_ms_sum,
-          COUNT(meta.generation_time) AS generation_time_count
-        FROM microdollar_usage mu
-        LEFT JOIN microdollar_usage_metadata meta
-          ON meta.id = mu.id
-          AND meta.created_at >= ${start}
-          AND meta.created_at < ${end}
-        WHERE mu.created_at >= ${start}
-          AND mu.created_at < ${end}
+          SUM(input_tokens) AS input_tokens,
+          SUM(output_tokens) AS output_tokens,
+          SUM(cache_write_tokens) AS cache_write_tokens,
+          SUM(cache_hit_tokens) AS cache_hit_tokens,
+          SUM(cost_microdollars) AS cost_microdollars,
+          COALESCE(SUM(market_cost), 0) AS market_cost_microdollars,
+          COUNT(*) FILTER (WHERE has_error) AS error_count,
+          COUNT(*) FILTER (WHERE cancelled) AS cancelled_count,
+          COALESCE(SUM(round(latency)::bigint), 0) AS latency_ms_sum,
+          COUNT(latency) AS latency_count,
+          COALESCE(SUM(round(generation_time)::bigint), 0) AS generation_time_ms_sum,
+          COUNT(generation_time) AS generation_time_count
+        FROM (${usageHourlyRequestSource(start, end)}) AS requests
         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
       )
       SELECT

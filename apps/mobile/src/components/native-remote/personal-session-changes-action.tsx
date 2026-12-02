@@ -7,6 +7,23 @@ import { useAuth } from '@/lib/auth/auth-context';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { personalSessionDiffQuery } from '@/lib/session-ingest-diff';
 
+const DIFF_READ_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000];
+
+function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<undefined>();
+  const onAbort = () => {
+    clearTimeout(timer);
+    reject(signal.reason);
+  };
+  const timer = setTimeout(() => {
+    signal.removeEventListener('abort', onAbort);
+    resolve(undefined);
+  }, delayMs);
+  signal.addEventListener('abort', onAbort, { once: true });
+  return promise;
+}
+
 export function PersonalSessionChangesAction({
   sessionId,
   revalidationKey,
@@ -34,16 +51,31 @@ export function PersonalSessionChangesAction({
     }
     const { queryKey } = personalSessionDiffQuery(utsUserId, sessionId);
     const lifetime = new AbortController();
+    async function validate(attempt: number): Promise<void> {
+      const delay = DIFF_READ_DELAYS_MS.at(attempt);
+      if (delay === undefined) {
+        return;
+      }
+      if (delay > 0) {
+        await waitForRetry(delay, lifetime.signal);
+      }
+      lifetime.signal.throwIfAborted();
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      lifetime.signal.throwIfAborted();
+      const result = await refetch();
+      if (lifetime.signal.aborted || !result.isSuccess) {
+        return;
+      }
+      if (result.data.kind === 'unavailable') {
+        return validate(attempt + 1);
+      }
+      setGate(previous =>
+        previous.key === validationKey ? { key: validationKey, validated: true } : previous
+      );
+    }
     void (async () => {
       try {
-        await queryClient.cancelQueries({ queryKey, exact: true });
-        lifetime.signal.throwIfAborted();
-        const result = await refetch();
-        if (!lifetime.signal.aborted && result.isSuccess) {
-          setGate(previous =>
-            previous.key === validationKey ? { key: validationKey, validated: true } : previous
-          );
-        }
+        await validate(0);
       } catch {
         return;
       }

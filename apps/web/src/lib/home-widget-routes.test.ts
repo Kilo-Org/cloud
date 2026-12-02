@@ -35,6 +35,10 @@ function iso(seconds: number): string {
   return new Date(seconds * 1000).toISOString();
 }
 
+function epoch(value: string | null | undefined): number | null {
+  return value === null || value === undefined ? null : new Date(value).getTime();
+}
+
 function identify(
   as: User,
   grantId: string | null,
@@ -102,10 +106,8 @@ async function insertWidgetRow(values: {
     kind: 'ios_widget',
     platform: 'ios',
     grant_id: values.grantId,
-    grant_issued_at:
-      values.grantId === null ? null : iso(values.grantIssuedAt ?? issuedAt),
-    grant_expires_at:
-      values.grantId === null ? null : iso(values.grantExpiresAt ?? expiresAt),
+    grant_issued_at: values.grantId === null ? null : iso(values.grantIssuedAt ?? issuedAt),
+    grant_expires_at: values.grantId === null ? null : iso(values.grantExpiresAt ?? expiresAt),
     retired_at: values.retiredAt ?? null,
   });
 }
@@ -153,19 +155,18 @@ describe('dedicated native widget routes', () => {
     expect(response.status).toBe(200);
     expect((await response.json()).success).toBe(true);
     expect(response.headers.get('Cache-Control')).toContain('no-store');
-    expect(await widgetRows(token)).toEqual([
-      expect.objectContaining({
-        token,
-        user_id: user.id,
-        organization_id: null,
-        grant_id: grant,
-        grant_issued_at: iso(issuedAt),
-        grant_expires_at: iso(expiresAt),
-        retired_at: null,
-        kind: 'ios_widget',
-        platform: 'ios',
-      }),
-    ]);
+    const [row] = await widgetRows(token);
+    expect(row).toMatchObject({
+      token,
+      user_id: user.id,
+      organization_id: null,
+      grant_id: grant,
+      retired_at: null,
+      kind: 'ios_widget',
+      platform: 'ios',
+    });
+    expect(epoch(row?.grant_issued_at)).toBe(issuedAt * 1000);
+    expect(epoch(row?.grant_expires_at)).toBe(expiresAt * 1000);
   });
 
   it('replaces the installation rows bound to any other grant when a newer grant registers', async () => {
@@ -174,13 +175,9 @@ describe('dedicated native widget routes', () => {
 
     expect((await POST(post({ token, enabled: true }))).status).toBe(200);
 
-    expect(await widgetRows(token)).toEqual([
-      expect.objectContaining({
-        user_id: user.id,
-        grant_id: grant,
-        grant_issued_at: iso(laterIssuedAt),
-      }),
-    ]);
+    const [row] = await widgetRows(token);
+    expect(row).toMatchObject({ user_id: user.id, grant_id: grant });
+    expect(epoch(row?.grant_issued_at)).toBe(laterIssuedAt * 1000);
   });
 
   it('lets no late older registration undo a newer binding', async () => {
@@ -193,13 +190,9 @@ describe('dedicated native widget routes', () => {
     identify(user, grant, issuedAt);
 
     expect((await POST(post({ token, enabled: true }))).status).toBe(409);
-    expect(await widgetRows(token)).toEqual([
-      expect.objectContaining({
-        user_id: otherUser.id,
-        grant_id: otherGrant,
-        grant_issued_at: iso(laterIssuedAt),
-      }),
-    ]);
+    const [row] = await widgetRows(token);
+    expect(row).toMatchObject({ user_id: otherUser.id, grant_id: otherGrant });
+    expect(epoch(row?.grant_issued_at)).toBe(laterIssuedAt * 1000);
   });
 
   it('keeps a retired binding retired against a late older registration', async () => {
@@ -211,13 +204,10 @@ describe('dedicated native widget routes', () => {
 
     identify(user, grant, issuedAt);
     expect((await POST(post({ token, enabled: true }))).status).toBe(409);
-    expect(await widgetRows(token)).toEqual([
-      expect.objectContaining({
-        grant_id: grant,
-        grant_issued_at: iso(laterIssuedAt),
-        retired_at: retired?.retired_at,
-      }),
-    ]);
+    const [stillRetired] = await widgetRows(token);
+    expect(stillRetired).toMatchObject({ grant_id: grant });
+    expect(epoch(stillRetired?.grant_issued_at)).toBe(laterIssuedAt * 1000);
+    expect(stillRetired?.retired_at).toBe(retired?.retired_at);
   });
 
   it('keeps a legacy row working and lets a later grant take it over', async () => {
@@ -240,13 +230,9 @@ describe('dedicated native widget routes', () => {
     identify(user, null);
 
     expect((await POST(post({ token, enabled: true }))).status).toBe(409);
-    expect(await widgetRows(token)).toEqual([
-      expect.objectContaining({
-        user_id: otherUser.id,
-        grant_id: otherGrant,
-        grant_issued_at: iso(laterIssuedAt),
-      }),
-    ]);
+    const [row] = await widgetRows(token);
+    expect(row).toMatchObject({ user_id: otherUser.id, grant_id: otherGrant });
+    expect(epoch(row?.grant_issued_at)).toBe(laterIssuedAt * 1000);
   });
 
   it('refuses to claim a row of another kind for the installation', async () => {

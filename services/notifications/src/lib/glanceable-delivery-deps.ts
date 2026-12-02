@@ -426,7 +426,7 @@ export function glanceableDeliveryDeps(
             sid: grant.sid,
             issuedAt: grant.issuedAt,
           })),
-          { waitUntil: ctx.waitUntil }
+          { waitUntil: promise => ctx.waitUntil(promise) }
         );
         if (check.status === 'unavailable') {
           grantCheckUnavailable = true;

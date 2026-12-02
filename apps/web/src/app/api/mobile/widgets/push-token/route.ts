@@ -110,7 +110,10 @@ export async function POST(request: NextRequest) {
             // here, and a legacy write never takes over a grant-bound row.
             setWhere:
               grantId === null
-                ? and(eq(user_activity_tokens.kind, 'ios_widget'), isNull(user_activity_tokens.grant_id))
+                ? and(
+                    eq(user_activity_tokens.kind, 'ios_widget'),
+                    isNull(user_activity_tokens.grant_id)
+                  )
                 : and(eq(user_activity_tokens.kind, 'ios_widget'), ownership),
           })
           .returning({ id: user_activity_tokens.id });

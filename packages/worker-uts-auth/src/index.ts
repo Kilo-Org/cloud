@@ -419,21 +419,19 @@ export function createUtsUserGate<Route extends string>(
       if ('error' in configured) return { status: 'unavailable' };
       const verifier = verifierFor(configured);
       const checked = await Promise.all(
-        sessions.map(
-          async session =>
-            [session.sid, await verifier.checkBrowserSession(session, ctx)] as const
-        )
+        sessions.map(async session => ({
+          sid: session.sid,
+          result: await verifier.checkBrowserSession(session, ctx),
+        }))
       );
-      const unavailable = checked.find(([, result]) => !result.ok && result.status === 503);
-      if (unavailable !== undefined && !unavailable[1].ok) {
-        return { status: 'unavailable', retryAfterSeconds: unavailable[1].retryAfterSeconds };
+      const states = new Map<string, 'live' | 'revoked'>();
+      for (const { sid, result } of checked) {
+        if (!result.ok && result.status === 503) {
+          return { status: 'unavailable', retryAfterSeconds: result.retryAfterSeconds };
+        }
+        states.set(sid, result.ok ? 'live' : 'revoked');
       }
-      return {
-        status: 'ok',
-        sessions: new Map(
-          checked.map(([sid, result]) => [sid, result.ok ? 'live' : 'revoked'] as const)
-        ),
-      };
+      return { status: 'ok', sessions: states };
     },
 
     metadata(env) {

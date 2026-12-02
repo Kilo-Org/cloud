@@ -373,14 +373,16 @@ describe('glanceableDeliveryDeps widget targets', () => {
     const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
+    let warned: unknown[] = [];
     try {
       await deps.sendIosWidgetHints?.('user-1', null);
+      warned = warn.mock.calls.map(call => call[0]);
     } finally {
       fakeDb.rows = [];
       warn.mockRestore();
     }
 
     expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['legacy-token']);
-    expect(warn).toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
+    expect(warned).toEqual(['notifications_widget_grant_check_unavailable']);
   });
 });

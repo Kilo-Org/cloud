@@ -23,10 +23,13 @@ type RefreshableGitHubTokenService = {
   ): Promise<string | null>;
 };
 
-function createTokenCache(cooldownValue: string | null = null) {
+function createTokenCache() {
+  const entries = new Map<string, string>();
   return {
-    get: vi.fn(async () => cooldownValue),
-    put: vi.fn(async () => undefined),
+    get: vi.fn(async (key: string) => entries.get(key) ?? null),
+    put: vi.fn(async (key: string, value: string) => {
+      entries.set(key, value);
+    }),
   };
 }
 
@@ -376,7 +379,7 @@ describe('GitHubTokenService', () => {
     expect(tokenCache.put).not.toHaveBeenCalled();
   });
 
-  it('refreshes installation account login and stores a fifteen minute cooldown marker', async () => {
+  it('reuses the refreshed login during cooldown without another upstream request', async () => {
     const tokenCache = createTokenCache();
     vi.mocked(createAppAuth).mockReturnValue(
       vi.fn().mockResolvedValue({ token: 'app-jwt' }) as unknown as ReturnType<typeof createAppAuth>
@@ -396,8 +399,11 @@ describe('GitHubTokenService', () => {
       expect.any(String),
       { expirationTtl: 15 * 60 }
     );
-    expect(Octokit).toHaveBeenCalledWith({ auth: 'app-jwt' });
-    expect(mockGetInstallation).toHaveBeenCalledWith({ installation_id: 123 });
+    await expect(service.refreshInstallationAccountLoginIfDue('123')).resolves.toBe(
+      'renamed-owner'
+    );
+    expect(Octokit).toHaveBeenCalledWith(expect.objectContaining({ auth: 'app-jwt' }));
+    expect(mockGetInstallation).toHaveBeenCalledExactlyOnceWith({ installation_id: 123 });
   });
 
   it('applies a supplied timeout to the installation login refresh request', async () => {
@@ -420,30 +426,25 @@ describe('GitHubTokenService', () => {
     });
   });
 
-  it('suppresses installation login refresh during the cooldown window', async () => {
-    const tokenCache = createTokenCache('attempted');
+  it('does not treat an outcome-less legacy cooldown as a completed repair', async () => {
+    const tokenCache = createTokenCache();
+    tokenCache.get.mockResolvedValueOnce('2026-01-01T00:00:00.000Z');
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
       GITHUB_APP_PRIVATE_KEY: 'private-key',
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv) as unknown as RefreshableGitHubTokenService;
 
-    const result = await service.refreshInstallationAccountLoginIfDue('123', 'lite');
-
-    expect(result).toBeNull();
+    await expect(service.refreshInstallationAccountLoginIfDue('123', 'lite')).rejects.toThrow(
+      'GitHub installation account login refresh did not complete'
+    );
     expect(tokenCache.put).not.toHaveBeenCalled();
     expect(Octokit).not.toHaveBeenCalled();
     expect(createAppAuth).not.toHaveBeenCalled();
   });
 
-  it('cools down failed login refresh attempts to avoid repeated upstream requests', async () => {
-    let cooldownValue: string | null = null;
-    const tokenCache = {
-      get: vi.fn(async () => cooldownValue),
-      put: vi.fn(async (_key: string, value: string) => {
-        cooldownValue = value;
-      }),
-    };
+  it('keeps a failed login refresh retryable without repeating the upstream request during cooldown', async () => {
+    const tokenCache = createTokenCache();
     vi.mocked(createAppAuth).mockReturnValue(
       vi.fn().mockResolvedValue({ token: 'app-jwt' }) as unknown as ReturnType<typeof createAppAuth>
     );
@@ -455,8 +456,12 @@ describe('GitHubTokenService', () => {
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv) as unknown as RefreshableGitHubTokenService;
 
-    expect(await service.refreshInstallationAccountLoginIfDue('123')).toBeNull();
-    expect(await service.refreshInstallationAccountLoginIfDue('123')).toBeNull();
+    await expect(service.refreshInstallationAccountLoginIfDue('123')).rejects.toThrow(
+      'GitHub installation account login refresh did not complete'
+    );
+    await expect(service.refreshInstallationAccountLoginIfDue('123')).rejects.toThrow(
+      'GitHub installation account login refresh did not complete'
+    );
 
     expect(tokenCache.put).toHaveBeenCalledTimes(1);
     expect(mockGetInstallation).toHaveBeenCalledTimes(1);
@@ -476,9 +481,9 @@ describe('GitHubTokenService', () => {
       GITHUB_APP_PRIVATE_KEY: 'private-key',
     } as CloudflareEnv) as unknown as RefreshableGitHubTokenService;
 
-    const result = await service.refreshInstallationAccountLoginIfDue('123');
-
-    expect(result).toBeNull();
+    await expect(service.refreshInstallationAccountLoginIfDue('123')).rejects.toThrow(
+      'GitHub installation account login refresh did not complete'
+    );
     expect(JSON.stringify(consoleWarn.mock.calls)).not.toContain('sensitive-metadata-response');
   });
 

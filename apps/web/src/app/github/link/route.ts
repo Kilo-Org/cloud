@@ -76,11 +76,18 @@ async function link(request: NextRequest) {
 
   const enroll = botGrantEnrollmentEnabled();
   if (enroll && request.method === 'GET') {
-    return new Response(`<!doctype html><title>Link Kilo to GitHub</title><h1>Link Kilo to GitHub</h1>
+    return new Response(
+      `<!doctype html><title>Link Kilo to GitHub</title><h1>Link Kilo to GitHub</h1>
       <p>Allow Kilo to use your account for AI requests and Cloud Agent sessions when you ask the bot in this GitHub installation, until you unlink or lose access.</p>
-      <form method="post" action="/github/link?token=${encodeURIComponent(token ?? '')}"><button>Continue to GitHub</button></form>`, {
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
-    });
+      <form method="post" action="/github/link?token=${encodeURIComponent(token ?? '')}"><button>Continue to GitHub</button></form>`,
+      {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+        },
+      }
+    );
   }
 
   const appType = integration.github_app_type ?? 'standard';
@@ -91,7 +98,13 @@ async function link(request: NextRequest) {
     'redirect_uri',
     new URL(GITHUB_CALLBACK_PATH, GITHUB_CALLBACK_BASE_URL).toString()
   );
-  const state = await createGitHubBotLinkState(user.id, verifiedToken.installationId, '/github/link', appType, integration.id);
+  const state = await createGitHubBotLinkState(
+    user.id,
+    verifiedToken.installationId,
+    '/github/link',
+    appType,
+    integration.id
+  );
   if (enroll) await rememberGitHubBotConsent(state, integration.owned_by_organization_id);
   authorizeUrl.searchParams.set('state', state);
   authorizeUrl.searchParams.set('scope', 'read:user');

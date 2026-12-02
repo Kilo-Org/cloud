@@ -134,10 +134,7 @@ async function verifyLinkRequest(token: string | null) {
  * platform installation. For org-owned integrations the user must be
  * an org member; for user-owned integrations only the owner may link.
  */
-async function verifyIntegrationAccess(
-  identity: PlatformIdentity,
-  kiloUserId: string
-) {
+async function verifyIntegrationAccess(identity: PlatformIdentity, kiloUserId: string) {
   const integration = await getPlatformIntegration(identity);
 
   if (!integration) {
@@ -192,10 +189,13 @@ export async function GET(request: Request) {
   if (!access.ok) {
     return errorPage('Access Denied', access.error, 403);
   }
-  if (identity.platform === 'slack' && botGrantEnrollmentEnabled() && (
-    linkPayload.installation?.id !== access.integration.id ||
-    linkPayload.installation.organizationId !== access.integration.owned_by_organization_id
-  )) return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
+  if (
+    identity.platform === 'slack' &&
+    botGrantEnrollmentEnabled() &&
+    (linkPayload.installation?.id !== access.integration.id ||
+      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id)
+  )
+    return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
 
   return page(
     'Link your Kilo account',
@@ -285,8 +285,10 @@ export async function POST(request: Request) {
   }
 
   if (identity.platform === 'slack' && botGrantEnrollmentEnabled()) {
-    if (linkPayload.installation?.id !== access.integration.id ||
-      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id) {
+    if (
+      linkPayload.installation?.id !== access.integration.id ||
+      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id
+    ) {
       return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
     }
     const enrolled = await enrollBotGrant(request, {
@@ -298,7 +300,11 @@ export async function POST(request: Request) {
       subject: user.id,
     });
     if (enrolled !== 'linked') {
-      return errorPage('Link Failed', 'Kilo could not authorize this link. Return to the chat to request a new link.', enrolled === 'denied' ? 403 : 503);
+      return errorPage(
+        'Link Failed',
+        'Kilo could not authorize this link. Return to the chat to request a new link.',
+        enrolled === 'denied' ? 403 : 503
+      );
     }
   }
 

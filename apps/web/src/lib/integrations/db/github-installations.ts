@@ -831,8 +831,12 @@ export async function observeGitHubInstallationLifecycle(
             associationCondition,
             isNull(platform_integrations.github_disconnected_at)
           )
-        ).returning({ id: platform_integrations.id });
-      await retireInstallationBotGrants(tx, suspended.map(({ id }) => id));
+        )
+        .returning({ id: platform_integrations.id });
+      await retireInstallationBotGrants(
+        tx,
+        suspended.map(({ id }) => id)
+      );
     } else {
       await tx
         .update(platform_integrations)

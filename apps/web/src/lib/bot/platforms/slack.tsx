@@ -266,7 +266,10 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
         'token',
         await createLinkAccountToken({
           identity,
-          installation: { id: platformIntegration.id, organizationId: platformIntegration.owned_by_organization_id },
+          installation: {
+            id: platformIntegration.id,
+            organizationId: platformIntegration.owned_by_organization_id,
+          },
           thread: thread.toJSON(),
           message: message.toJSON(),
           state,

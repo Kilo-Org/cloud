@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
+  ACCOUNT_IMPORT_MAX_PASSKEYS,
   type AccountImportRequest,
   type ImportReplayMode,
   UTS_EXACT_IMPORT_REPLAY,
@@ -10,7 +11,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects } from '../../src/subjects/store';
-import { TestDatabase } from './harness';
+import { TestDatabase, sqlStateOf } from './harness';
 
 const environment = 'development';
 const workload = 'web';
@@ -362,6 +363,52 @@ describe('guided primary proof', () => {
     expect(
       await ingest({ ...request, primary_email: `second@other.${domain}` }, UTS_EXACT_IMPORT_REPLAY)
     ).toEqual(stale);
+  });
+
+  it('imports the measured maximum of passkeys through the attested path and refuses one more', async () => {
+    const domain = `${randomUUID()}.example.test`;
+    const identity = () => ({
+      provider: 'google' as const,
+      provider_subject: randomUUID(),
+      legacy_provider_subject: randomUUID(),
+      verified_email: null,
+      workos_connection_id: null,
+      linked_at: '2025-01-02T00:00:00Z',
+    });
+    const request = snapshot({
+      primary_email: `cap-max@${domain}`,
+      verified_identities: [identity()],
+      passkeys: Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS }, () => key()),
+    });
+    expect(await ingest(request, UTS_EXACT_IMPORT_REPLAY)).toEqual({ outcome: 'imported' });
+    expect(
+      (
+        await owner.query<{ passkeys: number }>(
+          'SELECT count(*)::int AS passkeys FROM uts.passkey_credentials WHERE account_id = $1',
+          [request.app_user_id]
+        )
+      ).rows
+    ).toEqual([{ passkeys: ACCOUNT_IMPORT_MAX_PASSKEYS }]);
+
+    // The statement's own guard still refuses one above the cap before any write; only the public
+    // schema stops such a request earlier.
+    const overCap = snapshot({
+      primary_email: `cap-over@${domain}`,
+      verified_identities: [identity()],
+      passkeys: Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS + 1 }, () => key()),
+    });
+    expect(await sqlStateOf(() => ingest(overCap, UTS_EXACT_IMPORT_REPLAY))).toBe('22004');
+    expect(
+      (await owner.query('SELECT 1 FROM uts.accounts WHERE id = $1', [overCap.app_user_id]))
+        .rowCount
+    ).toBe(0);
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.passkey_credentials WHERE account_id = $1', [
+          overCap.app_user_id,
+        ])
+      ).rowCount
+    ).toBe(0);
   });
 
   it('never takes a second domain lock for a cross-domain exact replay racing an SSO policy sync', async () => {

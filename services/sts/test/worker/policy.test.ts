@@ -1725,7 +1725,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
-      if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
+      if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) {
+        own.push('uts:token-exchange', 'uts:work-grant.revoke');
+      }
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });
@@ -1806,6 +1808,14 @@ describe('the shipped kilo-mcp policy', () => {
       }
     }
   );
+
+  it.each(STS_ENVIRONMENTS)('allows exact configured work-grant revokers in %s', environment => {
+    expect(
+      policyIndex.forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts:work-grant.revoke'))
+        .map(policy => policy.workload).sort()
+    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS].sort() : []);
+  });
 });
 
 describe('UTS account grants of the shipped web policy (D151)', () => {

@@ -22,3 +22,4 @@ scopes:
   - cloud-agent-next:session.update
   - cloud-agent-next:balance.bypass
   - uts:token-exchange
+  - uts:work-grant.revoke

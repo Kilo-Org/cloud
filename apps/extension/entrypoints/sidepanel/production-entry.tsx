@@ -23,15 +23,19 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
   useEffect(() => {
     let active = true;
     void (async (): Promise<void> => {
-      const [utsSession, legacyAuth] = await Promise.all([
-        readSession(target.environment).catch(() => undefined),
-        loadStoredAuth(storage),
-      ]);
+      let hasUtsSession = false;
+      try {
+        hasUtsSession = (await readSession(target.environment)) !== undefined;
+      } catch {
+        // An unreadable store cannot prove a UTS session exists, so the legacy fallback applies.
+        hasUtsSession = false;
+      }
+      const legacyAuth = await loadStoredAuth(storage);
       if (active) {
         setEntry(
           selectUtsEntry({
             hasLegacyAuth: legacyAuth !== undefined,
-            hasUtsSession: utsSession !== undefined,
+            hasUtsSession,
           })
         );
       }

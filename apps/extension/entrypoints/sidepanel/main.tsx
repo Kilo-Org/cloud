@@ -20,10 +20,10 @@ const queryClient = new QueryClient({
   },
 });
 
-// A release build signs in with production UTS. Only a local build still consults the selector,
-// and an unset selector keeps the legacy device-code sign-in for local runs and the e2e suite.
-// The UTS entries are imported lazily so a local legacy build leaves their modules out of the
-// bundle; the import path depends on whether this build is a release, which only the build knows.
+// A release build signs in with production UTS. Only a local build still consults the
+// selector, and an unset selector keeps the legacy device-code sign-in for local runs and the
+// e2e suite. The UTS entries are imported lazily so a local legacy build leaves their modules
+// out of the bundle, since only the build knows whether it is a release.
 let SidePanelApp = App;
 const utsTarget = extensionUtsTarget();
 if (utsTarget !== null) {

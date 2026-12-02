@@ -3,6 +3,7 @@ import {
   githubBrokerRejectionProvenanceSchema,
   type GitHubBrokerRejectionProvenance,
   githubRepositoryAuthorizationResultSchema,
+  type GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
   type GitHubRepositoryAuthorizationFailureReason,
 } from '@kilocode/worker-utils/github-authorization';
 import type {
@@ -72,6 +73,7 @@ export type ResolveGitHubTokenError = {
     | 'invalid_targets'
     | 'invalid_capability'
     | 'expired_capability'
+    | typeof GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE
     | 'service_not_configured'
     | 'rpc_error';
   message: string;

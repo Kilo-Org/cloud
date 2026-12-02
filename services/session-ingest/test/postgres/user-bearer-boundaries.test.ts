@@ -414,9 +414,11 @@ describe('Session Ingest personal rename relay', () => {
     // The replay only runs inside a heartbeat the DO's websocket protocol drives; calling
     // the (TypeScript-private) method here is the test's only way to observe that branch.
     type CatchUpHost = {
+      ensureState(): void;
       catchUpPendingRenames(ws: WebSocket, sessions: unknown[]): Promise<void>;
     };
     const catchUpHost = connection as unknown as CatchUpHost;
+    catchUpHost.ensureState();
     const catchUp = catchUpHost.catchUpPendingRenames.bind(catchUpHost);
     const sessions = [{ id, title: 'Heartbeat title', status: 'idle' }];
 

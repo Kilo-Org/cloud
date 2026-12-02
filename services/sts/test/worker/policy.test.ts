@@ -227,7 +227,7 @@ const WEB_PRODUCTION_SCOPES = [
   'ai-attribution:admin.write',
 ];
 
-/** The shipped ai-gateway policy's audiences and scopes in production: Bouncer, then its C1 calls. */
+/** The shipped ai-gateway policy's audiences and scopes in production. */
 const GATEWAY_PRODUCTION_AUDIENCES = [
   'usage-ingest',
   'o11y',
@@ -237,6 +237,7 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
   'auto-routing',
   'auto-routing-benchmark',
   'notifications',
+  'uts-feed',
 ];
 const GATEWAY_PRODUCTION_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
@@ -248,6 +249,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:routing-tables.read',
   'auto-routing-benchmark:case-inference',
   'notifications:low-balance.dispatch',
+  'uts-feed:revocation.read',
 ];
 const GATEWAY_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
@@ -1397,7 +1399,6 @@ secrets: [APP_TWO_SECRET]
       environmentGrants: {},
     });
     expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
-    expect(policyFor('production', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
 });
 

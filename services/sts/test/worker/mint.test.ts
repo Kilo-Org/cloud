@@ -983,32 +983,15 @@ describe('UTS feed grant of the shipped ai-gateway policy', () => {
     expect(await issuedRows()).toEqual([]);
   });
 
-  it('denies an ai-gateway caller the UTS feed at the staging and production mint', async () => {
-    const gateway: MintCaller = {
-      channel: 'http',
-      workload: 'ai-gateway',
-      identity: 'vercel',
-      attestationExp: null,
-      claims: { provider: 'vercel' },
-    };
-    for (const environment of ['staging', 'production'] as const) {
-      expect(
-        await serveMint(
-          env,
-          { ...config, environment },
-          {
-            caller: gateway,
-            request: { tokens: [FEED] },
-            waitUntil,
-            authority: defaultMintAuthority,
-          }
-        )
-      ).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...FEED, reason: 'audience_not_allowed' }],
-      });
-    }
+  it('allows the production ai-gateway feed request to reach the signer', async () => {
+    // The fixture's signer belongs to staging. A production request that passes policy reaches
+    // that signer and returns unavailable, while the staging policy rejects the scope above.
+    expect(await mintAsShipped('production', 'ai-gateway', FEED)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
     expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
   });
 
   it('refuses a kilocode-ai-gateway token from another project id', async () => {

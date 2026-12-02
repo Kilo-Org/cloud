@@ -153,3 +153,11 @@ test('the EC2 controller scopes lifecycle and snapshot operations to the install
     },
   });
 });
+
+test('the EC2 controller role name follows the installation, so Kilo knows its ARN before launch', () => {
+  // Keep in sync with awsEc2ControllerRoleArn in src/byoc/aws-ec2-setup.ts.
+  assert.deepEqual(resources.ControllerRole.Properties.RoleName, {
+    'Fn::Sub': 'kilo-controller-${InstallationId}',
+  });
+  assert.match(template.Parameters.InstallationId.AllowedPattern, /^\[a-f0-9\]\{8\}-/);
+});

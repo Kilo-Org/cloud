@@ -1,6 +1,5 @@
 import {
   assumeAwsRole,
-  createAwsClient,
   readAwsResponseBytes,
   AwsRequestError,
   type AwsCredentials,
@@ -11,7 +10,6 @@ import { assumeAwsKiloRole } from './aws-account-access.js';
 import { AwsSetupError } from './aws-errors.js';
 import type { Env } from '../types.js';
 
-const TEMPLATE_LINK_TTL_SECONDS = 900;
 function transient(error: unknown): boolean {
   return (
     error instanceof AwsRequestError &&
@@ -41,10 +39,9 @@ function checksum(bytes: Uint8Array): Promise<string> {
 /** One request-scoped service. AWS credentials and proxy shared identity never enter its public results. */
 export function createAwsSetupService(
   env: Pick<Env, 'AWS_BYOC_CREDENTIALS' | 'AWS_BYOC_KILO_ROLE_ARN'>,
-  input: { fetch?: AwsFetch; now?: () => number } = {}
+  input: { fetch?: AwsFetch } = {}
 ) {
   const fetcher = input.fetch ?? fetch;
-  const now = input.now ?? Date.now;
   async function kilo(signal: AbortSignal) {
     try {
       return await safeRead(() => assumeAwsKiloRole(env, fetcher, signal), signal);
@@ -118,29 +115,30 @@ export function createAwsSetupService(
       throw new AwsSetupError('byoc_aws_stack_unavailable');
     }
   }
-  async function signedTemplate(
+  /**
+   * CloudFormation reads the template with the customer's console session, so the release
+   * template is public. Read it without credentials, as CloudFormation does, so a private or
+   * changed object fails here and not in the customer's console.
+   */
+  async function publishedTemplate(
     template: { bucket: string; key: string; sha256: string },
     signal: AbortSignal
-  ) {
-    const credentials = await kilo(signal);
-    const client = createAwsClient({
-      credentials,
-      region: 'us-east-1',
-      service: 's3',
-      fetch: fetcher,
-    });
-    const source = new URL(`https://${template.bucket}.s3.us-east-1.amazonaws.com/${template.key}`);
+  ): Promise<string> {
+    const url = `https://${template.bucket}.s3.us-east-1.amazonaws.com/${template.key}`;
     try {
-      const response = await safeRead(() => client.request(source, { signal }), signal);
+      const response = await safeRead(async () => {
+        const result = await fetcher(new Request(url, { signal }));
+        if (result.ok) return result;
+        await result.body?.cancel();
+        throw new AwsRequestError(result.status, 'TemplateUnavailable');
+      }, signal);
       const bytes = await readAwsResponseBytes(response, 1024 * 1024);
       if ((await checksum(bytes)) !== template.sha256)
         throw new Error('Template checksum mismatch');
-      const url = await client.signedUrl(source, 'GET', TEMPLATE_LINK_TTL_SECONDS);
-      signal.throwIfAborted();
-      return { url, expiresAt: new Date(now() + TEMPLATE_LINK_TTL_SECONDS * 1000).toISOString() };
+      return url;
     } catch {
       throw new AwsSetupError('byoc_aws_setup_unavailable');
     }
   }
-  return { customer, stack, signedTemplate };
+  return { customer, stack, publishedTemplate };
 }

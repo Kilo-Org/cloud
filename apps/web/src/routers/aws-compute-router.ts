@@ -5,7 +5,6 @@ import {
   organizationAdminProcedure,
   OrganizationIdInputSchema,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { awsRoleArnSchema } from '@kilocode/worker-utils/aws-byoc';
 import {
   discardAwsComputeDraft,
   getAwsComputeEnrollment,
@@ -23,7 +22,6 @@ const prepareInput = z
       .regex(/^\d{12}$/, 'Enter a 12-digit AWS account ID.'),
   })
   .strict();
-const validateInput = z.object({ roleArn: awsRoleArnSchema }).strict();
 const discardInput = z.object({ generation: z.uuid() }).strict();
 
 export const personalAwsComputeRouter = createTRPCRouter({
@@ -35,9 +33,7 @@ export const personalAwsComputeRouter = createTRPCRouter({
   instructions: baseProcedure.mutation(({ ctx }) =>
     getAwsComputeInstructions({ userId: ctx.user.id })
   ),
-  validate: baseProcedure
-    .input(validateInput)
-    .mutation(({ ctx, input }) => validateAwsCompute({ userId: ctx.user.id }, input.roleArn)),
+  validate: baseProcedure.mutation(({ ctx }) => validateAwsCompute({ userId: ctx.user.id })),
   discardDraft: baseProcedure
     .input(discardInput)
     .mutation(({ ctx, input }) =>
@@ -60,10 +56,8 @@ export const organizationAwsComputeRouter = createTRPCRouter({
     .input(OrganizationIdInputSchema)
     .mutation(({ input }) => getAwsComputeInstructions({ organizationId: input.organizationId })),
   validate: organizationAdminProcedure
-    .input(OrganizationIdInputSchema.extend(validateInput.shape))
-    .mutation(({ input }) =>
-      validateAwsCompute({ organizationId: input.organizationId }, input.roleArn)
-    ),
+    .input(OrganizationIdInputSchema)
+    .mutation(({ input }) => validateAwsCompute({ organizationId: input.organizationId })),
   discardDraft: organizationAdminProcedure
     .input(OrganizationIdInputSchema.extend(discardInput.shape))
     .mutation(({ input }) =>

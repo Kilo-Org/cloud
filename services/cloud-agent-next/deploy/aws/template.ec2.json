@@ -305,6 +305,7 @@
     "ControllerRole": {
       "Type": "AWS::IAM::Role",
       "Properties": {
+        "RoleName": { "Fn::Sub": "kilo-controller-${InstallationId}" },
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
           "Statement": [

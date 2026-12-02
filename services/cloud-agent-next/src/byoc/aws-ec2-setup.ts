@@ -16,6 +16,7 @@ import { createAwsEc2Client } from '@kilocode/worker-utils/aws-ec2-client';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import type { AwsSetupValidation } from '@kilocode/worker-utils/aws-onboarding-api';
 import type { Env } from '../types.js';
 import { generateSandboxCredential } from '../sandbox-control/credential.js';
 import { isApprovedAwsEc2Image, validateAwsEc2Stack } from './aws-ec2-stack.js';
@@ -93,24 +94,36 @@ function parameters(intent: AwsEc2SetupIntent) {
   };
 }
 
-const TERMINAL_STACK_FAILURES = new Set([
-  'CREATE_FAILED',
-  'ROLLBACK_COMPLETE',
-  'ROLLBACK_FAILED',
-  'DELETE_COMPLETE',
-  'DELETE_FAILED',
-  'UPDATE_ROLLBACK_FAILED',
-  'IMPORT_ROLLBACK_FAILED',
-]);
+/** The template names the controller role from the installation, so Kilo knows it before launch. */
+export function awsEc2ControllerRoleArn(
+  intent: Pick<AwsEc2SetupIntent, 'accountId' | 'installation'>
+): string {
+  return `arn:aws:iam::${intent.accountId}:role/kilo-controller-${intent.installation}`;
+}
+
+const COMPLETE_STACK_STATUSES = ['CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'];
+/** Statuses that still end in a complete status. Every other status needs the user to act. */
+const ACTIVE_STACK_STATUSES = [
+  'REVIEW_IN_PROGRESS',
+  'CREATE_IN_PROGRESS',
+  'UPDATE_IN_PROGRESS',
+  'UPDATE_COMPLETE_CLEANUP_IN_PROGRESS',
+  'UPDATE_ROLLBACK_IN_PROGRESS',
+  'UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS',
+];
+export function awsSetupStackProgress(status: string): 'complete' | 'in_progress' | 'failed' {
+  if (COMPLETE_STACK_STATUSES.includes(status)) return 'complete';
+  return ACTIVE_STACK_STATUSES.includes(status) ? 'in_progress' : 'failed';
+}
 
 export function awsEc2ResourcesFromSetupStack(
   intent: AwsEc2SetupIntent,
   roleArn: string,
   stack: AwsStack
 ) {
-  if (TERMINAL_STACK_FAILURES.has(stack.status)) throw new AwsSetupError('byoc_aws_stack_failed');
-  if (!['CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'].includes(stack.status))
-    throw new AwsSetupError('byoc_aws_stack_not_ready');
+  const progress = awsSetupStackProgress(stack.status);
+  if (progress === 'failed') throw new AwsSetupError('byoc_aws_stack_failed');
+  if (progress === 'in_progress') throw new AwsSetupError('byoc_aws_stack_not_ready');
   const pinned = parameters(intent);
   if (
     stack.stackName !== intent.stackName ||
@@ -143,6 +156,40 @@ export function awsEc2ResourcesFromSetupStack(
   });
   if (!result.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
   return result.data;
+}
+
+/**
+ * One poll of a launched setup stack. Until the stack creates the controller role and its
+ * permissions, Kilo cannot assume the role or read the stack, so both mean "still creating".
+ * A failed or rolled-back stack is final: its role is deleted next, so report it now.
+ */
+export async function awsEc2SetupValidation<Credentials>(steps: {
+  assume: () => Promise<Credentials>;
+  read: (credentials: Credentials) => Promise<AwsStack>;
+  complete: (stack: AwsStack, credentials: Credentials) => Promise<AwsEc2ByocConfiguration>;
+}): Promise<AwsSetupValidation> {
+  const waiting = (code: AwsSetupError['code']) =>
+    code === 'byoc_aws_role_unavailable' || code === 'byoc_aws_stack_unavailable';
+  let credentials: Credentials;
+  try {
+    credentials = await steps.assume();
+  } catch (error) {
+    if (error instanceof AwsSetupError && waiting(error.code))
+      return { state: 'waiting', reason: 'stack_missing' };
+    throw error;
+  }
+  let stack: AwsStack;
+  try {
+    stack = await steps.read(credentials);
+  } catch (error) {
+    if (error instanceof AwsSetupError && waiting(error.code))
+      return { state: 'waiting', reason: 'stack_in_progress' };
+    throw error;
+  }
+  const progress = awsSetupStackProgress(stack.status);
+  if (progress === 'in_progress') return { state: 'waiting', reason: 'stack_in_progress' };
+  if (progress === 'failed') throw new AwsSetupError('byoc_aws_stack_failed');
+  return { state: 'connected', configuration: await steps.complete(stack, credentials) };
 }
 
 export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext) {
@@ -206,11 +253,11 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   return {
     async instructions(binding: AwsSetupBinding, envelope: unknown) {
       const intent = await draft(binding, envelope);
-      const { url, expiresAt } = await transport.signedTemplate(
+      const templateUrl = await transport.publishedTemplate(
         intent.release.template,
         AbortSignal.timeout(30_000)
       );
-      const query = new URLSearchParams({ templateURL: url, stackName: intent.stackName });
+      const query = new URLSearchParams({ templateURL: templateUrl, stackName: intent.stackName });
       for (const [name, value] of Object.entries(parameters(intent)))
         query.set(`param_${name}`, value);
       return {
@@ -218,19 +265,21 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         accountId: intent.accountId,
         stackName: intent.stackName,
         templateVersion: intent.release.templateVersion,
-        expiresAt,
       };
     },
-    async validate(binding: AwsSetupBinding, envelope: unknown, roleArn: string) {
+    async validate(binding: AwsSetupBinding, envelope: unknown): Promise<AwsSetupValidation> {
       const intent = await draft(binding, envelope);
-      if (roleArn.split(':')[4] !== intent.accountId)
-        throw new AwsSetupError('byoc_aws_stack_mismatch');
+      const roleArn = awsEc2ControllerRoleArn(intent);
       const signal = AbortSignal.timeout(45_000);
-      const credentials = await transport.customer(roleArn, intent.externalId, signal);
-      const stack = await transport.stack(credentials, intent.stackName, signal);
-      const config = awsEc2ResourcesFromSetupStack(intent, roleArn, stack);
-      await verify(config, stack, credentials);
-      return config;
+      return awsEc2SetupValidation({
+        assume: () => transport.customer(roleArn, intent.externalId, signal),
+        read: credentials => transport.stack(credentials, intent.stackName, signal),
+        complete: async (stack, credentials) => {
+          const configuration = awsEc2ResourcesFromSetupStack(intent, roleArn, stack);
+          await verify(configuration, stack, credentials);
+          return configuration;
+        },
+      });
     },
     async revalidate(binding: AwsSetupBinding, envelope: unknown, roleArn: string) {
       requireAwsSetupEnrollment(env, binding.owner);

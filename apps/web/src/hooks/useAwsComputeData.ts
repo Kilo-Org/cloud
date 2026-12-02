@@ -52,11 +52,12 @@ export function useAwsComputeData(organizationId?: string) {
   const validate = useMutation({
     mutationKey: [...statusOptions.queryKey, 'validate'],
     gcTime: 0,
-    mutationFn: (roleArn: string) =>
+    mutationFn: () =>
       organizationId !== undefined
-        ? client.organizations.awsCompute.validate.mutate({ organizationId, roleArn })
-        : client.awsCompute.validate.mutate({ roleArn }),
-    onSuccess: invalidateSandboxAvailability,
+        ? client.organizations.awsCompute.validate.mutate({ organizationId })
+        : client.awsCompute.validate.mutate(),
+    // A draft poll returns `waiting` until its stack completes; only a connection changes data.
+    onSuccess: result => (result.state === 'waiting' ? undefined : invalidateSandboxAvailability()),
   });
   const discard = useMutation({
     mutationKey: [...statusOptions.queryKey, 'discard'],

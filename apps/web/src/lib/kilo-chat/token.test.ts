@@ -7,6 +7,7 @@ import {
   createKiloChatEventServiceTokenResponse,
   issueKiloChatToken,
   kiloChatTokenIssuer,
+  kiloChatTokenMode,
   type KiloChatSession,
 } from './token';
 
@@ -111,6 +112,19 @@ it('defaults to legacy and only `uts` selects the UTS issuer', () => {
   expect(kiloChatTokenIssuer({ [ENV_KEY]: 'legacy' })).toBe('legacy');
   expect(kiloChatTokenIssuer({ [ENV_KEY]: 'manage' })).toBe('legacy');
   expect(kiloChatTokenIssuer({ [ENV_KEY]: 'uts' })).toBe('uts');
+});
+
+it('selects the additive mode only from its exact literal', () => {
+  expect(kiloChatTokenMode({})).toBe('legacy');
+  expect(kiloChatTokenMode({ [ENV_KEY]: '' })).toBe('legacy');
+  expect(kiloChatTokenMode({ [ENV_KEY]: 'legacy' })).toBe('legacy');
+  expect(kiloChatTokenMode({ [ENV_KEY]: 'additive' })).toBe('legacy');
+  expect(kiloChatTokenMode({ [ENV_KEY]: 'uts' })).toBe('uts');
+  expect(kiloChatTokenMode({ [ENV_KEY]: 'legacy-and-uts-additive' })).toBe(
+    'legacy-and-uts-additive'
+  );
+  // Additive is not the strict issuer, so the page and Event hint stay on legacy.
+  expect(kiloChatTokenIssuer({ [ENV_KEY]: 'legacy-and-uts-additive' })).toBe('legacy');
 });
 
 it('mints the Event legacy token with the current Chat issuer hint', async () => {
@@ -295,4 +309,73 @@ it('fails closed when the switch is on but the deployment has no browser-session
     error: 'kilo_chat_token_unavailable',
   });
   expect(generateApiToken).not.toHaveBeenCalled();
+});
+
+describe('additive mode', () => {
+  // An admitted legacy browser: the NextAuth session resolved, no scoped UTS browser session.
+  const legacySessions: KiloChatSession[] = [
+    { user, cookieHeader: null },
+    { user, cookieHeader: 'next-auth.session-token=legacy' },
+    { user, webSessionId: SID, webSessionPepper: null, cookieHeader: 'next-auth.session-token=legacy' },
+  ];
+
+  beforeEach(() => {
+    process.env[ENV_KEY] = 'legacy-and-uts-additive';
+  });
+
+  it('keeps an admitted legacy browser on the unchanged legacy mint and never reads a UTS session', async () => {
+    for (const legacy of legacySessions) {
+      const result = await issueKiloChatToken(legacy);
+      expect(result.kind).toBe('issued');
+      if (result.kind !== 'issued') continue;
+      expect(result.response).toEqual({
+        token: 'legacy-token',
+        expiresAt: result.response.expiresAt,
+        userId: SUBJECT,
+      });
+      expect(Object.keys(result.response).sort()).toEqual(['expiresAt', 'token', 'userId']);
+    }
+    expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
+    expect(readBrowserAuthority).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(generateApiToken).toHaveBeenCalledTimes(legacySessions.length);
+  });
+
+  it('mints the scoped UTS token for the trusted current scoped UTS browser session', async () => {
+    const token = await chatToken();
+    mockMint.mockResolvedValue({ kind: 'ok', value: token });
+
+    const result = await issueKiloChatToken(session);
+    expect(result.kind).toBe('issued');
+    if (result.kind !== 'issued') return;
+    expect(result.response.token).toBe(token);
+    expect(result.response.issuer).toBe('uts');
+    expect(mockMint).toHaveBeenCalledWith(HANDLE, { scope: KILO_CHAT_USE_SCOPE });
+    expect(generateApiToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps a UTS refusal terminal and never retries the legacy mint', async () => {
+    readBrowserAuthority.mockResolvedValue({ kind: 'unavailable' });
+    expect(await issueKiloChatToken(session)).toEqual({
+      kind: 'refused',
+      status: 503,
+      error: 'kilo_chat_token_unavailable',
+      retryAfterSeconds: null,
+    });
+
+    readBrowserAuthority.mockResolvedValue(currentAuthority());
+    mockMint.mockResolvedValue({ kind: 'invalid_session' });
+    expect(await issueKiloChatToken(session)).toEqual({
+      kind: 'refused',
+      status: 401,
+      error: 'uts_session_stale',
+      retryAfterSeconds: null,
+    });
+    expect(generateApiToken).not.toHaveBeenCalled();
+  });
+
+  it('reports the legacy Event hint under additive mode', async () => {
+    const response = await createKiloChatEventServiceTokenResponse(user);
+    expect(response).toMatchObject({ issuer: 'legacy', chatIssuer: 'legacy' });
+  });
 });

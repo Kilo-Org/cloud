@@ -46,9 +46,10 @@ export const AuthorityEnrollmentCohortSchema = z.strictObject({
 
 const OrgId = z.uuid().refine(id => id === id.toLowerCase());
 const WorkosId = z.string().min(1).max(255);
-function strictlyIncreasingOrgIds(rows: readonly (readonly [string, ...unknown[]])[]) {
+function strictlyIncreasing<T>(values: readonly T[], key: (value: T) => string) {
   let previous: string | undefined;
-  for (const [id] of rows) {
+  for (const value of values) {
+    const id = key(value);
     if (previous !== undefined && previous >= id) return false;
     previous = id;
   }
@@ -58,7 +59,7 @@ function strictlyIncreasingOrgIds(rows: readonly (readonly [string, ...unknown[]
 export const AuthorityMembershipsSchema = z
   .array(z.tuple([OrgId, OrgRoleSchema]))
   .max(64)
-  .refine(strictlyIncreasingOrgIds);
+  .refine(memberships => strictlyIncreasing(memberships, ([org]) => org));
 export const AuthorityPoliciesSchema = z
   .array(
     z.tuple([
@@ -66,12 +67,15 @@ export const AuthorityPoliciesSchema = z
       SourceVersionSchema,
       WorkosId.nullable(),
       z.enum(['off', 'optional', 'required']),
-      z.array(WorkosId).max(16).refine(strictlyIncreasing),
-      z.array(SsoDomainSchema).max(100).refine(strictlyIncreasing),
+      z.array(WorkosId).max(16).refine(ids => strictlyIncreasing(ids, id => id)),
+      z
+        .array(SsoDomainSchema)
+        .max(100)
+        .refine(domains => strictlyIncreasing(domains, domain => domain)),
     ])
   )
   .max(64)
-  .refine(strictlyIncreasingOrgIds);
+  .refine(policies => strictlyIncreasing(policies, ([org]) => org));
 
 const bootstrapReference = AuthorityEnrollmentCheckpointSchema.extend({
   environment: z.enum(['production', 'staging']),

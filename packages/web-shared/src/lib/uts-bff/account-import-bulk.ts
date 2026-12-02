@@ -28,7 +28,7 @@ import {
 } from './account-import-bulk-state';
 import type { UtsBulkAdmission, UtsBulkSend } from './account-import-bulk-transport';
 import type { ImportAuthorityFence } from './web-authority-admission';
-import { webAuthorityAdmissionEnabled } from './web-authority-admission';
+import { holdsMatchImportVersions, webAuthorityAdmissionEnabled } from './web-authority-admission';
 
 const ENVELOPE_BYTES = '{"accounts":[]}'.length;
 const MIN_RETRY_MS = 30_000;

@@ -352,7 +352,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
    * may still be an STS token.
    */
   async function admitsSharedSecret(
-    c: Context<HonoEnv>,
+    c: Context<HonoEnv, string>,
     legacyCheck: MiddlewareHandler<HonoEnv>
   ): Promise<boolean> {
     let admittedBySecret = false;

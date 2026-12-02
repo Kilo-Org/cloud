@@ -2,7 +2,7 @@
  * CLI live transport - consumes a shared user web connection and translates
  * one remote CLI session into normalized transport events and commands.
  */
-import { normalizeCliEvent, isChatEvent } from './normalizer';
+import { normalizeCliEvent, isChatEvent, type ChatEvent } from './normalizer';
 import {
   replaySnapshotPage,
   replayStoredMessages,
@@ -55,6 +55,7 @@ import {
 type CliLiveTransportConfig = {
   kiloSessionId: KiloSessionId;
   userWebConnection: UserWebConnection;
+  hasPartBaseline?: (messageId: string, partId: string) => boolean;
   fetchSnapshot?:
     | ((
         kiloSessionId: KiloSessionId,
@@ -788,9 +789,15 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         resetOwnerState(previousOwnerConnectionId);
         let resyncTimer: ReturnType<typeof setTimeout> | undefined;
         const pendingRefreshes = new Map<KiloSessionId, number>();
+        type PartDelta = Extract<ChatEvent, { type: 'message.part.delta' }>;
         const touchedChildren = new Map<
           string,
-          { messages: Map<string, boolean>; parts: Set<string> }
+          {
+            messages: Map<string, boolean>;
+            parts: Set<string>;
+            deferredDeltas: Map<string, PartDelta[]>;
+            deferredDeltaCount: number;
+          }
         >();
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
@@ -842,6 +849,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             : (touchedChildren.get(sessionId) ?? {
                 messages: new Map<string, boolean>(),
                 parts: new Set<string>(),
+                deferredDeltas: new Map<string, PartDelta[]>(),
+                deferredDeltaCount: 0,
               });
           if (touched) touchedChildren.set(sessionId, touched);
           const finishRead = () => {
@@ -849,6 +858,14 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               drainBufferedCliEvents();
             } else {
               touchedChildren.delete(sessionId);
+              if (touched) {
+                for (const [partId, deltas] of touched.deferredDeltas) {
+                  if (touched.parts.has(partId)) continue;
+                  for (const event of deltas) {
+                    if (touched.messages.get(event.messageId) !== true) sink.onChatEvent(event);
+                  }
+                }
+              }
               schedulePendingRefresh();
             }
           };
@@ -980,12 +997,15 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 replayStoredMessages(page.messages, event => {
                   if (event.type === 'message.updated' && touched.messages.has(event.info.id))
                     return;
-                  if (
-                    event.type === 'message.part.updated' &&
-                    (touched.messages.get(event.part.messageID) === true ||
-                      touched.parts.has(event.part.id))
-                  )
-                    return;
+                  if (event.type === 'message.part.updated') {
+                    if (
+                      touched.messages.get(event.part.messageID) === true ||
+                      touched.parts.has(event.part.id)
+                    )
+                      return;
+                    // CLI deltas carry no offset or sequence, so a stored part might already include them.
+                    touched.deferredDeltas.delete(event.part.id);
+                  }
                   sink.onChatEvent(event);
                 });
               }
@@ -1080,6 +1100,17 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                   touched.parts.add(event.part.id);
                   break;
                 case 'message.part.delta':
+                  if (config.hasPartBaseline?.(event.messageId, event.partId)) {
+                    touched.parts.add(event.partId);
+                    break;
+                  }
+                  if (touched.deferredDeltaCount < CLI_SNAPSHOT_BUFFER_MAX_EVENTS) {
+                    const pending = touched.deferredDeltas.get(event.partId);
+                    if (pending) pending.push(event);
+                    else touched.deferredDeltas.set(event.partId, [event]);
+                    touched.deferredDeltaCount++;
+                  }
+                  return;
                 case 'message.part.removed':
                   touched.parts.add(event.partId);
                   break;

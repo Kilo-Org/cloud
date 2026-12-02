@@ -1,3 +1,5 @@
+import { createChatProcessor } from './chat-processor';
+import { createMemoryStorage } from './storage/memory';
 import type { ChatEvent, ServiceEvent } from './normalizer';
 import {
   createCliLiveTransport,
@@ -4453,6 +4455,65 @@ describe('CliLiveTransport page-seam + reconnect', () => {
             ? []
             : [expect.objectContaining({ type: 'message.updated', info: visible.info })]
         );
+        transport.destroy();
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it.each([
+    ['existing baseline', true, true, 'AB'],
+    ['absent baseline with stored part', false, true, 'A'],
+    ['absent baseline without stored part', false, false, 'B'],
+  ] as const)(
+    'recovers child deltas with %s',
+    async (_scenario, hasBaseline, pageHasPart, expected) => {
+      jest.useFakeTimers();
+      try {
+        const child = kiloId(`ses_${'2'.repeat(26)}`);
+        const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+        const info = stubUserMessage({ id: 'message', sessionID: child });
+        const part = stubTextPart({ id: 'part', messageID: info.id, sessionID: child, text: 'A' });
+        const storage = createMemoryStorage();
+        const processor = createChatProcessor(storage);
+        processor.process({ type: 'message.updated', info });
+        if (hasBaseline) processor.process({ type: 'message.part.updated', part });
+        const held = deferred<SessionSnapshotPageOutcome>();
+        const userWebConnection = createConnection();
+        const transport = createCliLiveTransport({
+          kiloSessionId: KILO_SESSION_ID,
+          userWebConnection,
+          hasPartBaseline: (messageId, partId) => storage.getPart(messageId, partId) !== undefined,
+          fetchSnapshotPage: async id => (id === child ? held.promise : makeLivePage()),
+        })({ onChatEvent: event => processor.process(event), onServiceEvent: jest.fn() });
+        transport.connect();
+        await Promise.resolve();
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+        await jest.advanceTimersByTimeAsync(5000);
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'message.part.delta',
+          data: {
+            sessionID: child,
+            messageID: info.id,
+            partID: part.id,
+            field: 'text',
+            delta: 'B',
+          },
+        });
+        if (hasBaseline) expect(storage.getPart(info.id, part.id)).toMatchObject({ text: 'AB' });
+        else expect(storage.getPart(info.id, part.id)).toBeUndefined();
+        held.resolve({
+          ...makeLivePage({ id: child }),
+          messages: [{ info, parts: pageHasPart ? [part] : [] }],
+        });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(storage.getPart(info.id, part.id)).toMatchObject({ text: expected });
         transport.destroy();
       } finally {
         jest.useRealTimers();

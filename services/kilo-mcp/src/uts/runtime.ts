@@ -15,6 +15,7 @@ import {
   utsScopeEntry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
+import { AUTH_PATHS } from '../auth/http';
 import { isUtsBearer } from './bearer';
 import { createKiloMcpUts, resourceMetadataUrlOf } from './reader';
 import { createUtsTokenExchange } from './exchange';
@@ -164,9 +165,15 @@ export function mcpAuthorizationRoute(request: Request, env: McpUtsEnv): Respons
   if (pathname === '/.well-known/oauth-protected-resource/mcp' && request.method === 'GET') {
     return utsMetadata(request, env);
   }
+  // UTS owns authorization: every legacy consent UI route, including the
+  // pairing status poll and the org picker that would otherwise reach apps/web
+  // device pairing, answers 404 rather than falling through to the legacy
+  // consent handler. `/token` stays with the provider.
   if (
+    pathname === AUTH_PATHS.authorize ||
+    pathname === AUTH_PATHS.pairingStatus ||
+    pathname === AUTH_PATHS.orgPicker ||
     pathname === '/register' ||
-    pathname === '/authorize' ||
     pathname === '/.well-known/oauth-protected-resource'
   ) {
     return new Response(null, { status: 404 });

@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { createMcpHandler } from '../index';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
 import type { CatalogRow, UtsForwardedAuth } from '../types';
 import { mcpAuthorizationRoute, utsChallenge, type McpUtsEnv } from './runtime';
@@ -171,15 +171,105 @@ describe('authorization server switch', () => {
     }
   );
 
-  it('leaves legacy discovery, registration and outstanding authorization to the provider', () => {
+  it('leaves legacy discovery, registration, consent and token exchange to the provider when the selector is off', () => {
     const request = (path: string) => new Request(`http://localhost:8815${path}`);
-    for (const path of [metadataPath, '/register', '/authorize']) {
+    for (const path of [
+      metadataPath,
+      '/register',
+      '/authorize',
+      '/authorize/status',
+      '/authorize/org',
+      '/token',
+    ]) {
       expect(mcpAuthorizationRoute(request(path), fixture)).toBeNull();
     }
+  });
+
+  it('refuses every legacy consent route in UTS mode, including status poll and org picker', () => {
     const env = { ...fixture, KILO_MCP_AUTHORIZATION_SERVER: 'uts' };
-    for (const path of ['/token', '/authorize/status', '/authorize/org']) {
-      expect(mcpAuthorizationRoute(request(path), env)).toBeNull();
+    const request = (path: string) => new Request(`http://localhost:8815${path}`);
+    for (const path of [
+      '/register',
+      '/authorize',
+      '/authorize/status',
+      '/authorize/org',
+      '/.well-known/oauth-protected-resource',
+    ]) {
+      expect(mcpAuthorizationRoute(request(path), env)?.status).toBe(404);
     }
+    // The token endpoint is the provider's, not a consent route.
+    expect(mcpAuthorizationRoute(request('/token'), env)).toBeNull();
+  });
+
+  describe('worker dispatch', () => {
+    const ctx = {
+      waitUntil: () => {},
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext;
+
+    function workerEnv(
+      store: { getPendingAuthorization: unknown },
+      authorizationServer: string | undefined
+    ): Env {
+      return {
+        WORKER_ENV: 'development',
+        WEB_BASE_URL: webBaseUrl,
+        ...(authorizationServer === undefined
+          ? {}
+          : { KILO_MCP_AUTHORIZATION_SERVER: authorizationServer }),
+        KILO_MCP_OAUTH_STORE: { getByName: () => store },
+      } as unknown as Env;
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each([
+      ['GET', '/authorize'],
+      ['GET', '/authorize/status?id=stored-legacy-flow'],
+      ['GET', '/authorize/org?id=stored-legacy-flow'],
+      ['POST', '/authorize/org?id=stored-legacy-flow'],
+      // Alias spellings reach the provider's default handler, never the
+      // legacy consent UI or its apps/web device pairing.
+      ['GET', '/authorize/status/'],
+      ['GET', '/authorize/organization'],
+    ])(
+      'UTS mode answers %s %s with 404 without the legacy store or Web',
+      async (method, path) => {
+        const web = vi.fn<typeof fetch>();
+        vi.stubGlobal('fetch', web);
+        const store = { getPendingAuthorization: vi.fn(async () => null) };
+        const response = await worker.fetch(
+          new Request(`http://localhost:8815${path}`, {
+            method,
+            headers: { Cookie: 'kilo_mcp_flow=stored-legacy-flow' },
+          }),
+          workerEnv(store, 'uts'),
+          ctx
+        );
+        expect(response.status).toBe(404);
+        expect(store.getPendingAuthorization).not.toHaveBeenCalled();
+        expect(web).not.toHaveBeenCalled();
+      }
+    );
+
+    it('legacy mode still reaches the consent status handler for the same request', async () => {
+      const web = vi.fn<typeof fetch>();
+      vi.stubGlobal('fetch', web);
+      const store = { getPendingAuthorization: vi.fn(async () => null) };
+      const response = await worker.fetch(
+        new Request('http://localhost:8815/authorize/status?id=stored-legacy-flow', {
+          headers: { Cookie: 'kilo_mcp_flow=stored-legacy-flow' },
+        }),
+        workerEnv(store, undefined),
+        ctx
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: 'unknown' });
+      expect(store.getPendingAuthorization).toHaveBeenCalledWith('stored-legacy-flow');
+      expect(web).not.toHaveBeenCalled();
+    });
   });
 
   it('advertises only UTS, does not alias registration, and uses no service calls for discovery', async () => {

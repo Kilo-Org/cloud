@@ -30,7 +30,8 @@ import { resolveFakeAdminToken } from './fake-llm-admin.js';
 import { FAKE_SCOPE_MARKER_PREFIX, isFakeScopeToken } from './fake-llm-core.js';
 import type { FakeScenarioStatus } from './fake-llm-server.js';
 import { workerAccessHeaders } from './worker-access.js';
-import { localFakeControlToken } from './local-workload';
+import { localDriverToken, localFakeControlToken, usesLocalFixture } from './local-workload';
+import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 /**
  * Which tRPC surface the driver exercises.
@@ -196,8 +197,11 @@ export async function trpcCall<T>(
 ): Promise<T> {
   const method = opts?.method ?? 'POST';
   const url = new URL(`/trpc/${procedure}`, config.workerUrl);
-  const bearer = config.getBearerToken
-    ? await config.getBearerToken()
+  const scoped = usesLocalFixture(url.href, ['cloud-agent-next-http']);
+  const internal = procedure === 'prepareSession' ? 'cloud-agent-next:session.prepare'
+    : procedure === 'updateSession' ? 'cloud-agent-next:session.update' : null;
+  const bearer = scoped && internal !== null ? await localDriverToken('cloud-agent-next', internal)
+    : config.getBearerToken ? await config.getBearerToken()
     : (config.bearerToken ??
       mintApiToken(config.user, config.nextAuthSecret, 60 * 60, config.kilocodeOrganizationId));
   const headers: Record<string, string> = {
@@ -210,11 +214,13 @@ export async function trpcCall<T>(
     // skips dev billing checks. Both e2e profiles send it, because the fake
     // LLM performs no billable inference.
     headers['x-skip-balance-check'] = 'true';
-    if (config.internalApiSecret) {
+    if (scoped) {
+      headers[BALANCE_BYPASS_AUTHORIZATION_HEADER] = `Bearer ${await localDriverToken('cloud-agent-next', 'cloud-agent-next:balance.bypass')}`;
+    } else if (config.internalApiSecret) {
       headers['x-internal-api-key'] = config.internalApiSecret;
     }
   }
-  if (opts?.internalApiSecret) {
+  if (opts?.internalApiSecret && !scoped) {
     headers['x-internal-api-key'] = opts.internalApiSecret;
   }
   // An Access login redirect is a refusal, never a page to follow.
@@ -452,7 +458,7 @@ export async function registerSessionCallback(
   callbackTarget: CallbackTarget,
   signal?: AbortSignal
 ): Promise<void> {
-  if (!config.internalApiSecret) {
+  if (!config.internalApiSecret && !usesLocalFixture(config.workerUrl, ['cloud-agent-next-http'])) {
     throw new Error(
       'registerSessionCallback requires the e2e INTERNAL_API_SECRET (from .dev.vars for the Docker profile, or the resolved e2e secret for the deployed/local-HTTP profile)'
     );
@@ -477,7 +483,7 @@ async function prepareSessionCall<T>(
   input: Record<string, unknown>,
   signal?: AbortSignal
 ): Promise<T> {
-  if (!config.internalApiSecret) {
+  if (!config.internalApiSecret && !usesLocalFixture(config.workerUrl, ['cloud-agent-next-http'])) {
     throw new Error(
       'prepareSession requires the e2e INTERNAL_API_SECRET (from .dev.vars for the Docker profile, or the resolved e2e secret for the deployed/local-HTTP profile)'
     );

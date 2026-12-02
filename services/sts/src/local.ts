@@ -23,7 +23,11 @@ export {
   TokenSignerDO,
 } from './index';
 
-const scopes = { ...STS_SCOPE_REGISTRY, 'fake-llm': { scopes: ['fake-llm:fixture.control'] } };
+const scopes = {
+  ...STS_SCOPE_REGISTRY,
+  'fake-llm': { scopes: workloads['dev-stack'].scopes.filter(scope => scopeAudience(scope) === 'fake-llm') },
+  'cloud-agent-e2e': { scopes: workloads['dev-stack'].scopes.filter(scope => scopeAudience(scope) === 'cloud-agent-e2e') },
+};
 
 const policies = loadPolicies(
   Object.fromEntries(

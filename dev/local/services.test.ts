@@ -17,7 +17,6 @@ import {
   readPersistedPortOffset,
   resolveGroups,
   resolveDeletionMockSessionEnv,
-  resolveE2eInternalSecretSessionEnv,
   resolveFakeLlmWorkerPort,
   resolveSessionNextAuthUrl,
   resolveTargets,
@@ -28,7 +27,6 @@ import {
 
 import { buildStartCommand } from './runner';
 import { restartSelection } from './manifest';
-import { LOCAL_E2E_INTERNAL_API_SECRET } from '../../services/cloud-agent-next/test/e2e/e2e-internal-secret';
 
 test('uses an automatic port offset for secondary worktrees by default', () => {
   assert.equal(
@@ -601,29 +599,6 @@ test('keeps existing deletion provider keys when injecting deletion-mock hosts',
   assert.equal(env?.POSTHOG_PERSONAL_API_KEY, undefined);
   assert.equal(env?.POSTHOG_ENVIRONMENT_ID, undefined);
   assert.equal(env?.POSTHOG_HOST, 'http://127.0.0.1:4010');
-});
-
-test('publishes the e2e internal secret into the HTTP e2e session environment only', () => {
-  assert.equal(
-    resolveE2eInternalSecretSessionEnv({
-      serviceNames: ['nextjs'],
-      env: { E2E_INTERNAL_API_SECRET: 'e2e-internal-secret-0123456789' },
-    }),
-    undefined
-  );
-  assert.deepEqual(
-    resolveE2eInternalSecretSessionEnv({
-      serviceNames: ['cloud-agent-next-http'],
-      env: { E2E_INTERNAL_API_SECRET: 'e2e-internal-secret-0123456789' },
-    }),
-    { E2E_INTERNAL_API_SECRET: 'e2e-internal-secret-0123456789' }
-  );
-  // The development default is published too; the renderer rejects it, so an
-  // unexported value fails the group start loudly instead of silently.
-  assert.deepEqual(
-    resolveE2eInternalSecretSessionEnv({ serviceNames: ['cloud-agent-next-http'], env: {} }),
-    { E2E_INTERNAL_API_SECRET: LOCAL_E2E_INTERNAL_API_SECRET }
-  );
 });
 
 test('keeps the e2e internal secret out of the HTTP worker command string', () => {

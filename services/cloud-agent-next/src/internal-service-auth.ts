@@ -226,7 +226,11 @@ export function createServiceTokenVerifier() {
       };
     }
     const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-    if (workload === null || !contract.workloads.includes(workload)) {
+    const localDriver = config.issuer === LOCAL_STS_ISSUER && workload === 'dev-stack' &&
+      (contract.scope === INTERNAL_PROCEDURES.prepareSession.scope ||
+       contract.scope === INTERNAL_PROCEDURES.updateSession.scope ||
+       contract.scope === BALANCE_BYPASS.scope);
+    if (workload === null || (!contract.workloads.includes(workload) && !localDriver)) {
       return {
         ok: false,
         status: 403,

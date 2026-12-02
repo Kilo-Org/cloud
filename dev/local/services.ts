@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
-import { resolveE2eInternalSecret } from '../../services/cloud-agent-next/test/e2e/e2e-internal-secret';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
@@ -202,7 +201,6 @@ const serviceMeta: Record<string, ServiceMeta> = {
       'container-usage-meter',
       'notifications',
       'fake-llm-worker',
-      'cloud-agent-public-tunnels',
     ],
     dir: 'services/cloud-agent-next',
     useLanIp: true,
@@ -473,27 +471,6 @@ export function resolveDeletionMockSessionEnv(args: {
 }
 
 
-/**
- * The HTTP e2e Worker reads its `INTERNAL_API_SECRET` binding from the generated
- * `.wrangler/.dev.vars`, which the render command writes from this variable.
- * Publish the resolved value into the tmux session environment so the render can
- * see it; the renderer rejects the development default, so an unexported value
- * fails the group start loudly instead of publishing a known secret.
- *
- * Provisioning is active, not inert: once the value reaches the Worker its
- * holder can call internal tRPC procedures and `/internal/*` directly, so it must
- * be e2e-scoped and must never be production's value. It is published through
- * the session environment, never through the service command string, which tmux
- * mirrors into `dev/logs/*`.
- */
-export function resolveE2eInternalSecretSessionEnv(args: {
-  serviceNames: string[];
-  env?: NodeJS.ProcessEnv;
-}): Record<string, string> | undefined {
-  const env = args.env ?? process.env;
-  if (!args.serviceNames.includes('cloud-agent-next-http')) return undefined;
-  return { E2E_INTERNAL_API_SECRET: resolveE2eInternalSecret(env) };
-}
 
 function stripJsonComments(text: string): string {
   let result = '';
@@ -805,6 +782,9 @@ function buildServiceDefs(): ServiceDef[] {
           'dev',
           '--config',
           '.wrangler/wrangler.e2e-local.jsonc',
+          '--local',
+          '--env-file',
+          '.wrangler/.dev.vars.e2e-local',
           // `--env dev` is supplied by the package `dev` script
           // (`.wrangler/wrangler.e2e-local.jsonc` keeps `env.dev`), so it must
           // not be repeated here.

@@ -92,3 +92,9 @@ class HomeWidgetRefreshWorker(context: Context, params: WorkerParameters) : Work
   }
   override fun onStopped() { super.onStopped(); cleanup(); finished.countDown() }
 }
+
+class HomeWidgetRevocationWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+  override fun doWork(): Result =
+    if (runCatching { HomeWidgetStore.revokeRetired(applicationContext) }.getOrDefault(false)) Result.success()
+    else Result.retry()
+}

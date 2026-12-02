@@ -9,138 +9,23 @@
  * pinned here as well as in the policy's own suite.
  */
 
+import { buildHomeWidgetData } from '@kilocode/app-shared/home-widget';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { buildHomeWidgetData, type HomeWidgetData } from '@kilocode/app-shared/home-widget';
-
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 
-import { _resetHomeWidgetRefreshForTests, syncHomeWidgetRefresh } from './home-widget-refresh';
-
-const mocks = vi.hoisted(() => {
-  const configure = vi.fn();
-  const clear = vi.fn();
-  const getOperationEpoch = vi.fn(() => 0);
-  return {
-    captureException: vi.fn(),
-    addBreadcrumb: vi.fn(),
-    widgetCredential: vi.fn(),
-    configure,
-    clear,
-    getOperationEpoch,
-    data: null as HomeWidgetData | null,
-    orgConfirmationEpoch: 0,
-    native: {
-      configure,
-      clear,
-      getOperationEpoch,
-      isCurrent: vi.fn().mockResolvedValue(true),
-      getData: vi.fn(),
-      setFixtureMode: vi.fn(),
-      widgetsChanged: vi.fn(),
-    },
-  };
-});
-
-vi.mock('@sentry/react-native', () => ({
-  captureException: mocks.captureException,
-  addBreadcrumb: mocks.addBreadcrumb,
-}));
-
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => mocks.native }));
-
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.test' }));
-
-vi.mock('@/glanceable-android/live-update', () => ({
-  setWidgetSnapshot: vi.fn(),
-  end: vi.fn(),
-}));
-
-vi.mock('@/lib/auth/token-owner', () => ({ isSignOutTeardownActive: () => false }));
-
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: {
-    activeSessions: { widgetCredential: { query: mocks.widgetCredential } },
-  },
-}));
-
-vi.mock('./cleanup', () => ({
-  getTerminalBlankEpoch: () => 0,
-  getGlanceableOrgConfirmationEpoch: () => mocks.orgConfirmationEpoch,
-  isGlanceableOrgLost: () => false,
-}));
-
-vi.mock('./fixture-hold', () => ({ isGlanceableFixtureHeld: () => false }));
-
-vi.mock('./home-widget-copy', () => ({ getHomeWidgetCopy: () => ({ locale: 'en' }) }));
-
-vi.mock('./scope', () => ({
-  getActiveUserId: vi.fn().mockResolvedValue(null),
-  getSelectedOrganizationId: vi.fn().mockResolvedValue(null),
-}));
-
-vi.mock('./home-widget-data', () => ({
-  getLastHomeWidgetData: () => mocks.data,
-  rememberHomeWidgetData: vi.fn(() => true),
-  subscribeHomeWidgetData: () => () => undefined,
-}));
-
-const CONTEXT = { userId: 'user-1', organizationId: 'org-1' };
-// The real builder and the module under test hash the same scope; the key is
-// never the raw ids, so the fixture must hash it too.
-const SCOPE_KEY = buildOpaqueScopeKey(CONTEXT);
-
-function trpcError(code: string, message: string): Error {
-  const error = new Error(message);
-  error.name = 'TRPCClientError';
-  return Object.assign(error, { data: { code } });
-}
-
-type NativePayload = {
-  scopeKey: string;
-  data: HomeWidgetData;
-  home: { awaitingUpdate: boolean; scheduledAt: string | null };
-  refreshAt: number;
-  presentationTimeline: { at: number }[];
-};
-
-/** The JSON text the native bridge parses, as `configure` received it. */
-function configuredPayload(index: number): NativePayload {
-  const call = mocks.configure.mock.calls[index];
-  if (call === undefined) {
-    throw new Error(`native configure was not called ${index + 1} times`);
-  }
-  return JSON.parse(String(call[0])) as NativePayload;
-}
-
-const MINUTE_MS = 60 * 1000;
-
-/** A credential answer the server accepts: the token, valid for a month. */
-function validToken(token: string, now = Date.now()): { token: string; expiresAt: number } {
-  return { token, expiresAt: now + 30 * 86_400_000 };
-}
-
-beforeEach(() => {
-  _resetHomeWidgetRefreshForTests();
-  mocks.widgetCredential.mockReset().mockResolvedValue(validToken('widget-token'));
-  mocks.captureException.mockReset();
-  mocks.addBreadcrumb.mockReset();
-  mocks.configure.mockReset().mockResolvedValue(undefined);
-  mocks.clear.mockReset().mockResolvedValue(undefined);
-  mocks.getOperationEpoch.mockReturnValue(0);
-  mocks.orgConfirmationEpoch = 0;
-  // A real snapshot for the signed-in scope: the module under test runs the
-  // shared policy over it, so every credential case still configures a payload
-  // production could build.
-  mocks.data = buildHomeWidgetData({
-    userId: CONTEXT.userId,
-    organizationId: CONTEXT.organizationId,
-    now: Date.now(),
-    sessions: [{ status: 'running' }],
-  });
-});
+import {
+  configuredPayload,
+  CONTEXT,
+  MINUTE_MS,
+  mocks,
+  SCOPE_KEY,
+  trpcError,
+  validToken,
+} from './home-widget-refresh-test-helpers';
+import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 
 describe('syncHomeWidgetRefresh', () => {
   it('asks once for a refused credential and breadcrumbs it once until the session changes', async () => {
@@ -390,5 +275,66 @@ describe('syncHomeWidgetRefresh', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('UTS Home widget refresh', () => {
+  const child = {
+    token: 'synthetic-widget-access',
+    refreshToken: 'synthetic-widget-refresh',
+    grantId: 'widget-grant',
+    userId: CONTEXT.userId,
+    accessExpiresAt: 1000,
+    refreshExpiresAt: 2000,
+    refreshLimited: false,
+  };
+
+  beforeEach(() => {
+    mocks.uts = true;
+    mocks.optedIn = true;
+    mocks.issue.mockResolvedValue(child);
+  });
+
+  it('installs only the child at the canonical Web receiver and reuses protected native renewal state', async () => {
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(configuredPayload(0)).toMatchObject({
+      endpoint: 'http://localhost:3000/api/mobile/widgets',
+      uts: { key: 'native:development:widget-reference', ...child },
+    });
+    expect(configuredPayload(0)).not.toHaveProperty('token');
+    mocks.native.prepareUtsWidgetGrant.mockResolvedValue('reuse');
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(configuredPayload(1)).toHaveProperty('uts', {
+      key: 'native:development:widget-reference',
+    });
+    expect(mocks.issue).toHaveBeenCalledTimes(1);
+    expect(mocks.widgetCredential).not.toHaveBeenCalled();
+  });
+
+  it('does not configure or remint a legacy widget after scope refusal', async () => {
+    mocks.issue.mockRejectedValueOnce(new MobileUtsError('invalid_scope'));
+    await syncHomeWidgetRefresh(CONTEXT);
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.issue).toHaveBeenCalledTimes(1);
+    expect(mocks.widgetCredential).not.toHaveBeenCalled();
+    expect(mocks.configure).not.toHaveBeenCalled();
+    expect(mocks.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('revokes the returned child without publishing it after its generation is cleared', async () => {
+    const { promise, resolve } = Promise.withResolvers<typeof child>();
+    const exchangeStarted = Promise.withResolvers<undefined>();
+    mocks.issue.mockImplementationOnce(() => {
+      exchangeStarted.resolve(undefined);
+      return promise;
+    });
+    const pending = syncHomeWidgetRefresh(CONTEXT);
+    await exchangeStarted.promise;
+    await clearHomeWidgetRefresh();
+    resolve(child);
+    await pending;
+    expect(mocks.revoke).toHaveBeenCalledExactlyOnceWith(child.refreshToken);
+    expect(mocks.configure).not.toHaveBeenCalled();
+    expect(mocks.widgetCredential).not.toHaveBeenCalled();
   });
 });

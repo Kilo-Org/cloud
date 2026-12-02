@@ -23,11 +23,8 @@ import { createGlanceablePublisher } from './create-publisher';
 import { getGlanceableFixtureReleases, subscribeGlanceableFixtureReleases } from './fixture-hold';
 import { setGlanceableFixtureScope } from './fixture-harness';
 import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
-import {
-  clearHomeWidgetRefresh,
-  restoreNativeHomeWidgetData,
-  syncHomeWidgetRefresh,
-} from './home-widget-refresh';
+import { restoreNativeHomeWidgetData } from './home-widget-native-response';
+import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 import { persistGlanceableSink, restorePersistedGlanceable } from './persist';
 import { type GlanceablePublisher } from './publisher';
 import { registerGlanceableSink } from './sink-registry';

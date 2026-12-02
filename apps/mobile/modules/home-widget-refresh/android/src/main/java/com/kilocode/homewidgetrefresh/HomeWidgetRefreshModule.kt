@@ -18,17 +18,24 @@ class HomeWidgetRefreshModule : Module() {
    * module never writes. `configure` and `clear` take an epoch; every other
    * registration deliberately does not.
    */
-  private fun withEpoch(epoch: Long, action: () -> Unit) {
-    synchronized(operationLock) {
-      if (destroyed || epoch <= operationEpoch) return
-      operationEpoch = epoch
-      action()
-    }
+  private fun withEpoch(epoch: Long, action: () -> Unit): Boolean = synchronized(operationLock) {
+    if (destroyed || epoch <= operationEpoch) return@synchronized false
+    operationEpoch = epoch
+    action()
+    true
   }
 
   override fun definition() = ModuleDefinition {
     Name("HomeWidgetRefresh")
     Function("getOperationEpoch") { currentOperationEpoch() }
+    AsyncFunction("createUtsWidgetKey") { environment: String -> HomeWidgetUts.createKey(environment) }
+    AsyncFunction("appUtsTokenProof") { key: String -> HomeWidgetUts.tokenProof(HomeWidgetUts.target(key)) }
+    AsyncFunction("deleteUtsWidgetKey") { key: String -> HomeWidgetStore.retireUtsKey(context, key) }
+    AsyncFunction("prepareUtsWidgetGrant") { key: String, scope: String, epoch: Long ->
+      synchronized(operationLock) {
+        if (destroyed || epoch <= operationEpoch) "superseded" else HomeWidgetStore.prepareUtsGrant(context, key, scope)
+      }
+    }
     AsyncFunction("configure") { payload: String ->
       val json = JSONObject(payload)
       withEpoch(json.getLong("operationEpoch")) { HomeWidgetStore.configure(context, json) }

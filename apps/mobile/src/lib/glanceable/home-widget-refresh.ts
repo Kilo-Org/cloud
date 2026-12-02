@@ -1,29 +1,26 @@
 import * as Sentry from '@sentry/react-native';
-import {
-  buildGlanceableSnapshot,
-  buildOpaqueScopeKey,
-} from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
-  emptyHomeWidgetDetails,
-  homeWidgetDataSchema,
   homeWidgetRefreshAt,
-  homeWidgetResponseSchema,
 } from '@kilocode/app-shared/home-widget';
 import { requireOptionalNativeModule } from 'expo';
-import { z } from 'zod';
 
 import {
   deferUnavailableKeychain,
   type HomeWidgetRefreshModule,
+  reportHomeWidgetRefreshError as report,
 } from '../../../modules/home-widget-refresh/bridge';
-import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
-import { API_BASE_URL } from '@/lib/config';
+import { MobileUtsError } from '@/lib/auth/uts-error';
+import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protocol';
+import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
+import { widgetGrantOptedIn } from '@/lib/auth/uts-widget-key';
+import { API_BASE_URL, WEB_BASE_URL } from '@/lib/config';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 import { trpcClient } from '@/lib/trpc';
 import { isTrpcClientError, readTrpcErrorField } from '@/lib/trpc-error';
@@ -35,37 +32,20 @@ import {
 } from './cleanup';
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { getHomeWidgetCopy } from './home-widget-copy';
-import {
-  getLastHomeWidgetData,
-  rememberHomeWidgetData,
-  subscribeHomeWidgetData,
-} from './home-widget-data';
-import { getActiveUserId, getSelectedOrganizationId } from './scope';
-
-type NativeRefreshContext = {
-  scopeKey: string;
-  accountEpoch: number;
-  generation: string;
-};
+import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
 
 export const HomeWidgetRefresh =
   requireOptionalNativeModule<HomeWidgetRefreshModule>('HomeWidgetRefresh');
 
-const terminalResponseSchema = z.object({ terminal: z.literal('privacy') });
 let configurationEpoch = 0;
 let clearPromise: Promise<void> | null = null;
+let pendingUtsSync: Promise<void> | null = null;
 let credential: {
   scopeKey: string;
   accountEpoch: number;
   token: string;
   expiresAt: number;
 } | null = null;
-
-function report(error: unknown, operation: string): void {
-  Sentry.captureException(error, {
-    tags: { 'error.subsystem': 'home_widget', 'error.operation': operation },
-  });
-}
 
 /**
  * A widget credential the server refuses stays refused for the rest of the
@@ -162,16 +142,49 @@ export async function syncFixtureWidgetLocale(): Promise<void> {
   }
 }
 
-/** The foreground app renews a dedicated read-only credential, never shares its refresh token. */
-export async function syncHomeWidgetRefresh(context: {
-  userId: string;
-  organizationId: string | null;
-}): Promise<void> {
-  if (MOBILE_USES_UTS || HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
+type WidgetScope = { userId: string; organizationId: string | null };
+
+export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void> {
+  if (HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
     return;
   }
+  if (!MOBILE_USES_UTS) {
+    return configureHomeWidget(HomeWidgetRefresh, context);
+  }
+  if (!widgetGrantOptedIn()) {
+    if (HomeWidgetRefresh.prepareUtsWidgetGrant) {
+      await clearHomeWidgetRefresh();
+    }
+    return;
+  }
+  const module = HomeWidgetRefresh;
+  const authEpoch = currentAuthEpoch();
+  const previous = pendingUtsSync;
+  const sync = (async () => {
+    await previous;
+    if (authEpoch === currentAuthEpoch()) {
+      await configureHomeWidget(module, context);
+    }
+  })();
+  pendingUtsSync = sync;
+  try {
+    await sync;
+  } finally {
+    if (pendingUtsSync === sync) {
+      pendingUtsSync = null;
+    }
+  }
+}
+
+async function configureHomeWidget(
+  module: HomeWidgetRefreshModule,
+  context: WidgetScope
+): Promise<void> {
   if (clearPromise !== null) {
     await clearPromise;
+  }
+  if (isGlanceableFixtureHeld() || isSignOutTeardownActive()) {
+    return;
   }
   const data = getLastHomeWidgetData();
   if (
@@ -207,23 +220,42 @@ export async function syncHomeWidgetRefresh(context: {
   ) {
     return;
   }
+  let child: MobileWidgetGrant | undefined = undefined;
   try {
-    epoch = Math.max(epoch, HomeWidgetRefresh.getOperationEpoch() + 1);
+    epoch = Math.max(epoch, module.getOperationEpoch() + 1);
     configurationEpoch = epoch;
-    let configuredCredential = credential;
-    if (
-      configuredCredential?.scopeKey !== scopeKey ||
-      configuredCredential.accountEpoch !== authEpoch ||
-      configuredCredential.expiresAt <= Date.now() + 86_400_000
-    ) {
-      const issued = await trpcClient.activeSessions.widgetCredential.query({
-        organizationId: context.organizationId,
-      });
-      if (superseded()) {
+    let authentication:
+      | { token: string }
+      | { uts: { key: string } & Partial<MobileWidgetGrant> }
+      | undefined = undefined;
+    if (MOBILE_USES_UTS) {
+      const key = widgetGrantOwner(context.userId, authEpoch);
+      const state = await module.prepareUtsWidgetGrant?.(key, scopeKey, epoch);
+      if (superseded() || state === 'superseded' || state === 'refused' || state === undefined) {
         return;
       }
-      configuredCredential = { ...issued, scopeKey, accountEpoch: authEpoch };
-      credential = configuredCredential;
+      if (state === 'exchange') {
+        child = await issueMobileWidgetGrant(context, authEpoch, key);
+      }
+      authentication = { uts: { key, ...child } };
+    } else {
+      let configuredCredential = credential;
+      if (
+        configuredCredential === null ||
+        configuredCredential.scopeKey !== scopeKey ||
+        configuredCredential.accountEpoch !== authEpoch ||
+        configuredCredential.expiresAt <= Date.now() + 86_400_000
+      ) {
+        const issued = await trpcClient.activeSessions.widgetCredential.query({
+          organizationId: context.organizationId,
+        });
+        if (superseded()) {
+          return;
+        }
+        configuredCredential = { ...issued, scopeKey, accountEpoch: authEpoch };
+        credential = configuredCredential;
+      }
+      authentication = { token: configuredCredential.token };
     }
     if (superseded()) {
       return;
@@ -236,8 +268,8 @@ export async function syncHomeWidgetRefresh(context: {
     // with "Cannot convert '[object Object]' to a Kotlin type", which rejects
     // every `configure` and leaves the widget with no credential to refresh.
     const payload = JSON.stringify({
-      endpoint: `${API_BASE_URL}/api/mobile/widgets`,
-      token: configuredCredential.token,
+      endpoint: `${MOBILE_USES_UTS ? WEB_BASE_URL : API_BASE_URL}/api/mobile/widgets`,
+      ...authentication,
       organizationId: context.organizationId,
       scopeKey,
       accountEpoch: authEpoch,
@@ -250,99 +282,53 @@ export async function syncHomeWidgetRefresh(context: {
       presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
     });
     try {
-      await HomeWidgetRefresh.configure(payload);
+      if ((await module.configure(payload)) !== false) {
+        child = undefined;
+      }
     } catch (error) {
       if (!superseded() && !deferUnavailableKeychain(error)) {
-        report(error, 'configure_native_refresh');
+        report(
+          MOBILE_USES_UTS ? new Error('Unable to protect scoped UTS widget refresh') : error,
+          'configure_native_refresh'
+        );
       }
     }
   } catch (error) {
-    // These are session credential failures, not a refusal of the widget
-    // credential. The next unlocked sync asks again.
-    if (!superseded() && !isExpectedAuthFailure(error)) {
-      await handleRefreshFailure(error, { scopeKey, authEpoch });
-    }
-  }
-}
-
-/** Native callbacks cannot cross an account change, terminal blank, or newer native generation. */
-export async function applyHomeWidgetResponse(
-  response: unknown,
-  context: NativeRefreshContext
-): Promise<boolean> {
-  if (HomeWidgetRefresh === null || isGlanceableFixtureHeld() || isSignOutTeardownActive()) {
-    return false;
-  }
-  const authEpoch = currentAuthEpoch();
-  const blankEpoch = getTerminalBlankEpoch();
-  const [userId, organizationId] = await Promise.all([
-    getActiveUserId(),
-    getSelectedOrganizationId(),
-  ]);
-  if (
-    userId === null ||
-    buildOpaqueScopeKey({ userId, organizationId }) !== context.scopeKey ||
-    currentAuthEpoch() !== authEpoch ||
-    getTerminalBlankEpoch() !== blankEpoch ||
-    isGlanceableOrgLost() ||
-    isSignOutTeardownActive() ||
-    isGlanceableFixtureHeld() ||
-    !(await HomeWidgetRefresh.isCurrent(context.scopeKey, context.accountEpoch, context.generation))
-  ) {
-    return false;
-  }
-  if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
-    return false;
-  }
-  if (terminalResponseSchema.safeParse(response).success) {
-    const snapshot = buildGlanceableSnapshot({
-      sessions: [],
-      userId,
-      organizationId,
-      now: Date.now(),
-      accountEpoch: authEpoch,
-      status: 'privacy',
-    });
-    rememberHomeWidgetData({ snapshot, details: emptyHomeWidgetDetails() });
-    setWidgetSnapshot(snapshot);
-    endLiveUpdate();
-    return true;
-  }
-  const parsed = homeWidgetResponseSchema.safeParse(response);
-  if (!parsed.success || parsed.data.snapshot.scopeKey !== context.scopeKey) {
-    return false;
-  }
-  return rememberHomeWidgetData({ snapshot: parsed.data.snapshot, details: parsed.data.details });
-}
-
-/** Adopt native fetches after a JS restart without comparing process-local auth epochs. */
-export async function restoreNativeHomeWidgetData(): Promise<void> {
-  if (HomeWidgetRefresh === null || isSignOutTeardownActive() || isGlanceableFixtureHeld()) {
-    return;
-  }
-  const authEpoch = currentAuthEpoch();
-  const blankEpoch = getTerminalBlankEpoch();
-  try {
-    const [raw, userId, organizationId] = await Promise.all([
-      HomeWidgetRefresh.getData(),
-      getActiveUserId(),
-      getSelectedOrganizationId(),
-    ]);
-    const parsed = homeWidgetDataSchema.safeParse(raw);
-    if (
-      !parsed.success ||
-      userId === null ||
-      parsed.data.snapshot.scopeKey !== buildOpaqueScopeKey({ userId, organizationId }) ||
-      currentAuthEpoch() !== authEpoch ||
-      getTerminalBlankEpoch() !== blankEpoch ||
-      isSignOutTeardownActive() ||
-      isGlanceableOrgLost()
-    ) {
+    if (superseded() || deferUnavailableKeychain(error)) {
       return;
     }
-    rememberHomeWidgetData(parsed.data);
-  } catch (error) {
-    report(error, 'restore_native_data');
+    if (MOBILE_USES_UTS) {
+      if (error instanceof MobileUtsError && error.code === 'superseded') {
+        return;
+      }
+      if (
+        error instanceof MobileUtsError &&
+        [
+          'widget_scope_not_consented',
+          'invalid_grant',
+          'invalid_scope',
+          'invalid_request',
+        ].includes(error.code)
+      ) {
+        revokedCredential = {
+          scopeKey,
+          authEpoch,
+          orgConfirmationEpoch: getGlanceableOrgConfirmationEpoch(),
+        };
+        await clearHomeWidgetRefresh();
+      } else if (!isAlreadyReportedNetworkError(error)) {
+        report(
+          new Error('Unable to configure scoped UTS widget refresh'),
+          'configure_native_refresh'
+        );
+      }
+    } else if (!isExpectedAuthFailure(error)) {
+      await handleRefreshFailure(error, { scopeKey, authEpoch });
+    }
+  } finally {
+    if (child) {
+      await revokeMobileGrant(child.refreshToken).catch(() => undefined);
+    }
   }
 }
 

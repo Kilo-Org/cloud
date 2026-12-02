@@ -1,4 +1,5 @@
 import {
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   type TokenResponse,
   UTS_AUTHORIZE_PATH,
@@ -20,26 +21,55 @@ import {
   tokenSelection,
 } from './uts-protocol';
 import { type MobileUtsSession } from './uts-session';
+import { createUtsWidgetKey, deleteUtsWidgetKey, widgetGrantOptedIn } from './uts-widget-key';
 
 function isSignInActive(signal: AbortSignal): boolean {
   return !signal.aborted;
 }
 
 export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSession | null> {
-  const { issuer, scopes, unattestedLoopback } = mobileUtsConfig();
+  const { environment, issuer, scopes, unattestedLoopback } = mobileUtsConfig();
   if (!unattestedLoopback && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
   }
-  const [key, verifier, state] = await Promise.all([
-    createDpopKey(),
-    randomOAuthValue(),
-    randomOAuthValue(),
-  ]);
-  const [challenge, jkt] = await Promise.all([sha256Base64url(verifier), dpopThumbprint(key)]);
+  const widget = widgetGrantOptedIn();
+  const signer = widget ? await createUtsWidgetKey(environment) : null;
+  const key = signer?.key ?? (await createDpopKey());
+  let session: MobileUtsSession | null = null;
+  try {
+    const jkt = signer?.thumbprint ?? (await dpopThumbprint(key));
+    session = await authorizeWithKey(signal, { issuer, scopes, key, jkt, widget });
+    return session;
+  } finally {
+    if (session === null) {
+      await deleteUtsWidgetKey(signer?.key).catch(() => undefined);
+    }
+  }
+}
+
+async function authorizeWithKey(
+  signal: AbortSignal,
+  {
+    issuer,
+    scopes,
+    key,
+    jkt,
+    widget,
+  }: {
+    issuer: string;
+    scopes: readonly string[];
+    key: string;
+    jkt: string;
+    widget: boolean;
+  }
+): Promise<MobileUtsSession | null> {
+  const [verifier, state] = await Promise.all([randomOAuthValue(), randomOAuthValue()]);
+  const challenge = await sha256Base64url(verifier);
   if (!isSignInActive(signal)) {
     return null;
   }
-  const auth = tokenSelection(scopes);
+  // Consent includes exchange authority; the app only requests access tokens for its own scopes.
+  const auth = tokenSelection(widget ? [...scopes, KILO_API_HOME_WIDGET_SCOPE] : scopes);
   auth.set('client_id', KILO_MOBILE_CLIENT_ID);
   auth.set('redirect_uri', MOBILE_UTS_REDIRECT);
   auth.set('response_type', 'code');

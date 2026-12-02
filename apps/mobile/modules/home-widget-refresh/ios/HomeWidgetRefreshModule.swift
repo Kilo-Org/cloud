@@ -26,16 +26,28 @@ public class HomeWidgetRefreshModule: Module {
   }
 
   /// Admits a clear and captures the still-stored credential for unregister before it is removed.
-  private func admitClear(_ epoch: Int) -> (config: [String: Any]?, token: String?)? {
+  private func admitClear(_ epoch: Int) -> (config: [String: Any]?, token: String?, detached: Bool)? {
     operationLock.lock()
     defer { operationLock.unlock() }
     guard !destroyed, epoch > operationEpoch else { return nil }
     operationEpoch = epoch
     pendingClearEpoch = epoch
-    // Without the app group there is no stored credential to unregister; the clear still completes.
-    return HomeWidgetRefreshStore.locked {
-      (HomeWidgetRefreshStore.context(), $0.string(forKey: "homeWidgetPushToken"))
-    } ?? (nil, nil)
+    return HomeWidgetRefreshStore.locked { defaults in
+      let config = HomeWidgetRefreshStore.context()
+      let detached = HomeWidgetUts.grant(config) != nil
+      if detached {
+        try? HomeWidgetRefreshStore.retireLocked(defaults, config)
+        pendingClearEpoch = nil
+      }
+      return (config, defaults.string(forKey: "homeWidgetPushToken"), detached)
+    } ?? (nil, nil, false)
+  }
+
+  private func prepareUtsGrant(_ id: String, _ scope: String, _ epoch: Int) throws -> String {
+    operationLock.lock()
+    defer { operationLock.unlock() }
+    guard !destroyed, epoch > operationEpoch else { return "superseded" }
+    return try HomeWidgetRefreshStore.prepareUtsGrant(id, scope)
   }
 
   private func finishClear(_ epoch: Int) {
@@ -48,7 +60,19 @@ public class HomeWidgetRefreshModule: Module {
   public func definition() -> ModuleDefinition {
     Name("HomeWidgetRefresh")
     Function("getOperationEpoch") { self.currentOperationEpoch() }
-    AsyncFunction("configure") { (payload: String) in
+    AsyncFunction("createUtsWidgetKey") { (environment: String) in try HomeWidgetUts.createKey(environment) }
+    AsyncFunction("appUtsTokenProof") { (id: String) in
+      guard let target = HomeWidgetUts.Target(key: id) else { throw HomeWidgetUts.Failure.unavailable }
+      return try HomeWidgetUts.tokenProof(target)
+    }
+    AsyncFunction("deleteUtsWidgetKey") { (id: String) in
+      try HomeWidgetRefreshStore.retireUtsKey(id)
+      await HomeWidgetRefreshStore.revokeRetired()
+    }
+    AsyncFunction("prepareUtsWidgetGrant") { (id: String, scope: String, epoch: Int) in
+      try self.prepareUtsGrant(id, scope, epoch)
+    }
+    AsyncFunction("configure") { (payload: String) async throws -> Bool in
       // The payload crosses the bridge as JSON text: a null field (a Personal
       // scope's `organizationId`, a row without an approval key) makes Expo's
       // Swift argument conversion fail before this body runs.
@@ -60,7 +84,11 @@ public class HomeWidgetRefreshModule: Module {
       }
       do {
         let applied = try self.performOperation(epoch) { try HomeWidgetRefreshStore.configure(config) }
-        if applied { await HomeWidgetRefreshStore.registerStoredPushToken() }
+        if applied {
+          await HomeWidgetRefreshStore.registerStoredPushToken()
+          await HomeWidgetRefreshStore.revokeRetired()
+        }
+        return applied
       } catch let error as HomeWidgetRefreshStore.KeychainError {
         throw Exception(
           name: "HomeWidgetKeychainException",
@@ -71,10 +99,12 @@ public class HomeWidgetRefreshModule: Module {
     }
     AsyncFunction("clear") { (epoch: Int) in
       guard let captured = self.admitClear(epoch) else { return }
+      if captured.detached { WidgetCenter.shared.reloadTimelines(ofKind: HomeWidgetRefreshStore.widgetName) }
       if let config = captured.config, let token = captured.token {
         await HomeWidgetRefreshStore.unregisterPushToken(token, config: config)
       }
       self.finishClear(epoch)
+      if captured.detached { await HomeWidgetRefreshStore.revokeRetired() }
     }
     AsyncFunction("setFixtureMode") { (enabled: Bool) in HomeWidgetRefreshStore.fixture(enabled) }
     AsyncFunction("setFixtureLocale") { (locale: String) in HomeWidgetRefreshStore.fixtureLocale(locale) }

@@ -15,6 +15,7 @@ import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getResourceDelegationAuthority } from './resource-delegation';
+import { authenticateUtsHomeWidget } from './home-widget-uts-receiver';
 
 export const HOME_WIDGET_AUDIENCE = 'kilo-home-widget';
 export const HOME_WIDGET_CREDENTIAL_SECONDS = 30 * 24 * 60 * 60;
@@ -139,8 +140,13 @@ export async function issueHomeWidgetCredential(
 export async function authenticateHomeWidget(
   requestHeaders: Headers
 ): Promise<HomeWidgetPrincipal> {
-  const bearer = requestHeaders.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
-  if (!bearer) unauthorized();
+  const authorization = requestHeaders.get('authorization');
+  const bearer = authorization?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!authorization || !bearer) unauthorized();
+  if (process.env.UTS_HOME_WIDGET_RECEIVER === 'on') {
+    const principal = await authenticateUtsHomeWidget(authorization, bearer);
+    if (principal !== null) return principal;
+  }
   let claims: WidgetClaims;
   try {
     claims = claimsSchema.parse(

@@ -52,9 +52,11 @@ vi.mock('./persist', () => ({
 vi.mock('./widget-store', () => ({
   migrateWidgetStoreAccessibility: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock('./home-widget-native-response', () => ({
+  restoreNativeHomeWidgetData: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('./home-widget-refresh', () => ({
   clearHomeWidgetRefresh: vi.fn().mockResolvedValue(undefined),
-  restoreNativeHomeWidgetData: vi.fn().mockResolvedValue(undefined),
   syncHomeWidgetRefresh: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/i18n', () => ({ i18n: { on: vi.fn(), off: vi.fn() } }));

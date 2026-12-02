@@ -367,6 +367,7 @@ describe('FeedReader entrypoint', () => {
     'cloud-agent-next',
     'event-service',
     'kilo-chat',
+    'kilo-mcp',
     'session-ingest',
     'session-sync',
   ];

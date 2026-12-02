@@ -1268,6 +1268,34 @@ function refusalReason(
   return policy.audiences.includes(audience) ? 'scope_not_allowed' : 'audience_not_allowed';
 }
 
+describe('Web bot work-grant STS policy', () => {
+  it.each(['uts:token-exchange', 'uts:work-grant.revoke'])(
+    'bounds %s by workload, audience and environment',
+    async scope => {
+      const entry = { audience: 'uts', scope };
+      // The test signer is in staging; an authorized production request reaches it but cannot sign.
+      expect(await mintAsShipped('production', 'web', entry)).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+      const wrongAudience = { audience: 'uts-feed', scope };
+      expect(await mintAsShipped('production', 'web', wrongAudience)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...wrongAudience, reason: 'unknown_scope' }],
+      });
+      for (const [environment, workload] of [
+        ['staging', 'web'],
+        ['production', 'ai-gateway'],
+      ] as const) {
+        expect(await mintAsShipped(environment, workload, entry)).toEqual({
+          status: 'ok',
+          tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+        });
+      }
+    }
+  );
+});
+
 describe('phase 4 service scopes and CI scopes under the shipped policies', () => {
   // A mint holds one token per audience, so each scope is asked for in a request of its own.
   const SERVICE_SCOPES = [

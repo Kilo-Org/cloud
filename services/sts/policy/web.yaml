@@ -46,13 +46,8 @@ scopes:
 # (auto-routing-benchmark), its posts into a user's bot conversation at Kilo Chat
 # (kilo-chat:messages.post-as-user), and its Cloud Agent Next calls (cloud-agent-next) are
 # production grants. Only the Code Review Worker holds the session.update scope.
-# D151: production grants the uts audience exactly two scopes, the one explicitly approved admin
-# account import (uts:accounts.import, POST /internal/accounts/import) and its existence read
-# (uts:accounts.read, POST /internal/accounts/check). They are a production grant only: preview and
-# the staging custom environment read staging, which lists no uts audience or scope. STS keeps the
-# protocol's one token one audience and one scope, and refuses a second entry for an audience
-# (MintRequestSchema); both scopes share the uts audience, so the web app asks for each in its own
-# mint request and STS has no per-policy exact-request restriction to add.
+# Production Web uses the uts audience for account import and existence checks, and to exchange
+# and revoke installation-bound bot grants. Preview and custom staging hold no uts grant.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
 # those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Its credential selector
@@ -148,6 +143,8 @@ environmentGrants:
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read
+      - uts:token-exchange
+      - uts:work-grant.revoke
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read

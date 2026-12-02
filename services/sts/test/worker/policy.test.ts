@@ -227,6 +227,8 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts:token-exchange',
+  'uts:work-grant.revoke',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1804,18 +1806,20 @@ describe('the shipped kilo-mcp policy', () => {
   });
 
   it.each(STS_ENVIRONMENTS)(
-    'admits exchange only from the exact enrolled Workers in %s',
+    'admits exchange only from the exact enrolled workloads in %s',
     environment => {
       const exchangeCallers = policyIndex
         .forEnvironment(environment)
         .filter(policy => policy.scopes.includes('uts:token-exchange'));
       expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
         environment === 'production'
-          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort()
+          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp', 'web'].sort()
           : []
       );
       for (const policy of exchangeCallers) {
-        expect(policy.identity).toEqual({ kind: 'worker-binding' });
+        expect(policy.identity.kind).toBe(
+          policy.workload === 'web' ? 'vercel-oidc' : 'worker-binding'
+        );
         expect(policy.audiences).toContain('uts');
       }
     }
@@ -1828,7 +1832,7 @@ describe('the shipped kilo-mcp policy', () => {
         .filter(policy => policy.scopes.includes('uts:work-grant.revoke'))
         .map(policy => policy.workload)
         .sort()
-    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS].sort() : []);
+    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'web'].sort() : []);
   });
 
   it.each(STS_ENVIRONMENTS)('admits only automatic review and security for derivation in %s', environment => {
@@ -1851,10 +1855,14 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants exactly the two account scopes to web under uts in production', () => {
+  it('grants only account operations and bot grant exchange and revocation to production Web', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
-    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(ACCOUNT_SCOPES);
+    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
+      ...ACCOUNT_SCOPES,
+      'uts:token-exchange',
+      'uts:work-grant.revoke',
+    ]);
   });
 
   it.each(STS_ENVIRONMENTS)('grants them to web alone in %s', environment => {

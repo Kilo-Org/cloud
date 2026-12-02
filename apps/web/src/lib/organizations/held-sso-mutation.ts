@@ -167,8 +167,8 @@ export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
           effect,
           mutation: [
             input.mode,
-            [...sourceDomains].sort(),
-            targetDomains,
+            [...sourceDomains].sort().join(','),
+            targetDomains.join(','),
             planned.providerPredecessor,
             input.actor,
           ],
@@ -186,14 +186,16 @@ export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
       async apply(tx) {
         const workosOrganizationId = localRelease ? durableProvider : observed?.id;
         if (!workosOrganizationId || !effect) throw new WebOrganizationAuthorityHoldUnavailable();
+        const observedAuthority = observed;
         if (
           !localRelease &&
-          (!observed ||
+          (!observedAuthority ||
             (effect.kind === 'bootstrap' &&
-              (observed.connectionIds.length > 0 || observed.verifiedDomains.length > 0)) ||
+              (observedAuthority.connectionIds.length > 0 ||
+                observedAuthority.verifiedDomains.length > 0)) ||
             (effect.kind === 'sync' &&
               !effect.verified_domains.every(domain =>
-                observed.verifiedDomains.includes(domain)
+                observedAuthority.verifiedDomains.includes(domain)
               )))
         ) {
           throw new WebOrganizationAuthorityHoldUnavailable();

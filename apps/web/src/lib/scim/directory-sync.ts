@@ -1190,18 +1190,25 @@ async function applyDirectoryUserChanges(
   const result = await runHeldWebAuthorityMutation({
     subject: bound.id,
     async plan(tx) {
-      const [owner] = await tx
+      const [ownerRow] = await tx
         .select({
           id: organizations.id,
-          domain: organizations.sso_domain,
           externalOrgId: organizations.external_org_id,
         })
         .from(organizations)
         .where(directoryOwner(input.directoryId))
         .for('update');
-      if (!owner || !proof) throw new WebAuthorityHoldUnavailable();
+      if (!ownerRow || !proof) throw new WebAuthorityHoldUnavailable();
+      const ownerDomains = (
+        await tx
+          .select({ domain: organization_sso_domains.domain })
+          .from(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, ownerRow.id))
+          .orderBy(organization_sso_domains.domain)
+      ).map(row => row.domain);
+      const owner = { ...ownerRow, domain: ownerDomains[0] ?? null };
       await lockSsoDomainAuthorities(tx, [
-        owner.domain,
+        ...ownerDomains,
         getLowerDomainFromEmail(bound.email),
         getLowerDomainFromEmail(input.email),
       ]);
@@ -1396,7 +1403,7 @@ async function assertDirectoryOwnsEmailDomain(
   if (verified.includes(emailDomain)) {
     return {
       ownerId: owner.id,
-      ownerDomain: policy.status === 'required' ? policy.domain : null,
+      ownerDomain: policy.status === 'required' ? (policy.domains[0] ?? null) : null,
       externalOrgId: owner.externalOrgId,
       verifiedDomains: verified,
       emailDomain,
@@ -1440,6 +1447,7 @@ export async function assertDirectoryMailboxProof(
 ): Promise<void> {
   if (
     lockedOwner.id !== proof.ownerId ||
+    lockedOwner.domain !== proof.ownerDomain ||
     lockedOwner.externalOrgId !== proof.externalOrgId ||
     getLowerDomainFromEmail(email) !== proof.emailDomain ||
     !(proof.verifiedDomains.includes(proof.emailDomain) || proof.ownerDomain === proof.emailDomain)

@@ -156,6 +156,12 @@
       "props": { "caller": "cloud-agent-next" },
     },
     {
+      "binding": "WEBHOOK_RUNTIME_ADMISSION",
+      "service": "cloudflare-webhook-agent-ingest",
+      "entrypoint": "WebhookRuntimeAdmission",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",

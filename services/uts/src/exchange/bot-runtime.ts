@@ -236,6 +236,7 @@ export async function issueBotRuntime(
     pepper: (id: string) => Promise<PepperProof | null>;
     windows: ExchangeWindows;
     now: () => number;
+    allowBot?: boolean;
   }
 ): Promise<Response> {
   if (request.method !== 'POST')
@@ -279,6 +280,11 @@ export async function issueBotRuntime(
     if (verified.status !== 'ok') return invalidGrant();
     const { claims, kid } = verified.subject;
     if (claims.exp <= now) return invalidGrant();
+    const subjectWait = exchangeRetryAfter(deps.windows, 'subject', claims.sid, nowMs);
+    if (subjectWait !== null)
+      return jsonResponse({ error: 'slow_down', limit: 'subject' }, 429, {
+        'Retry-After': String(subjectWait),
+      });
     const automation = readAutomationRuntimeSource(claims, request_id);
     let link: RuntimeLink;
     let current: 'valid' | 'invalid' | 'unavailable' | undefined;
@@ -295,6 +301,7 @@ export async function issueBotRuntime(
       current = await runtime.validateAutomation(link, session_id, 'lease');
     } else {
       if (
+        deps.allowBot === false ||
         request_id !== undefined ||
         claims.client_id !== KILO_WEB_CLIENT_ID ||
         claims.workflow_grant !== true ||
@@ -318,11 +325,6 @@ export async function issueBotRuntime(
       link = installation.data;
       current = await runtime.validateLink(link);
     }
-    const subjectWait = exchangeRetryAfter(deps.windows, 'subject', claims.sid, nowMs);
-    if (subjectWait !== null)
-      return jsonResponse({ error: 'slow_down', limit: 'subject' }, 429, {
-        'Retry-After': String(subjectWait),
-      });
     if (current === 'unavailable') return temporarilyUnavailable();
     if (current !== 'valid') return invalidGrant();
     const id = session_id.slice('workspace_'.length);

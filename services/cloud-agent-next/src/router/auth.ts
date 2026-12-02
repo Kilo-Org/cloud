@@ -70,8 +70,10 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
       );
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }
-    if (path === 'getAnalysisCreditAdmission' && ctx.botWorkGrant?.platform === 'security-agent')
-      return next({ ctx });
+    if (
+      (path === 'getAnalysisCreditAdmission' && ctx.botWorkGrant?.platform === 'security-agent') ||
+      (path === 'getSessionHealth' && ctx.botWorkGrant?.platform === 'code-review')
+    ) return next({ ctx });
     if (ctx.cloudAgentAuthority) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -131,12 +133,6 @@ function managedProcedure(
       );
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }
-    if (
-      ctx.botWorkGrant &&
-      'scope' in ctx.botWorkGrant.binding &&
-      (path === 'interruptSession' ||
-        (path === 'getSessionHealth' && ctx.botWorkGrant.platform === 'code-review'))
-    ) return next({ ctx });
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
         env: ctx.env,

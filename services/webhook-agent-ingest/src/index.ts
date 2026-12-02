@@ -12,6 +12,7 @@ import { internalReceiver } from './util/auth';
 import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 
 export { TriggerDO };
+export { WebhookRuntimeAdmission } from './automation-runtime-admission';
 
 export type HonoContext = {
   Bindings: Env;

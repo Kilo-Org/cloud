@@ -5,6 +5,7 @@ import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { BotWorkGrant } from './bot-work-grant.js';
+import type { WebhookRuntimeAdmissionBinding } from '@kilocode/uts-contracts';
 import type {
   GitHubBrokerRejectionProvenance,
   GitHubRepositoryAuthorizationFailureReason,
@@ -528,6 +529,7 @@ export type Env = {
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_BOT_WORK_GRANT_ACCEPT?: string;
   UTS_AUTOMATION_WORK_GRANT_ACCEPT?: string;
+  WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   /**
    * `on`: a session whose runtime lease recorded a Session Ingest parent
    * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the

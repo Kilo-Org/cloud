@@ -88,6 +88,7 @@ import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grant
 import { workSources } from './workflow-grants/work-source-store';
 import {
   botRuntimeLinkValidator,
+  automationRuntimeLinkValidator,
   workGrantLinkValidator,
 } from './workflow-grants/security-principal';
 import { handleRuntimeHandleRequest } from './local-credentials/runtime-handles';
@@ -385,17 +386,31 @@ export async function handleRequest(
   const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
   if (botIssue || delegationOperation !== null) {
     const surface = runtimeDelegationSurface(env, config.environment);
-    if (botIssue ? !surface.botIssue : !surface.runtime && !surface.botStore) {
+    const botEnabled = surface.botIssue;
+    const automationEnabled =
+      surface.runtime &&
+      env.UTS_WORK_SOURCES === 'on' &&
+      env.UTS_AUTOMATION_RUNTIME_DELEGATIONS === 'on' &&
+      config.environment !== 'staging';
+    const workspaceRuntimeEnabled = botEnabled || automationEnabled;
+    if (botIssue ? !workspaceRuntimeEnabled : !surface.runtime && !surface.botStore) {
       return jsonResponse({ error: 'not_found' }, 404);
     }
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const binding = surface.botStore ? identityStoreBinding(env) : null;
+    const needsBotStore = surface.botStore || automationEnabled ||
+      (config.environment !== 'staging' && delegationOperation === 'revoke');
+    const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
         ? {
             config,
             store: botRuntimeDelegations(binding.connectionString, ctx),
-            validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
+            validateLink: botEnabled
+              ? botRuntimeLinkValidator(env.STS, config, ctx)
+              : async () => 'invalid' as const,
+            ...(automationEnabled ? {
+              validateAutomation: automationRuntimeLinkValidator(env.STS, config, ctx, env.WEBHOOK_RUNTIME_ADMISSION),
+            } : {}),
             publish: feedPublisher(env, config, ctx),
             sign: oauth.deps.sign,
           }
@@ -409,6 +424,7 @@ export async function handleRequest(
       return await issueBotRuntime(request, botRuntime, {
         callers: mint.serviceTokens,
         keys,
+        allowBot: botEnabled,
         pepper: runtime.pepper,
         now: Date.now,
         windows: delegationWindows.issue,
@@ -420,7 +436,7 @@ export async function handleRequest(
         callers: mint.runtimeDelegationCallers,
         runtime,
         ...(botRuntime === undefined ? {} : { botRuntime }),
-        botRenewalEnabled: surface.botIssue,
+        botRenewalEnabled: workspaceRuntimeEnabled,
         sign: oauth.deps.sign,
         now: Date.now,
         windows: delegationWindows[delegationOperation],

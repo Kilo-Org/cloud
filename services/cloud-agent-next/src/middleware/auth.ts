@@ -346,7 +346,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
                   ? 'continue'
                   : pathname === '/trpc/getSessionHealth'
                     ? 'health'
-                    : pathname === '/trpc/interruptSession' ? 'stop' : null
+                    : null
             : null;
       if (phase !== null) {
         try {

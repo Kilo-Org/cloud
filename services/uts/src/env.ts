@@ -5,6 +5,7 @@ import {
   UtsEnvironmentSchema,
   type UtsEndpoints,
   type UtsEnvironment,
+  type WebhookRuntimeAdmissionBinding,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestEnv } from './attest/config';
@@ -185,6 +186,7 @@ export type Env = {
   UTS_SECURITY_WORK_GRANTS?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
   UTS_AUTOMATION_RUNTIME_DELEGATIONS?: string;
+  WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
   UTS_SANDBOX_GRANT_ROUTES?: string;

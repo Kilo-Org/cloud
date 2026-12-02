@@ -75,6 +75,11 @@ export const AutomationRuntimeAdmissionSchema = z.strictObject({
   repository: AutomationRepositorySchema.optional(),
 });
 
+export type AutomationRuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
+export type WebhookRuntimeAdmissionBinding = {
+  authorizeDispatch(input: AutomationRuntimeAdmission): Promise<boolean>;
+};
+
 const workflowClaims = z.object({
   client_id: z.literal('kilo-web'),
   workflow_grant: z.literal(true),

@@ -26,6 +26,7 @@
     "@kilocode/kilo-chat": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "croner": "10.0.1",

@@ -68,6 +68,51 @@ describe('Cloud Agent Next caller transport', () => {
     await expect(request.json()).resolves.toEqual(input);
   });
 
+  it('keeps follow-up update and both billed procedures on the same binding', async () => {
+    const { env, secretRead, urlFetch, bindingFetch } = harness('binding');
+    bindingFetch.mockImplementation(async () =>
+      Response.json({ result: { data: { ...output, executionId: 'execution-fixture' } } })
+    );
+    const { client, credential } = createCloudAgentNextCaller(env);
+    const headers = { ...customerHeaders, ...(await credential()) };
+    const session = { cloudAgentSessionId: output.cloudAgentSessionId };
+    await client.updateSession(headers, session);
+    await client.initiateFromPreparedSession(headers, session);
+    await client.sendMessageV2(headers, { ...session, ...input });
+    expect(bindingFetch.mock.calls.map(([request]) => request.url)).toEqual(
+      ['updateSession', 'initiateFromKilocodeSessionV2', 'sendMessageV2'].map(
+        procedure => `${base}/trpc/${procedure}`
+      )
+    );
+    for (const [request] of bindingFetch.mock.calls) {
+      expect(request.redirect).toBe('manual');
+      expect(request.headers.get('Authorization')).toBe(customerHeaders.Authorization);
+      expect(request.headers.get('x-skip-balance-check')).toBe('true');
+      expect(request.headers.has('x-internal-api-key')).toBe(false);
+      expect(request.headers.has('x-kilo-service-authorization')).toBe(false);
+      expect(request.headers.has('x-kilo-balance-bypass-authorization')).toBe(false);
+    }
+    expect(urlFetch).not.toHaveBeenCalled();
+    expect(secretRead).not.toHaveBeenCalled();
+  });
+
+  it('does not follow a refused binding request with an HTTP fallback', async () => {
+    const { env, secretRead, urlFetch, bindingFetch } = harness('binding');
+    bindingFetch.mockResolvedValue(
+      new Response(null, {
+        status: 307,
+        headers: { Location: 'https://other.example.test/trpc/prepareSession' },
+      })
+    );
+    const { client, credential } = createCloudAgentNextCaller(env);
+    await expect(
+      client.prepareSession({ ...customerHeaders, ...(await credential()) }, input)
+    ).rejects.toThrow('307');
+    expect(bindingFetch).toHaveBeenCalledOnce();
+    expect(urlFetch).not.toHaveBeenCalled();
+    expect(secretRead).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['binding', false],
     ['unknown', true],

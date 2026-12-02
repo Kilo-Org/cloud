@@ -9,6 +9,7 @@ import {
   requestBotRuntime,
   sameBotGrant,
   type BotGrantBinding,
+  type BotLease,
   type BotReservation,
 } from '../bot-work-grant.js';
 import type { Env } from '../types.js';

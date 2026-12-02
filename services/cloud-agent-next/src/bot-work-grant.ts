@@ -141,12 +141,12 @@ export async function verifyBotWorkGrant(
     if (result.status === 503) throw botDependencyUnavailable();
     throw botGrantDenied();
   }
+  if (result.credential !== 'access_token') throw botGrantDenied();
   const launch =
     operation === 'session.launch'
       ? z.object({ jti: z.uuid(), iat: z.number().int().positive() }).safeParse(result.claims)
       : undefined;
   if (launch && !launch.success) throw botGrantDenied();
-  if (result.credential !== 'access_token') throw botGrantDenied();
   const parsed = grantClaims.safeParse(result.claims);
   if (!parsed.success) throw botGrantDenied();
   const { sub, sid, org, target } = parsed.data;

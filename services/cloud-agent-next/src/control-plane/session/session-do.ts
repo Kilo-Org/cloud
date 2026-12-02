@@ -1522,7 +1522,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const messageId = metadata.auth.botRuntime ? metadata.initialMessage?.id : undefined;
       if (
         this.metadata.auth.botRuntime !== metadata.auth.botRuntime ||
-        (metadata.auth.botRuntime && this.metadata.auth.kiloSessionId !== metadata.auth.kiloSessionId) ||
+        (metadata.auth.botRuntime &&
+          this.metadata.auth.kiloSessionId !== metadata.auth.kiloSessionId) ||
         !this.matchesExistingRegistration(metadata, messageId, sandboxSelection)
       ) {
         return {

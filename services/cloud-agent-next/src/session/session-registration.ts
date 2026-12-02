@@ -1159,7 +1159,7 @@ async function allocateNewSession(
       ctx.executionCtx
     );
   }
-  let initialTurn = input.initialTurn ? acceptInitialTurn(input.initialTurn) : undefined;
+  const initialTurn = input.initialTurn ? acceptInitialTurn(input.initialTurn) : undefined;
   const grant = ctx.botWorkGrant;
   if (grant && !grant.launch) throw botGrantDenied();
   const cloudAgentSessionId = grant?.launch?.sessionId ?? generateSessionId();

@@ -1255,7 +1255,10 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       metadata: {
         ...registered,
         auth: { ...registered.auth, botRuntime: true as const },
-        initialMessage: { id: initialMessageId, turn: { type: 'prompt' as const, prompt: 'Original' } },
+        initialMessage: {
+          id: initialMessageId,
+          turn: { type: 'prompt' as const, prompt: 'Original' },
+        },
       },
       sandboxSelection: { provider: 'cloudflare-containers' as const },
     };

@@ -19,16 +19,19 @@ import {
   evalResultHandler,
   publicDecideHandler,
 } from './public-routes';
+import { autoRoutingProtectedResourceMetadata } from './uts-route';
 
 export { AutoRoutingDecisionCacheDO } from './decision-cache';
 export { AutoRoutingModeConfigDO } from './routing-mode';
 
 export const app = new Hono<HonoEnv>();
 
-// The RFC 9728 document the STS challenge names, public while the switch admits STS. Otherwise
-// the request continues to the guard below, exactly as before this route existed.
+// Advertise only the credential families currently configured; otherwise keep the existing guard.
 app.use(RESOURCE_METADATA_PATH, async (c, next) => {
-  const metadata = c.req.method === 'GET' ? protectedResourceMetadata(c.env) : null;
+  const metadata =
+    c.req.method === 'GET'
+      ? await autoRoutingProtectedResourceMetadata(c.env, protectedResourceMetadata(c.env))
+      : null;
   if (metadata !== null) return metadata;
   await next();
 });

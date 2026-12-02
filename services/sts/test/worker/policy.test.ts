@@ -1,5 +1,6 @@
 import {
   STS_ENVIRONMENTS,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
@@ -183,6 +184,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'kilo-chat',
   'cloud-agent-next',
   'uts',
+  'uts-feed',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -222,6 +224,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts-feed:revocation.read',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -1397,6 +1400,20 @@ secrets: [APP_TWO_SECRET]
     });
     expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
+
+  it.each([
+    ['staging', ['web']],
+    ['production', ['ai-gateway', 'web']],
+  ] as const)(
+    'grants the UTS feed read to exactly the expected workloads in %s',
+    (environment, expected) => {
+      const policies = policyIndex.forEnvironment(environment);
+      const audiences = policies.filter(policy => policy.audiences.includes('uts-feed'));
+      const scopes = policies.filter(policy => policy.scopes.includes('uts-feed:revocation.read'));
+      expect(audiences.map(policy => policy.workload).sort()).toEqual(expected);
+      expect(scopes.map(policy => policy.workload).sort()).toEqual(expected);
+    }
+  );
 });
 
 describe('dual-accept grants of the shipped policies', () => {
@@ -1610,13 +1627,17 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
     'github-relay:migration-proxy.read': 'staging-only relay',
+    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]: 'staging-only relay mint',
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
+    'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
     'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',
+    'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
+    'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {
@@ -1787,6 +1808,16 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       expect(staging?.audiences ?? []).not.toContain('uts');
       expect(staging?.scopes ?? []).not.toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
     }
+  });
+});
+
+describe('GitHub relay installation mint', () => {
+  it.each(STS_ENVIRONMENTS)('grants only the staging migration proxy in %s', environment => {
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope))
+      .map(policy => policy.workload);
+    expect(holders).toEqual(environment === 'staging' ? ['migration-proxy'] : []);
   });
 });
 

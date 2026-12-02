@@ -1016,6 +1016,8 @@ describe('authorization endpoint', () => {
       issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
     });
     const { dpop_jkt: _dpopJkt, ...webBase } = base;
+    const deps = oauthDeps(grants.access, { handoff: inOrg });
+    deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
     const response = await call(
       authorizeUrl({
         ...webBase,
@@ -1023,7 +1025,7 @@ describe('authorization endpoint', () => {
         redirect_uri: 'http://localhost:3000/api/auth/uts/callback',
         scope: 'session-ingest:instances.read',
       }),
-      oauthDeps(grants.access, { handoff: inOrg })
+      deps
     );
     expect(redirectOf(response).searchParams.get('error')).toBe('invalid_scope');
     expect(grants.calls).toEqual([]);

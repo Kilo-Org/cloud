@@ -464,7 +464,11 @@ describe('Session Ingest personal browser deletion', () => {
     const response = await request(
       '/api/session',
       writeBearer,
-      { method: 'POST', body: JSON.stringify({ sessionId: id }) },
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: id }),
+      },
       env
     );
     expect(response.status).toBe(409);
@@ -520,7 +524,11 @@ describe('Session Ingest personal browser deletion', () => {
     const recreation = await request(
       '/api/session',
       writeBearer,
-      { method: 'POST', body: JSON.stringify({ sessionId: id }) },
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: id }),
+      },
       env
     );
     expect(recreation.status).toBe(409);

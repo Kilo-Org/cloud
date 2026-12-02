@@ -2,6 +2,7 @@ export {
   MAX_AUTHORIZATION_LENGTH,
   RECORD_FUTURE_SKEW_SECONDS,
   createVerifier,
+  peekBearerScope,
   type AcceptsPats,
   type BrowserSessionRecord,
   type Caller,

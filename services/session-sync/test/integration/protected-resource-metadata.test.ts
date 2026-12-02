@@ -48,7 +48,6 @@ describe('protected-resource metadata', () => {
       ENVIRONMENT: 'development',
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
     };
@@ -72,22 +71,21 @@ describe('protected-resource metadata', () => {
     });
   });
 
-  it('serves each document only while its own switch admits its tokens', async () => {
+  it('advertises internal STS without enabling the UTS user resource', async () => {
     const { feed } = await createUtsFixture();
     const stsOnly = {
       ...testEnv,
       ENVIRONMENT: 'development',
       USER_BEARER_ACCEPT: undefined,
       UTS_FEED: feed,
-      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
     };
     expect((await app.request(METADATA_URL, {}, stsOnly)).status).toBe(404);
     expect((await app.request(INTERNAL_METADATA_URL, {}, stsOnly)).status).toBe(200);
 
-    const defaults = { ...stsOnly, INTERNAL_CREDENTIAL_ACCEPT: undefined };
-    expect((await app.request(INTERNAL_METADATA_URL, {}, defaults)).status).toBe(404);
+    const missingOrigin = { ...stsOnly, STS_RESOURCE_ORIGIN: undefined };
+    expect((await app.request(INTERNAL_METADATA_URL, {}, missingOrigin)).status).toBe(404);
   });
 
   it('publishes only the static internal document under the production switches', async () => {
@@ -103,7 +101,6 @@ describe('protected-resource metadata', () => {
         ...testEnv,
         ENVIRONMENT: 'development',
         USER_BEARER_ACCEPT: undefined,
-        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         STS_ENVIRONMENT: 'production',
         STS_RESOURCE_ORIGIN: 'https://session-sync.kiloapps.io',
       }

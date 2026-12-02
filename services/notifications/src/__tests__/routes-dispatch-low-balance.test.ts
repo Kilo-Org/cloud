@@ -469,4 +469,18 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
       scopes_supported: [INTERNAL_CALL_SCOPE, LOW_BALANCE_SCOPE],
     });
   });
+
+  it('publishes only static metadata and never the shared secret', async () => {
+    vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    const result = await metadata(stsEnv(LOW_BALANCE_DUAL));
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body as Record<string, unknown>).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(JSON.stringify(result.body)).not.toContain(LEGACY_SECRET);
+  });
 });

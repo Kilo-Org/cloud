@@ -78,6 +78,13 @@ function renderStrictWorker(relDir: string): RenderedLocalWorker {
   ) as RenderedLocalWorker;
 }
 
+test('local Code Review uses the loopback Cloud Agent URL instead of the production binding', () => {
+  const { vars } = renderStrictWorker('services/code-review-infra');
+  const port = getService('cloud-agent-next').port;
+  assert.equal(vars.CLOUD_AGENT_NEXT_URL, `http://localhost:${port}`);
+  assert.equal(vars.CLOUD_AGENT_NEXT_CALLER_AUTH, undefined);
+});
+
 // `notifications` is not migrated to the strict local profile, so the generic
 // Secrets Store plan paths still provision it from its Wrangler config.
 const annotatedSecretWorkerDir = 'services/notifications';

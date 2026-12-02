@@ -58,7 +58,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   },
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
-    vars: { BACKEND_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: {
+      BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
+      CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
+    },
   },
   'event-service': { feed: true },
   'git-token-service': {

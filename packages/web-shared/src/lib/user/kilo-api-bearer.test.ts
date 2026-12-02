@@ -1,7 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { createPatString } from '@kilocode/verify';
 import { kiloApiBearerAcceptance } from './kilo-api-bearer';
-import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-uts-transport';
+import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
 
 function compact(header: Record<string, unknown>, payload: unknown = { sub: 'user' }): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');

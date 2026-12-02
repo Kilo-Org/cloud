@@ -10,8 +10,12 @@ import {
   getExaFreeAllowanceMicrodollars,
   recordExaUsage,
 } from '@/lib/exa-usage';
-import { EXA_MONTHLY_ALLOWANCE_MICRODOLLARS } from '@kilocode/web-shared/lib/constants';
+import {
+  EXA_MONTHLY_ALLOWANCE_MICRODOLLARS,
+  ORGANIZATION_ID_HEADER,
+} from '@kilocode/web-shared/lib/constants';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { captureException } from '@sentry/nextjs';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
@@ -60,9 +64,11 @@ const config = jest.requireMock<{
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/exa-usage');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage');
+jest.mock('@kilocode/worker-utils/organization-membership');
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedHasEffectiveOrganizationAccess = jest.mocked(hasEffectiveOrganizationAccess);
 const mockedGetExaMonthlyUsage = jest.mocked(getExaMonthlyUsage);
 const mockedGetExaFreeAllowanceMicrodollars = jest.mocked(getExaFreeAllowanceMicrodollars);
 const mockedRecordExaUsage = jest.mocked(recordExaUsage);
@@ -172,10 +178,12 @@ describe('POST /api/exa/[...path]', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
-        adminOnly: false,
-        uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
-      });
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+        expect.objectContaining({
+          adminOnly: false,
+          uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
+        })
+      );
       expect(mockedFetch).toHaveBeenCalledWith('https://api.exa.ai/search', expect.any(Object));
     });
 
@@ -233,10 +241,12 @@ describe('POST /api/exa/[...path]', () => {
         ) as never
       );
 
-      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
-        adminOnly: false,
-        uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
-      });
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+        expect.objectContaining({
+          adminOnly: false,
+          uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
+        })
+      );
     });
 
     it('sends a malformed UTS bearer to the gate in additive mode, never the gateway audience', async () => {
@@ -257,13 +267,127 @@ describe('POST /api/exa/[...path]', () => {
       );
 
       expect(response).toBe(authFailedResponse);
-      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
-        adminOnly: false,
-        uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
-      });
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+        expect.objectContaining({
+          adminOnly: false,
+          uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
+        })
+      );
       expect(mockedGetUserFromAuth).not.toHaveBeenCalledWith(
         expect.objectContaining({ expectedAudience: KILO_GATEWAY_AUDIENCE })
       );
+    });
+
+    it.each(['/contents', '/findSimilar', '/answer', '/context'])(
+      '%s keeps the legacy admission for a UTS bearer',
+      async path => {
+        setUserAuth();
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
+
+        const response = await postExaRequest(
+          makeRequest(
+            path,
+            { query: 'test' },
+            {
+              Authorization: `Bearer ${utsBearerToken()}`,
+            }
+          ) as never
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+          adminOnly: false,
+          expectedAudience: KILO_GATEWAY_AUDIENCE,
+        });
+      }
+    );
+
+    describe('organization selection for a UTS bearer', () => {
+      const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
+
+      function utsWithOrganization(organizationId = ORGANIZATION_ID): Request {
+        return makeRequest(
+          '/search',
+          { query: 'test' },
+          {
+            Authorization: `Bearer ${utsBearerToken()}`,
+            [ORGANIZATION_ID_HEADER]: organizationId,
+          }
+        ) as never;
+      }
+
+      it('checks membership with the verified subject and bills the organization', async () => {
+        setUserAuth();
+        mockedHasEffectiveOrganizationAccess.mockResolvedValue(true);
+        mockedGetExaMonthlyUsage.mockResolvedValue({
+          usage: EXA_MONTHLY_ALLOWANCE_MICRODOLLARS,
+          freeAllowance: null,
+        });
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 5.0 });
+        mockedFetch.mockResolvedValue(
+          makeUpstreamResponse({ results: [], costDollars: { total: 0.01 } })
+        );
+
+        const response = await postExaRequest(utsWithOrganization());
+
+        expect(response.status).toBe(200);
+        const [[authOptions]] = mockedGetUserFromAuth.mock.calls;
+        expect(authOptions.uts).toEqual({ scope: KILO_API_UTS_SCOPES.exaSearch });
+        expect(authOptions.requestHeaders?.get(ORGANIZATION_ID_HEADER)).toBeNull();
+        expect(mockedHasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+          kiloUserId: 'user-123',
+          organizationId: ORGANIZATION_ID,
+        });
+        expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
+          ORGANIZATION_ID,
+          expect.objectContaining({ id: 'user-123' }),
+          expect.anything(),
+          'usage'
+        );
+        await flushAfterCallbacks();
+        expect(mockedRecordExaUsage).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId: ORGANIZATION_ID })
+        );
+      });
+
+      it('refuses a non-member before Exa is called or usage is metered', async () => {
+        setUserAuth();
+        mockedHasEffectiveOrganizationAccess.mockResolvedValue(false);
+
+        const response = await postExaRequest(utsWithOrganization());
+
+        expect(response.status).toBe(403);
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(mockedGetExaMonthlyUsage).not.toHaveBeenCalled();
+        expect(mockedRecordExaUsage).not.toHaveBeenCalled();
+      });
+
+      it('refuses a malformed organization id with 400', async () => {
+        setUserAuth();
+
+        const response = await postExaRequest(utsWithOrganization('not-a-uuid'));
+
+        expect(response.status).toBe(400);
+        expect(mockedHasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+        expect(mockedFetch).not.toHaveBeenCalled();
+      });
+
+      it('leaves a personal UTS request without a membership check', async () => {
+        setUserAuth();
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
+
+        await postExaRequest(
+          makeRequest(
+            '/search',
+            { query: 'test' },
+            {
+              Authorization: `Bearer ${utsBearerToken()}`,
+            }
+          ) as never
+        );
+
+        expect(mockedHasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+      });
     });
   });
 

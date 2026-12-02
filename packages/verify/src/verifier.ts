@@ -74,6 +74,12 @@ export type UtsScopeEntry = {
   requiresSession: boolean;
   /** A PAT may carry this scope. */
   patEligible: boolean;
+  /**
+   * The client ids the registry admits for this scope. When supplied, a UTS token whose
+   * `client_id` is not listed is refused before any account read. A transport that omits it
+   * disables the check; every deployed transport supplies it.
+   */
+  allowedClients?: readonly string[];
 };
 /** null when the scope is not registered for that audience. */
 export type UtsScopeRegistry = (audience: string, scope: string) => UtsScopeEntry | null;
@@ -548,6 +554,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
     if (claims.scope !== route.scope)
       return failures.insufficientScope('scope_mismatch', route.scope);
+    // The registry's client allow-list, before any account read.
+    if (entry.allowedClients !== undefined && !entry.allowedClients.includes(claims.client_id)) {
+      return failures.insufficientScope('client_not_allowed', route.scope);
+    }
 
     // Row 11: a session-bound route or scope needs a session id.
     if ((route.requiresSession === true || entry.requiresSession) && claims.sid === undefined) {

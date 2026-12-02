@@ -117,6 +117,10 @@ import {
   kiloApiBearerAcceptance,
   type KiloApiUtsPolicy,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import {
+  kiloApiBearerFamily,
+  prewarmsFeedToken,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import type { KiloApiUtsRefusalCode } from '@kilocode/web-shared/lib/trpc/transport';
 
 // NextAuth calls a user-provided `debug` logger regardless of the `debug` option,
@@ -1402,7 +1406,7 @@ async function resolveKiloApiBearer(
   if (
     authorization === null ||
     token === null ||
-    transport.kiloApiBearerFamily(token) === 'legacy'
+    kiloApiBearerFamily(token) === 'legacy'
   ) {
     if (acceptance.legacy)
       return acceptance.singleLegacyAudience ? 'legacy-and-uts' : 'legacy-only';
@@ -1428,7 +1432,7 @@ async function resolveKiloApiBearer(
     uts.organizationId === undefined ? null : canonicalOrganizationId(uts.organizationId);
   // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
   // not spend its deadline minting it. Scheduling only: the verifier below decides.
-  if (transport.prewarmsFeedToken(token)) verifierState.prewarmFeedToken(waitUntil);
+  if (prewarmsFeedToken(token)) verifierState.prewarmFeedToken(waitUntil);
   const verified = await transport.verifyKiloApiUtsBearer(
     verifierState.verifier,
     authorization,

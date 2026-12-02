@@ -73,7 +73,11 @@ export function utsDeploymentEnvironment(
 const scopeRegistry: UtsScopeRegistry = (audience, scope) => {
   const entry = utsScopeEntry(scope);
   return entry !== null && entry.audience === audience
-    ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
+    ? {
+        requiresSession: entry.requiresSession,
+        patEligible: entry.patEligible,
+        allowedClients: entry.allowedClients,
+      }
     : null;
 };
 

@@ -4526,7 +4526,7 @@ test('the STS twins name the right STS for each target environment', () => {
  * production deploy and the production deploy token. Manual-only eligibility is separate from the
  * automatic list so staging and change detection keep their existing scope.
  */
-const PRODUCTION_MANUAL_ONLY_WORKERS = ['user-data-export'];
+const PRODUCTION_MANUAL_ONLY_WORKERS = ['kiloclaw', 'user-data-export'];
 
 /** The services directories deploy-workers.yml excludes from automatic deployment. */
 function excludedWorkerDirs() {
@@ -4671,6 +4671,90 @@ test('production manual-only Workers stay out of automatic and staging deploymen
     { cwd: root, encoding: 'utf8' }
   );
   assert.equal(accepted.status, 0, `${control.dir} passes the staging preflight`);
+});
+
+test('KiloClaw production manual deploys require the serving image before deciding the bundle', () => {
+  for (const job of ['deploy-manual', 'deploy-manual-sts']) {
+    const { steps } = workers.jobs[job];
+    const preserve = steps.findIndex(
+      step => step.run === 'node scripts/ci/preserve-kiloclaw-image.mjs'
+    );
+    const bundle = steps.findIndex(step => step.id === 'bundle');
+    assert.ok(preserve >= 0 && preserve < bundle, `${job} preserves the image before hashing`);
+    assert.equal(steps[preserve]['continue-on-error'], undefined);
+    assert.equal(
+      steps[preserve].if,
+      "inputs.worker == 'services/kiloclaw' && inputs.target_environment == 'production'"
+    );
+  }
+});
+
+test('KiloClaw pin never deploys when the pinned Worker has a different image', () => {
+  const pin = workers.jobs['deploy-pinned-version'].steps.find(step => step.id === 'pin');
+  const directory = mkdtempSync(join(tmpdir(), 'kiloclaw-pin-'));
+  try {
+    const bin = join(directory, 'services/sts/node_modules/.bin');
+    const calls = join(directory, 'calls');
+    const standIn = join(directory, 'cloudflare.mjs');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, 'wrangler'),
+      `#!/bin/bash
+case "$1 $2" in
+  'versions view') printf '{"id":"%s"}\\n' "$VERSION_ID" ;;
+  'versions deploy') printf '%s\\n' "$3" >> "$CALLS" ;;
+  'deployments status') printf '{"versions":[{"version_id":"%s","percentage":100}]}\\n' "$VERSION_ID" ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      standIn,
+      `
+globalThis.fetch = async url => {
+  const serving = '11111111-1111-4111-8111-111111111111';
+  if (url.endsWith('/deployments')) {
+    return Response.json({ success: true, result: { deployments: [{ versions: [{ version_id: serving, percentage: 100 }] }] } });
+  }
+  const id = url.split('/').at(-1);
+  if (id !== serving && id !== process.env.VERSION_ID) throw new Error('Unexpected request');
+  const tag = id === serving || process.env.PIN_MATCH === 'yes' ? 'img-abcdef012345' : 'img-012345abcdef';
+  const bindings = Object.entries({ FLY_IMAGE_TAG: tag, FLY_IMAGE_DIGEST: 'sha256:' + 'a'.repeat(64), OPENCLAW_VERSION: '2026.8.10' })
+    .map(([name, text]) => ({ name, text, type: 'plain_text' }));
+  return Response.json({ success: true, result: { id, resources: { bindings } } });
+};
+`
+    );
+    const version = '22222222-2222-4222-8222-222222222222';
+    const run = match =>
+      spawnSync('bash', ['-eo', 'pipefail', '-c', pin.run], {
+        cwd: fileURLToPath(new URL('..', import.meta.url)),
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_WORKSPACE: directory,
+          RUNNER_TEMP: directory,
+          CLOUDFLARE_API_TOKEN: 'fixture-token',
+          NODE_OPTIONS: `--import=${standIn}`,
+          WORKER: 'kiloclaw',
+          VERSION_ID: version,
+          RUN_URL: 'https://example.test/run/1',
+          REASON: 'Restore a Worker version',
+          CALLS: calls,
+          PIN_MATCH: match,
+        },
+      });
+    const rejected = run('no');
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.match(rejected.stderr, /Pinned KiloClaw version differs.*FLY_IMAGE_TAG/);
+    assert.equal(existsSync(calls), false);
+    const accepted = run('yes');
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(readFileSync(calls, 'utf8'), `${version}@100%\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('pinned Worker dispatch uses the existing protected production STS job', () => {
@@ -4859,6 +4943,7 @@ test('pinned Worker validation runs before mint and rejects invalid dispatch inp
 const ROUTE_ZONE_IDS = {
   'kiloapps.io': '9f7103cbcadbe93a052c120f231e8507',
   'kiloapps.ai': '1417bcc629d528e478b1da6615ea3799',
+  'kiloclaw.ai': '3edc43fcb932d0f7678af035a2dc1faf',
   'kilosessions.ai': '947a49e543b03ac79e48ac4d37159165',
   'kilousercontent.com': 'c37507f74abf24160449831e998a03cc',
 };
@@ -4868,7 +4953,15 @@ test('ci-deploy-cloud covers exactly the zones of production routes and custom d
     readFileSync(new URL('../services/sts/policy/ci-deploy-cloud.yaml', import.meta.url), 'utf8')
   );
   const [grant] = policy.dynamic;
-  const routes = deployableWorkers().flatMap(({ config }) => [
+  const configs = deployableWorkers().map(({ config }) => config);
+  for (const worker of PRODUCTION_MANUAL_ONLY_WORKERS) {
+    const source = readFileSync(
+      new URL(`../services/${worker}/wrangler.jsonc`, import.meta.url),
+      'utf8'
+    );
+    configs.push(JSON.parse(jsoncToJson(source)));
+  }
+  const routes = configs.flatMap(config => [
     ...(config.routes ?? []),
     ...(config.route === undefined ? [] : [config.route]),
   ]);

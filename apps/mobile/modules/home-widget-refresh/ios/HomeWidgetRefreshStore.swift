@@ -574,6 +574,16 @@ enum HomeWidgetRefreshStore {
     await uploadPushToken(hex, enabled: widgets.contains(where: { $0.kind == widgetName }))
   }
 
+  /// The next per-installation push operation counter. Registration and removal allocate one
+  /// when their request is built, so a delayed older operation can never follow a newer one.
+  static func nextPushSequence() -> Int {
+    locked { defaults in
+      let next = defaults.integer(forKey: "homeWidgetPushSequence") + 1
+      defaults.set(next, forKey: "homeWidgetPushSequence")
+      return next
+    }
+  }
+
   static func uploadPushToken(_ token: String, enabled: Bool) async {
     let captured = locked { defaults -> ([String: Any], String)? in
       guard !defaults.bool(forKey: "homeWidgetFixture"), let config = context(),
@@ -584,7 +594,7 @@ enum HomeWidgetRefreshStore {
     do {
       guard let access = try await widgetToken(config, generation),
             locked({ current($0, config, generation) }) == true,
-            let request = request(config, token: access, input: ["token": token, "enabled": enabled]) else { return }
+            let request = request(config, token: access, input: ["token": token, "enabled": enabled, "sequence": nextPushSequence()]) else { return }
       let (_, response) = try await session.data(for: request)
       if HomeWidgetUts.grant(config) != nil, let http = response as? HTTPURLResponse,
          [401, 403].contains(http.statusCode) {
@@ -607,7 +617,7 @@ enum HomeWidgetRefreshStore {
     guard let grant = HomeWidgetUts.grant(config),
           let access = grant["token"] as? String,
           (grant["accessExpiresAt"] as? Double ?? 0) > HomeWidgetUts.now,
-          let request = request(config, token: access, input: ["token": token, "enabled": false]) else { return }
+          let request = request(config, token: access, input: ["token": token, "enabled": false, "sequence": nextPushSequence()]) else { return }
     await withTaskGroup(of: Void.self) { group in
       group.addTask { _ = try? await session.data(for: request) }
       group.addTask { try? await Task.sleep(nanoseconds: 3_000_000_000) }

@@ -2,6 +2,7 @@ import {
   type IssuedToken,
   type TokenResponse,
   type UtsAccessTokenClaims,
+  KILO_API_HOME_WIDGET_SCOPE,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
@@ -53,6 +54,14 @@ export function accessTokenClaims(
       scope,
       ...(minted.orgId === null ? {} : { org: minted.orgId }),
       sid: grantId,
+      ...(scope === KILO_API_HOME_WIDGET_SCOPE &&
+      minted.grantCreatedAt !== undefined &&
+      minted.grantExpiresAt !== undefined
+        ? {
+            grant_exp: Math.floor(minted.grantExpiresAt.getTime() / 1000),
+            grant_rev: minted.grantCreatedAt.getTime(),
+          }
+        : {}),
       auth_time: Math.floor(minted.authTime.getTime() / 1000),
       amr: minted.amr,
       env: config.environment,

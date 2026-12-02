@@ -52,8 +52,9 @@ const NumericDateSchema = z.number().int().positive();
  * jti scope org act req sid auth_time amr env bot_user`, one audience and one scope of that
  * audience. `org` names the one bound organization; `act` appears only on a delegated token (RFC
  * 8693) and `req` on a delegated token or a bot token; `sid`, `auth_time` and `amr` appear on
- * every token minted from a grant; `bot_user` is `true` on a bot token (`bot-token.ts`) and
- * absent on every other token.
+ * every token minted from a grant; a home-widget token also carries its grant's deadline
+ * `grant_exp` and immutable revision `grant_rev`; `bot_user` is `true` on a bot token
+ * (`bot-token.ts`) and absent on every other token.
  *
  * Phase 2 owns the published claim contract (`AccessTokenClaimsSchema` in
  * `@kilocode/sts-contracts`). Until that package carries it on this branch, UTS declares its own
@@ -73,6 +74,9 @@ export const UtsAccessTokenClaimsSchema = z
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
     sid: z.uuid().optional(),
+    /** The widget grant's deadline and immutable revision (see `accessTokenClaims`). */
+    grant_exp: NumericDateSchema.optional(),
+    grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     auth_time: NumericDateSchema.optional(),
     amr: z.array(z.string().min(1)).min(1).max(8).optional(),
     env: UtsEnvironmentSchema,

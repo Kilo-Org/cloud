@@ -373,7 +373,7 @@ export function glanceableDeliveryDeps(
           token: user_activity_tokens.token,
           updated_at: user_activity_tokens.updated_at,
           grant_id: user_activity_tokens.grant_id,
-          grant_issued_at: user_activity_tokens.grant_issued_at,
+          grant_revision: user_activity_tokens.grant_revision,
           grant_expires_at: user_activity_tokens.grant_expires_at,
         })
         .from(user_activity_tokens)
@@ -406,13 +406,14 @@ export function glanceableDeliveryDeps(
         return Number.isFinite(expiresAt) && expiresAt > nowMs;
       });
       const grants = live.flatMap(row =>
-        row.grant_id === null || row.grant_issued_at === null
+        row.grant_id === null || row.grant_revision === null
           ? []
           : [
               {
+                row,
                 userId,
                 sid: row.grant_id,
-                issuedAt: Math.floor(Date.parse(row.grant_issued_at) / 1000),
+                issuedAt: Math.floor(row.grant_revision / 1000),
               },
             ]
       );
@@ -437,10 +438,26 @@ export function glanceableDeliveryDeps(
           }
         }
       }
-      // A grant row with no verified issuance or no live session is never delivered.
+      // A grant row with no verified issuance or no live session is never delivered. A
+      // revoked grant is retired here so the suppression outlives the feed entry.
+      for (const grant of grants) {
+        if (!revoked.has(grant.sid)) continue;
+        await withDiagnosticStage('activity_token_cleanup', () =>
+          getDbForCall()
+            .update(user_activity_tokens)
+            .set({ retired_at: sql`now()` })
+            .where(
+              and(
+                eq(user_activity_tokens.id, grant.row.id),
+                eq(user_activity_tokens.updated_at, grant.row.updated_at),
+                eq(user_activity_tokens.grant_id, grant.sid)
+              )
+            )
+        );
+      }
       const deliverable = live.filter(row => {
         if (row.grant_id === null) return true;
-        if (row.grant_issued_at === null || grantCheckUnavailable) return false;
+        if (row.grant_revision === null || grantCheckUnavailable) return false;
         return !revoked.has(row.grant_id);
       });
       const credentials = await readApnsCredentials(env, ctx);

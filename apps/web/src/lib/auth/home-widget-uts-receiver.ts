@@ -24,8 +24,8 @@ export type HomeWidgetPrincipal = {
   // The UTS grant (`sid`) that authorized the request; null for a legacy
   // widget credential, which binds no grant.
   grantId: string | null;
-  // The verified grant's NumericDate `iat` and `exp`; null for a legacy credential.
-  grantIssuedAt: number | null;
+  // The verified grant's `grant_rev` and `grant_exp` claims; null for a legacy credential.
+  grantRevision: number | null;
   grantExpiresAt: number | null;
 };
 
@@ -72,7 +72,14 @@ export async function authenticateUtsHomeWidget(
     throw new TRPCError({ code: 'UNAUTHORIZED' });
   }
   const grantId = parsed.data.sid;
-  if (grantId === undefined || !WidgetGrantIdSchema.safeParse(grantId).success) {
+  const grantRevision = parsed.data.grant_rev;
+  const grantExpiresAt = parsed.data.grant_exp;
+  if (
+    grantId === undefined ||
+    !WidgetGrantIdSchema.safeParse(grantId).success ||
+    grantRevision === undefined ||
+    grantExpiresAt === undefined
+  ) {
     throw new TRPCError({ code: 'UNAUTHORIZED' });
   }
 
@@ -105,7 +112,7 @@ export async function authenticateUtsHomeWidget(
     userId,
     organizationId,
     grantId,
-    grantIssuedAt: parsed.data.iat,
-    grantExpiresAt: parsed.data.exp,
+    grantRevision,
+    grantExpiresAt,
   };
 }

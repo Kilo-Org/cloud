@@ -17,6 +17,7 @@ import type { AndroidSessionSend, SessionCardSend } from './session-card-deliver
 const fakeDb = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   deleteError: undefined as Error | undefined,
+  retired: [] as Record<string, unknown>[],
 }));
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
@@ -25,6 +26,13 @@ vi.mock('@kilocode/db/client', () => ({
       where: async () => {
         if (fakeDb.deleteError) throw fakeDb.deleteError;
       },
+    }),
+    update: () => ({
+      set: (values: Record<string, unknown>) => ({
+        where: async () => {
+          fakeDb.retired.push(values);
+        },
+      }),
     }),
   }),
 }));
@@ -232,18 +240,18 @@ describe('selectWidgetTargets', () => {
 describe('glanceableDeliveryDeps widget targets', () => {
   const future = () => new Date(Date.now() + 3_600_000).toISOString();
   const past = () => new Date(Date.now() - 1_000).toISOString();
-  const issuedIso = '2026-11-28T00:00:00.000Z';
+  const revision = 1_800_000_000_000;
 
   function widgetRow(values: {
     id: string;
     token: string;
     grant_id: string | null;
     updated_at: string;
-    grant_issued_at?: string;
+    grant_revision?: number | null;
     grant_expires_at?: string;
   }) {
     return {
-      grant_issued_at: issuedIso,
+      grant_revision: revision,
       grant_expires_at: future(),
       ...values,
     };
@@ -251,6 +259,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    fakeDb.retired = [];
     vi.mocked(sendWidgetApns).mockResolvedValue(undefined);
     vi.mocked(checkGrantSessions).mockResolvedValue({
       status: 'ok',
@@ -295,7 +304,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
     ]);
     expect(checkGrantSessions).toHaveBeenCalledOnce();
     expect(vi.mocked(checkGrantSessions).mock.calls[0]?.[1]).toEqual([
-      { sub: 'user-1', sid: 'new', issuedAt: Math.floor(Date.parse(issuedIso) / 1000) },
+      { sub: 'user-1', sid: 'new', issuedAt: revision / 1000 },
     ]);
   });
 
@@ -351,6 +360,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
     }
 
     expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['legacy-token']);
+    expect(fakeDb.retired).toEqual([{ retired_at: expect.anything() }]);
   });
 
   it('drops grant rows when the revocation feed cannot answer', async () => {

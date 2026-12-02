@@ -11650,14 +11650,18 @@ export const user_activity_tokens = pgTable(
     // credential. A registration by a newer grant replaces the installation's
     // rows bound to any other grant.
     grant_id: text(),
-    // The verified grant's `iat` and `exp`. `grant_issued_at` is the installation's
-    // ownership revision: a registration claims the row only when its grant is
-    // not older. `grant_expires_at` bounds delivery; both are null for legacy rows.
-    grant_issued_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // The verified grant's `grant_exp` and `grant_rev` claims. `grant_revision` is the
+    // installation's ownership order (the grant's immutable creation time);
+    // `grant_expires_at` bounds delivery. Both are null for legacy rows.
+    grant_revision: bigint({ mode: 'number' }),
     grant_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
-    // Set when a registration was removed. The row is a tombstone that keeps the
-    // ownership revision, so a late older registration cannot recreate the binding.
+    // Set when a registration was removed. The row is a tombstone that keeps the ownership order
+    // and the sequence of the operation that retired it, so a delayed older operation cannot
+    // re-enable the binding.
     retired_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // The client's per-installation operation counter: it orders a re-add after a retirement and
+    // keeps a delayed enable from undoing one.
+    operation_sequence: bigint({ mode: 'number' }).notNull().default(0),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

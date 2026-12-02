@@ -723,7 +723,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     });
     // An acknowledged writer commit authorizes these exact prepared bytes. A failed or
     // ambiguous commit cannot fall through to the live transcript.
-    const result = published
+    const result: IngestResult = published
       ? await this.ingestBatch(
           payload,
           kiloUserId,
@@ -733,7 +733,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           r2References,
           expectedOrganizationId
         )
-      : { accepted: false, reason: 'scope_changed', changes: [] } satisfies IngestResult;
+      : { accepted: false, reason: 'scope_changed', changes: [] };
 
     const cleanupKeys = [stageKey];
     if (!result.accepted && r2References) {
@@ -748,7 +748,9 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
     this.ctx.waitUntil(
       this.env.SESSION_INGEST_R2.delete(cleanupKeys).catch(error => {
-        console.error('Failed to clean up a scoped ingest stage', { errorClass: errorClass(error) });
+        console.error('Failed to clean up a scoped ingest stage', {
+          errorClass: errorClass(error),
+        });
       })
     );
     return result;

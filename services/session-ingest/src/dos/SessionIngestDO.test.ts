@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, vi } from 'vitest';
 
 const drizzleMocks = vi.hoisted(() => ({
@@ -50,6 +52,7 @@ describe('SessionIngestDO ingest ordering', () => {
 
   it('applies same-batch lifecycle markers in payload order', async () => {
     const operations: string[] = [];
+    const dialect = new SQLiteSyncDialect();
     const selectQuery = {
       from: vi.fn(() => selectQuery),
       where: vi.fn(() => selectQuery),
@@ -69,8 +72,12 @@ describe('SessionIngestDO ingest ordering', () => {
         })),
       })),
       delete: vi.fn(() => ({
-        where: vi.fn(() => ({
-          run: vi.fn(() => operations.push('delete:closeReason')),
+        where: vi.fn((condition: SQL) => ({
+          run: vi.fn(() => {
+            if (dialect.sqlToQuery(condition).params.includes('closeReason')) {
+              operations.push('delete:closeReason');
+            }
+          }),
           returning: vi.fn(() => ({ all: vi.fn(() => []) })),
         })),
       })),

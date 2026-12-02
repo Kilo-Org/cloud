@@ -7,7 +7,8 @@ name: STS deployment watch health
 # The script reads and writes the `sts-health-receipt` line, tied to the automatic scheduled
 # success id: `paged` needs that attempt's delivered Slack step success, `quiet` needs
 # verification. A healthy run writes an `armed` reset receipt, which re-arms the next episode; the
-# concurrency group keeps two runs from deciding one episode at once.
+# concurrency group keeps two runs from deciding one episode at once. A run that fails before the
+# script can write outputs still pages, from a static message.
 on:
   schedule:
     - cron: '7,37 * * * *'
@@ -54,3 +55,15 @@ jobs:
           webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
           payload: ${{ steps.health.outputs.payload }}
+
+      # A checkout or import failure exits before the script can write outputs, so this step keeps
+      # the failure contract without a lookup: a static message, never the filtered run index.
+      - name: Notify Slack of a check that could not start
+        if: failure() && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == ''
+        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
+        with:
+          errors: true
+          webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: |
+            {"text": "bot: STS deployment watch health check could not run, so STS deployments may be unchecked: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. First action: open this run, fix its error, and re-run it. Runbook: https://github.com/Kilo-Org/cloud/blob/main/services/sts/README.md#sts-deployment-watch-stale-runbook"}

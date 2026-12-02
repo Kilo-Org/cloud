@@ -474,12 +474,12 @@ async function attemptOf(fetchImpl, gh, runId, attempt, options) {
  * The newest scheduled run whose automatic attempt 1 concluded success. Rerun rows are not
  * trusted for the scheduled lane, so their attempt 1 is read (bounded); a failure there is not a
  * baseline, even when a later rerun succeeded. The unfiltered history is paged until a success is
- * found, the history ends, or the seven-day floor is reached: `exhausted` says no automatic
- * success was found in the retained history (the scan may be truncated), and `none` says the whole
- * history was read and holds no scheduled run at all.
+ * found, the history ends, or the page bound is reached; a page is never cut short by a timestamp,
+ * because the listing is ordered by creation and a queued run can start after one created later.
+ * `exhausted` says no automatic success was found (the scan may have stopped at the bound), and
+ * `none` says the whole history was read and holds no scheduled run at all.
  */
-export async function scheduledWatermark(fetchImpl, gh, now) {
-  const floor = now - MAX_WINDOW_MS;
+export async function scheduledWatermark(fetchImpl, gh) {
   let scheduled = 0;
   let complete = false;
   let reads = 0;
@@ -512,9 +512,6 @@ export async function scheduledWatermark(fetchImpl, gh, now) {
       complete = true;
       break;
     }
-    const oldest = pageRows[pageRows.length - 1];
-    const at = Date.parse(oldest.run_started_at ?? oldest.created_at);
-    if (Number.isFinite(at) && at < floor) break;
   }
   if (!scheduled && complete) return { none: true };
   return { exhausted: true, rows: scheduled };
@@ -745,12 +742,13 @@ async function priorHealthChecks(env, fetchImpl, gh) {
   for (let page = 1; page <= MAX_RUN_PAGES && completed < HEALTH_RECEIPT_ROWS; page += 1) {
     const body = await getJson(fetchImpl, runsPageUrl(gh, HEALTH_WORKFLOW, page), gh.headers);
     const pageRows = body.workflow_runs ?? [];
+    // The whole page is kept: a rerun later by creation can be newest by attempt start, and the
+    // sort below must see it before the receipt reads are cut to three.
     for (const row of pageRows) {
       if (!isMainRun(row) || row.status !== 'completed') continue;
       if (row.conclusion !== 'success' && row.conclusion !== 'failure') continue;
       candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
       completed += 1;
-      if (completed >= HEALTH_RECEIPT_ROWS) break;
     }
     if (pageRows.length < RUNS_PER_PAGE) break;
   }
@@ -808,7 +806,7 @@ async function priorHealthReceipt(env, fetchImpl, gh, currentWatermarkId) {
 export async function watch({ env, fetch: fetchImpl, now }) {
   requireEnv(env, ['CLOUDFLARE_TOKEN', 'GITHUB_TOKEN', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID']);
   const gh = github(env);
-  const scheduled = await scheduledWatermark(fetchImpl, gh, now);
+  const scheduled = await scheduledWatermark(fetchImpl, gh);
   const previousStart = scheduled.startedAt ? Date.parse(scheduled.startedAt) : null;
   const exhausted = scheduled.exhausted === true;
   let workflowCreatedAt = null;
@@ -944,7 +942,7 @@ export async function health({ env, fetch: fetchImpl, now }) {
     `${gh.api}/actions/workflows/${WATCH_WORKFLOW}`,
     gh.headers
   );
-  const scheduled = await scheduledWatermark(fetchImpl, gh, now);
+  const scheduled = await scheduledWatermark(fetchImpl, gh);
   const currentId = scheduled.id ?? null;
   const stale =
     scheduled.exhausted === true
@@ -988,7 +986,7 @@ export async function health({ env, fetch: fetchImpl, now }) {
  * scheduled id opens a page; an unreadable history pages, because a missing receipt must not
  * silence the episode.
  */
-export async function healthFailure({ env, fetch: fetchImpl, now = Date.now() }) {
+export async function healthFailure({ env, fetch: fetchImpl }) {
   const gh = github(env);
   const server = env.GITHUB_SERVER_URL ?? 'https://github.com';
   const runUrl = `${server}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
@@ -997,7 +995,7 @@ export async function healthFailure({ env, fetch: fetchImpl, now = Date.now() })
   let readOk = false;
   let currentId = null;
   try {
-    const scheduled = await scheduledWatermark(fetchImpl, gh, now);
+    const scheduled = await scheduledWatermark(fetchImpl, gh);
     readOk = true;
     currentId = scheduled.id ?? null;
   } catch {

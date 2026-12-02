@@ -15,6 +15,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
+  readWebSessionPepper: jest.fn(),
+}));
 
 import { BITBUCKET_REPOSITORIES_READ_SCOPE } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import {
@@ -23,6 +26,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import { mintForgeAccountToken, type ForgeBrowserSession } from './forge-token-mint';
 
 const ISSUER = 'http://localhost:8800';
@@ -92,7 +96,10 @@ beforeEach(() => {
   };
   jest.mocked(browserSessionSetup).mockReturnValue(setup);
   jest.mocked(decodeBrowserSessionCookie).mockReturnValue({ handle: HANDLE, binding: 'binding' });
-  jest.mocked(isBrowserSessionBindingCurrent).mockReturnValue(true);
+  jest.mocked(isBrowserSessionBindingCurrent).mockImplementation(
+    (_binding, pepper) => pepper === 'pepper'
+  );
+  jest.mocked(readWebSessionPepper).mockResolvedValue('pepper');
   jest.mocked(readBrowserAuthority).mockResolvedValue(currentAuthority());
   mintAccountTokenWithDeadline.mockResolvedValue({ kind: 'ok', value: minted });
 });
@@ -214,6 +221,30 @@ it('refuses a mint whose claims name another subject, session, organization or s
     });
     await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
   }
+});
+
+it('re-reads the current pepper for a deferred mint and refuses a rotated one', async () => {
+  const deferred = { ...session, deferred: true };
+
+  await expect(mintForgeAccountToken(deferred, ORG)).resolves.toEqual({
+    kind: 'issued',
+    token: minted.token,
+  });
+  expect(readWebSessionPepper).toHaveBeenCalledWith('user-1');
+
+  mintAccountTokenWithDeadline.mockClear();
+  jest.mocked(readWebSessionPepper).mockResolvedValue('rotated');
+  await expect(mintForgeAccountToken(deferred, ORG)).resolves.toEqual({ kind: 'refused' });
+  expect(mintAccountTokenWithDeadline).not.toHaveBeenCalled();
+});
+
+it('refuses a deferred mint when the current pepper cannot be read', async () => {
+  jest.mocked(readWebSessionPepper).mockRejectedValue(new Error('primary unavailable'));
+
+  await expect(mintForgeAccountToken({ ...session, deferred: true }, ORG)).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mintAccountTokenWithDeadline).not.toHaveBeenCalled();
 });
 
 it('never reads the session module when UTS browser sessions are off', async () => {

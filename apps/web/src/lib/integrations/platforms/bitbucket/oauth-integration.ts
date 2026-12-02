@@ -230,7 +230,7 @@ export async function selectBitbucketOAuthWorkspace(input: {
     owner: input.owner,
     kiloUserId: input.kiloUserId,
     integrationId: row.integrationId,
-    mint: input.mint,
+    ...(input.mint === undefined ? {} : { mint: input.mint }),
   });
   return { success: true, workspace: selectedWorkspace };
 }

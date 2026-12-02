@@ -247,7 +247,9 @@ export async function primeBitbucketRepositoryCache({
       kiloUserId,
       forceRefresh: true,
       expectedIntegrationId: integrationId,
-      mint,
+      // The prime runs after the response: mark its mint deferred so the current pepper is
+      // re-read and a sign-out before this runs refuses instead of minting.
+      mint: mint === undefined ? undefined : { ...mint, deferred: true },
     });
     if (result.status !== 'available') {
       captureMessage('Bitbucket repository cache prime failed', {

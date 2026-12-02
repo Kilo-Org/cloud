@@ -14,6 +14,7 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { BITBUCKET_REPOSITORIES_READ_SCOPE } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 
 const GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
 const CLOCK_SKEW_SECONDS = 30;
@@ -29,6 +30,11 @@ export type ForgeBrowserSession = {
   scopedUtsBrowserSession?: boolean;
   webSessionId?: string;
   webSessionPepper?: string | null;
+  /**
+   * The mint runs after the response (`after()`): the captured pepper may be stale, so the
+   * current pepper is read from the primary and a mismatch or read failure refuses the mint.
+   */
+  deferred?: boolean;
 };
 
 export type ForgeAccountToken =
@@ -81,10 +87,19 @@ export async function mintForgeAccountToken(
   }
 
   const credential = decodeBrowserSessionCookie(selected.credential);
-  if (
-    !credential ||
-    !isBrowserSessionBindingCurrent(credential.binding, session.webSessionPepper)
-  ) {
+  if (!credential) return { kind: 'refused' };
+  // A deferred mint (the `after()` cache prime) re-reads the account's current pepper from the
+  // primary: sign-out rotates it without ending the UTS handle, so the captured pepper could
+  // otherwise still mint after Web revoked every browser session. A read failure refuses too.
+  let pepper = session.webSessionPepper;
+  if (session.deferred === true) {
+    try {
+      pepper = await readWebSessionPepper(session.userId);
+    } catch {
+      return { kind: 'refused' };
+    }
+  }
+  if (!isBrowserSessionBindingCurrent(credential.binding, pepper)) {
     return { kind: 'refused' };
   }
 

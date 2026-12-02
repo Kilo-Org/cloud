@@ -150,11 +150,11 @@ describe('GET /api/integrations/bitbucket/callback', () => {
     });
   });
 
-  test('captures the UTS browser authority for the cache prime', async () => {
+  test('captures the verified scoped UTS browser authority for the cache prime', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
-      browserSessionFamily: 'uts',
+      scopedUtsBrowserSession: true,
       webSessionId: '123e4567-e89b-12d3-a456-426614174031',
       webSessionPepper: 'pepper',
     } as never);
@@ -163,7 +163,7 @@ describe('GET /api/integrations/bitbucket/callback', () => {
       status: 'connected',
       integrationId: 'integration-id',
     });
-    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'bitbucket',
     });
 
@@ -172,7 +172,7 @@ describe('GET /api/integrations/bitbucket/callback', () => {
 
     expect(mockedScheduleBitbucketRepositoryCachePrime).toHaveBeenCalledWith(
       expect.objectContaining({
-        owner: { type: 'user', id: USER_ID },
+        owner: { type: 'org', id: ORGANIZATION_ID },
         kiloUserId: USER_ID,
         integrationId: 'integration-id',
         mint: expect.objectContaining({
@@ -187,7 +187,15 @@ describe('GET /api/integrations/bitbucket/callback', () => {
     expect(scheduled?.mint?.headersList?.get('cookie')).toBe('kilo-web-authority-abc=secret');
   });
 
-  test('schedules the prime without a mint when the request is not a UTS browser session', async () => {
+  test('does not schedule a UTS prime from a transition-cookie session', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      // Web can authenticate a direct UTS-family cookie without the verified scoped bit.
+      browserSessionFamily: 'uts',
+      webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+      webSessionPepper: 'pepper',
+    } as never);
     mockedFetchBitbucketWorkspaces.mockResolvedValue([WORKSPACE]);
     mockedStoreBitbucketIntegration.mockResolvedValue({
       status: 'connected',

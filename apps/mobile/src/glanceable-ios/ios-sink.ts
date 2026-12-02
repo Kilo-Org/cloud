@@ -508,10 +508,7 @@ function endNow(
  * or end it. The native read also retires every instance except the adopted
  * one, so duplicates an earlier process left behind go with it.
  */
-function adoptNativeActivity(
-  snapshot: GlanceableAgentsSnapshot,
-  ctx: GlanceableSinkContext
-): void {
+function adoptNativeActivity(snapshot: GlanceableAgentsSnapshot, ctx: GlanceableSinkContext): void {
   if (!getLiveActivityEnabled() || activityKitDeniedState || !refreshActivity()) {
     return;
   }

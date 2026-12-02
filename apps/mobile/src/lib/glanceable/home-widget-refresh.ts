@@ -3,13 +3,9 @@ import {
   buildOpaqueScopeKey,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
-  buildHomeWidgetPresentation,
-  buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
   homeWidgetDataSchema,
-  homeWidgetRefreshAt,
   homeWidgetResponseSchema,
-  type HomeWidgetData,
 } from '@kilocode/app-shared/home-widget';
 import { requireOptionalNativeModule } from 'expo';
 import { z } from 'zod';
@@ -25,7 +21,6 @@ import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protocol';
 import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
-import { WEB_BASE_URL } from '@/lib/config';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 
 import {
@@ -34,6 +29,7 @@ import {
   isGlanceableOrgLost,
 } from './cleanup';
 import { isGlanceableFixtureHeld } from './fixture-hold';
+import { buildHomeWidgetConfiguration, type WidgetScope } from './home-widget-configuration';
 import { getHomeWidgetCopy } from './home-widget-copy';
 import {
   getLastHomeWidgetData,
@@ -104,8 +100,6 @@ export async function syncFixtureWidgetLocale(): Promise<void> {
   }
 }
 
-type WidgetScope = { userId: string; organizationId: string | null };
-
 /** Serialize exchanges: the issuer revokes the previous child on each exchange. */
 export async function syncHomeWidgetRefresh(
   scope: WidgetScope,
@@ -142,14 +136,6 @@ export async function syncHomeWidgetRefresh(
       pendingSync = null;
     }
   }
-}
-
-function canPresentWidgetData(data: HomeWidgetData | null, scopeKey: string): data is HomeWidgetData {
-  return (
-    data?.snapshot.scopeKey === scopeKey &&
-    data.snapshot.status !== 'signed_out' &&
-    data.snapshot.status !== 'privacy'
-  );
 }
 
 async function configureManagedWidget(
@@ -198,45 +184,20 @@ async function configureManagedWidget(
       return;
     }
 
-    const stored = homeWidgetDataSchema.safeParse(await native.getData());
+    const nativeData = await native.getData();
     if (superseded()) {
       return;
     }
-    const last = getLastHomeWidgetData();
-    const latest = canPresentWidgetData(last, scopeKey) ? last : null;
-    const existing =
-      stored.success && canPresentWidgetData(stored.data, scopeKey) &&
-      (latest === null || stored.data.snapshot.updatedAt > latest.snapshot.updatedAt)
-        ? stored.data
-        : latest;
-    const now = Date.now();
-    // A fresh install has no tray cache. The scoped native fetch supplies the first real frame.
-    const data = existing ?? {
-      snapshot: buildGlanceableSnapshot({
-        ...scope,
-        sessions: [],
-        now,
-        accountEpoch: authEpoch,
-        status: 'waiting',
-      }),
-      details: emptyHomeWidgetDetails(),
-    };
-    const copy = getHomeWidgetCopy();
-    // JSON text preserves null fields across the Expo bridge.
     const applied = await native.configure(
-      JSON.stringify({
-        endpoint: `${WEB_BASE_URL}/api/mobile/widgets`,
-        uts: { key, ...child },
-        organizationId: scope.organizationId,
+      buildHomeWidgetConfiguration({
+        scope,
         scopeKey,
         accountEpoch: authEpoch,
         operationEpoch,
-        copy,
-        locale: copy.locale,
-        data,
-        home: buildHomeWidgetPresentation(data, now),
-        refreshAt: existing === null ? now : homeWidgetRefreshAt(data, now),
-        presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
+        key,
+        child,
+        foregroundData: getLastHomeWidgetData(),
+        nativeData,
       })
     );
     if (applied === true) {

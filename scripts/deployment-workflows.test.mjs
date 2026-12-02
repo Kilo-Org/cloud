@@ -4521,8 +4521,15 @@ test('the STS twins name the right STS for each target environment', () => {
   assert.equal(production.jobs['deploy-workers'].with.target_environment, undefined);
 });
 
-/** The deployable Workers deploy-workers.yml discovers, with their production and staging names. */
-function deployableWorkers() {
+/**
+ * Workers kept out of automatic deployment (deploy-workers.yml EXCLUDED) but eligible for a pinned
+ * production deploy and the production deploy token. Manual-only eligibility is separate from the
+ * automatic list so staging and change detection keep their existing scope.
+ */
+const PRODUCTION_MANUAL_ONLY_WORKERS = ['user-data-export'];
+
+/** The services directories deploy-workers.yml excludes from automatic deployment. */
+function excludedWorkerDirs() {
   const detect = workers.jobs['detect-changes'].steps.find(step => step.id === 'set-matrix').run;
   const excluded = [
     ...detect
@@ -4530,6 +4537,12 @@ function deployableWorkers() {
       .matchAll(/^\s+(services\/[a-z0-9-]+)/gm),
   ].map(match => match[1]);
   assert.ok(excluded.includes('services/migration-proxy'), 'the exclusion list was read');
+  return excluded;
+}
+
+/** The deployable Workers deploy-workers.yml discovers, with their production and staging names. */
+function deployableWorkers() {
+  const excluded = excludedWorkerDirs();
   // The same set as the workflow's `find services -name wrangler.jsonc -not -path
   // "*/node_modules/*" -not -path "*/test/fixtures/*"`.
   const root = new URL('../', import.meta.url);
@@ -4567,7 +4580,10 @@ function deployableWorkers() {
 test('the STS deploy policies intend exactly the Workers deploy-workers.yml can deploy', () => {
   const deployable = deployableWorkers();
   for (const [policy, names] of [
-    ['ci-deploy-cloud', deployable.map(worker => worker.production)],
+    [
+      'ci-deploy-cloud',
+      [...deployable.map(worker => worker.production), ...PRODUCTION_MANUAL_ONLY_WORKERS],
+    ],
     ['ci-deploy-cloud-staging', deployable.map(worker => worker.staging).filter(Boolean)],
   ]) {
     const source = load(
@@ -4587,6 +4603,28 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
   }
 });
 
+test('production manual-only Workers stay out of automatic and staging deployment', () => {
+  const excluded = excludedWorkerDirs();
+  const automatic = deployableWorkers().map(worker => worker.production);
+  const stagingPolicy = load(
+    readFileSync(
+      new URL('../services/sts/policy/ci-deploy-cloud-staging.yaml', import.meta.url),
+      'utf8'
+    )
+  );
+  const [stagingGrant] = stagingPolicy.dynamic;
+  for (const worker of PRODUCTION_MANUAL_ONLY_WORKERS) {
+    const dir = `services/${worker}`;
+    assert.ok(excluded.includes(dir), `${dir} stays out of automatic deployment`);
+    assert.ok(!automatic.includes(worker), `${worker} is not an automatic production deploy`);
+    assert.ok(!stagingGrant.intendedScripts.includes(worker), `${worker} has no staging grant`);
+    const config = JSON.parse(
+      jsoncToJson(readFileSync(new URL(`../${dir}/wrangler.jsonc`, import.meta.url), 'utf8'))
+    );
+    assert.equal(config.name, worker, `${dir} deploys the ${worker} production name`);
+  }
+});
+
 test('pinned Worker dispatch uses the existing protected production STS job', () => {
   const events = pinnedWorker.on;
   assert.deepEqual(Object.keys(events), ['workflow_dispatch']);
@@ -4594,9 +4632,10 @@ test('pinned Worker dispatch uses the existing protected production STS job', ()
   assert.equal(worker.type, 'choice');
   assert.deepEqual(
     [...worker.options].sort(),
-    deployableWorkers()
-      .map(entry => entry.production)
-      .sort()
+    [
+      ...deployableWorkers().map(entry => entry.production),
+      ...PRODUCTION_MANUAL_ONLY_WORKERS,
+    ].sort()
   );
   assert.equal(worker.required, true);
   for (const input of [version_id, reason]) {

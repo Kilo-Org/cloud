@@ -65,6 +65,15 @@ function UtsLoginForm({ initial }: { readonly initial: ReadyPhase }) {
     }
   }
 
+  let buttonLabel: string;
+  if (phase.kind === 'signing-in') {
+    buttonLabel = t('login.startingSignIn');
+  } else if (reconnectRequired) {
+    buttonLabel = t('login.reconnectThisAccount');
+  } else {
+    buttonLabel = t('login.openSignInPageInBrowser');
+  }
+
   return (
     <CenteredState className="flex-1 bg-background">
       <View className="w-full max-w-sm items-center gap-3">
@@ -77,11 +86,7 @@ function UtsLoginForm({ initial }: { readonly initial: ReadyPhase }) {
         ) : null}
         <Button disabled={phase.kind === 'signing-in'} onPress={signIn}>
           <Text>
-            {phase.kind === 'signing-in'
-              ? t('login.startingSignIn')
-              : reconnectRequired
-                ? t('login.reconnectThisAccount')
-                : t('login.openSignInPageInBrowser')}
+            {buttonLabel}
           </Text>
         </Button>
       </View>

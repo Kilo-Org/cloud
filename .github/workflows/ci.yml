@@ -1919,7 +1919,11 @@ jobs:
         run: pnpm --filter cloudflare-uts test:postgres
 
       - name: Exercise the UTS migration gate over local TLS
-        run: pnpm --filter cloudflare-uts test:migration-gate
+        run: |
+          sudo install -d -m 0755 /usr/local/libexec/kilo
+          sudo ln -s "$(command -v node)" /usr/local/libexec/kilo/uts-migration-node
+          trap 'sudo rm /usr/local/libexec/kilo/uts-migration-node' EXIT
+          pnpm --filter cloudflare-uts test:migration-gate
 
       - name: Exercise UTS issuance receipts over local HTTP
         env:

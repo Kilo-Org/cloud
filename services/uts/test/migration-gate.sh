@@ -129,7 +129,6 @@ chmod 600 "$policy"
 chmod o+w "${policy%/*}"
 refuses 'world-writable policy directory' "$policy_error" /dev/null gate "--expect=$expected" --apply
 chmod o-w "${policy%/*}"
-refuses 'production refuses the local flag' "$policy_error" /dev/null gate --local --apply
 refuses 'wrong host even on the same server' "$policy_error" /dev/null \
   run_gate "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
 refuses 'wrong port' "$policy_error" /dev/null \
@@ -179,9 +178,30 @@ local_cli() {
 local_query() {
   docker exec "$local_name" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d uts -c "$1"
 }
+local_url="postgres://uts_admin:uts-local-admin@$local_address/uts"
+untouched="SELECT to_regnamespace('uts_migrations') IS NULL AND to_regnamespace('uts') IS NULL"
+UTS_MIGRATION_DATABASE_URL="$local_url" refuses 'production launcher refuses --local alone' \
+  "$policy_error" /dev/null scripts/migrate.sh --local
+[[ $(local_query "$untouched") == t ]]
+echo 'PASS production refusal leaves the loopback schema and ledger untouched'
+
+cat >"$fixture/caller-preload.cjs" <<'JS'
+require('node:fs').writeFileSync(`${__filename}.ran`, 'preloaded');
+JS
+preload="--require=$fixture/caller-preload.cjs"
+NODE_OPTIONS="$preload" /usr/local/libexec/kilo/uts-migration-node --eval ''
+test -f "$fixture/caller-preload.cjs.ran"
+rm "$fixture/caller-preload.cjs.ran"
+NODE_OPTIONS="$preload" UTS_MIGRATION_DATABASE_URL="$local_url" \
+  refuses 'production launcher requires the pinned endpoint' "$policy_error" /dev/null \
+  scripts/migrate.sh --expect=
+test ! -e "$fixture/caller-preload.cjs.ran"
+[[ $(local_query "$untouched") == t ]]
+echo 'PASS production launcher ignores caller NODE_OPTIONS'
+
 local_cli >"$fixture/stdout"
 diff -u "$fixture/pending" "$fixture/stdout"
-[[ $(local_query "SELECT to_regnamespace('uts_migrations') IS NULL AND to_regnamespace('uts') IS NULL") == t ]]
+[[ $(local_query "$untouched") == t ]]
 echo 'PASS local command without --apply does not write'
 
 local_cli --apply >"$fixture/stdout"

@@ -1950,7 +1950,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 |---|---|
 | `migrations/` | Ordered SQL migrations, `NNNN_name.sql` |
 | `scripts/migrator.ts` | Applies the migrations and records each file's SHA-256 |
-| `scripts/migrate.ts` | Command-line entry point for the migrator |
+| `scripts/migrate.sh` | Production migration launcher |
 | `scripts/connection.ts` | Connection rules for the admin login: plaintext to loopback only, otherwise verified TLS |
 | `scripts/platform-access.ts`, `scripts/check-platform-access.ts` | Deploy-time check of the platform roles |
 | `scripts/local-db.sh` | Local Postgres 17 container for development and tests |
@@ -2483,10 +2483,15 @@ applied file.
 
 An operator runs the migrator (design section 5.2): a break-glass read of the admin login's password
 from `/admin/identity-store`, approved by a secret admin, and a run that raises the same alert as
-SQL-editor use. Run from the approved release checkout with the secure runner injecting
-`UTS_MIGRATION_DATABASE_URL` into the command's environment without printing it. The URL must use
-the direct identity-store endpoint on port 5432, with `sslmode=verify-full` and
-`sslrootcert=<Supabase Root 2021 CA file>`. Do not use a pooler or Hyperdrive.
+SQL-editor use. The only supported production entry point is `scripts/migrate.sh` in the approved
+release checkout. Install the repository's pinned Node release (see `.nvmrc`) at the fixed,
+administrator-managed path `/usr/local/libexec/kilo/uts-migration-node`, and install the checkout's
+locked dependencies before running. The secure runner injects `UTS_MIGRATION_DATABASE_URL` without
+printing it. The launcher starts Node with a fixed executable and a clean environment containing
+only the credential and a fixed `PATH`; do not invoke the TypeScript module or a package runner
+directly in production. The URL must use the direct identity-store endpoint on port 5432, with
+`sslmode=verify-full` and `sslrootcert=<Supabase Root 2021 CA file>`. Do not use a pooler or
+Hyperdrive.
 
 Before running, provision `~/.config/kilo/uts-migration-target.json` in the OS account's home
 directory, outside the checkout. The account must own the file and its parent directories under
@@ -2499,8 +2504,8 @@ pins independently of the credential URL; never derive them from it.
 Pass the reviewed, comma-separated filenames in order (`--expect=` for an empty list):
 
 ```sh
-pnpm --silent --filter cloudflare-uts db:migrate --expect="$expected_migrations"
-pnpm --silent --filter cloudflare-uts db:migrate --expect="$expected_migrations" --apply
+./services/uts/scripts/migrate.sh --expect="$expected_migrations"
+./services/uts/scripts/migrate.sh --expect="$expected_migrations" --apply
 ```
 
 The first command is a dry run. Both commands require the exact pending list and print only

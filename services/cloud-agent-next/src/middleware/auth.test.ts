@@ -276,6 +276,24 @@ describe('UTS session-reader admission', () => {
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
+  it('keeps the legacy status and body for a UTS-shaped bearer with a malformed org header when UTS is off', async () => {
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const token = await mint();
+    for (const mode of [undefined, 'legacy-only']) {
+      const { response } = await request(token, {
+        headers: { 'x-kilocode-organizationid': 'not-an-organization' },
+        overrides: { USER_BEARER_ACCEPT: mode },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    }
+    expect(validateKiloToken).toHaveBeenCalledTimes(2);
+  });
+
   it('admits only a scoped identity without reading NEXTAUTH_SECRET or doing warm feed I/O', async () => {
     const token = await mint();
     const { calls } = await fixture;

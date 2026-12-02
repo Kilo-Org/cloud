@@ -151,13 +151,16 @@ export const authMiddleware = createMiddleware<HonoContext>(
     try {
       const mode = c.env.USER_BEARER_ACCEPT;
       const acceptance = userBearerAcceptance(mode);
+      const utsEnabled = acceptance !== null && acceptance.uts;
       const token = extractBearerToken(authHeader ?? null);
-      const family = token === null ? null : userBearerFamily(token);
+      // A deployment that does not accept UTS keeps the legacy path untouched: it never classifies
+      // the bearer family nor validates the organization header.
+      const family = utsEnabled && token !== null ? userBearerFamily(token) : null;
       // Only these exact, single GET paths may carry a scoped user identity into tRPC.
-      const rawRequestOrg = c.req.header(ORGANIZATION_ID_HEADER);
+      const rawRequestOrg = utsEnabled ? c.req.header(ORGANIZATION_ID_HEADER) : undefined;
       const requestOrg =
         rawRequestOrg === undefined ? undefined : canonicalOrganizationId(rawRequestOrg);
-      if (rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
+      if (utsEnabled && rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
       }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);

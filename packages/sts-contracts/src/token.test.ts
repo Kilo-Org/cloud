@@ -253,6 +253,7 @@ describe('STS scope registry', () => {
           'web:byoc-credentials.write',
           'web:hosted-workspace-pull-requests.refresh',
           'web:bot-session.callback',
+          'web:cloud-agent-bot.authorize',
           'web:security-analysis.callback',
           'web:security-analysis.principal.resolve',
           'web:work-grant-link.validate',

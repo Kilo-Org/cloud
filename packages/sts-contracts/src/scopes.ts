@@ -835,6 +835,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_BYOC_CREDENTIALS_WRITE.scope,
       STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope,
       STS_WEB_BOT_SESSION_CALLBACK.scope,
+      'web:cloud-agent-bot.authorize',
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
       'web:security-analysis.principal.resolve',
       'web:work-grant-link.validate',

@@ -28,6 +28,8 @@ scopes:
   - web:byoc-credentials.write
   - web:hosted-workspace-pull-requests.refresh
   - web:bot-session.callback
+  - web:cloud-agent-bot.authorize
+  - web:bot-link.validate
   - web:security-analysis.callback
   - web:code-review.agent-callback
   - web:cloud-agent-automation.authorize

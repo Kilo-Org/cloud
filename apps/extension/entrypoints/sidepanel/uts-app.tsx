@@ -71,6 +71,31 @@ const grantOf = (status: UtsSessionStatus): AccountGrant | null =>
     ? { grantId: status.grantId, subject: status.subject }
     : null;
 
+function classifyOwnership({
+  grant,
+  legacyDetected,
+  legacyToken,
+  owner,
+  subject,
+}: {
+  grant: AccountGrant;
+  legacyDetected: boolean;
+  legacyToken: string | undefined;
+  owner: AccountGrant | null;
+  subject: string;
+}): 'different' | 'fresh' | 'same' | 'unknown' {
+  if (owner !== null) {
+    return owner.grantId === grant.grantId ? 'same' : 'different';
+  }
+  if (legacyToken === undefined) {
+    return 'fresh';
+  }
+  if (!legacyDetected) {
+    return 'unknown';
+  }
+  return legacyOwnership(legacyToken, subject);
+}
+
 const signedInGrantId = (state: ViewState): string =>
   state.kind === 'signedIn' ? state.grant.grantId : '';
 
@@ -255,9 +280,16 @@ export function UtsApp({
         // The cleaning state stays; Retry resumes it.
         return;
       }
+      if (reason === 'signout') {
+        const revoked = await signOutUts(target).catch(
+          () => ({ kind: 'revocationPending' }) as const
+        );
+        setState(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
+        return;
+      }
       setState(next ?? { kind: 'signedOut' });
     },
-    [queryClient]
+    [queryClient, target]
   );
 
   const retryCleanup = useCallback((): void => {
@@ -305,17 +337,13 @@ export function UtsApp({
         }
         const owner = await readOwner(storage).catch(() => null);
         const legacyAuth = await loadStoredAuth(storage).catch(() => null);
-        const legacyToken = legacyAuth?.token;
-        const ownership =
-          owner !== null
-            ? owner.grantId === grant.grantId
-              ? 'same'
-              : 'different'
-            : legacyToken === undefined
-              ? 'fresh'
-              : legacyRef.current
-                ? legacyOwnership(legacyToken, status.subject)
-                : 'unknown';
+        const ownership = classifyOwnership({
+          grant,
+          legacyDetected: legacyRef.current,
+          legacyToken: legacyAuth?.token,
+          owner,
+          subject: status.subject,
+        });
         if (ownership === 'different' || ownership === 'same') {
           if (ownership === 'different') {
             await runCleanup('switch', owner?.grantId ?? '', null);
@@ -410,7 +438,7 @@ export function UtsApp({
     const capture = new AbortController();
     operation.current = capture;
     void (async () => {
-      let status: UtsSessionStatus;
+      let status: UtsSessionStatus = { canSignOut: true, kind: 'unavailable' };
       try {
         status = await checkUtsSession(target, capture.signal);
       } catch {

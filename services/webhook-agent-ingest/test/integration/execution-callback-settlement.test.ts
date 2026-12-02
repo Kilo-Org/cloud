@@ -432,6 +432,27 @@ it.each(['legacy', 'sts'] as const)(
       callback_capability_expires_at: null,
     });
     await countSettlementWrites(request.trigger);
+    if (mode === 'sts') {
+      const headers = new Headers(target.headers);
+      headers.delete('x-callback-token');
+      headers.set('authorization', `Bearer ${await signCallback()}`);
+      headers.set('content-type', 'application/json');
+      const response = await SELF.fetch(`http://localhost${callbackPath}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          sessionId: prepared.sessionId,
+          cloudAgentSessionId: prepared.sessionId,
+          executionId: 'fixture',
+          status: 'completed',
+        }),
+      });
+      expect(response.status).toBe(403);
+      expect(await rawRow(request)).toEqual(before);
+      expect(await writeCount(request)).toBe(0);
+      return;
+    }
+
     const deliveries = observeCallbackQueue({
       STS: sts,
       CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: mode,
@@ -444,17 +465,12 @@ it.each(['legacy', 'sts'] as const)(
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]?.job.target).toEqual(target);
     const posted = wire.find(d => d.headers.get('x-webhook-request-id') === request.requestId);
-    expect(posted?.status).toBe(mode === 'legacy' ? 200 : 403);
-    expect(posted?.headers.has('x-callback-token')).toBe(mode === 'legacy');
-    expect(posted?.headers.has('authorization')).toBe(mode === 'sts');
+    expect(posted?.status).toBe(200);
+    expect(posted?.headers.has('x-callback-token')).toBe(true);
+    expect(posted?.headers.has('authorization')).toBe(false);
     expect(posted?.headers.has(CALLBACK_CAPABILITY_HEADER)).toBe(false);
-    if (mode === 'legacy') {
-      expect(await rawRow(request)).toMatchObject({ process_status: 'success' });
-      expect(await writeCount(request)).toBe(1);
-    } else {
-      expect(await rawRow(request)).toEqual(before);
-      expect(await writeCount(request)).toBe(0);
-    }
+    expect(await rawRow(request)).toMatchObject({ process_status: 'success' });
+    expect(await writeCount(request)).toBe(1);
   },
   20_000
 );

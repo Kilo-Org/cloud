@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateSessionTitle } from './generate-session-title.js';
 import type { Env } from '../types.js';
 
@@ -27,8 +27,23 @@ function setup() {
   return { env, run, persist, eligible };
 }
 
+function attemptEvent(attempt: number, durationMs: number, outcome: string) {
+  return JSON.stringify({
+    event: 'session_title_inference_attempt',
+    model: '@cf/zai-org/glm-4.7-flash',
+    attempt,
+    durationMs,
+    outcome,
+  });
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+});
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -44,6 +59,7 @@ describe('generateSessionTitle', () => {
     });
     expect(run).not.toHaveBeenCalled();
     expect(persist).not.toHaveBeenCalled();
+    expect(console.info).not.toHaveBeenCalled();
   });
 
   it('skips inference when workspace eligibility cannot be checked', async () => {
@@ -67,10 +83,18 @@ describe('generateSessionTitle', () => {
   });
 
   it('uses a small model and persists a normalized title for the owning session', async () => {
+    vi.useFakeTimers();
     const { env, run, persist } = setup();
-    run.mockResolvedValue({ response: ' "Fix login\n form validation" ' });
+    run.mockImplementation(
+      () =>
+        new Promise(resolve =>
+          setTimeout(resolve, 40, { response: ' "Fix login\n form validation" ' })
+        )
+    );
 
-    await generateSessionTitle(env, metadata, turn);
+    const task = generateSessionTitle(env, metadata, turn);
+    await vi.advanceTimersByTimeAsync(40);
+    await task;
 
     expect(run).toHaveBeenCalledExactlyOnceWith(
       '@cf/zai-org/glm-4.7-flash',
@@ -83,7 +107,7 @@ describe('generateSessionTitle', () => {
         temperature: 0,
         chat_template_kwargs: { enable_thinking: false },
       },
-      { signal: expect.any(AbortSignal) }
+      { signal: expect.any(AbortSignal), tags: ['cloud-agent-session-title'] }
     );
     expect(persist).toHaveBeenCalledExactlyOnceWith({
       sessionId: metadata.auth.kiloSessionId,
@@ -91,6 +115,7 @@ describe('generateSessionTitle', () => {
       cloudAgentSessionId: metadata.identity.sessionId,
       title: 'Fix login form validation',
     });
+    expect(console.info).toHaveBeenCalledExactlyOnceWith(attemptEvent(1, 40, 'success'));
   });
 
   it('reads a title from an OpenAI-style response', async () => {
@@ -187,13 +212,24 @@ describe('generateSessionTitle', () => {
     expect(persist).not.toHaveBeenCalled();
   });
 
-  it('retries a failed inference once', async () => {
+  it('records a provider rejection and retries once', async () => {
+    vi.useFakeTimers();
     const { env, run, persist } = setup();
-    run.mockRejectedValueOnce(new Error('unavailable'));
-    await generateSessionTitle(env, metadata, turn);
+    run.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) =>
+          setTimeout(reject, 25, new Error('Session title inference timed out'))
+        )
+    );
+    const task = generateSessionTitle(env, metadata, turn);
+    await vi.advanceTimersByTimeAsync(25);
+    await task;
     expect(run).toHaveBeenCalledTimes(2);
     expect(persist).toHaveBeenCalledTimes(1);
     expect(warn).not.toHaveBeenCalled();
+    expect(console.info).toHaveBeenCalledTimes(2);
+    expect(console.info).toHaveBeenNthCalledWith(1, attemptEvent(1, 25, 'provider_error'));
+    expect(console.info).toHaveBeenNthCalledWith(2, attemptEvent(2, 0, 'success'));
   });
 
   it.each([
@@ -205,12 +241,14 @@ describe('generateSessionTitle', () => {
     { choices: [] },
     { choices: [{ message: { content: '' } }] },
   ])('does not persist invalid output %j', async output => {
+    vi.useFakeTimers();
     const { env, run, persist } = setup();
     run.mockResolvedValue(output);
     await expect(generateSessionTitle(env, metadata, turn)).resolves.toBeUndefined();
     expect(run).toHaveBeenCalledTimes(1);
     expect(persist).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith('Session title model returned an invalid title');
+    expect(console.info).toHaveBeenCalledExactlyOnceWith(attemptEvent(1, 0, 'invalid_output'));
   });
 
   it('bounds stalled inference and ignores a late response', async () => {
@@ -223,13 +261,24 @@ describe('generateSessionTitle', () => {
       })
     );
     const task = generateSessionTitle(env, metadata, turn);
-    await vi.advanceTimersByTimeAsync(12_000);
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(console.info).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(console.info).toHaveBeenCalledExactlyOnceWith(attemptEvent(1, 6000, 'timeout'));
+    await vi.advanceTimersByTimeAsync(6000);
     await expect(task).resolves.toBeUndefined();
     complete({ response: 'Late title' });
     await Promise.resolve();
     expect(persist).not.toHaveBeenCalled();
     expect(run).toHaveBeenCalledTimes(2);
-    for (const call of run.mock.calls) expect(call[2].signal.aborted).toBe(true);
+    for (const call of run.mock.calls) {
+      expect(call[2].signal.aborted).toBe(true);
+      expect(call[2].tags).toEqual(['cloud-agent-session-title']);
+    }
+    expect(console.info).toHaveBeenCalledTimes(2);
+    expect(console.info).toHaveBeenNthCalledWith(2, attemptEvent(2, 6000, 'timeout'));
   });
 
   it('does not propagate persistence failures or regenerate a refused title', async () => {

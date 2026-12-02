@@ -14,24 +14,32 @@ import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-
  * did not opt in runs the legacy path whatever the mode. On an opted-in route, a mode that refuses
  * a family refuses it on every request, a request that needs more than one scope included:
  * `uts-only` and `disabled` refuse a legacy bearer there too.
+ * Both dual modes admit UTS. Only `legacy-and-uts` restricts legacy tokens to one audience;
+ * `legacy-and-uts-additive` keeps the `legacy-only` behavior for legacy tokens.
  */
 export const KILO_API_BEARER_ACCEPT_MODES = [
   'disabled',
   'legacy-only',
   'legacy-and-uts',
+  'legacy-and-uts-additive',
   'uts-only',
 ] as const;
 export type KiloApiBearerAcceptMode = (typeof KILO_API_BEARER_ACCEPT_MODES)[number];
 
 export const KILO_API_BEARER_ACCEPT_ENV = 'KILO_API_BEARER_ACCEPT';
 
-export type KiloApiBearerAcceptance = { legacy: boolean; uts: boolean };
+export type KiloApiBearerAcceptance = {
+  legacy: boolean;
+  singleLegacyAudience: boolean;
+  uts: boolean;
+};
 
 const ACCEPTANCE: Readonly<Record<KiloApiBearerAcceptMode, KiloApiBearerAcceptance>> = {
-  disabled: { legacy: false, uts: false },
-  'legacy-only': { legacy: true, uts: false },
-  'legacy-and-uts': { legacy: true, uts: true },
-  'uts-only': { legacy: false, uts: true },
+  disabled: { legacy: false, singleLegacyAudience: false, uts: false },
+  'legacy-only': { legacy: true, singleLegacyAudience: false, uts: false },
+  'legacy-and-uts': { legacy: true, singleLegacyAudience: true, uts: true },
+  'legacy-and-uts-additive': { legacy: true, singleLegacyAudience: false, uts: true },
+  'uts-only': { legacy: false, singleLegacyAudience: false, uts: true },
 };
 
 function isAcceptMode(value: string): value is KiloApiBearerAcceptMode {
@@ -101,8 +109,8 @@ export type KiloApiUtsRoute = {
 /**
  * A request whose parts need different scopes, such as a tRPC batch of procedures under two
  * scopes. A UTS token carries one scope, so it gets 403 while the mode admits UTS. A legacy bearer
- * follows the mode as on any opted-in request: it runs as before while the mode admits legacy
- * (`legacy-only`, `legacy-and-uts`) and is refused under `uts-only` and `disabled`.
+ * follows the mode as on any opted-in request: it runs the legacy path while the mode admits
+ * legacy and is refused under `uts-only` and `disabled`.
  */
 export const KILO_API_UTS_MIXED_SCOPES = { refusal: 'mixed_scopes' } as const;
 

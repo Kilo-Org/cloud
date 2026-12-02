@@ -1145,7 +1145,7 @@ export const autocommitCompletedDataSchema = z.object({
 export type AutocommitCompletedData = z.infer<typeof autocommitCompletedDataSchema>;
 
 export const cloudStatusDataSchema = z.object({
-  cloudStatus: cloudStatusSchema,
+  cloudStatus: cloudStatusSchema.nullable(),
 });
 export type CloudStatusData = z.infer<typeof cloudStatusDataSchema>;
 

@@ -37,7 +37,10 @@ export async function GET(request: NextRequest): Promise<Response> {
           text: 'A new sign-in is unavailable. Your current session has not ended.',
         });
   }
-  if (!isAppOriginRequest(setup, request, new URL(request.url)) || !isSameOriginNavigation(request)) {
+  if (
+    !isAppOriginRequest(setup, request, new URL(request.url)) ||
+    !isSameOriginNavigation(request)
+  ) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
   const secure = setup.appOrigin.startsWith('https://');

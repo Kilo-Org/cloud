@@ -1494,6 +1494,7 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.users.deleteNote': 'note_id',
   'admin.utsAccount.importAccount': 'userId',
   'admin.internalBotUsers.create': 'organizationId',
+  'admin.internalBotUsers.ensureCiBot': 'organizationId',
   'admin.salesDemo.reset': 'organizationId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',

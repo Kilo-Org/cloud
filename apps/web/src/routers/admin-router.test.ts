@@ -1081,3 +1081,32 @@ describe('admin.users.deleteNote step-up binding', () => {
     expect(await noteExists(noteB)).toBe(true);
   });
 });
+
+test('CI bot provisioning requires step-up bound to the requested payer organization', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    ADMIN_STEP_UP_ENABLED: 'true',
+  });
+  try {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id, { webSessionId: 'ci-bot-step-up' });
+
+    for (const organizationId of [crypto.randomUUID(), crypto.randomUUID()]) {
+      await expect(
+        caller.admin.internalBotUsers.ensureCiBot({ organizationId })
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          code: 'MFA_REQUIRED',
+          binding: expect.objectContaining({
+            actionClass: 'sensitive_write',
+            route: 'admin.internalBotUsers.ensureCiBot',
+            targetKind: 'organization',
+            targetId: organizationId,
+          }),
+        }),
+      });
+    }
+  } finally {
+    env.restore();
+  }
+});

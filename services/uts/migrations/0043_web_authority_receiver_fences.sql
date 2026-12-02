@@ -454,7 +454,8 @@ BEGIN
     OR NOT EXISTS (SELECT 1 FROM uts.web_authority_bootstrap_receipts AS receipt
       WHERE receipt.environment = p_environment AND receipt.subject = p_subject AND receipt.epoch = p_epoch
         AND receipt.source_version = p_source_version AND receipt.request_id = p_request_id
-        AND receipt.receipt_digest = digest AND receipt.expires_at > clock_timestamp())
+        AND receipt.receipt_digest = digest AND receipt.expires_at > clock_timestamp()
+        AND receipt.membership_digest = sha256(convert_to('[]', 'UTF8')))
   THEN RETURN false; END IF;
   INSERT INTO uts.web_authority_import_admissions (environment, subject, epoch, source_version, request_id, receipt_digest)
   VALUES (p_environment, p_subject, p_epoch, p_source_version, p_request_id, digest)

@@ -230,17 +230,35 @@ it('stages a contiguous 129-effect plan, retries a failed boundary publication a
     mutation_digest: digest,
     plan_digest: await authorityHoldPlanDigest(parts),
   };
-  async function part(offset: number, content = parts[offset / 64]) {
+  async function part(offset: number, content = parts[offset / 64], intentId = plan.intent_id) {
     if (content === undefined) throw new Error('missing fixture part');
     return await subjects.authorityHold({
       ...caller,
       action: 'prepare-chunk',
-      request: { ...plan, offset, effects_json: content },
+      request: { ...plan, intent_id: intentId, offset, effects_json: content },
     });
   }
   const head = effects[0]?.body;
   if (!head) throw new Error('missing first effect');
   const refused = { outcome: 'refused', error: 'intent_conflict' };
+  const abandoned = randomUUID();
+  expect(await part(0, parts[0], abandoned)).toMatchObject({ outcome: 'staged', next_offset: 64 });
+  expect(
+    await subjects.authorityHold({
+      ...caller,
+      action: 'cancel',
+      request: { subject, intent_id: abandoned },
+    })
+  ).toEqual({
+    outcome: 'canceled',
+    subject,
+    intent_id: abandoned,
+  });
+  expect(await part(64, parts[1], abandoned)).toMatchObject({
+    outcome: 'refused',
+    error: 'already_resolved',
+  });
+  await expect(part(63, parts[0])).rejects.toMatchObject({ sqlState: '22023' });
   expect(await part(128)).toEqual(refused);
   expect(await part(0)).toMatchObject({ outcome: 'staged', next_offset: 64 });
   expect(await part(0)).toMatchObject({ outcome: 'staged', next_offset: 64 });
@@ -348,11 +366,18 @@ it('admits only finalized exact snapshots and protects a newer snapshot from a l
         [caller.environment, caller.workload, subject, epoch, hash]
       )
     ).rows[0]?.admitted;
-  const finalized = await app.query<{ ok: boolean }>(
-    'SELECT uts.finalize_enrolled_bulk_import($1,$2,$3,$4,8,$5,$6) AS ok',
-    [caller.environment, caller.workload, subject, epoch, requestId, digest]
+  const finalize = () =>
+    app.query<{ ok: boolean }>(
+      'SELECT uts.finalize_enrolled_bulk_import($1,$2,$3,$4,8,$5,$6) AS ok',
+      [caller.environment, caller.workload, subject, epoch, requestId, digest]
+    );
+  expect(await reserve()).toBe(false);
+  expect((await finalize()).rows).toEqual([{ ok: false }]);
+  await owner.query(
+    "UPDATE uts.web_authority_bootstrap_receipts SET membership_digest = sha256(convert_to('[]', 'UTF8')) WHERE subject = $1",
+    [subject]
   );
-  expect(finalized.rows).toEqual([{ ok: true }]);
+  expect((await finalize()).rows).toEqual([{ ok: true }]);
   await owner.query('DELETE FROM uts.web_authority_bootstrap_receipts WHERE subject = $1', [
     subject,
   ]);
@@ -399,13 +424,13 @@ it('marks an exact SSO replay but refuses to treat changed or stale policies as 
       workosConnectionIds: input.workosConnectionIds.toReversed(),
     })
   ).toMatchObject({ outcome: 'already_applied', exact: true });
-  expect(await subjects.syncSsoOrganization({ ...input, workosConnectionIds: [] })).toMatchObject({
+  expect(await subjects.syncSsoOrganization({ ...input, workosConnectionIds: [] })).toEqual({
     outcome: 'already_applied',
-    exact: false,
+    feedEntries: [],
   });
   expect(
     await subjects.syncSsoOrganization({ ...input, operationId: randomUUID(), sourceVersion: 11 })
-  ).toMatchObject({ outcome: 'already_applied', exact: false });
+  ).toEqual({ outcome: 'already_applied', feedEntries: [] });
   expect(await subjects.syncSsoOrganization(input)).toMatchObject({
     outcome: 'already_applied',
     exact: true,
@@ -425,22 +450,33 @@ it('cannot renew an older, expired, or late-committing heartbeat past its own cu
   expect(await renew(Date.now() + 20_000, 4)).toBe(false);
 
   const waiter = await database.connect('uts_app_b');
+  const waiterPid = (await waiter.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]
+    ?.pid;
   await owner.query('BEGIN');
   let delayed: Promise<boolean | undefined> | undefined;
+  let queued = false;
   try {
     await owner.query(
       "SELECT 1 FROM uts.web_authority_readiness WHERE environment = 'development' FOR UPDATE"
     );
     const queuedCutoff = Date.now() + 150;
     delayed = renew(queuedCutoff, 4, waiter);
+    for (let attempt = 0; attempt < 500 && !queued; attempt++) {
+      const lock = await owner.query<{ blocked: boolean }>(
+        'SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked',
+        [waiterPid]
+      );
+      queued = lock.rows[0]?.blocked === true;
+    }
     await owner.query('SELECT pg_sleep_until(to_timestamp($1::numeric / 1000))', [
       queuedCutoff + 10,
     ]);
   } finally {
     await owner.query('COMMIT');
   }
+  expect(queued).toBe(true);
   expect(await delayed).toBe(false);
-  const lateCutoff = Date.now() + 150;
+  const lateCutoff = Date.now() + 300;
   await app.query('BEGIN');
   try {
     expect(await renew(lateCutoff, 5)).toBe(true);

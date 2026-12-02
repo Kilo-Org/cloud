@@ -123,7 +123,7 @@ export type SyncRow =
       feedEntries: FeedEntry[];
       mailboxAction?: 'confirm_with_existing_method';
       mailboxMove?: 'unconfirmed';
-      exact?: boolean;
+      exact?: true;
     }
   | {
       outcome: 'refused';
@@ -494,7 +494,9 @@ export function identityStoreSubjects(
         ],
         SsoRowSchema
       );
-      return row.outcome === 'retry_later' ? row : { ...row, feedEntries: [] };
+      return row.outcome === 'retry_later'
+        ? row
+        : { outcome: row.outcome, feedEntries: [], ...(row.exact ? { exact: true } : {}) };
     },
 
     async authorityHold(input) {

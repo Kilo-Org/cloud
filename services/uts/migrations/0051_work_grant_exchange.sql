@@ -59,7 +59,9 @@ BEGIN
   IF p_principal = 'webhook_bot' OR (p_principal = 'security_actor' AND p_org IS NOT NULL) THEN
     SELECT role INTO member_role FROM uts.org_memberships
     WHERE account_id = live.account_id AND org_id = p_org AND status = 'active';
-    IF member_role IS NULL OR member_role NOT IN ('owner', 'admin')
+    IF member_role IS NULL
+      OR (p_principal = 'security_actor' AND member_role NOT IN ('owner', 'admin', 'billing_manager'))
+      OR (p_principal = 'webhook_bot' AND member_role NOT IN ('owner', 'admin'))
       OR (p_principal = 'webhook_bot' AND NOT EXISTS (
         SELECT FROM uts.accounts AS account
         JOIN uts.org_memberships AS membership ON membership.account_id = account.id
@@ -144,7 +146,9 @@ BEGIN
     AND authorizer.status = 'active' AND NOT uts.subject_revoked_since(g.account_id, g.created_at)
     AND (g.org_id IS NULL OR (
       member.status = 'active' AND uts.role_allows_scopes(ARRAY[p_scope], member.role)
-      AND (s.principal = 'session' OR member.role IN ('owner', 'admin'))
+      AND (s.principal = 'session'
+        OR member.role IN ('owner', 'admin')
+        OR (s.principal = 'security_actor' AND member.role = 'billing_manager'))
       AND (sso.enforcement IS DISTINCT FROM 'required' OR EXISTS (
         SELECT FROM uts.sso_connections AS connection
         WHERE connection.org_id = g.org_id AND connection.status = 'active'
@@ -172,7 +176,8 @@ BEGIN
   ELSE
     subject_id := source.account_id;
   END IF;
-  IF subject_id IS DISTINCT FROM source.account_id AND NOT EXISTS (
+  IF (source.principal = 'webhook_bot' OR (source.principal = 'security_actor' AND org_id IS NOT NULL))
+    AND NOT EXISTS (
     SELECT FROM uts.accounts AS account
     JOIN uts.org_memberships AS member ON member.account_id = account.id
     WHERE account.id = subject_id AND account.status = 'active'

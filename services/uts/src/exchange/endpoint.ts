@@ -85,7 +85,7 @@ export type ExchangeService = {
   keys: AccessTokenKeys;
   windows: ExchangeWindows;
   now: () => number;
-  work?: WorkGrantService;
+  work?: WorkGrantService | undefined;
   runtime?: {
     store: RuntimeDelegations;
     pepperTag: (id: string) => Promise<Uint8Array | null>;
@@ -109,6 +109,7 @@ type SubjectCheck =
   | { status: 'unavailable' };
 
 const FORBIDDEN_PARAMS = ['actor_token', 'actor_token_type', 'audience', 'client_id'] as const;
+const FORBIDDEN_WORK_PARAMS = ['session_deadline', 'user_id', 'account_id', 'sub', 'org', 'payer'] as const;
 
 function invalidClient(description: string): Response {
   return oauthError('invalid_client', 401, description, { 'WWW-Authenticate': 'Bearer' });
@@ -245,15 +246,16 @@ export async function handleTokenExchange(
   if (policy.source !== 'access_token') {
     const parsedId = z.uuid().safeParse(subjectToken);
     const target = UtsWorkGrantTargetSchema.safeParse(one(params, 'target'));
-    if (!parsedId.success || !target.success || params.one('session_deadline').status !== 'absent') {
+    if (!parsedId.success || !target.success || FORBIDDEN_WORK_PARAMS.some(name => params.one(name).status !== 'absent')) {
       return oauthError('invalid_request', 400, 'a work grant identifier and exact target are required');
     }
-    if (exchange.work === undefined) return oauthError('invalid_grant', 400, 'work source exchange is disabled');
+    const service = exchange.work;
+    if (service === undefined) return oauthError('invalid_grant', 400, 'work source exchange is disabled');
     const subjectWait = exchangeRetryAfter(exchange.windows, 'subject', parsedId.data, exchange.now());
     if (subjectWait !== null) return slowDown('subject', subjectWait);
     return await exchangeWorkSource({
       config, now: nowSeconds, maximumLifetime: scopeEntry.maxLifetimeSeconds,
-      actor, rule: policy, grantId: parsedId.data, target: target.data, service: exchange.work, sign: deps.sign,
+      actor, rule: policy, grantId: parsedId.data, target: target.data, service, sign: deps.sign,
     });
   }
   let deadline: number | undefined;

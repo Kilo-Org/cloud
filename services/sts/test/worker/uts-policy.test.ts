@@ -41,21 +41,16 @@ describe('the uts policy', () => {
     'grants exactly the UTS runtime secrets over a worker binding in %s, from /workloads/uts',
     environment => {
       const policy = policyFor(environment, 'uts');
+      const production = environment === 'production';
       expect(policy).toEqual({
         workload: 'uts',
         environments: ['staging', 'production'],
         identity: { kind: 'worker-binding' },
-        secrets: UTS_SECRETS,
-        audiences: [],
-        scopes: [],
+        secrets: production ? [...UTS_SECRETS, 'UTS_RUNTIME_DELEGATION_PEPPER'] : UTS_SECRETS,
+        audiences: production ? ['web'] : [],
+        scopes: production ? ['web:security-analysis.principal.resolve'] : [],
         dynamic: [],
-        environmentGrants: {
-          production: {
-            audiences: ['web'],
-            scopes: ['web:security-analysis.principal.resolve'],
-            secrets: ['UTS_RUNTIME_DELEGATION_PEPPER'],
-          },
-        },
+        environmentGrants: {},
       });
       if (policy === null) throw new Error('expected the uts policy');
       expect(bundleFolder(policy)).toEqual({ root: '/workloads', path: '/workloads/uts' });

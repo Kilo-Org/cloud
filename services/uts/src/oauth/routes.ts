@@ -308,14 +308,13 @@ export function oauthService(
               keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
               windows: exchangeWindows,
               now: Date.now,
-              ...(env.UTS_WORK_SOURCES === 'on' ? {
-                get work() {
-                  return {
-                    store: workSources(binding.connectionString, ctx),
-                    resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
-                  };
-                },
-              } : {}),
+              get work() {
+                if (env.UTS_WORK_SOURCES !== 'on') return undefined;
+                return {
+                  store: workSources(binding.connectionString, ctx),
+                  resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
+                };
+              },
               get runtime() {
                 return {
                   store: runtimeDelegations(binding.connectionString, ctx),

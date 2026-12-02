@@ -190,6 +190,8 @@ describe('work source exchange', () => {
     expect(await errorOf(otherTarget)).toBe('invalid_grant');
     const otherActor = await exchangeBound(grant, { scope: 'cloud-agent-next:webhook.org-bot.execute' });
     expect(await errorOf(otherActor)).toBe('invalid_scope');
+    const override = await exchangeBound(grant, { user_id: 'exchange/some-other-user' });
+    expect(await errorOf(override)).toBe('invalid_request');
   });
 });
 
@@ -292,7 +294,7 @@ describe('the broker exchange', () => {
     ['an invalid STS token', { status: 'invalid' }, 401, 'invalid_client'],
     [
       'another workload',
-      { status: 'verified', caller: { workload: 'web', scope: 'uts:token-exchange' } },
+      { status: 'verified', caller: { workload: 'unknown-workload', scope: 'uts:token-exchange' } },
       401,
       'invalid_client',
     ],

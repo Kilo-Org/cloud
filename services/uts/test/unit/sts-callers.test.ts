@@ -291,50 +291,54 @@ describe('the PAT lookup HTTP boundary', () => {
     ['production', 'ai-gateway', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE],
     ['staging', 'web', KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE],
     ['staging', 'ai-gateway', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE],
-  ] as const)('serves %s %s only its own live PATs', async (environment, workload, audience, scope) => {
-    const token = await stsToken(workload, UTS_PAT_LOOKUP_SCOPE, { environment });
-    const row: PatRow = {
-      patId: crypto.randomUUID(),
-      accountId: 'oauth/test-subject',
-      audience,
-      scope,
-      orgId: crypto.randomUUID(),
-      expiresAt: new Date(Date.now() + 60_000),
-    };
-    const rows: Record<string, PatRow> = {
-      [hash]: row,
-      [audienceMismatch]: { ...row, audience: 'uts' },
-      [scopeMismatch]: { ...row, scope: 'uts:probe.read' },
-      [expired]: { ...row, expiresAt: new Date(0) },
-    };
-    const find = (value: string) => handlePatLookup(request(token, JSON.stringify({ hash: value })), {
-      environment,
-      callers: callers(environment).patLookupCallers,
-      lookup: key => lookupPatHash(key, async bytes => rows[hexOfHash(bytes)] ?? null, 3),
-    });
-    const response = await find(hash);
-    expect(response.status).toBe(200);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({
-      status: 'found',
-      record: {
-        patId: row.patId,
-        subject: row.accountId,
+  ] as const)(
+    'serves %s %s only its own live PATs',
+    async (environment, workload, audience, scope) => {
+      const token = await stsToken(workload, UTS_PAT_LOOKUP_SCOPE, { environment });
+      const row: PatRow = {
+        patId: crypto.randomUUID(),
+        accountId: 'oauth/test-subject',
         audience,
         scope,
-        org: row.orgId,
-        expiresAt: Math.floor(row.expiresAt.getTime() / 1000),
-      },
-    });
-    for (const other of [unknown, audienceMismatch, scopeMismatch, expired]) {
-      const notFound = await find(other);
-      expect(notFound.status).toBe(200);
-      expect(notFound.headers.get('cache-control')).toBe('no-store');
-      expect(await notFound.text()).toBe('{"status":"not_found"}');
+        orgId: crypto.randomUUID(),
+        expiresAt: new Date(Date.now() + 60_000),
+      };
+      const rows: Record<string, PatRow> = {
+        [hash]: row,
+        [audienceMismatch]: { ...row, audience: 'uts' },
+        [scopeMismatch]: { ...row, scope: 'uts:probe.read' },
+        [expired]: { ...row, expiresAt: new Date(0) },
+      };
+      const find = (value: string) =>
+        handlePatLookup(request(token, JSON.stringify({ hash: value })), {
+          environment,
+          callers: callers(environment).patLookupCallers,
+          lookup: key => lookupPatHash(key, async bytes => rows[hexOfHash(bytes)] ?? null, 3),
+        });
+      const response = await find(hash);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({
+        status: 'found',
+        record: {
+          patId: row.patId,
+          subject: row.accountId,
+          audience,
+          scope,
+          org: row.orgId,
+          expiresAt: Math.floor(row.expiresAt.getTime() / 1000),
+        },
+      });
+      for (const other of [unknown, audienceMismatch, scopeMismatch, expired]) {
+        const notFound = await find(other);
+        expect(notFound.status).toBe(200);
+        expect(notFound.headers.get('cache-control')).toBe('no-store');
+        expect(await notFound.text()).toBe('{"status":"not_found"}');
+      }
+      rows[hash] = { ...row, expiresAt: new Date(0) };
+      expect(await (await find(hash)).json()).toEqual({ status: 'not_found' });
     }
-    rows[hash] = { ...row, expiresAt: new Date(0) };
-    expect(await (await find(hash)).json()).toEqual({ status: 'not_found' });
-  });
+  );
 
   it('rejects missing or invalid STS credentials, an unrelated scope and a look-alike workload', async () => {
     const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
@@ -373,13 +377,19 @@ describe('the PAT lookup HTTP boundary', () => {
     const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
     const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
     const deps = { ...productionLookup(), lookup };
-    const extraField = request(token, JSON.stringify({ hash, scope: KILO_GATEWAY_INFERENCE_SCOPE }));
-    const oversized = request(token, new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode(' '.repeat(129)));
-        controller.close();
-      },
-    }));
+    const extraField = request(
+      token,
+      JSON.stringify({ hash, scope: KILO_GATEWAY_INFERENCE_SCOPE })
+    );
+    const oversized = request(
+      token,
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(' '.repeat(129)));
+          controller.close();
+        },
+      })
+    );
     for (const invalid of [extraField, oversized]) {
       expect((await handlePatLookup(invalid, deps)).status).toBe(400);
     }
@@ -401,14 +411,21 @@ describe('the PAT lookup HTTP boundary', () => {
   }, 7000);
 
   it('does not log or return a hash quoted by a failed lookup', async () => {
-    const logs = (['log', 'info', 'debug', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => {}));
+    const logs = (['log', 'info', 'debug', 'warn', 'error'] as const).map(level =>
+      vi.spyOn(console, level).mockImplementation(() => {})
+    );
     try {
       const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
       const response = await handlePatLookup(request(token), {
         ...productionLookup(),
-        lookup: key => lookupPatHash(key, async bytes => {
-          throw new Error(`failed on ${hexOfHash(bytes)}`);
-        }, 3),
+        lookup: key =>
+          lookupPatHash(
+            key,
+            async bytes => {
+              throw new Error(`failed on ${hexOfHash(bytes)}`);
+            },
+            3
+          ),
       });
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });

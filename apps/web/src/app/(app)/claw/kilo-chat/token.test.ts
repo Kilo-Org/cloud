@@ -64,15 +64,18 @@ it('reuses a ten-minute UTS token instead of refetching it on every call', async
   expect(mockFetch).toHaveBeenCalledTimes(2);
 });
 
-it.each(['legacy', 'uts'] as const)('does not use a warmed %s Chat token for Event', async issuer => {
-  mockFetch
-    .mockResolvedValueOnce(issuer === 'legacy' ? chatLegacy('chat-token') : uts('chat-token'))
-    .mockResolvedValueOnce(uts('event-token'));
+it.each(['legacy', 'uts'] as const)(
+  'does not use a warmed %s Chat token for Event',
+  async issuer => {
+    mockFetch
+      .mockResolvedValueOnce(issuer === 'legacy' ? chatLegacy('chat-token') : uts('chat-token'))
+      .mockResolvedValueOnce(uts('event-token'));
 
-  expect(await getKiloChatToken(issuer)).toBe('chat-token');
-  expect(await getKiloChatEventServiceToken()).toBe('event-token');
-  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
-});
+    expect(await getKiloChatToken(issuer)).toBe('chat-token');
+    expect(await getKiloChatEventServiceToken()).toBe('event-token');
+    expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
+  }
+);
 
 it('coalesces Event callers without waiting for the Chat mint', async () => {
   const chat = deferred();

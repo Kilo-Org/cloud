@@ -1,0 +1,15 @@
+# Only the UTS login rotation object uses this binding. App, PAT and reader runtime code use
+# Hyperdrive and cannot read these credentials through the ordinary `uts` bundle.
+workload: uts-login-rotation
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - UTS_HYPERDRIVE_SWITCH_TOKEN
+  - UTS_DB_LOGIN_SEED_APP_A
+  - UTS_DB_LOGIN_SEED_APP_B
+  - UTS_DB_LOGIN_SEED_PAT_A
+  - UTS_DB_LOGIN_SEED_PAT_B
+  - UTS_DB_LOGIN_SEED_READER_A
+  - UTS_DB_LOGIN_SEED_READER_B

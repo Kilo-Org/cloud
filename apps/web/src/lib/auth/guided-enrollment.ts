@@ -101,8 +101,7 @@ export async function completeGuidedEnrollment({
   const imported = await createUtsAccountOperator(connection).importAccount(state.snapshot);
   if (imported.outcome === 'unavailable' || imported.outcome === 'retry_later')
     return 'unavailable';
-  if (imported.outcome !== 'imported' && imported.outcome !== 'already_imported')
-    return 'refused';
+  if (imported.outcome !== 'imported' && imported.outcome !== 'already_imported') return 'refused';
   if (flow === null) return 'completed';
   const prepared = await prepareGuidedResume({
     flow_id: flow,

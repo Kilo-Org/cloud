@@ -9,8 +9,8 @@ it.each(['fresh', 'upgraded'] as const)(
     const db = await TestDatabase.create(mode === 'fresh' ? 'template' : 'empty');
     try {
       const upgrade = mode === 'upgraded' ? await loadMigrations() : undefined;
-      const migrationIndex = upgrade?.findIndex(
-        ({ name }) => name.endsWith('_bound_guided_import.sql')
+      const migrationIndex = upgrade?.findIndex(({ name }) =>
+        name.endsWith('_bound_guided_import.sql')
       );
       const predecessor = upgrade?.slice(0, migrationIndex);
       const admin = await db.connect();

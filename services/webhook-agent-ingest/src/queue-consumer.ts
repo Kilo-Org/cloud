@@ -11,7 +11,8 @@ import { classifyInitiateResponse } from './initiate-response';
 import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
-import { prepareExecutionCallbackTarget } from './util/callback-target';
+import { deriveCallbackToken } from '@kilocode/worker-utils';
+import { CALLBACK_CAPABILITY_HEADER, issueCallbackCapability } from './util/callback-capability';
 import {
   isSelectableSandboxAllocation,
   normalizeSandboxAllocation,
@@ -318,10 +319,9 @@ async function processWebhookMessage(
   let sessionCreated = false;
   let canRetryInitiate = false;
   let cloudAgentSessionId: string | null = null;
-  // True from when a captured request enters the Cloud Agent path until this delivery's claim
-  // (TriggerDO.claimDispatch) confirms. Until then any failure write may only fail a row that is
-  // still `captured` or holds this delivery's own claim, never one another delivery claimed.
-  let awaitingClaim = false;
+  // An unread request may already belong to another delivery. Use the conditional failure
+  // write until this delivery knows its path or has confirmed its own session claim.
+  let awaitingClaim = true;
   // The session id and capability hash this delivery is claiming the request with, once prepared.
   let claimingDispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null;
   let isExistingChatDelivery = false;
@@ -384,6 +384,7 @@ async function processWebhookMessage(
 
     if (triggerConfig.targetType === 'cloud_agent_chat') {
       isExistingChatDelivery = true;
+      awaitingClaim = false;
       if (request.processStatus === 'captured' || request.processStatus === 'inprogress') {
         await deliverExistingChatMessage(
           env,
@@ -410,6 +411,7 @@ async function processWebhookMessage(
     }
 
     if (triggerConfig.targetType === 'kiloclaw_chat') {
+      awaitingClaim = false;
       if (triggerConfig.executionUserId != null) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution is not supported for KiloClaw triggers'
@@ -445,10 +447,27 @@ async function processWebhookMessage(
 
     const internalSecret = readSecret(env, 'INTERNAL_API_SECRET');
     if (cloudAgentSessionId === null) {
-      const [internalApiSecret, callback] = await Promise.all([
+      const [internalApiSecret, callbackTokenSecret] = await Promise.all([
         internalSecret,
-        prepareExecutionCallbackTarget(env, webhook),
+        readSecret(env, 'CALLBACK_TOKEN_SECRET'),
       ]);
+      const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
+      const callbackToken = await deriveCallbackToken({
+        secret: callbackTokenSecret,
+        scope: 'webhook-execution-callback',
+        resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+      });
+      const callbackCapability = await issueCallbackCapability();
+      const callbackTarget = {
+        url: callbackUrl,
+        headers: {
+          'X-Callback-Token': callbackToken,
+          [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
+          'x-webhook-namespace': webhook.namespace,
+          'x-webhook-trigger-id': webhook.triggerId,
+          'x-webhook-request-id': webhook.requestId,
+        },
+      };
       const renderedPrompt = renderPromptTemplate(triggerConfig.promptTemplate, {
         body: request.body,
         method: request.method,
@@ -487,7 +506,7 @@ async function processWebhookMessage(
         mode: triggerMode,
         model: triggerModel,
         githubRepo: triggerGithubRepo,
-        callbackTarget: callback.target,
+        callbackTarget,
         ...(triggerProfileId ? { profileId: triggerProfileId } : {}),
         createdOnPlatform: request.method === 'SCHEDULED' ? 'scheduled' : 'webhook',
       };
@@ -525,7 +544,7 @@ async function processWebhookMessage(
         mode: triggerMode,
         model: triggerModel,
         githubRepo: triggerGithubRepo,
-        callbackUrl: callback.target.url,
+        callbackUrl,
       });
 
       let prepareResponse: Response;
@@ -595,7 +614,7 @@ async function processWebhookMessage(
       canRetryInitiate = true;
       const dispatch = {
         cloudAgentSessionId: prepareResult.result.data.cloudAgentSessionId,
-        capabilityHash: callback.capabilityHash,
+        capabilityHash: callbackCapability.hash,
       };
       claimingDispatch = dispatch;
       const claim = await withDORetry(
@@ -603,7 +622,7 @@ async function processWebhookMessage(
         async (doStub): Promise<DispatchClaimResult> =>
           await doStub.claimDispatch(webhook.requestId, {
             ...dispatch,
-            capabilityExpiresAt: callback.capabilityExpiresAt,
+            capabilityExpiresAt: callbackCapability.expiresAt,
             startedAt: new Date().toISOString(),
           }),
         'claimDispatch'

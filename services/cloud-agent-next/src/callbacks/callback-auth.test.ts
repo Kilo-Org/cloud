@@ -124,6 +124,7 @@ describe('callbackAuth', () => {
       url: WEBHOOK_URL,
       headers: {
         'X-Callback-Token': 'derived',
+        'X-Webhook-Callback-Capability': 'binding-credential',
         authorization: 'stale',
         'x-webhook-namespace': 'ns',
         'x-webhook-trigger-id': 'trigger',
@@ -153,54 +154,11 @@ describe('callbackAuth', () => {
     });
   });
 
-  it.each([undefined, 'stored-capability'])(
-    'preserves the credential of a stored webhook target under sts-preserve-legacy (%j)',
-    async capability => {
-      const STS = mintBinding();
-      const headers: Record<string, string> = {
-        'X-cAllBack-ToKeN': 'derived',
-        'x-webhook-request-id': 'request',
-      };
-      if (capability !== undefined) headers['x-webhook-callback-capability'] = capability;
-      const env = { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts-preserve-legacy' };
-      expect(
-        await callbackAuth(env, {
-          url: WEBHOOK_URL,
-          headers: { ...headers, aUthorization: 'stale' },
-        })
-      ).toEqual({ kind: 'headers', headers: { 'Content-Type': 'application/json', ...headers } });
-      expect(STS.mintTokens).not.toHaveBeenCalled();
-    }
-  );
-
-  it('uses the existing scoped STS arm for a capability-only webhook target', async () => {
-    const STS = mintBinding();
-    const target = {
-      url: WEBHOOK_URL,
-      headers: { 'x-webhook-callback-capability': 'stored-capability' },
-    };
-    const env = { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts-preserve-legacy' };
-    expect(await callbackAuth(env, target)).toEqual({
-      kind: 'headers',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-webhook-callback-capability': 'stored-capability',
-        Authorization: `Bearer ${MINTED}`,
-      },
-    });
-    expect(STS.mintTokens).toHaveBeenCalledWith({
-      tokens: [
-        { audience: 'webhook-agent-ingest', scope: 'webhook-agent-ingest:execution.callback' },
-      ],
-    });
-  });
-
   it('applies each receiver switch only to its own routes', async () => {
     const STS = mintBinding();
     const env = {
       STS,
       CALLBACK_SENDER_AUTH_WEB: undefined,
-      CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts-preserve-legacy',
       CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'sts',
     };
 

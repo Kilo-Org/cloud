@@ -3,7 +3,6 @@ import {
   fitCallbackJobToQueueLimit,
   type CallbackJobQueueFitResult,
 } from '../../callbacks/queue-payload.js';
-import { sealCallbackTarget } from '../../callbacks/capability-seal.js';
 import { isWorkspaceCallbackTargetUrl } from '@kilocode/worker-utils/cloud-agent-authority';
 import { createMessageId, isCanonicalMessageId } from '../../session/message-id.js';
 import {
@@ -43,7 +42,6 @@ export type MessageCallbacksDependencies = {
   storage: CallbackStorage;
   getMetadata: () => SessionMetadata | null;
   getCallbackQueue: () => CallbackQueue | undefined;
-  readCallbackSealSecret?: () => Promise<string>;
   getAssistantAnswerForUserMessage: (
     sessionId: string,
     kiloSessionId: string,
@@ -449,20 +447,7 @@ export function createMessageCallbacks(
       }
 
       try {
-        if ('type' in parsed.job) {
-          await queue.send(parsed.job);
-        } else {
-          const target = await sealCallbackTarget(
-            parsed.job.target,
-            parsed.job.payload.cloudAgentSessionId,
-            dependencies.readCallbackSealSecret
-          );
-          if (target !== parsed.job.target) {
-            reserved.job = { ...parsed.job, target };
-            storage.kv.put(key, reserved);
-          }
-          await queue.send(reserved.job);
-        }
+        await queue.send(parsed.job);
         storage.kv.delete(key);
       } catch {
         if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {

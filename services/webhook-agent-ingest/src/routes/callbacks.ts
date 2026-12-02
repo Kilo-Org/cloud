@@ -69,7 +69,7 @@ async function legacyCheck(
 }
 
 /**
- * The per-request check for STS and binding callbacks. The capability must be live for this exact
+ * The per-request check for binding callbacks. The capability must be live for this exact
  * request, namespace and trigger; it never admits on its own.
  */
 async function capabilityCheck(
@@ -98,7 +98,6 @@ async function capabilityCheck(
   return c.json(resError('Forbidden'), 403);
 }
 
-// Binding and STS callers must also prove the capability of the request they name.
 async function authenticate(
   c: Context<HonoContext>,
   resource: CallbackResource
@@ -122,12 +121,11 @@ async function authenticate(
   if (authorization !== null && c.req.header(CALLBACK_TOKEN_HEADER) !== undefined) {
     return mixedCredentials(c.env);
   }
-  const stsRefusal = await executionCallbackStsCheck({
+  return executionCallbackStsCheck({
     env: c.env,
     authorization,
     waitUntil: promise => c.executionCtx.waitUntil(promise),
   });
-  return stsRefusal ?? capabilityCheck(c, resource);
 }
 
 const callbacks = new Hono<HonoContext>();

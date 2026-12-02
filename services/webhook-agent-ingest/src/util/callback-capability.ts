@@ -1,11 +1,8 @@
-/** A random per-request proof. Store only its hash in the claimed row; never put the value in a URL. */
+/** A random per-request proof for binding delivery. Only its hash lives in the receiver row. */
 export const CALLBACK_CAPABILITY_HEADER = 'x-webhook-callback-capability';
 
-/** Legacy-compatible dispatches issue a timed capability; its expiry is not a drain signal. */
+/** Binding capabilities expire after seven days. Expiry is not a drain signal. */
 export const CALLBACK_CAPABILITY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-/** Reserved stored expiry for a capability valid for as long as its exact request row exists. */
-export const REQUEST_LIFETIME_CAPABILITY = -1;
 
 const CAPABILITY_BYTES = 32;
 /** base64url of 32 bytes, unpadded. */

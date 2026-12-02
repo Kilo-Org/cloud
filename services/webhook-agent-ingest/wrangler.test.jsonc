@@ -12,10 +12,7 @@
     "unhandled_rejection_after_microtask_checkpoint",
   ],
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
-  "vars": {
-    "WORKER_URL": "https://cloud-agent.test",
-    "NEXTAUTH_SECRET": "synthetic-callback-sealing-fixture",
-  },
+  "vars": { "WORKER_URL": "https://cloud-agent.test" },
 
   // Durable Objects
   "durable_objects": {

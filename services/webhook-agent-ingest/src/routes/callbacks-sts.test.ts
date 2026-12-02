@@ -231,85 +231,20 @@ describe('execution callback credential accept mode', () => {
 describe.each(['legacy-and-sts', 'sts-only'])('execution callback under %s', mode => {
   const vars = { ...STS_VARS, EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode };
 
-  it('accepts a cloud-agent-next token with the live capability of the named request', async () => {
+  it('accepts a cloud-agent-next token for the claimed session without a capability', async () => {
     const h = await harness(vars);
-    const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
+    const response = await post(h.env, { bearer: await stsToken() });
     expect(response.status).toBe(200);
     expect(h.updateRequest).toHaveBeenCalledWith(
       REQUEST_ID,
       expect.objectContaining({ process_status: 'success' })
     );
-    expect(h.hasLiveCallbackCapability).toHaveBeenCalledWith(
-      REQUEST_ID,
-      await hashCallbackCapability(h.capability)
-    );
-    expect(h.secretGet).not.toHaveBeenCalled();
-  });
-
-  it('refuses a valid token without a capability', async () => {
-    const h = await harness(vars);
-    const response = await post(h.env, { bearer: await stsToken() });
-    expect(response.status).toBe(403);
-    expect(response.headers.get('www-authenticate')).toBeNull();
-    expect(h.updateRequest).not.toHaveBeenCalled();
-    expect(h.secretGet).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['a malformed capability', 'not-a-capability'],
-    ['a different well-formed capability', 'A'.repeat(43)],
-  ])('refuses a valid token with %s', async (_name, capability) => {
-    const h = await harness(vars);
-    const response = await post(h.env, { bearer: await stsToken(), capability });
-    expect(response.status).toBe(403);
-    expect(h.updateRequest).not.toHaveBeenCalled();
-  });
-
-  it('refuses the capability of one request presented for another request', async () => {
-    const h = await harness(vars);
-    const other = await issueCallbackCapability();
-    h.rows.set(`${NAMESPACE}/${TRIGGER_ID}|request-2`, other);
-    const response = await post(
-      h.env,
-      { bearer: await stsToken(), capability: h.capability },
-      { requestId: 'request-2' }
-    );
-    expect(response.status).toBe(403);
-    expect(h.updateRequest).not.toHaveBeenCalled();
-  });
-
-  it('refuses the capability presented under another trigger with the same request id', async () => {
-    const h = await harness(vars);
-    const response = await post(
-      h.env,
-      { bearer: await stsToken(), capability: h.capability },
-      { triggerId: 'trigger-2' }
-    );
-    expect(response.status).toBe(403);
-    expect(h.updateRequest).not.toHaveBeenCalled();
-  });
-
-  it('refuses an expired capability', async () => {
-    const h = await harness(vars, { capabilityExpiresAt: Date.now() - 1 });
-    const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
-    expect(response.status).toBe(403);
-    expect(h.updateRequest).not.toHaveBeenCalled();
-  });
-
-  it('checks no capability before the STS token is valid', async () => {
-    const h = await harness(vars);
-    const response = await post(h.env, {
-      bearer: await stsToken({ workload: 'web' }),
-      capability: h.capability,
-    });
-    expect(response.status).toBe(403);
     expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
-    expect(h.updateRequest).not.toHaveBeenCalled();
+    expect(h.secretGet).not.toHaveBeenCalled();
   });
-
-  it('keeps the session check: a valid token and capability for another session is refused', async () => {
+  it('refuses a valid token for another session', async () => {
     const h = await harness(vars, { storedSessionId: 'another-session' });
-    const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
+    const response = await post(h.env, { bearer: await stsToken() });
     expect(response.status).toBe(403);
     expect(h.updateRequest).not.toHaveBeenCalled();
   });
@@ -494,7 +429,7 @@ describe('execution callback through the service binding', () => {
     }
   );
 
-  it.each([undefined, 'invalid', 'expired'])(
+  it.each([undefined, 'invalid', 'A'.repeat(43), 'expired'])(
     'refuses a %j capability with valid caller props',
     async capability => {
       const h = await harness(

@@ -29,7 +29,7 @@ export const requests = sqliteTable(
     trigger_source: text('trigger_source').notNull().default('webhook'),
     /** SHA-256 hex of the callback capability (src/util/callback-capability.ts); never the value. */
     callback_capability_hash: text('callback_capability_hash'),
-    /** Unix milliseconds, or REQUEST_LIFETIME_CAPABILITY for a capability-only dispatch. */
+    /** When the callback capability stops admitting, in Unix milliseconds. */
     callback_capability_expires_at: integer('callback_capability_expires_at'),
   },
   table => [

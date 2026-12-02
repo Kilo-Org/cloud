@@ -41,6 +41,7 @@ type CallbackRoute = {
   legacyHeaders: readonly string[];
   switch: CallbackSwitch;
   binding?: CallbackBinding;
+  bindingOnlyHeaders?: readonly string[];
 };
 
 /**
@@ -87,6 +88,7 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     legacyHeaders: ['x-callback-token'],
     switch: 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',
     binding: 'WEBHOOK_AGENT_INGEST',
+    bindingOnlyHeaders: ['x-webhook-callback-capability'],
   },
   {
     audience: 'security-auto-analysis',
@@ -148,24 +150,10 @@ export async function callbackAuth(
   target: CallbackTarget,
   ctx?: ServiceTokensExecutionContext
 ): Promise<CallbackAuth> {
-  const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
+  const stored = { 'Content-Type': 'application/json', ...target.headers };
   const route = callbackRouteOf(target.url);
   if (route === null) return { kind: 'headers', headers: stored };
-  let configured = env[route.switch];
-  if (
-    route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST' &&
-    configured === 'sts-preserve-legacy'
-  ) {
-    // A persisted capability header does not prove that the receiver still accepts it.
-    let carriesLegacyToken = false;
-    for (const name of Object.keys(stored)) {
-      const lower = name.toLowerCase();
-      if (lower === 'authorization') delete stored[name];
-      else if (route.legacyHeaders.includes(lower)) carriesLegacyToken = true;
-    }
-    if (carriesLegacyToken) return { kind: 'headers', headers: stored };
-    configured = 'sts';
-  }
+  const configured = env[route.switch];
   if (configured === 'binding' && route.binding !== undefined) {
     const fetcher = env[route.binding];
     if (fetcher === undefined) return { kind: 'unavailable', reason: 'callback_binding_missing' };
@@ -185,7 +173,11 @@ export async function callbackAuth(
 
   const read = await readStsToken(env.STS, { audience: route.audience, scope: route.scope }, ctx);
   if (read.kind === 'unavailable') return read;
-  const dropped = new Set([...route.legacyHeaders, 'authorization']);
+  const dropped = new Set([
+    ...route.legacyHeaders,
+    ...(route.bindingOnlyHeaders ?? []),
+    'authorization',
+  ]);
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(stored)) {
     if (!dropped.has(name.toLowerCase())) headers[name] = value;

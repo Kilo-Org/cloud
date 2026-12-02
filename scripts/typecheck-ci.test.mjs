@@ -384,7 +384,6 @@ test('the required CI check runs the scoped webhook execution callback fixtures'
     '--config',
     'vitest.workers.config.ts',
     'test/integration/execution-callback-settlement.test.ts',
-    'test/integration/execution-callback-target-rollout.test.ts',
   ]);
 });
 

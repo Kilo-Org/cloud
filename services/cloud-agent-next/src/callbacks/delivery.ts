@@ -14,7 +14,6 @@ import type {
 } from './types.js';
 import { logger } from '../logger.js';
 import { callbackAuth, type CallbackSenderAuthEnv } from './callback-auth.js';
-import { openCallbackTarget } from './capability-seal.js';
 
 /** Initial callback delivery plus configured Queue redeliveries. Keep wrangler consumer max_retries in sync. */
 export const CALLBACK_DELIVERY_MAX_ATTEMPTS = 5;
@@ -180,28 +179,11 @@ export async function deliverCallbackJob(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
   attempts: number,
-  sender: {
-    env: CallbackSenderAuthEnv;
-    ctx?: ServiceTokensExecutionContext;
-    readCallbackSealSecret?: () => Promise<string>;
-  }
+  sender: { env: CallbackSenderAuthEnv; ctx?: ServiceTokensExecutionContext }
 ): Promise<DeliveryResult> {
   if (target.url === SECURITY_CALLBACK_BINDING_TARGET || target.securityCallback !== undefined) {
     const result = await deliverSecurityCallback(target, payload, sender.env);
     return classifyCallbackDelivery(result, payload, attempts);
-  }
-  try {
-    target = await openCallbackTarget(
-      target,
-      payload.cloudAgentSessionId,
-      sender.readCallbackSealSecret
-    );
-  } catch {
-    return classifyCallbackDelivery(
-      { ok: false, error: 'callback capability could not be opened' },
-      payload,
-      attempts
-    );
   }
   const auth = await callbackAuth(sender.env, target, sender.ctx);
   if (auth.kind === 'unavailable') {

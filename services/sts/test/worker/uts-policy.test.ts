@@ -50,7 +50,7 @@ describe('the uts policy', () => {
         secrets: production ? [...UTS_SECRETS, RUNTIME_PEPPER] : UTS_SECRETS,
         audiences: production ? ['web'] : [],
         scopes: production
-          ? ['web:security-analysis.principal.resolve', 'web:work-grant-link.validate']
+          ? ['web:security-analysis.principal.resolve', 'web:work-grant-link.validate', 'web:bot-link.validate']
           : [],
         dynamic: [],
         environmentGrants: {},

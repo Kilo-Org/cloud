@@ -4,6 +4,8 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_BOT_RUNTIME_ISSUE_PATH,
+  UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_ENDPOINTS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   RuntimeDelegationSlowDownSchema,
@@ -19,6 +21,7 @@ import {
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { botRuntimeDelegations, issueBotRuntime, type BotRuntime } from '../../src/exchange/bot-runtime';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
 import {
   delegationPepper,
@@ -32,7 +35,7 @@ import { paramsOf } from '../../src/oauth/params';
 import type { SignerAccess } from '../../src/token/mint';
 import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
-import { TestDatabase, insertAccount, insertDeviceSession, randomHash } from './harness';
+import { TestDatabase, insertAccount, insertBrowserSession, insertDeviceSession, randomHash } from './harness';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -168,6 +171,7 @@ async function act(
     windows?: ExchangeWindows;
     store?: RuntimeDelegations;
     operation?: 'renew' | 'revoke';
+    botRuntime?: BotRuntime;
   } = {}
 ) {
   const operation = options.operation ?? 'renew';
@@ -185,6 +189,7 @@ async function act(
           ? { status: 'verified', workload: options.workload ?? actor }
           : { status: 'invalid' },
       runtime: { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
+      ...(options.botRuntime === undefined ? {} : { botRuntime: options.botRuntime }),
       sign,
       now: () => (options.time ?? now + 90) * 1000,
       windows: options.windows ?? newExchangeWindows(),
@@ -205,6 +210,82 @@ async function invalidGrant(response: Response) {
   expect(response.status).toBe(400);
   expect(await response.json()).toEqual({ error: 'invalid_grant' });
 }
+
+it('registers one distinct bot workspace lease and rechecks the live consent on renewal', async () => {
+  const account = await insertAccount(owner);
+  const session = await insertBrowserSession(owner, account);
+  const app = await db.connect('uts_app_a');
+  const hash = randomHash();
+  const target = `installation:${randomUUID()}`;
+  const launchScope = 'cloud-agent-next:slack.session.launch';
+  await owner.query(
+    `UPDATE uts.browser_sessions SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(),
+      handle_amr='{oauth}' WHERE id=$1`,
+    [session, hash]
+  );
+  const created = await app.query<{ grant_id: string }>(
+    `SELECT grant_id FROM uts.create_work_source('development', $1, $2, $3,
+      now()+interval '1 minute', 'slack-bot', 'web', $4, NULL, 'installation', 'kilo-api', $5, 'session')`,
+    [hash, randomHash(), randomUUID(), [launchScope], target]
+  );
+  const grant = created.rows[0]?.grant_id;
+  if (!grant) throw new Error('Missing consent fixture grant');
+  const id = randomUUID();
+  const workspace = `workspace_${id}`;
+  const publish = vi.fn(async () => 'published' as const);
+  let current = true;
+  const botRuntime: BotRuntime = {
+    config,
+    sign,
+    publish,
+    store: botRuntimeDelegations(db.url('uts_app_a'), context),
+    validateLink: async link => current && link.grantId === grant && link.subject === account &&
+      link.purpose === 'slack-bot' && link.target === target && link.organizationId === null ? 'valid' : 'invalid',
+  };
+  async function register(scope = launchScope, cutoff = deadline) {
+    const launch = await new SignJWT({
+      iss: config.endpoints.issuer, aud: 'cloud-agent-next', sub: account, sid: grant,
+      client_id: 'kilo-web', jti: randomUUID(), scope, target, workflow_grant: true,
+      act: { sub: 'web' }, req: 'web', iat: now, exp: now + 60, env: environment,
+    }).setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid }).sign(keyPair.privateKey);
+    return issueBotRuntime(new Request(`${config.endpoints.issuer}${UTS_BOT_RUNTIME_ISSUE_PATH}`, {
+      method: 'POST', headers: { Authorization: 'Bearer workspace.fixture' },
+      body: JSON.stringify({ launch_token: launch, session_id: workspace, session_deadline: cutoff }),
+    }), botRuntime, {
+      callers: async (header, scope) => header === 'Bearer workspace.fixture' && scope === UTS_BOT_RUNTIME_ISSUE_SCOPE
+        ? { status: 'verified', workload: actor } : { status: 'invalid' },
+      keys: async () => ({ status: 'found', key }),
+      pepper, windows: newExchangeWindows(), now: () => now * 1000,
+    });
+  }
+
+  await invalidGrant(await register('cloud-agent-next:slack.session.continue'));
+  const first = await register();
+  expect(first.status).toBe(200);
+  const reply = TokenExchangeResponseSchema.parse(await first.json());
+  expect(reply.delegation_id).toBe(id);
+  expect(await verify(reply.access_token, now)).toMatchObject({
+    sub: account, sid: id, workflow_root: grant, target: workspace,
+    scope: KILO_GATEWAY_INFERENCE_SCOPE, act: { sub: 'cloud-agent-next' }, exp: deadline,
+  });
+  const retry = await register();
+  expect(TokenExchangeResponseSchema.parse(await retry.json()).delegation_id).toBe(id);
+  await invalidGrant(await register(launchScope, deadline + 1));
+
+  current = false;
+  await invalidGrant(await act(id, { botRuntime }));
+  current = true;
+  const renewal = await act(id, { botRuntime });
+  expect(renewal.status).toBe(200);
+  const renewed = TokenExchangeResponseSchema.parse(await renewal.json());
+  expect(await verify(renewed.access_token, now + 90)).toMatchObject({
+    sub: account, sid: id, workflow_root: grant, target: workspace, exp: deadline,
+  });
+  expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
+  expect(publish).toHaveBeenCalledWith([expect.objectContaining({ kind: 'workflow_grant', id })]);
+  await invalidGrant(await act(id, { botRuntime }));
+  await invalidGrant(await register());
+});
 
 describe('Cloud Agent runtime delegation', () => {
   it.each([false, true])(

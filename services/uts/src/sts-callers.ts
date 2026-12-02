@@ -6,6 +6,7 @@ import {
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
@@ -66,6 +67,9 @@ function internalAdmission(
   tokenScope: string,
   webAuthorityEnabled: boolean
 ): boolean {
+  if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
+    return tokenScope === routeScope && workload === UTS_RUNTIME_DELEGATION_ACTOR && environment !== 'staging';
+  }
   if (routeScope === UTS_WORK_GRANT_DERIVE_SCOPE) {
     return (
       tokenScope === routeScope &&
@@ -120,6 +124,7 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_BOT_RUNTIME_ISSUE_SCOPE,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,

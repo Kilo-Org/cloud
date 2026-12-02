@@ -1625,8 +1625,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:workflow-token.mint': 'UTS',
     'uts:work-grant.revoke': 'UTS',
     'uts:work-grant.derive': 'UTS',
+    'uts:work-grant.runtime': 'UTS bot runtime delegation',
     'web:security-analysis.principal.resolve': 'UTS',
     'web:work-grant-link.validate': 'UTS',
+    'web:bot-link.validate': 'UTS bot enrollment verification',
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
@@ -1737,7 +1739,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       if (workload === 'kilo-code-review-worker' || workload === 'security-auto-analysis') {
         own.push('uts:work-grant.derive');
       }
-      if (workload === 'cloud-agent-next') own.push('uts:token-exchange', 'uts:delegation-renew');
+      if (workload === 'cloud-agent-next') own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });

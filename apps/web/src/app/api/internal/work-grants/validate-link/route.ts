@@ -87,7 +87,7 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
           ? isNull(reviews.owned_by_organization_id)
           : eq(reviews.owned_by_organization_id, input.org),
         eq(reviews.trigger_source, 'webhook'),
-        sql`"cloud_agent_code_reviews"."provider_repository_id" = ${repositoryId}`,
+        eq(reviews.provider_repository_id, repositoryId),
         eq(integrations.id, integrationId),
         eq(integrations.integration_status, 'active'),
         isNull(integrations.auth_invalid_at),

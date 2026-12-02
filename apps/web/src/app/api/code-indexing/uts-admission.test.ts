@@ -11,9 +11,9 @@ import {
   emptyRevocationList,
   type UtsFixture,
   type UtsFixtureFeed,
-} from '@kilocode/web-shared/src/tests/helpers/uts-fixture.helper';
-import { insertTestUser } from '@kilocode/web-shared/src/tests/helpers/user.helper';
-import { createTestOrganization } from '@kilocode/web-shared/src/tests/helpers/organization.helper';
+} from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type { User } from '@kilocode/db/schema';
 import { GET as enabledGet } from './enabled/route';
 import { GET as manifestGet } from './manifest/route';

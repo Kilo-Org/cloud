@@ -19,6 +19,24 @@ import { IssuedTokenSchema } from './oauth';
 
 /** `POST <issuer>/account/browser-sessions/read`: the live session a handle names. */
 export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
+
+export const UTS_BROWSER_STAFF_GRANT_PATH = '/account/browser-sessions/staff-grant';
+export const UTS_STAFF_STEP_UP_PAGE_PATH = '/signin/staff-step-up';
+export const KILO_WEB_STAFF_CONTINUATION_TYP = 'kilo-web-staff+jwt';
+export const UTS_STAFF_CONTINUATION_LIFETIME_SECONDS = 300;
+export const BrowserStaffBindingSchema = z.strictObject({
+  generation: z.uuid(),
+  handle_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  redirect_uri: z.string().max(2048),
+});
+export type BrowserStaffBinding = z.infer<typeof BrowserStaffBindingSchema>;
+
+export const BrowserStaffGrantSchema = z.strictObject({
+  grant_id: z.uuid(),
+  subject: z.string().min(1).max(255),
+  session_id: z.uuid(),
+  expires_at: z.number().int().positive(),
+});
 /**
  * `POST <issuer>/account/browser-sessions/token`: one access token for one `scope` and its exact
  * `resource` origin, from the session. An optional `org` (one organization id) binds the token to

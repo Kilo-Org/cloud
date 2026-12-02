@@ -2,6 +2,7 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { ORG_ROLES } from '../db/enums';
+import type { StaffCompany } from '../env';
 import type { Minted } from '../grants/store';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { JtiUse } from './client-auth';
@@ -37,7 +38,7 @@ export type WebCodeInput = {
   handleHash: Uint8Array;
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
-  recovery?: { subject: string; freshAfter: Date };
+  recovery?: { subject: string; freshAfter: Date; staffCompany?: StaffCompany };
 };
 
 export type WebCodeResult =
@@ -53,6 +54,17 @@ export type HandleInput = {
 export type ReadResult =
   | { outcome: 'active'; session: WebSession }
   | { outcome: 'invalid_session' | 'assertion_replay' };
+
+type StaffGrantInput = HandleInput & { company: StaffCompany; ip: string; generation: string };
+type StaffGrantResult =
+  | { outcome: 'issued'; subject: string; sessionId: string; grantId: string; expiresAt: Date }
+  | {
+      outcome:
+        | 'invalid_session'
+        | 'assertion_replay'
+        | 'staff_proof_required'
+        | 'staff_sign_in_required';
+    };
 
 /** `orgId`: the organization the token binds to, or null for none. */
 export type MintInput = HandleInput & { scope: string; stepUp: boolean; orgId: string | null };
@@ -93,6 +105,7 @@ export type BridgeResult =
 export type WebSessionStore = {
   exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
   read(input: Omit<HandleInput, 'environment'>): Promise<ReadResult>;
+  issueStaffGrant(input: StaffGrantInput): Promise<StaffGrantResult>;
   mint(input: MintInput): Promise<MintResult>;
   end(input: HandleInput): Promise<EndResult>;
   endAll(input: HandleInput): Promise<EndAllResult>;
@@ -160,6 +173,22 @@ const WebCodeRowSchema = z.discriminatedUnion('outcome', [
 const ReadRowSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('active'), ...SessionColumns }),
   failure(['invalid_session', 'assertion_replay']),
+]);
+
+const StaffGrantRowSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('issued'),
+    subject_id: z.string().min(1).max(255),
+    web_session_id: z.uuid(),
+    grant_id: z.uuid(),
+    grant_end: z.date(),
+  }),
+  failure([
+    'invalid_session',
+    'assertion_replay',
+    'staff_proof_required',
+    'staff_sign_in_required',
+  ]),
 ]);
 
 const MintRowSchema = z.discriminatedUnion('outcome', [
@@ -255,13 +284,24 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
         input.scopes,
         input.resources,
       ];
+      const recovery = input.recovery;
+      const company = recovery?.staffCompany;
       const row = await one(
-        input.recovery === undefined
+        recovery === undefined
           ? 'SELECT * FROM uts.exchange_web_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)'
-          : 'SELECT * FROM uts.exchange_web_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
-        input.recovery === undefined
+          : company === undefined
+            ? 'SELECT * FROM uts.exchange_web_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)'
+            : 'SELECT * FROM uts.exchange_web_staff_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)',
+        recovery === undefined
           ? values
-          : [...values, input.recovery.subject, input.recovery.freshAfter],
+          : [
+              ...values,
+              recovery.subject,
+              recovery.freshAfter,
+              ...(company === undefined
+                ? []
+                : [company.organizationId, company.connection, company.organization]),
+            ],
         WebCodeRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome };
@@ -284,6 +324,29 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
       return row.outcome === 'active'
         ? { outcome: 'active', session: sessionOf(row) }
         : { outcome: row.outcome };
+    },
+
+    async issueStaffGrant(input) {
+      const row = await one(
+        'SELECT * FROM uts.issue_web_staff_grant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+        [
+          ...handleValues(input),
+          input.company.organizationId,
+          input.company.connection,
+          input.company.organization,
+          input.ip,
+          input.generation,
+        ],
+        StaffGrantRowSchema
+      );
+      if (row.outcome !== 'issued') return { outcome: row.outcome };
+      return {
+        outcome: 'issued',
+        subject: row.subject_id,
+        sessionId: row.web_session_id,
+        grantId: row.grant_id,
+        expiresAt: row.grant_end,
+      };
     },
 
     async mint(input) {

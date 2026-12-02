@@ -4,7 +4,11 @@ import * as z from 'zod';
 import { kilocode_users, support_access_grants } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  adminProcedure,
+  createTRPCRouter,
+  requireStaffAuthority,
+} from '@kilocode/web-shared/lib/trpc/init';
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
@@ -14,6 +18,7 @@ import {
   supportStepUpCredential,
   supportStepUpPort,
 } from '@kilocode/web-shared/lib/admin/support-step-up';
+import type { StaffAuthorityContext } from '@kilocode/web-shared/lib/trpc/init';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
 import {
@@ -62,6 +67,30 @@ async function dbUserIsSuperadmin(userId: string): Promise<boolean> {
   return user !== undefined && !isBlockedAccount(user) && userIsSuperadmin(user);
 }
 
+function requireSupportGrantStepUp(
+  ctx: StaffAuthorityContext,
+  params: Pick<
+    Parameters<typeof supportStepUpPort.requireFresh>[0],
+    'action' | 'actionClass' | 'organizationId'
+  >
+) {
+  if (ctx.credential === 'uts_session') {
+    return requireStaffAuthority(ctx, {
+      actionClass: params.actionClass,
+      target: { kind: 'organization', id: params.organizationId },
+    });
+  }
+  return supportStepUpPort.requireFresh({
+    ...params,
+    userId: ctx.user.id,
+    credential: supportStepUpCredential(ctx.credential),
+    webSessionId: ctx.webSessionId ?? null,
+    route: ctx.trpcPath ?? null,
+    method: ctx.trpcType ?? null,
+    surface: 'trpc',
+  });
+}
+
 export const adminSupportAccessRouter = createTRPCRouter({
   request: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['support_access.request'] } })
@@ -87,17 +116,11 @@ export const adminSupportAccessRouter = createTRPCRouter({
       assertSupportAccessEnabled();
       // Both classes are checked here: the resolver knows the organization, and
       // a read grant is cross-organization read authority in its own right.
-      await supportStepUpPort.requireFresh({
-        userId: ctx.user.id,
+      await requireSupportGrantStepUp(ctx, {
         action:
           input.actionClass === 'support_write' ? 'support_write_request' : 'support_read_request',
         actionClass: input.actionClass,
         organizationId: input.organizationId,
-        credential: supportStepUpCredential(ctx.credential),
-        webSessionId: ctx.webSessionId ?? null,
-        route: ctx.trpcPath ?? null,
-        method: ctx.trpcType ?? null,
-        surface: 'trpc',
       });
       const grant = await requestSupportGrant({
         actorKiloUserId: ctx.user.id,
@@ -173,16 +196,10 @@ export const adminSupportAccessRouter = createTRPCRouter({
           throw new TRPCError({ code: 'CONFLICT', message: 'Grant is not pending' });
         }
         await assertSupportOrganizationLive(grant.organization_id);
-        await supportStepUpPort.requireFresh({
-          userId: ctx.user.id,
+        await requireSupportGrantStepUp(ctx, {
           action: 'support_approval',
           actionClass: 'support_write',
           organizationId: grant.organization_id,
-          credential: supportStepUpCredential(ctx.credential),
-          webSessionId: ctx.webSessionId ?? null,
-          route: ctx.trpcPath ?? null,
-          method: ctx.trpcType ?? null,
-          surface: 'trpc',
         });
       }
       const approved = await approveSupportGrant({
@@ -277,16 +294,10 @@ export const adminSupportAccessRouter = createTRPCRouter({
       if (!(await dbUserIsSuperadmin(ctx.user.id))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
       }
-      await supportStepUpPort.requireFresh({
-        userId: ctx.user.id,
+      await requireSupportGrantStepUp(ctx, {
         action: 'support_emergency_issue',
         actionClass: 'support_write',
         organizationId: input.organizationId,
-        credential: supportStepUpCredential(ctx.credential),
-        webSessionId: ctx.webSessionId ?? null,
-        route: ctx.trpcPath ?? null,
-        method: ctx.trpcType ?? null,
-        surface: 'trpc',
       });
       const grant = await emergencyIssueSupportGrant({
         superadminKiloUserId: ctx.user.id,

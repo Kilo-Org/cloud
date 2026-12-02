@@ -9,8 +9,12 @@ import {
   type PrivilegedTarget,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { runStepUpGuard, stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
-import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
-import { differentOperationError } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  assertStaffAdmissionCurrent,
+  differentOperationError,
+  isStaffStepUpEnabled,
+  staffProofSessionId,
+} from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
   requireStaffAuthority,
   type StaffAuthorityContext,
@@ -85,6 +89,7 @@ export async function requirePrivilegedActor(
   const upstream = ctx.adminAdmission;
   const admission =
     upstream ?? (await requireStaffAuthority(ctx, { actionClass: params.actionClass, target }));
+  assertStaffAdmissionCurrent(admission);
   const currentUser = admission.user;
   assertPrivilegedPermission(params.permission, currentUser);
 
@@ -104,14 +109,15 @@ export async function requirePrivilegedActor(
     stepUp = await runStepUpGuard({
       userId: currentUser.id,
       credential: 'session',
-      webSessionId: ctx.webSessionId,
+      webSessionId: staffProofSessionId(ctx),
       actionClass: params.actionClass,
       target,
-      enabled: isAdminStepUpEnabled(),
+      enabled: isStaffStepUpEnabled(ctx.credential),
       route: ctx.trpcPath ?? null,
       method: ctx.trpcType ?? null,
       surface: 'trpc',
     });
+    assertStaffAdmissionCurrent(admission);
   }
 
   return {

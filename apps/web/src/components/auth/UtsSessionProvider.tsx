@@ -60,6 +60,8 @@ export function useBrowserViewer() {
       name: viewer?.google_user_name,
       email: viewer?.google_user_email,
       isAdmin: uts.family === 'nextauth' && viewer?.is_admin === true,
+      family: uts.family,
+      hasStaffRole: viewer?.is_admin === true,
       isNewUser: uts.isNewUser,
     };
   }
@@ -71,6 +73,8 @@ export function useBrowserViewer() {
     name: undefined,
     email: undefined,
     isAdmin: false,
+    family: null,
+    hasStaffRole: false,
     isNewUser: false,
   };
 }

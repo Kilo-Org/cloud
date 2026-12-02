@@ -5,6 +5,7 @@ import {
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_BROWSER_STAFF_GRANT_PATH,
   UTS_RESOURCE_ORIGINS,
   UtsScopeSchema,
 } from '@kilocode/uts-contracts';
@@ -47,6 +48,7 @@ const BROWSER_SESSION_PATHS = [
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_END_ALL_PATH,
+  UTS_BROWSER_STAFF_GRANT_PATH,
   UTS_DEVICE_REVOKE_PATH,
 ] as const;
 type BrowserSessionPath = (typeof BROWSER_SESSION_PATHS)[number];
@@ -150,6 +152,40 @@ async function serve(
       if (result.outcome !== 'active') return refusal(result.outcome);
       return jsonResponse({ status: 'active', ...sessionFields(result.session) }, 200);
     }
+    case UTS_BROWSER_STAFF_GRANT_PATH: {
+      const company = deps.config.staffCompany;
+      if (!company) return temporarilyUnavailable();
+      const ipParam = params.one('client_ip');
+      const ip = z
+        .union([z.ipv4(), z.ipv6()])
+        .safeParse(ipParam.status === 'present' ? ipParam.value : null);
+      const generation = params.one('web_generation');
+      const webGeneration = z
+        .uuid()
+        .safeParse(generation.status === 'present' ? generation.value : null);
+      if (!ip.success || !webGeneration.success) {
+        return oauthError('invalid_request', 400, 'client_ip and web_generation are required once');
+      }
+      const result = await deps.sessions(sessions =>
+        sessions.issueStaffGrant({ ...input, company, ip: ip.data, generation: webGeneration.data })
+      );
+      if (result.outcome === 'staff_sign_in_required') {
+        return oauthError('insufficient_user_authentication', 403, 'company sign-in is required');
+      }
+      if (result.outcome === 'staff_proof_required') {
+        return oauthError('access_denied', 403, 'staff proof is required');
+      }
+      if (result.outcome !== 'issued') return refusal(result.outcome);
+      return jsonResponse(
+        {
+          subject: result.subject,
+          session_id: result.sessionId,
+          grant_id: result.grantId,
+          expires_at: Math.floor(result.expiresAt.getTime() / 1000),
+        },
+        200
+      );
+    }
     case UTS_BROWSER_SESSION_TOKEN_PATH:
       return await mintSessionToken(params, deps, input);
     case UTS_BROWSER_SESSION_END_PATH: {
@@ -219,7 +255,7 @@ export async function handleBrowserSessionRequest(
     }
     const handleHash = await sha256(handle.data);
     const retryAfter = handleRetryAfter(
-      deps.windows,
+      pathname === UTS_BROWSER_STAFF_GRANT_PATH ? deps.staffWindows : deps.windows,
       Buffer.from(handleHash).toString('base64url'),
       nowMs
     );

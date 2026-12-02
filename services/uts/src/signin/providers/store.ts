@@ -1,6 +1,7 @@
 import type { UtsEnvironment, UtsOAuthProvider } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../../db/client';
+import type { StaffCompany } from '../../env';
 import type { NetworkContext } from '../store';
 
 /**
@@ -25,6 +26,7 @@ export type StartFlowInput = {
   intent: FlowIntent;
   /** The domain of the address an SSO sign-in starts with; null for other providers. */
   ssoDomain: string | null;
+  staffCompany?: StaffCompany;
   returnTo: string;
 };
 
@@ -275,18 +277,29 @@ export function identityStoreProviderSignIn(store: IdentityStore): ProviderSignI
     async startFlow(input) {
       const link = input.intent.kind === 'link' ? input.intent : null;
       const row = await one(
-        'SELECT * FROM uts.start_sign_in_flow($1, $2, $3, $4, $5, $6, $7, $8, $9)',
-        [
-          input.environment,
-          input.stateHash,
-          input.provider,
-          input.binderHash,
-          input.intent.kind,
-          link?.sessionTokenHash ?? null,
-          link?.gatePassId ?? null,
-          input.ssoDomain,
-          input.returnTo,
-        ],
+        input.staffCompany === undefined
+          ? 'SELECT * FROM uts.start_sign_in_flow($1, $2, $3, $4, $5, $6, $7, $8, $9)'
+          : 'SELECT * FROM uts.start_staff_sign_in_flow($1, $2, $3, $4, $5, $6)',
+        input.staffCompany === undefined
+          ? [
+              input.environment,
+              input.stateHash,
+              input.provider,
+              input.binderHash,
+              input.intent.kind,
+              link?.sessionTokenHash ?? null,
+              link?.gatePassId ?? null,
+              input.ssoDomain,
+              input.returnTo,
+            ]
+          : [
+              input.stateHash,
+              input.binderHash,
+              input.returnTo,
+              input.staffCompany.organizationId,
+              input.staffCompany.connection,
+              input.staffCompany.organization,
+            ],
         StartFlowRowSchema
       );
       if (row.outcome !== 'started') return { outcome: row.outcome };

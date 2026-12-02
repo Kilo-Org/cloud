@@ -7,6 +7,7 @@ import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
 import { type SignInMethods, finishFlow, flowCookieName } from '../../src/signin/flows';
+import { signInHandoff } from '../../src/signin/handoff';
 import { signInPage } from '../../src/signin/pages';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -357,6 +358,38 @@ describe('SSO routes', () => {
     expect(calls).toMatchObject([
       { method: 'startFlow', input: { provider: 'workos', ssoDomain: 'corp.example' } },
     ]);
+  });
+
+  it('starts staff recovery directly at the company connection', async () => {
+    const staffCompany = {
+      organizationId: crypto.randomUUID(),
+      connection: 'conn_Company',
+      organization: 'org_Company',
+    };
+    const { methods } = methodsWith({
+      startFlow: async input =>
+        input.staffCompany?.connection === staffCompany.connection
+          ? { outcome: 'started', workosConnectionId: staffCompany.connection }
+          : { outcome: 'no_sso_connection' },
+    });
+    const signIn = fakeSignIn().deps;
+    const result = await signInHandoff(
+      { ...signIn, methods: { ...methods, config: { ...config, staffCompany } } },
+      null
+    )(new Request(`${ISSUER}${webReturnTo()}`), {
+      client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo Web' },
+      redirectUri: WEB_CALLBACK,
+      scopes: ['uts:browser-session.read'],
+      audiences: ['uts'],
+      orgHint: null,
+      freshAfterMs: Date.now(),
+      staffRecovery: true,
+    });
+    if (result.status !== 'interaction') throw new Error('expected to start company SSO');
+    const location = new URL(result.response.headers.get('Location') ?? '');
+    expect(location.pathname).toBe('/sso/authorize');
+    expect(location.searchParams.get('connection')).toBe(staffCompany.connection);
+    expect(setCookies(result.response)[0]).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
   });
 
   it('refuses a start posted from another site', async () => {

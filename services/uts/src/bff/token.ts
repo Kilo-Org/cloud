@@ -39,7 +39,7 @@ import {
 import type { Minted } from '../grants/store';
 import { WEB_MINT_CLIENT as WEB_CLIENT, type WebClientDeps } from './deps';
 import { invalidClient, sessionFields, webClientUnavailable } from './responses';
-import type { WebSession } from './store';
+import type { WebCodeInput, WebSession } from './store';
 
 /**
  * The token endpoint for `kilo-web` (design 5.1, 5.3): a request that carries a client assertion.
@@ -121,7 +121,7 @@ async function exchangeWebCode(
   if (!isRandomCredential(code)) return grantError('invalid_grant');
 
   let codeChallenge = await s256Challenge(verifier);
-  let recovery: { subject: string; freshAfter: Date } | undefined;
+  let recovery: WebCodeInput['recovery'];
   const requestObject = params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM);
   if (auth.recovery !== undefined) {
     if (requestObject.status !== 'present') return grantError('invalid_grant');
@@ -139,7 +139,13 @@ async function exchangeWebCode(
       return grantError('invalid_grant');
     }
     codeChallenge = await browserRecoveryCodeChallenge(requestObject.value);
-    recovery = { subject: auth.recovery.subject, freshAfter: new Date(proof.freshAfterMs) };
+    const staffCompany = proof.staff ? deps.config.staffCompany : undefined;
+    if (proof.staff && !staffCompany) return grantError('invalid_grant');
+    recovery = {
+      subject: auth.recovery.subject,
+      freshAfter: new Date(proof.freshAfterMs),
+      ...(staffCompany && { staffCompany }),
+    };
   } else if (requestObject.status !== 'absent') {
     return grantError('invalid_grant');
   }

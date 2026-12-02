@@ -22,12 +22,26 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+const mockStaffNetworkClientAddress = jest.fn<string | null, []>();
+
+jest.mock('@kilocode/web-shared/lib/admin/admin-network', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/admin/admin-network'),
+  staffNetworkClientAddress: () => mockStaffNetworkClientAddress(),
+}));
+
 import { createHash, randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
 import type { Session } from 'next-auth';
-import { kilocode_users, organizations, type User } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organizations,
+  passkey_credentials,
+  session_step_up_proofs,
+  type User,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   createFakeUts,
@@ -39,7 +53,10 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { admitStaff } from '@kilocode/web-shared/lib/admin/admin-guard';
+import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { UTS_BROWSER_STAFF_GRANT_PATH } from '@kilocode/uts-contracts';
 import {
   SessionCheckUnavailableError,
   sessionCheckResponseHeaders,
@@ -51,17 +68,30 @@ import {
   startBrowserSignIn,
   type BrowserCallbackOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { contextAuthRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  adminProcedure,
+  contextAuthRefusal,
+  createCallerFactory,
+  createTRPCContext,
+  createTRPCRouter,
+} from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createBrowserBinding,
+  publishBrowserAuthority,
+  readBrowserAuthority,
+  reserveBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 import {
   getBrowserSessionState,
   getUserFromAuth,
   getUserFromAuthOrRedirect,
+  readScopedUtsBrowserSession,
   sessionAuthOptions,
 } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
-const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
+const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY', 'UTS_STAFF_FEDERATION_ENABLED'] as const;
 const READ_PATH = '/account/browser-sessions/read';
 const DAY_SECONDS = 24 * 60 * 60;
 
@@ -70,6 +100,7 @@ let fetchSpy: jest.SpyInstance;
 
 beforeEach(async () => {
   mockHeaders.mockReset();
+  mockStaffNetworkClientAddress.mockReset();
   mockGetServerSession.mockReset();
   mockRedirect.mockClear();
   const key = await generateKiloWebTestKey();
@@ -456,7 +487,9 @@ describe('staff authority', () => {
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('tRPC staff admission refuses a UTS session by name', async () => {
+  test('tRPC staff admission refuses an unscoped UTS session with federation enabled', async () => {
+    process.env.UTS_STAFF_FEDERATION_ENABLED = 'true';
+    mockStaffNetworkClientAddress.mockReturnValue('192.0.2.4');
     const admin = await insertTestUser({ is_admin: true });
     const cookie = await signInThroughUts(admin);
     requestWith(cookie);
@@ -471,6 +504,7 @@ describe('staff authority', () => {
       credential: ctx.credential,
       webSessionId: ctx.webSessionId,
       webSessionPepper: ctx.webSessionPepper,
+      staffBrowser: ctx.staffBrowser,
       headers: new Headers(),
       surface: 'trpc',
       route: 'admin.x',
@@ -479,6 +513,234 @@ describe('staff authority', () => {
       proof: { kind: 'bootstrap' },
     });
     expect(admitted).toEqual({ ok: false, refusal: { kind: 'uts_session' } });
+    expect(uts.calls.some(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toBe(false);
+  });
+
+  test('scoped staff requires an unspent operation proof for the current generation and account', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_STAFF_FEDERATION_ENABLED: 'true',
+      ADMIN_STEP_UP_ENABLED: 'false',
+    });
+    const admin = await insertTestUser({ is_admin: true });
+    const issued = await callbackThroughUts(admin.id, { amr: ['sso'] });
+    if (issued.kind !== 'signed_in') throw new Error('expected issuer sign-in');
+    const ambient = issued.setCookies[0].split(';')[0];
+    const credential = ambient.slice(ambient.indexOf('=') + 1);
+    const binding = (await createBrowserBinding(false)).split(';')[0];
+    const initial = await readBrowserAuthority(binding, false);
+    if (initial.kind !== 'initial') throw new Error('expected initial binding');
+    const operation = randomUUID();
+    expect(
+      await reserveBrowserAuthority(
+        initial.authority.binding_hash,
+        initial.authority.generation,
+        operation,
+        'issue'
+      )
+    ).toBe(true);
+    const published = await publishBrowserAuthority(
+      initial.authority,
+      operation,
+      {
+        generation: randomUUID(),
+        family: 'uts',
+        userId: admin.id,
+        credential,
+        expiresAt: issued.expiresAt,
+      },
+      false,
+      binding
+    );
+    if (!published) throw new Error('expected scoped publication');
+    const cookie = published.map(value => value.split(';')[0]).join('; ');
+    requestWith(cookie);
+    const route = 'admin.users.resetAPIKey';
+    const ctx = await createTRPCContext({
+      req: new Request('http://localhost:3000/api/trpc/' + route, { headers: { cookie } }),
+    });
+    if (!ctx.user || !ctx.webSessionId || !ctx.staffBrowser) {
+      throw new Error('expected scoped UTS session');
+    }
+    const generation = ctx.staffBrowser.generation;
+    mockStaffNetworkClientAddress.mockReturnValue('192.0.2.4');
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const authorizeGrant = () =>
+      uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 200, {
+        grant_id: randomUUID(),
+        subject: admin.id,
+        session_id: ctx.webSessionId,
+        expires_at: expiresAt,
+      });
+    const [passkey] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: admin.id,
+        credential_id: randomUUID(),
+        public_key: 'unused-public-key',
+      })
+      .returning();
+    const userId = randomUUID();
+    const addProof = (proofGeneration: string) =>
+      db.insert(session_step_up_proofs).values({
+        kilo_user_id: admin.id,
+        session_id_hash: hashWebSessionId(proofGeneration),
+        method: 'webauthn_uv',
+        passkey_credential_id: passkey.id,
+        purpose: 'operation',
+        action_binding_hash: hashStepUpBinding('sensitive_write', {
+          surface: 'trpc',
+          route,
+          method: 'mutation',
+          target: { kind: 'user', id: userId },
+        }),
+        verified_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    await addProof(generation);
+    const createCaller = createCallerFactory(
+      createTRPCRouter({
+        admin: createTRPCRouter({
+          users: createTRPCRouter({
+            resetAPIKey: adminProcedure
+              .meta({ adminAudit: { kind: 'exempt', reason: 'fixture' } })
+              .input(z.object({ userId: z.uuid() }))
+              .mutation(() => ({ accepted: true })),
+          }),
+        }),
+        stepUp: createTRPCRouter({ getStatus: adminProcedure.query(() => ({ accepted: true })) }),
+      })
+    );
+    const caller = createCaller(ctx);
+    authorizeGrant();
+    await expect(caller.admin.users.resetAPIKey({ userId: randomUUID() })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    authorizeGrant();
+    await expect(caller.admin.users.resetAPIKey({ userId })).resolves.toEqual({ accepted: true });
+    authorizeGrant();
+    await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    authorizeGrant();
+    await expect(
+      Promise.all([
+        ctx.staffBrowser.checkGrant('192.0.2.4'),
+        ctx.staffBrowser.checkGrant('192.0.2.4'),
+      ])
+    ).resolves.toEqual([
+      { kind: 'granted', expiresAt: expiresAt * 1000 },
+      { kind: 'granted', expiresAt: expiresAt * 1000 },
+    ]);
+    expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(4);
+    uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 403, { error: 'access_denied' });
+    const pending = await ctx.staffBrowser.checkGrant('192.0.2.4');
+    if (pending.kind !== 'denied' || !pending.proofUrl || !pending.signInUrl) {
+      throw new Error('expected the scoped staff verification and re-sign-in paths');
+    }
+    expect(new URL(pending.proofUrl).pathname).toBe('/signin/staff-step-up');
+    expect(new URLSearchParams(new URL(pending.proofUrl).hash.slice(1)).has('continuation')).toBe(
+      true
+    );
+    const signInUrl = new URL(pending.signInUrl, 'http://localhost:3000');
+    expect(signInUrl.pathname).toBe('/api/auth/uts/start');
+    expect(signInUrl.searchParams.get('callbackPath')).toBe('/admin');
+    expect(signInUrl.searchParams.has('reauth')).toBe(true);
+    uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 403, { error: 'insufficient_user_authentication' });
+    await expect(caller.stepUp.getStatus()).rejects.toMatchObject({
+      message: 'Admin access requires a staff sign-in session',
+    });
+    authorizeGrant();
+    await expect(caller.stepUp.getStatus()).resolves.toEqual({ accepted: true });
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(expiresAt * 1000);
+    try {
+      authorizeGrant();
+      await expect(caller.stepUp.getStatus()).rejects.toMatchObject({
+        message: 'Admin access requires a staff sign-in session',
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(8);
+    const originalEnv = process.env;
+    process.env = { ...originalEnv, VERCEL: '1', ADMIN_ALLOWED_NETWORKS: '192.0.2.4' };
+    resetAdminNetworkConfigForTest();
+    try {
+      const outside = createCaller({
+        ...ctx,
+        headersList: new Headers({ 'x-vercel-forwarded-for': '192.0.2.5' }),
+      });
+      await expect(outside.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    } finally {
+      process.env = originalEnv;
+      resetAdminNetworkConfigForTest();
+    }
+    await addProof(generation);
+    const current = await readBrowserAuthority(cookie, false);
+    if (current.kind !== 'current') throw new Error('expected current browser authority');
+    const rotation = randomUUID();
+    expect(
+      await reserveBrowserAuthority(
+        current.authority.binding_hash,
+        current.authority.generation,
+        rotation,
+        'issue'
+      )
+    ).toBe(true);
+    const newGeneration = randomUUID();
+    const rotated = await publishBrowserAuthority(
+      current.authority,
+      rotation,
+      {
+        generation: newGeneration,
+        family: 'uts',
+        userId: admin.id,
+        credential,
+        expiresAt: issued.expiresAt,
+      },
+      false,
+      cookie
+    );
+    if (!rotated) throw new Error('expected rotated publication');
+    const rotatedCookie = `${binding}; ${rotated[0].split(';')[0]}`;
+    requestWith(rotatedCookie);
+    const rotatedCtx = await createTRPCContext({
+      req: new Request('http://localhost:3000/api/trpc/' + route, {
+        headers: { cookie: rotatedCookie },
+      }),
+    });
+    expect(rotatedCtx.webSessionId).toBe(ctx.webSessionId);
+    authorizeGrant();
+    const replacement = createCaller(rotatedCtx);
+    await expect(replacement.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
+      cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+    });
+    await addProof(newGeneration);
+    authorizeGrant();
+    await expect(replacement.admin.users.resetAPIKey({ userId })).resolves.toEqual({
+      accepted: true,
+    });
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'fixture restricted' })
+      .where(eq(kilocode_users.id, admin.id));
+    await expect(readScopedUtsBrowserSession(rotatedCookie)).resolves.toMatchObject({
+      status: 'restricted',
+      userId: admin.id,
+    });
+    const restricted = await getUserFromAuth({ adminOnly: true });
+    expect(restricted).toMatchObject({ user: null, refusalReason: 'account_blocked' });
+    expect(restricted.staffBrowser).toBeUndefined();
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: null })
+      .where(eq(kilocode_users.id, admin.id));
+    await db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, admin.id));
+    await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
+      message: 'Admin access required',
+    });
   });
 });
 

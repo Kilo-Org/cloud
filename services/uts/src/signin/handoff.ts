@@ -9,6 +9,7 @@ import { confirmAppPage, messagePage, signInPage, unavailablePage } from './page
 import { isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import type { BrowserSession } from './store';
+import { beginStaffSsoRecovery } from './sso/routes';
 
 /** The browser session the request's cookie names, or null. */
 export async function requestSession(
@@ -69,6 +70,12 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
             400,
             null
           ),
+        };
+      }
+      if (pending.staffRecovery) {
+        return {
+          status: 'interaction',
+          response: await beginStaffSsoRecovery(request, deps.methods, returnTo),
         };
       }
       const choices = signInChoices(deps.methods, returnTo);

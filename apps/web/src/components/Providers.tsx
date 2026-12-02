@@ -14,9 +14,11 @@ import { UtsSessionProvider } from '@/components/auth/UtsSessionProvider';
 export function Providers({
   children,
   stepUpEnabled = false,
+  staffFederationEnabled = false,
   browserSessionServed = true,
 }: PropsWithChildren<{
   stepUpEnabled?: boolean;
+  staffFederationEnabled?: boolean;
   browserSessionServed?: boolean;
 }>) {
   const [queryClient] = useState(
@@ -36,7 +38,7 @@ export function Providers({
 
   const contents = (
     <UtsSessionProvider served={browserSessionServed}>
-      <AdminStepUpRoot enabled={stepUpEnabled}>
+      <AdminStepUpRoot enabled={stepUpEnabled} staffFederationEnabled={staffFederationEnabled}>
         <SignInHintEmailSyncer />
         <ConfirmProvider>{children}</ConfirmProvider>
       </AdminStepUpRoot>

@@ -22,12 +22,29 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         <AdminAccessDenied message={adminNetworkRefusalFor(auth.adminNetworkDenial).message} />
       );
     }
+    if (auth.sessionCheckUnavailable) {
+      return <AdminAccessDenied message="Staff access could not be verified. Try again shortly." />;
+    }
     // One verification surface only: when the session needs step-up, render the
     // interstitial without the sidebar so no admin query opens a second dialog.
     if (auth.stepUp) {
       return (
         <main id="main-content" tabIndex={-1}>
           <AdminStepUpInterstitial requirement={{ code: auth.stepUp.code }} variant="page" />
+        </main>
+      );
+    }
+    if (auth.staffProofUrl || auth.staffSignInUrl) {
+      return (
+        <main id="main-content" tabIndex={-1}>
+          <h1>Verify staff access</h1>
+          <p>Sign in with company SSO and verify this sign-in with your passkey.</p>
+          {auth.staffProofUrl && <a href={auth.staffProofUrl}>Verify with a passkey</a>}
+          {auth.staffSignInUrl && (
+            <p>
+              <a href={auth.staffSignInUrl}>Sign in with company SSO</a>
+            </p>
+          )}
         </main>
       );
     }

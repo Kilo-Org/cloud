@@ -41,7 +41,9 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import {
   admitStaff,
+  assertStaffAdmissionCurrent,
   differentOperationError,
+  isStaffStepUpEnabled,
   staffRefusalTrpcError,
   type StaffAdmission,
   type StaffAuthorization,
@@ -56,7 +58,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
-import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import type { StaffBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { captureMessage, setTag, trpcMiddleware } from '@sentry/nextjs';
 import {
   AccountBlockedError,
@@ -130,6 +132,7 @@ export type TRPCContext = {
    */
   webSessionId?: string;
   webSessionPepper?: string | null;
+  staffBrowser?: StaffBrowserAuthority;
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
   /**
@@ -374,6 +377,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     internalApiUse,
     webSessionId,
     webSessionPepper,
+    staffBrowser,
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
@@ -430,6 +434,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     tokenSource: tokenSource ?? null,
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
+    staffBrowser,
     browserSessionFamily,
     userBearerFamily,
     ip: clientIpFromHeaders(headersList),
@@ -651,6 +656,7 @@ export type StaffAuthorityContext = Pick<
   | 'credential'
   | 'webSessionId'
   | 'webSessionPepper'
+  | 'staffBrowser'
   | 'headersList'
   | 'trpcPath'
   | 'trpcType'
@@ -702,7 +708,9 @@ export async function requireStaffAuthority(
   const route = params.route ?? ctx.trpcPath ?? null;
   const method = params.method ?? ctx.trpcType ?? null;
   const reuse = async (admission: StaffAdmission) => {
+    assertStaffAdmissionCurrent(admission);
     await params.authorize?.(admission.user);
+    assertStaffAdmissionCurrent(admission);
     return admission;
   };
 
@@ -735,6 +743,7 @@ export async function requireStaffAuthority(
       credential: ctx.credential,
       webSessionId: ctx.webSessionId,
       webSessionPepper: ctx.webSessionPepper,
+      staffBrowser: ctx.staffBrowser,
       headers: ctx.headersList ?? new Headers(),
       surface,
       route,
@@ -773,6 +782,7 @@ export async function requireStaffAuthority(
 const STEP_UP_STATUS_PROCEDURE = 'stepUp.getStatus';
 
 function adminProcedureProof(params: {
+  stepUpEnabled: boolean;
   path: string;
   actionClass: PrivilegedActionClass;
   targetKind: PrivilegedTargetKind;
@@ -794,7 +804,7 @@ function adminProcedureProof(params: {
     authorize: params.authorize,
     target: async () => {
       const unbound: PrivilegedTarget = { kind: params.targetKind, id: null };
-      if (!isAdminStepUpEnabled() || !isOperationStepUpClass(params.actionClass)) return unbound;
+      if (!params.stepUpEnabled || !isOperationStepUpClass(params.actionClass)) return unbound;
       const field = targetIdFieldForAdminProcedure(params.path);
       if (field === null) return unbound;
       const id = targetIdFromInput(field, await params.getRawInput());
@@ -826,7 +836,8 @@ type AdminGuardFn = Parameters<typeof t.middleware>[0];
 const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
   async ({ ctx, meta, path, type, getRawInput, next }) => {
     const attribution = resolveAdminAttribution(ctx, path, type);
-    const isBearer = attribution.credential !== 'session';
+    const isUts = attribution.credential === 'uts_session';
+    const isBearer = attribution.credential !== 'session' && !isUts;
     const emitDenied = (ip: string | null = ctx.ip ?? null) =>
       emitPrivilegedAccessEvent({
         surface: 'trpc',
@@ -857,6 +868,7 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
       const proof = adminProcedureProof({
         path,
         actionClass: attribution.actionClass,
+        stepUpEnabled: isStaffStepUpEnabled(ctx.credential),
         targetKind: attribution.targetKind,
         getRawInput,
         authorize: async current => markStaffSession(current),
@@ -866,6 +878,7 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         credential: ctx.credential,
         webSessionId: ctx.webSessionId,
         webSessionPepper: ctx.webSessionPepper,
+        staffBrowser: ctx.staffBrowser,
         headers: ctx.headersList ?? new Headers(),
         surface: 'trpc',
         route: path,
@@ -873,15 +886,17 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         actionClass: attribution.actionClass,
         proof,
       });
+      const deniedCredential =
+        isBearer || (isUts && !result.ok && result.refusal.kind !== 'step_up');
 
       if (!result.ok && result.refusal.kind === 'not_staff') {
-        if (isBearer) emitDenied();
+        if (deniedCredential) emitDenied();
         throw staffRefusalTrpcError(result.refusal);
       }
       if (!result.ok && result.refusal.kind === 'network') {
         // The network decision's address, never `ctx.ip`: that falls back to the
         // client-settable `x-forwarded-for` when the trusted header is missing.
-        if (isBearer) emitDenied(result.refusal.denial.clientAddress);
+        if (deniedCredential) emitDenied(result.refusal.denial.clientAddress);
         throw staffRefusalTrpcError(result.refusal);
       }
       emitAdminAccessEvent({
@@ -891,14 +906,14 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         authViaToken: ctx.authViaToken ?? false,
         tokenSource: ctx.tokenSource ?? null,
         credential: attribution.credential,
-        wouldBlock: isBearer,
+        wouldBlock: deniedCredential,
         userAgentProduct: userAgentProductFromHeaders(ctx.headersList ?? new Headers()),
         route: path,
         method: type,
         ip: ctx.ip ?? null,
       });
       if (!result.ok) {
-        if (isBearer) emitDenied();
+        if (deniedCredential) emitDenied();
         throw staffRefusalTrpcError(result.refusal);
       }
 

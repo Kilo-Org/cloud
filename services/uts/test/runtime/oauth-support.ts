@@ -223,6 +223,7 @@ export function oauthDeps(
       publish: recordingPublisher().publish,
       bridge: { status: 'off' },
       windows: new Map(),
+      staffWindows: new Map(),
       now: Date.now,
     },
     ...rest,

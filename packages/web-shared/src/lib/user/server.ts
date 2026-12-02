@@ -1,4 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import type { StaffBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import 'server-only';
 import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
@@ -65,6 +66,7 @@ import {
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import {
   admitStaff,
+  staffProofSessionId,
   type StaffAdmissionResult,
   type StaffAuthorization,
   type StaffProof,
@@ -86,6 +88,7 @@ import {
   cookieValues,
   hasNextAuthSessionCookie,
   isBrowserSessionBindingCurrent,
+  isUtsStaffFederationEnabled,
   SessionCheckUnavailableError,
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
@@ -192,8 +195,16 @@ function acceptsBrowserSessions(): boolean {
   return process.env.KILO_BROWSER_SESSIONS !== 'disabled';
 }
 
+type RestrictedUtsBrowserSession = {
+  status: 'restricted';
+  userId: string;
+  sessionId: string;
+  webSessionPepper: string | null;
+};
+
 type UtsBrowserSessionResolution = {
   auth: GetAuthResponse;
+  restrictedSession?: RestrictedUtsBrowserSession;
   /** Set only for an authorized session. */
   expires: string | null;
   /**
@@ -211,28 +222,23 @@ type UtsBrowserSessionResolution = {
  * the request carries no UTS session cookie: the NextAuth session then decides, as before.
  * Otherwise the cookie is selected: the request belongs to the UTS family and this answer is
  * final. An ended, malformed, duplicate, unbound or refused UTS cookie is never replaced by a
- * NextAuth session of the same browser; a missing or failing setup, an outage or a failed account
- * read is 503 with `Retry-After`, never a sign-out; staff requests are refused by name (design
- * 5.12 is not built for UTS sessions yet). Every refusal carries `utsBrowserRefusal`, keeps its
- * own status and flags, and is never cached. Its logs name no account. Only a session the app
- * authorized for an unblocked account moves its idle clock.
+ * NextAuth session of the same browser. A missing setup or failed account read is a retryable
+ * outage, not a sign-out. A scoped session can carry a staff grant check when federation is on.
  */
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   requestCookieHeader: string | null,
-  scopedCredential?: string
+  scoped?: { credential: string; generation: string }
 ): Promise<UtsBrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
-    scopedCredential === undefined
-      ? utsBrowserSessionEnvironment()
-      : utsBrowserSessionServingEnvironment();
+    scoped === undefined ? utsBrowserSessionEnvironment() : utsBrowserSessionServingEnvironment();
   if (environment === null) return null;
   const cookieHeader =
-    scopedCredential === undefined
+    scoped === undefined
       ? requestCookieHeader
-      : `${browserSessionCookieNames(environment).session}=${scopedCredential}`;
+      : `${browserSessionCookieNames(environment).session}=${scoped.credential}`;
   if (cookieValues(cookieHeader, browserSessionCookieNames(environment).session).length === 0) {
     return null;
   }
@@ -250,14 +256,12 @@ async function resolveUtsBrowserSession(
     );
   const unavailable = (retryAfterSeconds: number | null) =>
     refused(browserSessionCheckUnavailable(retryAfterSeconds));
-  if (opts.adminOnly) {
+  if (opts.adminOnly && !isUtsStaffFederationEnabled()) {
     return refused(
       authError(403, 'Access denied (UTS browser session)', '?', { authorizationRefused: true })
     );
   }
-  const loaded = await loadBrowserSessionSetup(
-    scopedCredential === undefined ? 'issue' : 'existing'
-  );
+  const loaded = await loadBrowserSessionSetup(scoped === undefined ? 'issue' : 'existing');
   if (loaded === null) return unavailable(UTS_RETRY_AFTER_SECONDS);
   const { bff, setup } = loaded;
   const read = await bff.readBrowserSession(setup, cookieHeader);
@@ -297,7 +301,18 @@ async function resolveUtsBrowserSession(
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });
-    if (!auth.user) return refused(auth);
+    if (!auth.user) {
+      const result = refused(auth);
+      if (scoped !== undefined && auth.refusalReason) {
+        result.restrictedSession = {
+          status: 'restricted',
+          userId: user.id,
+          sessionId: session.session_id,
+          webSessionPepper: pepper,
+        };
+      }
+      return result;
+    }
     if (
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
@@ -307,7 +322,13 @@ async function resolveUtsBrowserSession(
       return ended('pending');
     }
     return {
-      auth: { ...auth, browserSessionFamily: 'uts' },
+      auth: {
+        ...auth,
+        browserSessionFamily: 'uts',
+        ...(scoped && auth.user.is_admin && isUtsStaffFederationEnabled()
+          ? { staffBrowser: bff.staffBrowserAuthority(setup, handle, session, scoped.generation) }
+          : {}),
+      },
       expires: new Date(session.expires_at * 1000).toISOString(),
       ended: null,
     };
@@ -388,6 +409,7 @@ type ScopedBrowserSession = {
   family: BrowserAuthorityFamily | null;
   expires: string | null;
   ended?: 'none' | 'pending' | null;
+  restrictedSession?: RestrictedUtsBrowserSession;
   authProvider?: string;
   guidedMethodKey?: string;
   guidedWorkos?: GuidedWorkosBinding;
@@ -414,7 +436,8 @@ const ScopedLegacyClaims = z.strictObject({
 async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
-  cookieHeader: string | null
+  cookieHeader: string | null,
+  utsOnly = false
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://');
@@ -445,17 +468,22 @@ async function resolveScopedBrowserSession(
   if (authority.kind !== 'current') return ended();
   const { credential, authority: current } = authority;
   if (current.family === 'uts') {
-    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential);
-    if (result === null || (result.auth.user && result.auth.user.id !== current.user_id))
-      return ended();
+    const result = await resolveUtsBrowserSession(opts, fromDb, null, {
+      credential,
+      generation: current.generation,
+    });
+    const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;
+    if (result === null || (userId !== undefined && userId !== current.user_id)) return ended();
     return {
-      auth: result.auth,
+      auth: result.auth.user ? { ...result.auth, scopedUtsBrowserSession: true } : result.auth,
+      restrictedSession: result.restrictedSession,
       family: 'uts',
       expires: result.expires,
       ended: result.ended,
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
     };
   }
+  if (utsOnly) return null;
   if (current.family !== 'nextauth' || current.user_id === null) return ended();
   const secret = await readBrowserSessionSigner();
   const token = ScopedLegacyClaims.safeParse(
@@ -493,6 +521,22 @@ async function resolveScopedBrowserSession(
     guidedMethodKey: token.data.guidedMethodKey,
     guidedWorkos: token.data.guidedWorkos,
   };
+}
+
+export type ScopedUtsBrowserSession =
+  | { status: 'active'; user: User; userId: string; sessionId: string }
+  | RestrictedUtsBrowserSession;
+
+export async function readScopedUtsBrowserSession(
+  cookieHeader: string | null
+): Promise<ScopedUtsBrowserSession | null> {
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader, true);
+  if (resolved?.family !== 'uts') return null;
+  if (resolved.restrictedSession) return resolved.restrictedSession;
+  const { user, webSessionId } = resolved.auth;
+  return user && webSessionId
+    ? { status: 'active', user, userId: user.id, sessionId: webSessionId }
+    : null;
 }
 
 /**
@@ -658,6 +702,8 @@ type GetAuthResponse =
        * verification interstitial from it.
        */
       stepUp?: StepUpRequirementPayload;
+      staffProofUrl?: string;
+      staffSignInUrl?: string;
       isNewUser?: undefined;
       organizationId?: Organization['id'];
       internalApiUse?: boolean;
@@ -669,6 +715,7 @@ type GetAuthResponse =
       credential?: undefined;
       webSessionId?: undefined;
       webSessionPepper?: undefined;
+      staffBrowser?: undefined;
       authenticatedAt?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
@@ -694,6 +741,7 @@ type GetAuthResponse =
        * flags and client action, and no NextAuth session answers the request.
        */
       utsBrowserRefusal?: true;
+      scopedUtsBrowserSession?: undefined;
       userBearerFamily?: undefined;
     }
   | {
@@ -705,6 +753,8 @@ type GetAuthResponse =
       rejectionReason?: undefined;
       adminNetworkDenial?: undefined;
       stepUp?: undefined;
+      staffProofUrl?: undefined;
+      staffSignInUrl?: undefined;
       isNewUser?: boolean;
       organizationId?: Organization['id'];
       internalApiUse?: boolean;
@@ -719,6 +769,8 @@ type GetAuthResponse =
       webSessionId?: string;
       /** Server-only pepper the session was minted with, for primary re-reads. */
       webSessionPepper?: string | null;
+      staffBrowser?: StaffBrowserAuthority;
+      scopedUtsBrowserSession?: true;
       /** Unix seconds when the browser session signed in. */
       authenticatedAt?: number;
       /**
@@ -770,9 +822,9 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     });
     // A non-session credential never holds staff authority, so every bearer
     // outcome is a denial.
-    const isBearer = credential !== 'session';
-    const emitBearerDenied = (ip: string | null = clientIpFromHeaders(headersList)) => {
-      if (!isBearer) return;
+    const isUts = credential === 'uts_session';
+    const isBearer = credential !== 'session' && !isUts;
+    const emitCredentialDenied = (ip: string | null = clientIpFromHeaders(headersList)) => {
       emitPrivilegedAccessEvent({
         surface,
         user: result.user ?? undefined,
@@ -791,13 +843,13 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     };
 
     if (!result.user) {
-      emitBearerDenied();
+      if (isBearer) emitCredentialDenied();
       return result;
     }
     const admin = result.user;
     // One event per admin that passed the role and network checks, whatever
     // the proof decides.
-    const emitAdminGuard = () =>
+    const emitAdminGuard = (wouldBlock: boolean) =>
       emitAdminAccessEvent({
         surface,
         kind: 'admin_guard',
@@ -805,7 +857,7 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
         authViaToken,
         tokenSource: result.tokenSource ?? null,
         credential,
-        wouldBlock: isBearer,
+        wouldBlock,
         route,
         method,
         userAgentProduct: userAgentProductFromHeaders(headersList),
@@ -822,6 +874,7 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
         credential,
         webSessionId: result.webSessionId,
         webSessionPepper: result.webSessionPepper,
+        staffBrowser: result.staffBrowser,
         headers: headersList,
         surface,
         route,
@@ -833,7 +886,7 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
       // Fail closed. Only the proof check can throw here, after the role and
       // network checks passed: the step-up guard converts evaluation failures
       // itself, and this covers anything unexpected around it.
-      emitAdminGuard();
+      emitAdminGuard(isBearer || isUts);
       reportStepUpFailure('admin_step_up_rest', error);
       return authError(403, 'STEP_UP_UNAVAILABLE', admin.id, {
         stepUp: stepUpRefusalPayload(
@@ -842,18 +895,21 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
       });
     }
 
+    const deniedCredential =
+      isBearer || (isUts && !admitted.ok && admitted.refusal.kind !== 'step_up');
+
     if (!admitted.ok && admitted.refusal.kind === 'network') {
       // The network decision's address, never `x-forwarded-for`.
-      emitBearerDenied(admitted.refusal.denial.clientAddress);
+      if (deniedCredential) emitCredentialDenied(admitted.refusal.denial.clientAddress);
       return staffRefusalAuthFailure(admitted.refusal, result);
     }
     if (!admitted.ok && admitted.refusal.kind === 'not_staff') {
-      emitBearerDenied();
+      if (deniedCredential) emitCredentialDenied();
       return staffRefusalAuthFailure(admitted.refusal, result);
     }
-    emitAdminGuard();
+    emitAdminGuard(deniedCredential);
     if (!admitted.ok) {
-      emitBearerDenied();
+      if (deniedCredential) emitCredentialDenied();
       return staffRefusalAuthFailure(admitted.refusal, result);
     }
     return { ...result, user: admitted.admission.user, credential };
@@ -954,12 +1010,14 @@ export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
   const result = await resolveSessionOnly({ adminOnly: true });
   if (!result.user) return result;
   const headersList = await headers();
+  const credential = result.browserSessionFamily === 'uts' ? 'uts_session' : 'session';
   const admitted = await admitStaff({
     user: result.user,
     primaryUser: result.user,
-    credential: 'session',
+    credential,
     webSessionId: result.webSessionId,
     webSessionPepper: result.webSessionPepper,
+    staffBrowser: result.staffBrowser,
     headers: headersList,
     surface: 'rest',
     route: routeFromHeaders(headersList),
@@ -968,7 +1026,12 @@ export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
     proof: { kind: 'bootstrap' },
   });
   if (!admitted.ok) return staffRefusalAuthFailure(admitted.refusal, result);
-  return { ...result, user: admitted.admission.user, credential: 'session' };
+  return {
+    ...result,
+    user: admitted.admission.user,
+    webSessionId: staffProofSessionId({ ...result, credential }) ?? undefined,
+    credential,
+  };
 }
 
 /**
@@ -1004,6 +1067,7 @@ export async function requireStaffAuthorityForRequest(
     credential: auth.credential,
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
+    staffBrowser: auth.staffBrowser,
     headers: headersList,
     surface: params.surface ?? 'rest',
     route: routeFromHeaders(headersList),
@@ -1035,9 +1099,15 @@ function staffRefusalAuthFailure(
     case 'reauth':
       return authError(401, 'Reauthentication required', admin.user.id);
     case 'uts_session':
-      return authError(403, 'Access denied (UTS browser session)', admin.user.id, {
-        authorizationRefused: true,
-      });
+      return {
+        ...authError(403, 'Access denied (UTS browser session)', admin.user.id, {
+          authorizationRefused: true,
+        }),
+        staffProofUrl: refusal.proofUrl,
+        staffSignInUrl: refusal.signInUrl,
+      };
+    case 'staff_unavailable':
+      return browserSessionCheckUnavailable(refusal.retryAfterSeconds);
     case 'step_up':
       return authError(403, refusal.cause.code, admin.user.id, {
         stepUp: stepUpRefusalPayload(refusal.cause),

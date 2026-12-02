@@ -5,7 +5,10 @@ import './globals.css';
 import { PostHogProvider } from '../components/PostHogProvider';
 import { Providers } from '../components/Providers';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isUtsStaffFederationEnabled,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { DataLayerProvider } from '../components/DataLayerProvider';
 import { ImpactIdentify } from '@/components/ImpactIdentify';
 import { StagingEnvironmentBanner } from '@/components/shared/StagingEnvironmentBanner';
@@ -123,6 +126,7 @@ export default function RootLayout({
         {isStagingEnvironment ? <StagingEnvironmentBanner /> : null}
         <Providers
           stepUpEnabled={isAdminStepUpEnabled()}
+          staffFederationEnabled={isUtsStaffFederationEnabled()}
           browserSessionServed={utsBrowserSessionEnvironment() !== null}
         >
           <DataLayerProvider />

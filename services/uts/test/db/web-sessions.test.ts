@@ -8,11 +8,13 @@ import type { JtiUse } from '../../src/bff/client-auth';
 import { browserRecoveryCodeChallenge } from '../../src/bff/client-auth';
 import {
   type WebCodeInput,
+  type WebCodeResult,
   type WebSessionStore,
   identityStoreWebSessions,
 } from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
+import { identityStoreSignIn, type SignInStore } from '../../src/signin/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import {
   TestDatabase,
@@ -34,6 +36,7 @@ let owner: pg.Client;
 let sessions: WebSessionStore;
 let grants: GrantStore;
 let subjects: SubjectStore;
+let signIn: SignInStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -42,6 +45,7 @@ beforeAll(async () => {
   sessions = identityStoreWebSessions(new IdentityStore(app));
   grants = identityStoreGrants(new IdentityStore(app));
   subjects = identityStoreSubjects(new IdentityStore(app));
+  signIn = identityStoreSignIn(new IdentityStore(app));
 });
 afterAll(() => db.drop());
 
@@ -86,7 +90,7 @@ type WebCode = { code: string; verifier: string; challenge: string };
 async function issueWebCode(
   accountId: string,
   browserSessionId: string,
-  options: { authTime?: Date; codeChallenge?: string } = {}
+  options: { authTime?: Date; codeChallenge?: string; method?: 'oauth' | 'sso' } = {}
 ): Promise<WebCode> {
   const code = token();
   const verifier = token();
@@ -103,7 +107,7 @@ async function issueWebCode(
     orgId: null,
     codeChallenge: challenge,
     authTime: options.authTime ?? new Date(Date.now() - 120_000),
-    amr: ['oauth'],
+    amr: [options.method ?? 'oauth'],
   });
   expect(outcome).toEqual({ outcome: 'issued', orgRole: null });
   return { code, verifier, challenge };
@@ -256,6 +260,91 @@ describe('kilo-web code exchange', () => {
       subjectId: prior.accountId,
     });
     expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'active' });
+  });
+
+  it('rechecks the staff SSO pin after a concurrent deactivation before replacing a handle', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const staffCompany = {
+      organizationId: randomUUID(),
+      connection: `conn_${randomUUID()}`,
+      organization: 'org_Company',
+    };
+    const otherConnection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+        VALUES ($1, $2, $3), ($1, $4, $3)`,
+      [
+        staffCompany.organizationId,
+        staffCompany.connection,
+        staffCompany.organization,
+        otherConnection,
+      ]
+    );
+    const freshAfter = new Date(Date.now() - 60_000);
+    const authTime = new Date();
+    await owner.query('UPDATE uts.browser_sessions SET auth_time = $2 WHERE id = $1', [
+      sessionId,
+      authTime,
+    ]);
+    const recovery = { subject: accountId, freshAfter, staffCompany };
+    const replacement = token();
+    const oauthCode = await issueWebCode(accountId, sessionId, { authTime });
+    await expect(exchange(oauthCode, replacement, { recovery })).resolves.toEqual({
+      outcome: 'invalid_grant',
+    });
+    const ssoFrom = (connection: string) =>
+      owner.query(
+        `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = $2,
+        sso_organization_id = $3 WHERE id = $1`,
+        [sessionId, connection, staffCompany.organization]
+      );
+    await ssoFrom(otherConnection);
+    const ssoCode = await issueWebCode(accountId, sessionId, { authTime, method: 'sso' });
+    await expect(exchange(ssoCode, replacement, { recovery })).resolves.toEqual({
+      outcome: 'invalid_grant',
+    });
+    await expect(sessions.read(handleInput(handle))).resolves.toMatchObject({ outcome: 'active' });
+    await ssoFrom(staffCompany.connection);
+    const pinnedCode = await issueWebCode(accountId, sessionId, { authTime, method: 'sso' });
+    const observer = await db.connect();
+    let pending: Promise<WebCodeResult> | undefined;
+    let blocked = false;
+    await owner.query('BEGIN');
+    try {
+      await owner.query(
+        `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
+        [staffCompany.connection]
+      );
+      const { rows } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      pending = exchange(pinnedCode, replacement, { recovery });
+      for (let attempt = 0; attempt < 2_000 && !blocked; attempt += 1) {
+        const result = await observer.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+           AND $1 = ANY(pg_blocking_pids(pid))`,
+          [rows[0].pid]
+        );
+        blocked = result.rows.length > 0;
+      }
+    } finally {
+      await owner.query('COMMIT');
+    }
+    await expect(pending).resolves.toEqual({ outcome: 'invalid_grant' });
+    expect(blocked).toBe(true);
+    await expect(sessions.read(handleInput(handle))).resolves.toMatchObject({ outcome: 'active' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'active' WHERE workos_connection_id = $1`,
+      [staffCompany.connection]
+    );
+    await expect(exchange(pinnedCode, replacement, { recovery })).resolves.toMatchObject({
+      outcome: 'issued',
+      session: {
+        amr: ['sso'],
+        sso: { connection: staffCompany.connection, organization: staffCompany.organization },
+      },
+    });
+    await expect(sessions.read(handleInput(handle))).resolves.toEqual({
+      outcome: 'invalid_session',
+    });
   });
 
   it('puts a handle on the browser session the code names and audits the tokens', async () => {
@@ -787,6 +876,274 @@ describe('the step-up mirror', () => {
     expect(result.rows).toEqual(
       scopes.map(scope => ({ scope, step_up: utsScopeEntry(scope)?.stepUp === true }))
     );
+  });
+});
+
+describe('staff grants', () => {
+  async function staffSession(
+    options: {
+      methods?: readonly string[];
+      connection?: string;
+      organization?: string;
+      ssoAge?: number;
+      passkeyAge?: number;
+      otherSessionProof?: boolean;
+      gateOnly?: boolean;
+    } = {}
+  ) {
+    const { accountId, handle, sessionId } = await webSession();
+    const generation = randomUUID();
+    const organizationId = randomUUID();
+    const companyConnection = randomUUID();
+    const company = { organizationId, connection: companyConnection, organization: 'org_Company' };
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+      VALUES ($1, $2, 'org_Company')`,
+      [organizationId, companyConnection]
+    );
+    const methods = options.methods ?? ['sso'];
+    const sso = methods.includes('sso');
+    await owner.query(
+      `UPDATE uts.browser_sessions SET amr = $2, handle_amr = $2,
+         sso_connection_id = $3, sso_organization_id = $4,
+         auth_time = now() - ($5 * interval '1 second') WHERE id = $1`,
+      [
+        sessionId,
+        methods,
+        sso ? (options.connection ?? companyConnection) : null,
+        sso ? (options.organization ?? 'org_Company') : null,
+        options.ssoAge ?? 1200,
+      ]
+    );
+    let verify: (() => Promise<unknown>) | undefined;
+    if (options.passkeyAge !== undefined) {
+      const proofSession = options.otherSessionProof
+        ? await insertBrowserSession(owner, accountId)
+        : sessionId;
+      const gate = await insertGatePass(owner, accountId, 'passkey_add', proofSession);
+      const passkey = await owner.query<{ id: string }>(
+        `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+           backed_up, rp_id, name, user_handle, gate_pass_id)
+         VALUES ($1, $2, $3, false, false, 'localhost', 'key', $4, $5) RETURNING id`,
+        [accountId, randomBytes(32), randomBytes(32), randomBytes(32), gate]
+      );
+      const passkeyId = passkey.rows[0].id;
+      if (options.passkeyAge === 0) {
+        const { rows } = await owner.query<{ token_hash: Buffer }>(
+          'SELECT token_hash FROM uts.browser_sessions WHERE id = $1',
+          [sessionId]
+        );
+        const sessionTokenHash = rows[0].token_hash;
+        const challengeHash = randomBytes(32);
+        const binding = { handleHash: sha256(handle), expiresAt: new Date(Date.now() + 60_000) };
+        const created = await signIn.createChallenge({
+          ceremony: 'step_up',
+          challengeHash,
+          rpId: 'localhost',
+          sessionTokenHash,
+          newUserHandle: null,
+          staff: binding,
+        });
+        expect(created.outcome).toBe('created');
+        verify = () =>
+          signIn.completeStepUp({
+            environment,
+            challengeHash,
+            sessionTokenHash,
+            passkeyId,
+            previousCount: BigInt(0),
+            newCount: BigInt(1),
+            backedUp: false,
+            staff: { ...binding, generation, company, ip: '192.0.2.4' },
+          });
+      } else {
+        const dedicated = !options.gateOnly && sso && (options.ssoAge ?? 0) <= 43_200;
+        await owner.query(
+          `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+             completed_at, expires_at, sso_auth_time, client_ip, staff_handle_hash,
+             staff_sso_connection, staff_sso_organization, staff_web_generation)
+           SELECT $1, $2, $3::uts.step_up_purpose, $4, now() - ($5 * interval '1 second'),
+             now() - ($5 * interval '1 second') + interval '5 minutes',
+             CASE WHEN $3 = 'admin' THEN s.auth_time END,
+             CASE WHEN $3 = 'admin' THEN '192.0.2.4'::inet END,
+             CASE WHEN $3 = 'admin' THEN s.handle_hash END,
+             CASE WHEN $3 = 'admin' THEN s.sso_connection_id END,
+             CASE WHEN $3 = 'admin' THEN s.sso_organization_id END,
+             CASE WHEN $3 = 'admin' THEN $7::uuid END
+           FROM uts.browser_sessions AS s WHERE s.id = $6`,
+          [
+            accountId,
+            proofSession,
+            dedicated ? 'admin' : 'gate',
+            passkeyId,
+            options.passkeyAge,
+            sessionId,
+            generation,
+          ]
+        );
+      }
+    }
+    const issue = (ip = '192.0.2.4', selectedHandle = handle, selectedGeneration = generation) =>
+      sessions.issueStaffGrant({
+        ...handleInput(selectedHandle),
+        company,
+        ip,
+        generation: selectedGeneration,
+      });
+    return { issue, accountId, sessionId, handle, verify, organizationId };
+  }
+
+  it('keeps the grant within the original passkey window and network, and honors session revocation', async () => {
+    const { issue, accountId, sessionId, handle, verify, organizationId } = await staffSession({
+      passkeyAge: 0,
+    });
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
+    if (!verify) throw new Error('missing staff ceremony');
+    await expect(verify()).resolves.toMatchObject({ outcome: 'completed' });
+    await expect(verify()).resolves.toEqual({ outcome: 'challenge_used' });
+    const issued = await issue();
+    expect(issued).toMatchObject({ outcome: 'issued', subject: accountId, sessionId });
+    if (issued.outcome !== 'issued') throw new Error('expected staff grant');
+    expect(issued.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 300_000);
+    await expect(issue()).resolves.toEqual(issued);
+    await expect(issue('192.0.2.4', handle, randomUUID())).resolves.toEqual({
+      outcome: 'staff_proof_required',
+    });
+    await expect(issue('192.0.2.5')).resolves.toEqual({ outcome: 'staff_proof_required' });
+    await owner.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
+      organizationId,
+    ]);
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_sign_in_required' });
+    expect((await sessions.end(handleInput(handle))).outcome).toBe('ended');
+    await expect(issue()).resolves.toEqual({ outcome: 'invalid_session' });
+  });
+
+  it('does not transfer staff authority or ordinary sign-in freshness to a new handle', async () => {
+    const { accountId, sessionId, issue, verify } = await staffSession({ passkeyAge: 0 });
+    if (!verify) throw new Error('missing staff ceremony');
+    await expect(verify()).resolves.toMatchObject({ outcome: 'completed' });
+    await expect(issue()).resolves.toMatchObject({ outcome: 'issued' });
+    const { rows } = await owner.query<{ auth_time: Date }>(
+      'SELECT auth_time FROM uts.browser_sessions WHERE id = $1',
+      [sessionId]
+    );
+    const authTime = rows[0].auth_time;
+    const code = await issueWebCode(accountId, sessionId, { authTime });
+    const newHandle = token();
+    await expect(exchange(code, newHandle)).resolves.toMatchObject({
+      outcome: 'issued',
+      session: { sessionId, authTime, amr: ['oauth'] },
+    });
+    await expect(issue()).resolves.toEqual({ outcome: 'invalid_session' });
+    await expect(issue('192.0.2.4', newHandle)).resolves.toEqual({
+      outcome: 'staff_proof_required',
+    });
+  });
+
+  it('refuses an outstanding staff challenge after its Web handle rotates', async () => {
+    const { accountId, sessionId, issue, verify } = await staffSession({ passkeyAge: 0 });
+    if (!verify) throw new Error('missing staff ceremony');
+    const newHandle = token();
+    await expect(
+      exchange(await issueWebCode(accountId, sessionId), newHandle)
+    ).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+    await expect(verify()).resolves.toEqual({ outcome: 'no_session' });
+    await expect(issue('192.0.2.4', newHandle)).resolves.toEqual({
+      outcome: 'staff_proof_required',
+    });
+  });
+
+  it('accepts only the configured active WorkOS pair, even when another pair is active', async () => {
+    const { issue, verify, organizationId, sessionId } = await staffSession({ passkeyAge: 0 });
+    if (!verify) throw new Error('missing staff ceremony');
+    const secondConnection = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, 'org_Other')`,
+      [organizationId, secondConnection]
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions SET sso_connection_id = $2,
+       sso_organization_id = 'org_Other' WHERE id = $1`,
+      [sessionId, secondConnection]
+    );
+    await expect(verify()).resolves.toEqual({ outcome: 'no_session' });
+    await owner.query(
+      `UPDATE uts.browser_sessions AS s SET sso_connection_id = c.workos_connection_id,
+       sso_organization_id = c.workos_organization_id FROM uts.sso_connections AS c
+       WHERE s.id = $1 AND c.org_id = $2 AND c.workos_connection_id <> $3`,
+      [sessionId, organizationId, secondConnection]
+    );
+    await expect(verify()).resolves.toMatchObject({ outcome: 'completed' });
+    await expect(issue()).resolves.toMatchObject({ outcome: 'issued' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET workos_organization_id = 'org_Changed'
+       WHERE org_id = $1 AND workos_connection_id <> $2`,
+      [organizationId, secondConnection]
+    );
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_sign_in_required' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'inactive'
+       WHERE org_id = $1 AND workos_connection_id <> $2`,
+      [organizationId, secondConnection]
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions SET sso_connection_id = $2,
+       sso_organization_id = 'org_Other' WHERE id = $1`,
+      [sessionId, secondConnection]
+    );
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_sign_in_required' });
+  });
+
+  it('rechecks the handle after waiting for a concurrent rotation', async () => {
+    const { issue, sessionId } = await staffSession({ passkeyAge: 3 });
+    const observer = await db.connect();
+    await owner.query('BEGIN');
+    let pending: Promise<unknown> | undefined;
+    try {
+      await owner.query('UPDATE uts.browser_sessions SET handle_hash = $2 WHERE id = $1', [
+        sessionId,
+        sha256(token()),
+      ]);
+      const { rows } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      pending = issue();
+      let blocked = false;
+      for (let attempt = 0; attempt < 2_000 && !blocked; attempt += 1) {
+        const result = await observer.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+           AND $1 = ANY(pg_blocking_pids(pid))`,
+          [rows[0].pid]
+        );
+        blocked = result.rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+    } finally {
+      await owner.query('COMMIT');
+    }
+    await expect(pending).resolves.toEqual({ outcome: 'invalid_session' });
+  });
+
+  it.each([
+    ['ordinary OAuth', { methods: ['oauth'], passkeyAge: 3 }],
+    ['bridged company SSO', { methods: ['sso', 'legacy_session'], passkeyAge: 3 }],
+    ['another connection', { connection: 'conn_Other', passkeyAge: 3 }],
+    ['another organization', { organization: 'org_Other', passkeyAge: 3 }],
+    ['stale SSO', { ssoAge: 43_201, passkeyAge: 3 }],
+  ] as const)('requires a fresh company sign-in for %s', async (_name, options) => {
+    const { issue } = await staffSession(options);
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_sign_in_required' });
+  });
+
+  it.each([
+    ['no explicit passkey proof', { methods: ['sso', 'passkey'] }],
+    ['generic account passkey proof', { passkeyAge: 3, gateOnly: true }],
+    ['stale passkey proof', { passkeyAge: 301 }],
+    ['proof on another session', { passkeyAge: 3, otherSessionProof: true }],
+  ] as const)('refuses %s', async (_name, options) => {
+    const { issue } = await staffSession(options);
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
   });
 });
 

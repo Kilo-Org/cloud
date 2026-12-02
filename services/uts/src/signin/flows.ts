@@ -28,7 +28,12 @@ import {
 import type { GuidedSignInAccess } from './guided-store';
 import type { SignInConfig } from './providers/config';
 import type { FlowValues, IdentityResult } from './providers/exchange';
-import type { FlowIntent, FlowProvider, ProviderSignInAccess } from './providers/store';
+import type {
+  FlowIntent,
+  FlowProvider,
+  ProviderSignInAccess,
+  StartFlowInput,
+} from './providers/store';
 import { sessionCookie, sessionCookieValue } from './session';
 
 /**
@@ -430,6 +435,7 @@ export async function beginFlow(
     intent: string | null;
     gatePass: string | null;
     ssoDomain: string | null;
+    staffCompany?: StartFlowInput['staffCompany'];
     /**
      * `redirect` for a link's GET start; `page` for a form post's start, which answers with a page
      * that navigates on (`continuePage`), so no form-submission redirect chain reaches the provider.
@@ -471,6 +477,7 @@ export async function beginFlow(
         provider,
         intent,
         ssoDomain: params.ssoDomain,
+        ...(params.staffCompany && { staffCompany: params.staffCompany }),
         returnTo: params.returnTo,
       })
     );

@@ -339,6 +339,18 @@ export function passkeysPage(rpId: string): Response {
   );
 }
 
+export function staffStepUpPage(rpId: string, adminUrl: string): Response {
+  return render(
+    'Verify staff access',
+    'staff-step-up',
+    `<p>Use your passkey to verify staff access for this sign-in.</p>
+<button type="button" id="staff-step-up" data-passkey>Verify with a passkey</button>
+<p><a href="${escapeHtml(adminUrl)}">Return to staff tools</a></p>`,
+    200,
+    { rpId, unavailable: 'Use a browser that supports your passkey to verify staff access.' }
+  );
+}
+
 /**
  * The device page: the user enters the code and posts it to the same path. The script fills the
  * field with the tab's code from a link (src/signin/device/continuation.ts) and sets the hidden

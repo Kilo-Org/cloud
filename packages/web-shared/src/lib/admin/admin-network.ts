@@ -145,6 +145,12 @@ export function adminNetworkDecision(headersList: Headers): AdminNetworkDecision
     : { kind: 'denied', reason: 'outside-allowlist', clientAddress: client.address };
 }
 
+export function staffNetworkClientAddress(headersList: Headers): string | null {
+  return adminNetworkDecision(headersList).kind === 'allowed'
+    ? (vercelClientAddress(headersList)?.address ?? null)
+    : null;
+}
+
 export type AdminNetworkRefusal = {
   reason: AdminNetworkDenialReason;
   /** Stable error code the step-up route returns for the refusal. */

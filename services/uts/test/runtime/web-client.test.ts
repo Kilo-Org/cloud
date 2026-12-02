@@ -4,9 +4,14 @@ import {
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
   BrowserSessionTokenSchema,
+  BrowserStaffGrantSchema,
   DeviceRevokeSchema,
   LegacyBridgeGrantSchema,
   KILO_WEB_RECOVERY_REQUEST_TYP,
+  KILO_WEB_STAFF_CONTINUATION_TYP,
+  UTS_PASSKEY_OPTIONS_PATH,
+  UTS_PASSKEY_VERIFY_PATH,
+  UTS_STAFF_STEP_UP_PAGE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
@@ -33,8 +38,10 @@ import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bf
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleOAuthRequest } from '../../src/oauth/routes';
+import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
+import { SESSION_COOKIE } from '../../src/signin/session';
 import { browserSessionHandleOfExchange, randomCredential } from '../../src/token/credentials';
 import {
   errorOf,
@@ -157,6 +164,7 @@ function fakeSessions(implementation: Partial<WebSessionStore> = {}): FakeSessio
   const store: WebSessionStore = {
     exchangeCode: recorded('exchangeCode', implementation.exchangeCode),
     read: recorded('read', implementation.read),
+    issueStaffGrant: recorded('issueStaffGrant', implementation.issueStaffGrant),
     mint: recorded('mint', implementation.mint),
     end: recorded('end', implementation.end),
     endAll: recorded('endAll', implementation.endAll),
@@ -177,6 +185,7 @@ function webDeps(sessions: FakeSessions, overrides: Partial<WebClientDeps> = {})
     publish: recordingPublisher().publish,
     bridge: { status: 'off' },
     windows: new Map(),
+    staffWindows: new Map(),
     now: Date.now,
     ...overrides,
   };
@@ -202,93 +211,106 @@ describe('kilo-web client authentication', () => {
     code_verifier: verifier,
   };
 
-  it('requires both signed recovery proofs and passes the bound challenge and exact freshness to SQL', async () => {
-    const state = randomCredential();
-    const freshAfter = Date.now() - 100;
-    const issuedAt = Math.floor(freshAfter / 1000);
-    const request = await signed(
-      KEY,
-      {
-        iss: 'kilo-web',
-        sub: 'kilo-web',
-        aud: `${ISSUER}/authorize`,
-        iat: issuedAt,
-        exp: issuedAt + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
-        state,
-        fresh_after: freshAfter,
-        code_challenge: await s256Challenge(verifier),
-      },
-      { typ: KILO_WEB_RECOVERY_REQUEST_TYP }
-    );
-    const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
-    const web = webDeps(sessions);
-    const recovery = { state, subject: SUBJECT };
-    const recoveryFields = { ...exchangeFields, grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE };
-    const missing = await call(
-      formRequest('/token', {
-        ...recoveryFields,
-        ...(await assertionFields(TOKEN_URL, { recovery })),
-      }),
-      web
-    );
-    const unbound = await call(
-      formRequest('/token', {
-        ...recoveryFields,
-        recovery_request: request,
-        ...(await assertionFields(TOKEN_URL)),
-      }),
-      web
-    );
-    const wrongState = await call(
-      formRequest('/token', {
-        ...recoveryFields,
-        recovery_request: request,
-        ...(await assertionFields(TOKEN_URL, {
-          recovery: { ...recovery, state: randomCredential() },
-        })),
-      }),
-      web
-    );
-    const wrongVerifier = await call(
-      formRequest('/token', {
-        ...recoveryFields,
-        code_verifier: randomCredential(),
-        recovery_request: request,
-        ...(await assertionFields(TOKEN_URL, { recovery })),
-      }),
-      web
-    );
-    const wrongGrant = await call(
-      formRequest('/token', {
-        ...exchangeFields,
-        recovery_request: request,
-        ...(await assertionFields(TOKEN_URL, { recovery })),
-      }),
-      web
-    );
-    for (const refused of [missing, unbound, wrongState, wrongVerifier, wrongGrant]) {
-      expect(await errorOf(refused)).toBe('invalid_grant');
-    }
-    expect(sessions.calls).toEqual([]);
-
-    await call(
-      formRequest('/token', {
-        ...recoveryFields,
-        recovery_request: request,
-        ...(await assertionFields(TOKEN_URL, { recovery })),
-      }),
-      web
-    );
-    expect(sessions.calls).toEqual([
-      {
-        method: 'exchangeCode',
-        input: expect.objectContaining({
-          codeChallenge: await browserRecoveryCodeChallenge(request),
-          recovery: { subject: SUBJECT, freshAfter: new Date(freshAfter) },
+  it.each([false, true])(
+    'requires both signed recovery proofs and passes the correct policy to SQL (staff=%s)',
+    async staff => {
+      const state = randomCredential();
+      const freshAfter = Date.now() - 100;
+      const issuedAt = Math.floor(freshAfter / 1000);
+      const request = await signed(
+        KEY,
+        {
+          iss: 'kilo-web',
+          sub: 'kilo-web',
+          aud: `${ISSUER}/authorize`,
+          iat: issuedAt,
+          exp: issuedAt + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+          state,
+          fresh_after: freshAfter,
+          ...(staff && { staff: true }),
+          code_challenge: await s256Challenge(verifier),
+        },
+        { typ: KILO_WEB_RECOVERY_REQUEST_TYP }
+      );
+      const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
+      const staffCompany = {
+        organizationId: crypto.randomUUID(),
+        connection: 'conn_Company',
+        organization: 'org_Company',
+      };
+      const web = webDeps(sessions, { config: { ...config, staffCompany } });
+      const recovery = { state, subject: SUBJECT };
+      const recoveryFields = { ...exchangeFields, grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE };
+      const missing = await call(
+        formRequest('/token', {
+          ...recoveryFields,
+          ...(await assertionFields(TOKEN_URL, { recovery })),
         }),
-      },
-    ]);
-  });
+        web
+      );
+      const unbound = await call(
+        formRequest('/token', {
+          ...recoveryFields,
+          recovery_request: request,
+          ...(await assertionFields(TOKEN_URL)),
+        }),
+        web
+      );
+      const wrongState = await call(
+        formRequest('/token', {
+          ...recoveryFields,
+          recovery_request: request,
+          ...(await assertionFields(TOKEN_URL, {
+            recovery: { ...recovery, state: randomCredential() },
+          })),
+        }),
+        web
+      );
+      const wrongVerifier = await call(
+        formRequest('/token', {
+          ...recoveryFields,
+          code_verifier: randomCredential(),
+          recovery_request: request,
+          ...(await assertionFields(TOKEN_URL, { recovery })),
+        }),
+        web
+      );
+      const wrongGrant = await call(
+        formRequest('/token', {
+          ...exchangeFields,
+          recovery_request: request,
+          ...(await assertionFields(TOKEN_URL, { recovery })),
+        }),
+        web
+      );
+      for (const refused of [missing, unbound, wrongState, wrongVerifier, wrongGrant]) {
+        expect(await errorOf(refused)).toBe('invalid_grant');
+      }
+      expect(sessions.calls).toEqual([]);
+
+      await call(
+        formRequest('/token', {
+          ...recoveryFields,
+          recovery_request: request,
+          ...(await assertionFields(TOKEN_URL, { recovery })),
+        }),
+        web
+      );
+      expect(sessions.calls).toEqual([
+        {
+          method: 'exchangeCode',
+          input: expect.objectContaining({
+            codeChallenge: await browserRecoveryCodeChallenge(request),
+            recovery: {
+              subject: SUBJECT,
+              freshAfter: new Date(freshAfter),
+              ...(staff && { staffCompany }),
+            },
+          }),
+        },
+      ]);
+    }
+  );
 
   it('answers 503 with Retry-After while the key set is unset or invalid, before any statement', async () => {
     const sessions = fakeSessions();
@@ -715,6 +737,145 @@ describe('browser-session API', () => {
     expect(sessions.calls).toEqual([]);
   });
 
+  it('serves staff grants only to a client assertion for the staff endpoint', async () => {
+    const grantId = crypto.randomUUID();
+    const sessions = fakeSessions({
+      issueStaffGrant: async () => ({
+        outcome: 'issued',
+        subject: SUBJECT,
+        sessionId: SESSION_ID,
+        grantId,
+        expiresAt: new Date(Date.now() + 60_000),
+      }),
+    });
+    const web = webDeps(sessions, {
+      config: {
+        ...config,
+        staffCompany: {
+          organizationId: '083f7f90-b2b9-4a0a-8e73-83c9d3191c86',
+          connection: 'conn_Company',
+          organization: 'org_Company',
+        },
+      },
+    });
+    const staff = { client_ip: '192.0.2.4', web_generation: crypto.randomUUID() };
+    const rejected = await call(
+      formRequest(path('staff-grant'), await fields('token', staff)),
+      web
+    );
+    expect(await errorOf(rejected)).toBe('invalid_client');
+    const disabled = await call(
+      formRequest(path('staff-grant'), await fields('staff-grant', staff)),
+      webDeps(sessions)
+    );
+    expect(disabled.status).toBe(503);
+    expect(sessions.calls).toEqual([]);
+    const granted = await call(
+      formRequest(path('staff-grant'), await fields('staff-grant', staff)),
+      web
+    );
+    expect(granted.headers.get('cache-control')).toBe('no-store');
+    expect(BrowserStaffGrantSchema.parse(await granted.json())).toMatchObject({
+      grant_id: grantId,
+      subject: SUBJECT,
+      session_id: SESSION_ID,
+    });
+  });
+
+  it('ties the staff passkey challenge to the original signed continuation', async () => {
+    let issuedChallenge: Buffer | undefined;
+    const store = fakeSignIn({
+      createChallenge: async ({ challengeHash }) => {
+        issuedChallenge = Buffer.from(challengeHash);
+        return { outcome: 'created', registration: null, passkeys: [] };
+      },
+      readAssertion: async ({ challengeHash }) => ({
+        outcome: issuedChallenge?.equals(challengeHash) ? 'unknown_passkey' : 'unknown_challenge',
+      }),
+    });
+    const staff = {
+      ...store.deps,
+      config: {
+        ...config,
+        staffCompany: {
+          organizationId: crypto.randomUUID(),
+          connection: 'conn_Company',
+          organization: 'org_Company',
+        },
+      },
+      staffKeys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: KEY.jwks }),
+    };
+    const cookie = `${SESSION_COOKIE}=${randomCredential()}`;
+    const request = (path: string, continuation: string, response?: object) =>
+      new Request(`${ISSUER}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: ISSUER,
+          'CF-Connecting-IP': '192.0.2.4',
+          cookie,
+        },
+        body: JSON.stringify({ ceremony: 'staff_step_up', continuation, response }),
+      });
+    const claims = {
+      iss: 'kilo-web',
+      aud: `${ISSUER}${UTS_STAFF_STEP_UP_PAGE_PATH}`,
+      iat: now(),
+      exp: now() + 60,
+      generation: crypto.randomUUID(),
+      handle_hash: randomCredential(),
+      redirect_uri: REDIRECT,
+    };
+    const mismatchedAudience = await signed(
+      KEY,
+      { ...claims, aud: TOKEN_URL },
+      { typ: KILO_WEB_STAFF_CONTINUATION_TYP }
+    );
+    expect(
+      (await handlePasskeyOptions(request(UTS_PASSKEY_OPTIONS_PATH, mismatchedAudience), staff))
+        .status
+    ).toBe(401);
+    expect(store.calls).toEqual([]);
+    const continuation = await signed(KEY, claims, { typ: KILO_WEB_STAFF_CONTINUATION_TYP });
+    const options = await handlePasskeyOptions(
+      request(UTS_PASSKEY_OPTIONS_PATH, continuation),
+      staff
+    );
+    expect(options.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    const {
+      options: { challenge },
+    } = await options.json<{ options: { challenge: string } }>();
+    const assertion = {
+      id: 'AQ',
+      rawId: 'AQ',
+      type: 'public-key',
+      clientExtensionResults: {},
+      response: {
+        clientDataJSON: Buffer.from(
+          JSON.stringify({ challenge, type: 'webauthn.get', origin: ISSUER })
+        ).toString('base64url'),
+        authenticatorData: 'AQ',
+        signature: 'AQ',
+      },
+    };
+    const replacement = await signed(
+      KEY,
+      { ...claims, generation: crypto.randomUUID() },
+      { typ: KILO_WEB_STAFF_CONTINUATION_TYP }
+    );
+    expect(
+      await errorOf(
+        await handlePasskeyVerify(request(UTS_PASSKEY_VERIFY_PATH, replacement, assertion), staff)
+      )
+    ).toBe('unknown_challenge');
+    expect(
+      await errorOf(
+        await handlePasskeyVerify(request(UTS_PASSKEY_VERIFY_PATH, continuation, assertion), staff)
+      )
+    ).toBe('unknown_passkey');
+  });
+
   it('mints one token for one registered scope and its exact resource origin', async () => {
     const sessions = fakeSessions({
       mint: async () => ({
@@ -934,10 +1095,21 @@ describe('browser-session API', () => {
   it('answers 429 slow_down with Retry-After past 60 calls a minute for one handle', async () => {
     const sessions = fakeSessions({
       read: async () => ({ outcome: 'active', session: session() }),
+      issueStaffGrant: async () => ({ outcome: 'staff_proof_required' }),
     });
     const handle = randomCredential();
     let tick = Date.now();
-    const web = webDeps(sessions, { now: () => tick });
+    const web = webDeps(sessions, {
+      now: () => tick,
+      config: {
+        ...config,
+        staffCompany: {
+          organizationId: '083f7f90-b2b9-4a0a-8e73-83c9d3191c86',
+          connection: 'conn_Company',
+          organization: 'org_Company',
+        },
+      },
+    });
     for (let index = 0; index < 60; index += 1) {
       expect(
         (await call(formRequest(path('read'), await fields('read', {}, handle)), web)).status
@@ -947,12 +1119,24 @@ describe('browser-session API', () => {
     expect(limited.status).toBe(429);
     expect(await errorOf(limited)).toBe('slow_down');
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    const staff = await call(
+      formRequest(
+        path('staff-grant'),
+        await fields(
+          'staff-grant',
+          { client_ip: '192.0.2.4', web_generation: crypto.randomUUID() },
+          handle
+        )
+      ),
+      web
+    );
+    expect(staff.status).toBe(403);
     expect((await call(formRequest(path('read'), await fields('read')), web)).status).toBe(200);
     tick += 61_000;
     expect(
       (await call(formRequest(path('read'), await fields('read', {}, handle)), web)).status
     ).toBe(200);
-    expect(sessions.calls).toHaveLength(62);
+    expect(sessions.calls).toHaveLength(63);
   });
 });
 
@@ -1017,6 +1201,61 @@ describe('authorize for kilo-web', () => {
       client: { kind: 'confidential_web', clientId: 'kilo-web' },
       browserSessionId: SESSION_ID,
     });
+  });
+
+  it('does not issue a staff recovery code after another method', async () => {
+    const state = randomCredential();
+    const challenge = randomCredential();
+    const freshAfter = Date.now() - 1_000;
+    const iat = Math.floor(freshAfter / 1000);
+    const request = await signed(
+      KEY,
+      {
+        iss: 'kilo-web',
+        sub: 'kilo-web',
+        aud: `${ISSUER}/authorize`,
+        iat,
+        exp: iat + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+        state,
+        fresh_after: freshAfter,
+        code_challenge: challenge,
+        staff: true,
+      },
+      { typ: KILO_WEB_RECOVERY_REQUEST_TYP }
+    );
+    const url = authorizeUrl({ state, code_challenge: challenge, recovery_request: request });
+    const staffConfig = {
+      ...config,
+      staffCompany: {
+        organizationId: crypto.randomUUID(),
+        connection: 'conn_Company',
+        organization: 'org_Company',
+      },
+    };
+    const grants = fakeGrants();
+    const response = await handleOAuthRequest(
+      new Request(url),
+      '/authorize',
+      oauthDeps(grants.access, {
+        config: staffConfig,
+        web: webDeps(fakeSessions()),
+        handoff: async () => ({
+          status: 'approved',
+          approval: {
+            clientKind: 'first_party',
+            accountId: SUBJECT,
+            browserSessionId: SESSION_ID,
+            authTime: new Date(freshAfter + 1),
+            amr: ['passkey'],
+            orgId: null,
+          },
+        }),
+      })
+    );
+    const callback = new URL(response?.headers.get('Location') ?? '');
+    expect(callback.searchParams.get('error')).toBe('access_denied');
+    expect(callback.searchParams.has('code')).toBe(false);
+    expect(grants.calls).toEqual([]);
   });
 
   it('shows a wrong redirect on the page and never redirects', async () => {

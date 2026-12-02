@@ -37,7 +37,7 @@ import { internalAuthorization } from './internal-authorization';
  *   token fails the read rather than fall back to it.
  * `BENCHMARK_CLIENT_EVAL_SENDER_AUTH` independently selects the credential for client eval.
  */
-export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'> & {
+export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE'> & {
   BENCHMARK_ROUTING_TABLES_SENDER_AUTH?: string;
   BENCHMARK_CLIENT_EVAL_SENDER_AUTH?: string;
   /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */

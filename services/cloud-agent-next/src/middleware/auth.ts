@@ -18,11 +18,25 @@ const personalSessionRead = {
   org: 'forbidden',
 } as const;
 
+const sessionReaderRoutes = {
+  getSession: personalSessionRead,
+  getPreparationAttempts: personalSessionRead,
+};
+
 const sessionReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
+  routes: sessionReaderRoutes,
+});
+
+const pendingInteractionsReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
   routes: {
-    getSession: personalSessionRead,
-    getPreparationAttempts: personalSessionRead,
+    ...sessionReaderRoutes,
+    getPendingInteractions: {
+      scope: 'cloud-agent-next:pending-interactions.read',
+      requiresSession: true,
+      org: 'forbidden',
+    },
   },
 });
 
@@ -31,7 +45,11 @@ function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const response = sessionReaderGate.metadata(sessionReaderEnv(c.env));
+  const gate =
+    c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
+      ? pendingInteractionsReaderGate
+      : sessionReaderGate;
+  const response = gate.metadata(sessionReaderEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
 
@@ -73,25 +91,30 @@ export const authMiddleware = createMiddleware<HonoContext>(
               c.env.UTS_PREPARATION_READ_ACCEPT === 'true'
             ? 'getPreparationAttempts'
             : null;
-      if (mode && mode !== 'legacy-only' && c.req.method === 'GET' && sessionRead !== null) {
-        const decision = await sessionReaderGate.decide(
+      const scopedRead =
+        pathname === '/trpc/getPendingInteractions' &&
+        c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
+          ? 'getPendingInteractions'
+          : sessionRead;
+      if (mode && mode !== 'legacy-only' && c.req.method === 'GET' && scopedRead !== null) {
+        const decision = await pendingInteractionsReaderGate.decide(
           extractBearerToken(authHeader ?? null),
           sessionReaderEnv(c.env),
-          sessionRead,
+          scopedRead,
           promise => executionCtx?.waitUntil(promise)
         );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
             .warn('Session reader authentication refused');
-          return sessionReaderRefusal(decision.response, sessionRead);
+          return sessionReaderRefusal(decision.response, scopedRead);
         }
         if (decision.kind === 'uts') {
           // Keep the current app account check even while a block propagates to the UTS feed.
           const { userId } = decision.caller;
           const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
           if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', sessionRead);
+            return buildTrpcErrorResponse(401, 'Invalid or expired token', scopedRead);
           }
           c.set('utsSessionReaderUserId', userId);
           return next();

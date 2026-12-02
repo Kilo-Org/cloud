@@ -259,12 +259,14 @@ export function resolveStackedWorkspaceAvailability({
   source,
   isPending,
   isError,
+  errorMessage,
   fallbackCanCreate,
   fallbackDisabledReason,
 }: {
   source: { basePushed: boolean; branch: string } | null | undefined;
   isPending: boolean;
   isError: boolean;
+  errorMessage?: string | null;
   fallbackCanCreate: boolean | undefined;
   fallbackDisabledReason: string | null | undefined;
 }): StackedWorkspaceAvailability {
@@ -286,7 +288,7 @@ export function resolveStackedWorkspaceAvailability({
     return {
       canCreateStackedWorkspace: false,
       createStackedWorkspaceDisabledReason:
-        'Could not verify whether the branch is pushed. Try again.',
+        errorMessage ?? 'Could not verify whether the branch is pushed. Try again.',
     };
   }
   return {

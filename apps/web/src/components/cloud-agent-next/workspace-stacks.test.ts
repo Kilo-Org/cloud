@@ -236,6 +236,24 @@ describe('resolveStackedWorkspaceAvailability', () => {
       }).canCreateStackedWorkspace
     ).toBe(false);
   });
+
+  it('shows the known preflight error instead of the generic disabled reason', () => {
+    const errorMessage =
+      'The GitHub organization IP allow list blocks Kilo from reading this branch.';
+    expect(
+      resolveStackedWorkspaceAvailability({
+        source: undefined,
+        isPending: false,
+        isError: true,
+        errorMessage,
+        fallbackCanCreate: true,
+        fallbackDisabledReason: null,
+      })
+    ).toEqual({
+      canCreateStackedWorkspace: false,
+      createStackedWorkspaceDisabledReason: errorMessage,
+    });
+  });
 });
 
 describe('getMostUrgentStackStatus', () => {

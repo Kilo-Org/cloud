@@ -18,6 +18,8 @@ import 'server-only';
 
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
+import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
@@ -28,6 +30,7 @@ import {
   getIntegrationsByOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import * as githubAppsService from '@/lib/integrations/github-apps-service';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { fetchGitHubBranchHead } from '@/lib/cloud-agent/github-branch-ops';
 import { isGitHubRateLimitError } from '@/lib/integrations/platforms/github/adapter';
 import {
@@ -242,6 +245,27 @@ function isRepositoryUnreachable(error: unknown): boolean {
   if (error instanceof TRPCError) return error.code === 'NOT_FOUND' || error.code === 'FORBIDDEN';
   const status = refusalStatus(error);
   return status === 404 || status === 403;
+}
+
+function isGitHubIpAllowListDenial(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    refusalStatus(error) === 403 &&
+    error.message.toLowerCase().includes('organization has an ip allow list enabled')
+  );
+}
+
+function githubIpAllowListTrpcError(): TRPCError {
+  logExceptInTest({
+    event: 'cloud_agent.github_branch_head_denied',
+    reason: GITHUB_IP_ALLOW_LIST_ERROR,
+  });
+  return new TRPCError({
+    code: 'FORBIDDEN',
+    message:
+      'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.',
+    cause: new UpstreamApiError(GITHUB_IP_ALLOW_LIST_ERROR),
+  });
 }
 
 /**
@@ -631,6 +655,7 @@ async function getGitHubBranchHead(
     } catch (error) {
       if (isGitHubRateLimitError(error)) throw githubRateLimitTrpcError(error);
       if (refusalStatus(error) === 401) throw githubCredentialRefusedTrpcError(error);
+      if (isGitHubIpAllowListDenial(error)) throw githubIpAllowListTrpcError();
       throw error;
     }
   };
@@ -668,6 +693,7 @@ async function getGitHubBranchHead(
     let lastError: unknown;
     let rateLimitError: unknown;
     let credentialError: unknown;
+    let ipAllowListDenied = false;
     for (const integration of candidates) {
       try {
         return await call(integration);
@@ -682,15 +708,14 @@ async function getGitHubBranchHead(
           credentialError ??= error;
           continue;
         }
-        // The list walk classifies a 5xx as SERVICE_UNAVAILABLE and a 451 as
-        // FORBIDDEN; this walk classifies only the refusals above and rethrows
-        // anything else unchanged.
         if (!isRepositoryUnreachable(error)) throw error;
+        ipAllowListDenied ||= isGitHubIpAllowListDenial(error);
         lastError = error;
       }
     }
     if (rateLimitError) throw githubRateLimitTrpcError(rateLimitError);
     if (credentialError) throw githubCredentialRefusedTrpcError(credentialError);
+    if (ipAllowListDenied) throw githubIpAllowListTrpcError();
     throw new TRPCError({
       code: 'NOT_FOUND',
       message: githubRepositoryNotFoundMessage,

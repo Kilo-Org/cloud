@@ -412,16 +412,19 @@ function WorktreeGroupMenuItems({
     Boolean(sourceBranch) &&
     !isDeleting &&
     !stackedSource.isPending &&
+    !stackedSource.ipAllowListMessage &&
     stackedSource.source?.basePushed !== false;
   const stackDisabledReason = stackedSource.isPending
     ? 'Checking whether the branch is pushed…'
-    : !sourceBranch
-      ? 'Push this workspace branch first; it will be pushed after the next successful turn, or enable auto-commit.'
-      : isDeleting
-        ? 'This workspace is being deleted.'
-        : stackedSource.source?.basePushed === false
-          ? `Push \`${sourceBranch}\` first; it will be pushed after the next successful turn, or enable auto-commit`
-          : undefined;
+    : stackedSource.ipAllowListMessage
+      ? stackedSource.ipAllowListMessage
+      : !sourceBranch
+        ? 'Push this workspace branch first; it will be pushed after the next successful turn, or enable auto-commit.'
+        : isDeleting
+          ? 'This workspace is being deleted.'
+          : stackedSource.source?.basePushed === false
+            ? `Push \`${sourceBranch}\` first; it will be pushed after the next successful turn, or enable auto-commit`
+            : undefined;
   const manualFolders = folderControls?.folders.filter(folder => folder.kind === 'manual') ?? [];
 
   return (

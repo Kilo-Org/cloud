@@ -30,7 +30,10 @@ export async function userCloudAgentClient(
     modelId: model,
     ...(organizationId ? { organizationId } : {}),
   });
-  return createCloudAgentNextClientForModel(token, eligibility);
+  return createCloudAgentNextClientForModel(token, {
+    ...eligibility,
+    ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+  });
 }
 
 export async function sendSetupFollowUp(

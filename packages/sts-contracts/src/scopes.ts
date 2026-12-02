@@ -56,6 +56,25 @@ export const STS_O11Y_ALERTING_READ = { audience: 'o11y', scope: 'o11y:alerting.
 /** The web app's admin alerts router changes O11y's alerting configuration and baselines. */
 export const STS_O11Y_ALERTING_WRITE = { audience: 'o11y', scope: 'o11y:alerting.write' } as const;
 
+/**
+ * The web app's AI attribution debug page reads one file's attribution events and debug data
+ * (`GET /admin/attribution-events`, `GET /admin/debug-data`) from the AI Attribution Worker
+ * (`apps/web/src/lib/ai-attribution-service.ts`). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_ADMIN_READ = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:admin.read',
+} as const;
+
+/**
+ * The same debug page deletes one attribution and its line records
+ * (`DELETE /admin/attribution/{id}`). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_ADMIN_WRITE = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:admin.write',
+} as const;
+
 /** The web app asks Security Sync to enqueue a manual sync. Only the `web` workload may send it. */
 export const STS_SECURITY_SYNC_MANUAL_SYNC = {
   audience: 'security-sync',
@@ -807,6 +826,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_O11Y_ALERTING_READ.scope,
       STS_O11Y_ALERTING_WRITE.scope,
     ],
+  },
+  'ai-attribution': {
+    scopes: [STS_AI_ATTRIBUTION_ADMIN_READ.scope, STS_AI_ATTRIBUTION_ADMIN_WRITE.scope],
   },
   'security-sync': {
     scopes: [STS_SECURITY_SYNC_MANUAL_SYNC.scope, STS_SECURITY_SYNC_DISMISS_FINDING.scope],

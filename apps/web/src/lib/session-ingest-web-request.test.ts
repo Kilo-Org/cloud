@@ -57,6 +57,12 @@ async function clients(
       }),
     rename: () =>
       notifyCliSessionRenamed({ credential: USER_ID, sessionId: SESSION_ID, title: 'Renamed' }),
+    renameScoped: () =>
+      notifyCliSessionRenamed({
+        credential: { token: 'fixture-uts-browser-token' },
+        sessionId: SESSION_ID,
+        title: 'Renamed',
+      }),
   };
 }
 
@@ -131,6 +137,34 @@ it.each([
   const client = await clients({ mode: 'sts', ...options });
   await expect(client.list()).rejects.toThrow();
   await expect(client.rename()).rejects.toThrow();
+  expect(mockGetToken).not.toHaveBeenCalled();
+  expect(mockSignUser).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('sends the scoped browser bearer beside the required STS rename proof', async () => {
+  const client = await clients({ mode: 'sts' });
+  fetchMock.mockResolvedValueOnce(Response.json({ delivered: true }));
+
+  await expect(client.renameScoped()).resolves.toEqual({ delivered: true });
+
+  expect(mockSignUser).not.toHaveBeenCalled();
+  expect(mockGetToken.mock.calls.map(([request]) => request)).toEqual([
+    { audience: 'session-ingest', scope: 'session-ingest:session-rename.notify' },
+  ]);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchMock.mock.calls[0] ?? [];
+  expect(url).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
+  const headers = new Headers(init?.headers);
+  expect(headers.get('authorization')).toBe('Bearer fixture-uts-browser-token');
+  expect(headers.get('x-kilo-service-authorization')).toBe(`Bearer ${fixtureServiceToken}`);
+  expect(init?.redirect).toBe('error');
+});
+
+it('refuses the scoped browser bearer when the sender is not sts', async () => {
+  const client = await clients({ mode: 'legacy' });
+
+  await expect(client.renameScoped()).rejects.toThrow('must be sts');
   expect(mockGetToken).not.toHaveBeenCalled();
   expect(mockSignUser).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();

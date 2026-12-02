@@ -86,35 +86,6 @@ describe('notifyCliSessionRenamed', () => {
     );
   });
 
-  it('sends a minted browser bearer alone, without the workload mint or a redirect', async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ delivered: true }),
-    });
-
-    const result = await notifyCliSessionRenamed({
-      sessionId: 'ses_abc123',
-      title: 'Personal title',
-      credential: { token: 'minted-browser-token' },
-    });
-
-    expect(result).toEqual({ delivered: true });
-    expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
-    expect(mockFetch).toHaveBeenCalledWith(
-      'https://ingest.test.example.com/api/session/ses_abc123/rename-notify',
-      expect.objectContaining({
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          Authorization: 'Bearer minted-browser-token',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ title: 'Personal title' }),
-      })
-    );
-  });
-
   it('throws on non-OK response without capturing (caller owns Sentry)', async () => {
     mockFetch.mockResolvedValue({
       ok: false,

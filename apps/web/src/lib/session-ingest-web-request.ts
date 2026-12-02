@@ -50,17 +50,11 @@ export function assertSessionIngestWebDestination(): void {
   );
 }
 
-export async function sessionIngestWebRequest(
+async function buildSessionIngestWebRequest(
   path: `/api/${string}`,
-  userId: string,
+  userHeaders: () => Promise<Record<string, string>>,
   request: RouteScope
 ): Promise<{ url: string; init: { headers: Record<string, string>; redirect?: 'error' } }> {
-  const userHeaders = async () => ({
-    Authorization: `Bearer ${await generateBoundedInternalServiceToken(userId, {
-      audience: SESSION_INGEST_AUDIENCE,
-      expiresIn: 60 * 60,
-    })}`,
-  });
   const headers = await serviceSenderHeaders({
     sender,
     variable: SENDER_VARIABLE,
@@ -77,4 +71,46 @@ export async function sessionIngestWebRequest(
     };
   }
   return { url: `${SESSION_INGEST_WORKER_URL}${path}`, init: { headers } };
+}
+
+export async function sessionIngestWebRequest(
+  path: `/api/${string}`,
+  userId: string,
+  request: RouteScope
+): Promise<{ url: string; init: { headers: Record<string, string>; redirect?: 'error' } }> {
+  return buildSessionIngestWebRequest(
+    path,
+    async () => ({
+      Authorization: `Bearer ${await generateBoundedInternalServiceToken(userId, {
+        audience: SESSION_INGEST_AUDIENCE,
+        expiresIn: 60 * 60,
+      })}`,
+    }),
+    request
+  );
+}
+
+/**
+ * A scoped browser bearer in `Authorization` plus the route's required STS service credential.
+ * The two proofs are independent: the UTS token names the user and their browser session, and the
+ * STS token names the Web workload. A deployment whose sender is not `sts` cannot satisfy the
+ * selected receiver arm, so the request is refused instead of falling back to the shared secret.
+ */
+export async function sessionIngestWebRequestWithUserBearer(
+  path: `/api/${string}`,
+  userBearer: string,
+  request: RouteScope
+): Promise<{ url: string; init: { headers: Record<string, string>; redirect?: 'error' } }> {
+  if (sender.kind !== 'sts') {
+    throw new Error(
+      sender.kind === 'refused'
+        ? serviceSenderRefusalMessage(SENDER_VARIABLE, sender.reason)
+        : `${SENDER_VARIABLE} must be sts for the scoped Session Ingest arm`
+    );
+  }
+  return buildSessionIngestWebRequest(
+    path,
+    async () => ({ Authorization: `Bearer ${userBearer}` }),
+    request
+  );
 }

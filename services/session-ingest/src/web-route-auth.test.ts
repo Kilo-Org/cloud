@@ -10,6 +10,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { app } from './app';
 import { getUserConnectionDO, type UserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionAccessCacheDO, type SessionAccessCacheDO } from './dos/SessionAccessCacheDO';
+import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
 
 vi.mock('cloudflare:workers', () => ({
@@ -36,6 +37,7 @@ const activeSession = { id: SESSION_ID, title: 'Heartbeat title' };
 const overlay = { session_id: SESSION_ID, title: 'Persisted title' };
 const getActiveSessions = vi.fn(async () => [{ ...activeSession }]);
 const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
+const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const sessionAccess = vi.fn();
 const invalidateOrganization = vi.fn();
 const secretRead = vi.fn(async () => fixtureKey);
@@ -44,6 +46,8 @@ const serviceSecretRead = vi.fn(async () => {
 });
 
 let signer: TestSigner;
+let utsFixture: UtsFixture;
+let utsRenameBearer: string;
 let userBearer: string;
 let accountBlocked: boolean;
 let authorizedSessions: object[];
@@ -66,6 +70,13 @@ beforeAll(async () => {
     credentialExchange: false,
   });
   userBearer = `Bearer ${token}`;
+  utsFixture = await createUtsFixture('development');
+  utsRenameBearer = await utsFixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.rename-notify',
+    client_id: 'kilo-web',
+    sub: USER_ID,
+  });
 });
 
 const dialect = new PgDialect();
@@ -120,6 +131,7 @@ beforeEach(() => {
   vi.mocked(getUserConnectionDO).mockReturnValue({
     getActiveSessions,
     notifySessionRenamed,
+    notifyPersonalSessionRenamed,
   } as unknown as DurableObjectStub<UserConnectionDO>);
   vi.mocked(getSessionAccessCacheDO).mockReturnValue({
     getAccess: sessionAccess,
@@ -443,6 +455,63 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
     expect(notifySessionRenamed).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'Fixture title');
   }
 );
+
+it('requires the STS workload proof beside the scoped user bearer on the selected rename arm', async () => {
+  const utsEnv = {
+    UTS_FEED: utsFixture.feed,
+    WORKER_ENV: 'development',
+    USER_BEARER_ACCEPT: 'legacy-and-uts',
+    SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+  };
+  const selected = {
+    method: 'POST',
+    mode: 'legacy-and-sts',
+    bearer: utsRenameBearer,
+    env: utsEnv,
+    body: JSON.stringify({ title: 'Fixture title' }),
+  };
+  const service = await serviceBearer(RENAME_SCOPE);
+
+  const accepted = await request(RENAME_PATH, { ...selected, service });
+  expect(accepted.status).toBe(200);
+  expect(await accepted.json()).toEqual({ delivered: true });
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledExactlyOnceWith(
+    USER_ID,
+    SESSION_ID,
+    'Fixture title'
+  );
+  expect(notifySessionRenamed).not.toHaveBeenCalled();
+
+  // No secondary proof at all.
+  expect((await request(RENAME_PATH, selected)).status).toBe(401);
+  // The shared secret never substitutes for the STS proof on the selected arm.
+  expect(
+    (
+      await request(RENAME_PATH, {
+        ...selected,
+        headers: { 'x-internal-secret': 'fixture-secret' },
+      })
+    ).status
+  ).toBe(401);
+  // Another route's STS scope is not the rename proof.
+  expect(
+    (await request(RENAME_PATH, { ...selected, service: await serviceBearer(ACTIVE_SCOPE) })).status
+  ).toBe(403);
+  // A non-web workload token is not the rename proof either.
+  expect(
+    (
+      await request(RENAME_PATH, {
+        ...selected,
+        service: await serviceBearer(RENAME_SCOPE, 'cloud-agent-next'),
+      })
+    ).status
+  ).toBe(403);
+  // A legacy user assertion is never the selected arm's user proof.
+  expect((await request(RENAME_PATH, { ...selected, bearer: userBearer, service })).status).toBe(
+    401
+  );
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(1);
+});
 
 it('grants no access to adjacent routes or to invalidation', async () => {
   const mode = 'legacy-and-sts';

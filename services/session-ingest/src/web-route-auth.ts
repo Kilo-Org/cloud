@@ -63,9 +63,9 @@ function unsupportedServiceBearer(): Response {
 
 export function requireWebRouteCredential(route: keyof typeof routes, method: 'GET' | 'POST') {
   return createMiddleware<{ Bindings: Env; Variables: { utsRoute?: string } }>(async (c, next) => {
-    // A route that also selected a scoped UTS user arm is authenticated by that
-    // gate below; this service credential belongs to the workload sender only.
-    if (c.get('utsRoute') !== undefined) return next();
+    // A selected UTS user arm still needs the route's workload proof, and only the
+    // STS proof: a legacy shared secret never stands in for it on that arm.
+    const utsSelected = c.get('utsRoute') !== undefined;
     const hasServiceBearer = c.req.raw.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
     // Hono also dispatches HEAD to GET. The service scope is for the explicit method only.
     if (hasServiceBearer && c.req.raw.method !== method) return unsupportedServiceBearer();
@@ -75,7 +75,9 @@ export function requireWebRouteCredential(route: keyof typeof routes, method: 'G
       : undefined;
     const refusal = await serviceReceiver.admit(
       c.req.raw,
-      receiverEnv(c.env),
+      utsSelected
+        ? { ...receiverEnv(c.env), INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
+        : receiverEnv(c.env),
       routes[route],
       // Always keep the downstream user check. A switched sender must not silently succeed
       // with just its user assertion if the service receiver has not been switched yet.

@@ -4,7 +4,10 @@ import { z } from 'zod';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { STS_SESSION_INGEST_SESSION_RENAME_NOTIFY } from '@kilocode/sts-contracts';
 import { withinBudget } from '@/lib/bounded-service-fetch';
-import { sessionIngestWebRequest } from '@/lib/session-ingest-web-request';
+import {
+  sessionIngestWebRequest,
+  sessionIngestWebRequestWithUserBearer,
+} from '@/lib/session-ingest-web-request';
 import type { SessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 
 /** The notify's whole wait: a cold STS mint and the request it precedes share it. */
@@ -45,19 +48,18 @@ export async function notifyCliSessionRenamed({
   // its own wait to the request's, and a mint that never settles fails this
   // best-effort notify inside it instead of holding the caller open.
   const signal = AbortSignal.timeout(NOTIFY_TIMEOUT_MS);
-  const { url, init } =
+  // The scoped arm carries both proofs: the UTS browser bearer as the user, and the route's STS
+  // service bearer as the Web workload. The legacy arm keeps its existing single credential.
+  const { url, init } = await withinBudget(
     typeof credential === 'string'
-      ? await withinBudget(
-          sessionIngestWebRequest(path, credential, STS_SESSION_INGEST_SESSION_RENAME_NOTIFY),
-          NOTIFY_TIMEOUT_MS
-        )
-      : {
-          url: `${SESSION_INGEST_WORKER_URL}${path}`,
-          init: {
-            headers: { Authorization: `Bearer ${credential.token}` },
-            redirect: 'error' as const,
-          },
-        };
+      ? sessionIngestWebRequest(path, credential, STS_SESSION_INGEST_SESSION_RENAME_NOTIFY)
+      : sessionIngestWebRequestWithUserBearer(
+          path,
+          credential.token,
+          STS_SESSION_INGEST_SESSION_RENAME_NOTIFY
+        ),
+    NOTIFY_TIMEOUT_MS
+  );
 
   const response = await fetch(url, {
     ...init,

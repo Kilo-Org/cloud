@@ -631,7 +631,7 @@ describe('createManualCodeReviewJob happy path', () => {
         state: 'open',
         draft: false,
         user: { login: 'octocat', id: 1 },
-        base: { ref: 'main', repo: { full_name: 'owner/repo' } },
+        base: { ref: 'main', repo: { id: 1, full_name: 'owner/repo' } },
         head: { ref: 'feature', sha: 'abc123' },
       })
     );

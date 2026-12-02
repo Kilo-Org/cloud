@@ -104,7 +104,7 @@ export const WEB_PRODUCTION_SECRET_NAMES = [
  * selects the same names from `WEB_PRODUCTION_SECRET_NAMES`; every other target selects neither.
  */
 export const WEB_CUSTOM_STAGING_SECRET_NAMES = [
+  'UTS_BROWSER_COHORT_KEY',
   'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
   'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
-  'UTS_BROWSER_COHORT_KEY',
 ] as const;

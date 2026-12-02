@@ -1,16 +1,4 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-jest.mock('@kilocode/web-shared/lib/config.server', () => {
-  const actual = jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server');
-  return { ...actual, GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test' };
-});
-
-jest.mock('./forge-token-mint', () => ({ mintForgeAccountToken: jest.fn() }));
-jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  ...jest.requireActual<typeof KiloTokenSigningModule>('@/lib/auth/kilo-token-signing'),
-  generateBoundedInternalServiceToken: jest.fn(async () => 'legacy-bounded-token'),
-}));
-
-
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { Organization, User } from '@kilocode/db/schema';
 import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
@@ -20,14 +8,30 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import type * as KiloTokenSigningModule from '@/lib/auth/kilo-token-signing';
-import type { ForgeBrowserSession } from './forge-token-mint';
+import type { ForgeAccountToken, ForgeBrowserSession } from './forge-token-mint';
 
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
-import { mintForgeAccountToken } from './forge-token-mint';
-import { primeBitbucketRepositoryCache } from './repository-cache';
+const mockMint = jest.fn<
+  (session: ForgeBrowserSession, organizationId: string) => Promise<ForgeAccountToken>
+>();
+const mockSignLegacy = jest.fn<(kiloUserId: string, options: unknown) => Promise<string>>(
+  async () => 'legacy-bounded-token'
+);
 
-const mockMint = jest.mocked(mintForgeAccountToken);
-const mockSignLegacy = jest.mocked(generateBoundedInternalServiceToken);
+// The cache loads its client (and that client loads the mint) on import, so mock and import it
+// per test: `jest.doMock` applies to the fresh registry `jest.resetModules()` installs.
+function prepareMocks(): void {
+  jest.resetModules();
+  jest.doMock('@kilocode/web-shared/lib/config.server', () => {
+    const actual =
+      jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server');
+    return { ...actual, GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test' };
+  });
+  jest.doMock('./forge-token-mint', () => ({ mintForgeAccountToken: mockMint }));
+  jest.doMock('@/lib/auth/kilo-token-signing', () => ({
+    ...jest.requireActual<typeof KiloTokenSigningModule>('@/lib/auth/kilo-token-signing'),
+    generateBoundedInternalServiceToken: mockSignLegacy,
+  }));
+}
 
 const WORKSPACE = {
   uuid: '123e4567-e89b-12d3-a456-426614174020',
@@ -113,6 +117,7 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
     jest.clearAllMocks();
     mockMint.mockReset();
     mockSignLegacy.mockClear();
+    prepareMocks();
   });
 
   afterEach(async () => {
@@ -124,6 +129,7 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
 
   it('mints the organization scope and writes the prime through the real client', async () => {
     process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+    const { primeBitbucketRepositoryCache } = await import('./repository-cache');
     const integration = await insertOrganizationIntegration(user.id, organization.id);
     mockMint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
     const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(listingResponse());
@@ -156,6 +162,7 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
 
   it('skips a revoked session without a receiver call or legacy signing', async () => {
     process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+    const { primeBitbucketRepositoryCache } = await import('./repository-cache');
     const integration = await insertOrganizationIntegration(user.id, organization.id);
     mockMint.mockResolvedValue({ kind: 'refused' });
     const fetchMock = jest.spyOn(globalThis, 'fetch');

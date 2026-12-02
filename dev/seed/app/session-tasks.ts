@@ -15,6 +15,7 @@ import {
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
 import { localUtsAccessToken } from '../lib/local-user-token';
+import { SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
 
 export const usage = '<email> [seconds]';
 
@@ -278,7 +279,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   });
   const { token: liveToken } = await localUtsAccessToken({
     account: { userId: user.id, email: user.email },
-    scope: 'session-ingest:live.connect',
+    scope: SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   });
 
   for (const scenario of SCENARIOS) {

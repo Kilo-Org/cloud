@@ -272,11 +272,11 @@ The `/api/*` routes use internal API key authentication for backend-to-backend c
 
 ### Execution callback
 
-`POST /api/callbacks/execution` (sent by Cloud Agent Next) needs the `x-webhook-namespace`, `x-webhook-trigger-id` and `x-webhook-request-id` headers and one credential. `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` (`src/util/callback-sts.ts`) selects which, from a closed set:
+`POST /api/callbacks/execution` (sent by Cloud Agent Next) needs the `x-webhook-namespace`, `x-webhook-trigger-id` and `x-webhook-request-id` headers. `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` (`src/util/callback-sts.ts`) selects how calls authenticate:
 
 - `legacy-only` (default, also when unset or empty): only the receiver-issued `X-Callback-Token`, an HMAC of `CALLBACK_TOKEN_SECRET` bound to that one webhook request. No new header is read.
-- `legacy-and-sts`: also an STS service token in `Authorization: Bearer` with audience `webhook-agent-ingest`, scope `webhook-agent-ingest:execution.callback`, environment `STS_ENVIRONMENT` and workload `cloud-agent-next`. A request without `Authorization` takes the legacy check.
-- `sts-only`: only the STS token; the callback token secret is never read to authenticate the request.
+- `legacy-and-sts`: also an STS service token in `Authorization: Bearer` with audience `webhook-agent-ingest`, scope `webhook-agent-ingest:execution.callback`, environment `STS_ENVIRONMENT` and workload `cloud-agent-next`, plus the live per-request `X-Webhook-Callback-Capability`. A request without `Authorization` takes the legacy check.
+- `sts-only`: only the STS token plus the live capability; the callback token secret is never read to authenticate the request.
 - `legacy-and-binding`: also the Cloud Agent Next service binding with exactly
   `props: { caller: 'cloud-agent-next' }` and the live per-request capability.
 - `binding-only`: only that service binding with the live capability. The callback token secret is
@@ -285,13 +285,9 @@ The `/api/*` routes use internal API key authentication for backend-to-backend c
 
 Any other value answers `500` to every callback. Under an STS mode, a request that carries both an STS token and `X-Callback-Token` is refused with `400`, and an STS refusal (`401` or `403` with a `Bearer` challenge) is final: it never falls back to the callback token. The scope is registered in `STS_SCOPE_REGISTRY` (`STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK`), so the receiver admits a valid token for it; STS mints one only once its policy grants the scope to `cloud-agent-next`.
 
-Every authenticated callback can update only the named request while it is `inprogress` and its claimed session ID matches the callback. STS sends neither the legacy HMAC nor the binding capability. Binding delivery still requires the live per-request capability; only its hash and expiry are stored on the receiver's request row. Each dispatch still stores a target with the legacy HMAC and the seven-day binding capability, regardless of the receiver's current mode.
+Every authenticated callback can update only the named request while it is `inprogress` and its claimed session ID matches the callback. STS and binding delivery also require the live per-request capability; only its hash and expiry are stored on the request row. STS sends the capability but not the legacy HMAC. Each dispatch stores a target with both proofs during rollout.
 
-STS rollout order:
-
-1. Deploy this receiver revision. `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` stays unset (`legacy-only`).
-2. Set the receiver to `legacy-and-sts` and confirm the serving version reports it.
-3. Before setting `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=sts`, confirm that the serving STS policy grants the exact scope only to `cloud-agent-next`. In an isolated test, use the exact receiver origin configured in the sender's route table and a test STS issuer the isolated receiver trusts. Verify the callback arrives with the scoped token and neither stored credential, returns `200`, and settles the request.
+Keep `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST` unset until the capability-checking dual receiver is deployed and pending targets without a live capability have drained. Verify isolated delivery with a valid capability and refusal without one before enabling the production sender.
 
 After the sender switch, record the following for the exact serving versions of both Workers, compared with a baseline window taken just before the sender switch while the same receiver version was serving:
 
@@ -299,6 +295,8 @@ After the sender switch, record the following for the exact serving versions of 
 2. For this route and sender, over a stated UTC window with traffic: receiver acceptances with `auth=sts` and verified caller `cloud-agent-next`, legacy acceptances, and sender credential misses (`Callback delivery has no credential` on the serving Cloud Agent Next version) are counted with the query used. Credential misses are zero. A window without traffic, with unknown attribution or with missing telemetry is unmeasured, not a pass.
 
 Any STS refusal, credential miss, or STS callback that does not settle its request means rolling back: set the sender back to `legacy` (or unset it) first, while the receiver still accepts both; then, only if needed and only after no STS callback delivery or redelivery is still pending, redeploy the receiver with `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` unset. This change does not stop issuing the legacy HMAC or authorize retiring legacy acceptance.
+
+Switch the receiver to `sts-only` only after all sender versions that could deliver with the legacy credential have stopped serving, all of their pending callbacks and retries have drained, and an observed window with successful STS settlements has no legacy acceptances. If reverting a strict receiver and sender, restore `legacy-and-sts` on the receiver before reverting the sender.
 
 An unread claim can resume through native queue redelivery; if the native retry budget is exhausted, there is no automatic redrive.
 

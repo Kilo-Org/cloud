@@ -20,7 +20,12 @@ import {
   userBearerFamily,
   type UtsUserGateConfig,
 } from '@kilocode/worker-uts-auth';
-import { developmentScopeEntry, signerOfTokenKid } from '@kilocode/uts-contracts';
+import {
+  developmentScopeEntry,
+  SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
+  signerOfTokenKid,
+} from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
@@ -31,31 +36,39 @@ import { resolveConnectionTicket } from '../dos/connection-ticket';
 export type KiloJwtAuthVariables = {
   user_id: string;
   deletionAudience?: boolean;
-  utsRoute?: 'read' | 'write' | 'share' | 'live';
+  utsRoute?: 'read' | 'write' | 'share' | 'instances' | 'dev-cli';
   userBearer?: 'uts';
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
 
-const userGateConfig: UtsUserGateConfig<'read' | 'write' | 'share' | 'live'> = {
+const userGateConfig: UtsUserGateConfig<'read' | 'write' | 'share' | 'instances'> = {
   audience: SESSION_INGEST_AUDIENCE,
   routes: {
     read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
     write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
-    live: { scope: 'session-ingest:live.connect', requiresSession: true, org: 'forbidden' },
+    instances: {
+      scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
   },
 };
 const userGate = createUtsUserGate(userGateConfig);
-/** The local seed's development overlay: it adds no client to any deployed environment. */
+// The account-wide fixture socket has a separate scope issued only by local UTS.
 const developmentUserGate = createUtsUserGate({
   ...userGateConfig,
+  routes: {
+    ...userGateConfig.routes,
+    'dev-cli': {
+      scope: SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+  },
   scopeRegistry: developmentScopeEntry,
 });
-
-function userGateFor(env: Env) {
-  return env.WORKER_ENV === 'development' ? developmentUserGate : userGate;
-}
 
 function userBearerEnv(env: Env) {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
@@ -63,14 +76,15 @@ function userBearerEnv(env: Env) {
 
 export function userBearerMetadata(env: Env): Response | null {
   if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
-  const response = userGateFor(env).metadata(userBearerEnv(env));
+  const gate = env.WORKER_ENV === 'development' ? developmentUserGate : userGate;
+  const response = gate.metadata(userBearerEnv(env));
   return response.ok ? response : null;
 }
 
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
-  const method = route === 'read' || route === 'live' ? 'GET' : 'POST';
+  const method = route === 'read' || route === 'instances' || route === 'dev-cli' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
-    if (route === 'live' && c.env.SESSION_INGEST_UTS_CLI !== 'legacy-and-uts') return next();
+    if (route === 'dev-cli' && c.env.WORKER_ENV !== 'development') return next();
     const mode = c.env.USER_BEARER_ACCEPT;
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
     return next();
@@ -174,9 +188,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   const route = c.get('utsRoute');
   if (route !== undefined) {
     const ctx = requestContext(c);
-    const decision = await userGateFor(c.env).decide(token, userBearerEnv(c.env), route, promise =>
-      ctx?.waitUntil(promise)
-    );
+    const bearerEnv = userBearerEnv(c.env);
+    const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+    const decision =
+      route === 'dev-cli' || c.env.WORKER_ENV === 'development'
+        ? await developmentUserGate.decide(token, bearerEnv, route, waitUntil)
+        : await userGate.decide(token, bearerEnv, route, waitUntil);
     if (decision.kind === 'refused') {
       console.warn({ event: 'session_ingest_user_bearer_refused', route, reason: decision.reason });
       if (websocketUpgrade && c.req.path === CLI_WEBSOCKET_PATH) {

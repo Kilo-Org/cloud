@@ -1,4 +1,4 @@
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 
 export const authDir = fileURLToPath(new URL('../../../.wrangler/dev-auth/', import.meta.url));
 export const stsOrigin = 'http://localhost:8825';

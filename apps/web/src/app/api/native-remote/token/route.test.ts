@@ -13,11 +13,12 @@ import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
-  browserSessionSetup,
-  type BrowserSessionSetup,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+  browserSessionCookieNames,
+  browserSessionPepperBinding,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { createKiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import {
   readBrowserAuthority,
   type BrowserAuthorityRead,
@@ -61,8 +62,17 @@ beforeEach(() => {
     environment: 'development',
     issuer,
     appOrigin: origin,
-    client: { mintAccountToken: mint },
-  } as BrowserSessionSetup);
+    redirectUri: `${origin}/api/auth/uts/callback`,
+    cookies: browserSessionCookieNames('development'),
+    client: {
+      ...createKiloWebClient({
+        environment: 'development',
+        issuer,
+        signingKey: async () => ({ status: 'unavailable' }),
+      }),
+      mintAccountToken: mint,
+    },
+  });
   auth.mockResolvedValue({
     user,
     authFailedResponse: null,

@@ -125,6 +125,9 @@ app.get(RESOURCE_METADATA_PATH, async (c, next) => {
 
   const legacy = resourceMetadataSchema.parse(await sts.clone().json());
   const user = resourceMetadataSchema.parse(await uts.clone().json());
+  if (legacy.resource !== user.resource) {
+    return new URL(c.req.url).origin === user.resource ? uts : sts;
+  }
   return c.json(
     {
       ...legacy,
@@ -142,7 +145,7 @@ app.get(webRouteCredentialMetadataPath, async (c, next) => {
 
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
-app.on('GET', '/api/user/cli', selectUtsUserRoute('live'));
+app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
 app.on(
   'GET',
   [
@@ -158,6 +161,7 @@ app.on(
   selectUtsUserRoute('share')
 );
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',
   '/api/session/:sessionId/rename-notify',

@@ -504,7 +504,7 @@ test('the seed scopes are exactly the local receiver operations', () => {
       'session-ingest:sessions.read',
       'session-ingest:sessions.write',
       'session-ingest:sessions.share',
-      'session-ingest:live.connect',
+      'session-ingest:dev-connections.manage',
       'session-sync:grants.exchange',
     ]
   );

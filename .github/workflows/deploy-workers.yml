@@ -190,6 +190,9 @@ jobs:
           : "${CLOUDFLARE_API_TOKEN:?STS did not return a deploy token}"
           version_id=${VERSION_ID,,}
           wrangler="$GITHUB_WORKSPACE/services/sts/node_modules/.bin/wrangler"
+          if [[ $WORKER == kiloclaw ]]; then
+            node scripts/ci/preserve-kiloclaw-image.mjs "$version_id"
+          fi
           # Do not load main's Worker config; this deploy selects an uploaded version only.
           scratch=$(mktemp -d "$RUNNER_TEMP/pinned-worker.XXXXXX")
           cd "$scratch"
@@ -342,6 +345,12 @@ jobs:
           if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
+
+      - name: Preserve the serving KiloClaw instance image
+        if: inputs.worker == 'services/kiloclaw' && inputs.target_environment == 'production'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/ci/preserve-kiloclaw-image.mjs
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
@@ -541,7 +550,7 @@ jobs:
 
           # Workers excluded from automatic deployment:
           EXCLUDED=(
-            services/kiloclaw  # No CI deploy: its image-and-worker workflow was removed
+            services/kiloclaw # Reviewed production single-Worker deploy; instance images release separately
             services/user-data-export # Automatic deploy suspended
             # Deployed manually per environment until the production setup (slice E-prod) is done
             services/migration-proxy
@@ -1527,6 +1536,12 @@ jobs:
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
+
+      - name: Preserve the serving KiloClaw instance image
+        if: inputs.worker == 'services/kiloclaw' && inputs.target_environment == 'production'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+        run: node scripts/ci/preserve-kiloclaw-image.mjs
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy

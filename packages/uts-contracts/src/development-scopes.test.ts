@@ -25,6 +25,16 @@ describe('development scope overlay', () => {
     expect(utsScopeEntry(scope)?.allowedClients).toEqual(['kilo-cli', 'kilo-mobile']);
   });
 
+  it('reserves account-wide fixture connections for the local CLI issuer', () => {
+    const scope = 'session-ingest:dev-connections.manage';
+    expect(utsScopeEntry(scope)).toBeNull();
+    expect(developmentScopeEntry(scope)).toMatchObject({
+      audience: 'session-ingest',
+      allowedClients: ['kilo-cli'],
+      requiresSession: true,
+    });
+  });
+
   it('returns the deployed entry unchanged for every other scope', () => {
     const entry = utsScopeEntry('session-ingest:sessions.read');
     expect(developmentScopeEntry('session-ingest:sessions.read')).toBe(entry);

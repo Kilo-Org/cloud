@@ -31,6 +31,7 @@ dynamic:
     zones:
       - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io
       - '1417bcc629d528e478b1da6615ea3799' # kiloapps.ai
+      - '3edc43fcb932d0f7678af035a2dc1faf' # kiloclaw.ai
       - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
       - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
     # Every production Worker deploy-workers.yml can deploy (scripts/deployment-workflows.test.mjs
@@ -52,10 +53,12 @@ dynamic:
       - kilo-code-review-worker
       - kilo-mcp
       - kilo-ops
+      - kiloclaw # Manual-only; the Worker deploy does not publish instance images.
       - kiloclaw-billing
       - kiloclaw-inbound-email
       - latency-ingest
       - model-eval-ingest
+      - models-health-check
       - notifications
       - nteract-pages-outputs
       - o11y
@@ -73,6 +76,7 @@ dynamic:
       - 'ai-attribution.kiloapps.io/*'
       - 'ops.kiloapps.io/*'
       - '*.cloud-agent.kiloapps.ai/*'
+      - '*.kiloclaw.ai/*'
     ttlSeconds: 3600
     maxActive: 2
     maxPerHour: 12

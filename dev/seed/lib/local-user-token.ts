@@ -13,7 +13,10 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync
 import { dirname, resolve } from 'node:path';
 
 import { kilocode_users } from '@kilocode/db/schema';
-import { TokenResponseSchema } from '@kilocode/uts-contracts';
+import {
+  SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  TokenResponseSchema,
+} from '@kilocode/uts-contracts';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -54,7 +57,7 @@ export const LOCAL_UTS_SCOPES = [
   'session-ingest:sessions.read',
   'session-ingest:sessions.write',
   'session-ingest:sessions.share',
-  'session-ingest:live.connect',
+  SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   'session-sync:grants.exchange',
 ] as const;
 export type LocalUtsScope = (typeof LOCAL_UTS_SCOPES)[number];

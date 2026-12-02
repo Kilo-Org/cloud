@@ -19,6 +19,7 @@ import type { SeedResult } from '../index';
 import { assertLocalSeedDatabase, getSeedDb } from '../lib/db';
 import { parseSessionIngestServiceStatus } from '../lib/mobile-sheet-fixtures';
 import { localUtsAccessToken } from '../lib/local-user-token';
+import { SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
 
 export const usage = '<email> [seconds] [sessionIngestPort]';
 
@@ -196,7 +197,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   const catalog = modelCatalog();
   const { token } = await localUtsAccessToken({
     account: { userId: user.id, email: user.email },
-    scope: 'session-ingest:live.connect',
+    scope: SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   });
 
   const startedAt = new Date().toISOString();

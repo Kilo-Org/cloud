@@ -98,6 +98,17 @@
     "SECRETS_SOURCE": "sts",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
+    // Inbound service credentials (decision D59), each edge independent: the Code Review binding
+    // caller, the Hono `/internal/*` routes and the tRPC guard with its balance bypasses.
+    // `legacy-and-*` keeps every legacy caller admitted while the named credential is verified;
+    // unset one to return that edge to legacy-only (rollback). src/internal-caller-auth.ts,
+    // src/internal-route-auth.ts and src/internal-service-auth.ts.
+    "INTERNAL_API_CALLER_ACCEPT": "legacy-and-binding",
+    "INTERNAL_ROUTES_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
+    // metadata document answers only while a guard above admits STS.
+    "STS_ENVIRONMENT": "production",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },

@@ -612,16 +612,18 @@ describe.each(EDGES.filter(edge => edge.variable === 'SECURITY_SYNC_SENDER_AUTH'
 );
 
 describe.each(EDGES.filter(edge => edge.variable === 'NOTIFICATIONS_SENDER_AUTH'))(
-  '$name production origin',
+  '$name URL compatibility',
   edge => {
-    test('refuses an unexpected origin before mint or fetch', async () => {
+    test('continues to accept an explicitly specified HTTPS default port', async () => {
+      mockFetch.mockImplementation(async () => edge.answer());
       const call = await load(edge, 'sts', SECRET, {
-        NOTIFICATIONS_WORKER_URL: 'https://notifications.example.test',
+        NOTIFICATIONS_WORKER_URL: `${URLS.NOTIFICATIONS_WORKER_URL}:443`,
       });
-      await edge.expectFailure(call(), 'refused');
+      await call();
 
-      expect(mockMint).not.toHaveBeenCalled();
-      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockMint).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(String(mockFetch.mock.calls[0]?.[0])).toBe(edge.url);
     });
   }
 );

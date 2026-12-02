@@ -659,6 +659,19 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
     });
   });
 
+  it('refuses the gateway override in local development even against loopback', async () => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    const client = await load('sts', undefined, 'http://localhost:8804');
+    await client.dispatchLowBalancePush(lowBalanceInput);
+
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('request refused'), {
+      reason: 'sts_production_only',
+    });
+  });
+
   it('does not fall back to the configured secret when minting fails', async () => {
     mint.mockResolvedValueOnce({ kind: 'failed', failure: { reason: 'unavailable' } });
     const client = await load('sts');

@@ -80,7 +80,6 @@ const NOTIFICATIONS_PRODUCTION_ORIGIN = 'https://notifications.kiloapps.io';
 const resolvedNotificationsSender = resolveServiceSenderAuth({
   auth: NOTIFICATIONS_SENDER_AUTH,
   url: NOTIFICATIONS_WORKER_URL,
-  productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
 
@@ -110,15 +109,29 @@ const WEB_DISPATCH_EDGE: DispatchEdge = {
   request: STS_NOTIFICATIONS_INTERNAL_CALL,
 };
 
+function resolveLowBalanceSender(): ServiceSenderAuth {
+  if (NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH === 'sts') {
+    if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
+      return { kind: 'refused', reason: 'sts_production_only' };
+    }
+    if (
+      NOTIFICATIONS_WORKER_URL !== NOTIFICATIONS_PRODUCTION_ORIGIN &&
+      NOTIFICATIONS_WORKER_URL !== `${NOTIFICATIONS_PRODUCTION_ORIGIN}/`
+    ) {
+      return { kind: 'refused', reason: 'insecure_url' };
+    }
+  }
+  return resolveServiceSenderAuth({
+    auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
+    url: NOTIFICATIONS_WORKER_URL,
+    runtime: process.env,
+  });
+}
+
 const LOW_BALANCE_DISPATCH_EDGE: DispatchEdge | undefined =
   process.env.KILO_STS_WORKLOAD === 'ai-gateway' && NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH
     ? {
-        sender: resolveServiceSenderAuth({
-          auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
-          url: NOTIFICATIONS_WORKER_URL,
-          productionOrigin: NOTIFICATIONS_PRODUCTION_ORIGIN,
-          runtime: process.env,
-        }),
+        sender: resolveLowBalanceSender(),
         variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
         request: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
       }

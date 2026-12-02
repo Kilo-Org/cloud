@@ -84,18 +84,49 @@ function getKiloChatBaseUrl(): string {
   return raw;
 }
 
+function timeoutResult(): PostMessageAsUserResult {
+  return {
+    ok: false,
+    code: 'internal',
+    error: `kilo-chat /internal/v1/post-message-as-user timed out after ${POST_MESSAGE_AS_USER_TIMEOUT_MS}ms`,
+  };
+}
+
+async function headersBeforeDeadline(
+  headers: Promise<Record<string, string>>,
+  deadline: number
+): Promise<Record<string, string> | null> {
+  const expired = Promise.withResolvers<null>();
+  const timer = setTimeout(() => expired.resolve(null), deadline - Date.now());
+  try {
+    return await Promise.race([headers, expired.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function postMessageAsUser(
   params: PostMessageAsUserParams
 ): Promise<PostMessageAsUserResult> {
   const baseUrl = getKiloChatBaseUrl();
+  if (KILO_CHAT_SENDER_AUTH === 'sts') {
+    if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
+      throw new Error('KILO_CHAT_SENDER_AUTH=sts requires Vercel production');
+    }
+    if (baseUrl !== KILO_CHAT_PRODUCTION_ORIGIN && baseUrl !== `${KILO_CHAT_PRODUCTION_ORIGIN}/`) {
+      throw new Error(
+        `KILO_CHAT_SENDER_AUTH=sts requires the receiver URL ${KILO_CHAT_PRODUCTION_ORIGIN}`
+      );
+    }
+  }
   const sender = resolveServiceSenderAuth({
     auth: KILO_CHAT_SENDER_AUTH,
     url: baseUrl,
-    productionOrigin: KILO_CHAT_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
   const url = `${baseUrl.replace(/\/$/, '')}/internal/v1/post-message-as-user`;
-  const headers = await serviceSenderHeaders({
+  const deadline = sender.kind === 'sts' ? Date.now() + POST_MESSAGE_AS_USER_TIMEOUT_MS : null;
+  const credential = serviceSenderHeaders({
     sender:
       sender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
         ? { kind: 'refused', reason: 'not_web_workload' }
@@ -113,6 +144,12 @@ export async function postMessageAsUser(
       return { 'x-internal-api-key': internalApiSecret };
     },
   });
+  const headers =
+    deadline === null ? await credential : await headersBeforeDeadline(credential, deadline);
+  const remainingMs = deadline === null ? POST_MESSAGE_AS_USER_TIMEOUT_MS : deadline - Date.now();
+  if (headers === null || remainingMs <= 0) return timeoutResult();
+
+  const signal = AbortSignal.timeout(remainingMs);
 
   let res: Response;
   try {
@@ -127,19 +164,17 @@ export async function postMessageAsUser(
       cache: 'no-store',
       // Never forward the credential or the prompt, even on a same-origin redirect.
       redirect: 'error',
-      signal: AbortSignal.timeout(POST_MESSAGE_AS_USER_TIMEOUT_MS),
+      signal,
     });
   } catch (err) {
     // AbortSignal.timeout fires with a TimeoutError DOMException. Map to a
     // typed `internal` result so callers don't have to know about fetch's
     // abort/network failure modes; same shape regardless of cause.
-    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    if (err instanceof Error && err.name === 'TimeoutError') return timeoutResult();
     return {
       ok: false,
       code: 'internal',
-      error: isTimeout
-        ? `kilo-chat /internal/v1/post-message-as-user timed out after ${POST_MESSAGE_AS_USER_TIMEOUT_MS}ms`
-        : `kilo-chat /internal/v1/post-message-as-user fetch failed: ${err instanceof Error ? err.message : String(err)}`,
+      error: `kilo-chat /internal/v1/post-message-as-user fetch failed: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 
@@ -151,6 +186,7 @@ export async function postMessageAsUser(
   try {
     body = await res.json();
   } catch (err) {
+    if (deadline !== null && signal.aborted) return timeoutResult();
     throw new Error(
       `kilo-chat /internal/v1/post-message-as-user returned non-JSON response (HTTP ${res.status}): ${err instanceof Error ? err.message : String(err)}`
     );
@@ -158,11 +194,27 @@ export async function postMessageAsUser(
 
   const parsed = postMessageAsUserResultSchema.safeParse(body);
   if (!parsed.success) {
-    // Most likely: 403 from `internalApiMiddleware` before reaching the
-    // route handler, which returns `{ error: 'Forbidden' }`. Surface that
-    // as `forbidden` so callers don't need to know about middleware shapes.
+    if (sender.kind === 'sts' && typeof body === 'object' && body !== null && 'error' in body) {
+      if (res.status === 401 && body.error === 'invalid_token') {
+        return { ok: false, code: 'forbidden', error: 'kilo-chat rejected the STS service token' };
+      }
+      if (res.status === 503 && body.error === 'temporarily_unavailable') {
+        return {
+          ok: false,
+          code: 'internal',
+          error: 'kilo-chat STS verification is temporarily unavailable',
+        };
+      }
+    }
     if (res.status === 403) {
-      return { ok: false, code: 'forbidden', error: 'kilo-chat rejected the internal-api-key' };
+      return {
+        ok: false,
+        code: 'forbidden',
+        error:
+          sender.kind === 'sts'
+            ? 'kilo-chat rejected the STS service token'
+            : 'kilo-chat rejected the internal-api-key',
+      };
     }
     throw new Error(
       `kilo-chat /internal/v1/post-message-as-user returned unexpected payload (HTTP ${res.status}): ${parsed.error.message}`

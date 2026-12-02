@@ -72,8 +72,6 @@ function urlCarriesToken(url: string, environment: ServiceSenderStsEnvironment):
 export function resolveServiceSenderAuth(config: {
   auth: string | undefined;
   url: string;
-  /** The only base URL allowed for production STS, when this sender pins its destination. */
-  productionOrigin?: string;
   runtime: VercelRuntime;
 }): ServiceSenderAuth {
   const auth = ServiceSenderAuthSchema.safeParse(config.auth);
@@ -81,13 +79,7 @@ export function resolveServiceSenderAuth(config: {
   if (auth.data === 'legacy') return { kind: 'legacy' };
   const environment = stsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
-  const origin = environment === 'production' ? config.productionOrigin : undefined;
-  if (origin !== undefined && config.url !== origin && config.url !== `${origin}/`) {
-    return { kind: 'refused', reason: 'insecure_url' };
-  }
-  if (origin === undefined && !urlCarriesToken(config.url, environment)) {
-    return { kind: 'refused', reason: 'insecure_url' };
-  }
+  if (!urlCarriesToken(config.url, environment)) return { kind: 'refused', reason: 'insecure_url' };
   return { kind: 'sts', environment };
 }
 
@@ -102,7 +94,7 @@ export function serviceSenderRefusalMessage(
     case 'sts_production_only':
       return `${variable}=sts is for Vercel production and local development only`;
     case 'insecure_url':
-      return `${variable}=sts needs an allowed https receiver URL (loopback in local development)`;
+      return `${variable}=sts needs an https receiver URL (loopback in local development)`;
     case 'not_web_workload':
       return `${variable}=sts is for the web app only; STS grants its scopes only to web`;
   }

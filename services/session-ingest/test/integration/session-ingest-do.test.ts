@@ -172,7 +172,10 @@ describe('SessionIngestDO integration', () => {
         await stub.ingest(
           [
             { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
-            { type: 'part', data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' } },
+            {
+              type: 'part',
+              data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' },
+            },
             { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
             { type: 'part', data: { id: 'part_text', messageID: 'msg_result' } },
           ],

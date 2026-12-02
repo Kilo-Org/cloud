@@ -523,7 +523,10 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
       expect.objectContaining({
-        claim: expect.objectContaining({ source: 'manual', claimToken: params.lifecycleClaim.claimToken }),
+        claim: expect.objectContaining({
+          source: 'manual',
+          claimToken: params.lifecycleClaim.claimToken,
+        }),
         outcome: {
           type: 'sandbox-running',
           cloudAgentSessionId: 'agent-session',

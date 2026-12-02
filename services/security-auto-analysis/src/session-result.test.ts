@@ -58,7 +58,12 @@ it('keeps a command-derived restart on the historical path without minting STS',
     Response.json({ text: 'Scoped result' })
   );
   await expect(
-    fetchAnalysisResult(env, { ...target, claim: `manual-restart:${target.claim}` }, true, readLegacy)
+    fetchAnalysisResult(
+      env,
+      { ...target, claim: `manual-restart:${target.claim}` },
+      true,
+      readLegacy
+    )
   ).resolves.toBe('Historical result');
   expect(mintTokens).not.toHaveBeenCalled();
   expect(fetchStub).not.toHaveBeenCalled();

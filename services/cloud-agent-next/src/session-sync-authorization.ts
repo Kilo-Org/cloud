@@ -51,11 +51,17 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     const credential = await withDORetry(
       () => getSandboxSessionStub(this.env, claims.userId, claims.sessionId),
       // The token is not forwarded: this reads only the grant's identity.
-      stub => stub.resolveRuntimeCredentialProxyGrant(handle, originProof, 'session-ingest'),
+      async stub => stub.resolveRuntimeCredentialProxyGrant(handle, originProof, 'session-ingest'),
       'resolveSessionSyncUploadAuthorization',
       retryConfig
     );
-    if (!credential || credential.runtimeAuthorization.userId !== claims.userId) return null;
+    if (
+      !credential ||
+      'type' in credential ||
+      credential.runtimeAuthorization.userId !== claims.userId
+    ) {
+      return null;
+    }
     // The handle signature binds its own root; scope members only add roots.
     const roots = [
       ...new Set([claims.kiloSessionId, ...(credential.scopeView?.memberRootKiloSessionIds ?? [])]),

@@ -4,22 +4,33 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { isolateAccountStorage } from '@/src/shared/account-storage';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
 import { UtsApp } from './uts-app';
 
 const SUBJECT = 'subject-1';
 const GRANT_1 = '11111111-1111-4111-8111-111111111111';
 const GRANT_2 = '22222222-2222-4222-8222-222222222222';
-const signedIn = (grantId: string, email = 'synthetic@example.test', subject = SUBJECT) => ({
+const signedIn = (
+  grantId: string,
+  email = 'synthetic@example.test',
+  subject = SUBJECT,
+  recheckInMs = 10_000
+) => ({
   email,
   grantId,
   kind: 'signedIn',
-  recheckAt: Date.now() + 10_000,
+  recheckAt: Date.now() + recheckInMs,
   subject,
 });
-const jwtWith = (userId: string): string => {
-  const payload = Buffer.from(JSON.stringify({ user_id: userId })).toString('base64url');
+const deviceCodeToken = (userId: string): string => {
+  /* The shape `generateApiToken` signs for a device-code extension token. */
+  const payload = Buffer.from(
+    JSON.stringify({ apiTokenPepper: 'pepper', kiloUserId: userId, version: 1 })
+  ).toString('base64url');
+  return `header.${payload}.signature`;
+};
+const opaqueToken = (): string => {
+  const payload = Buffer.from(JSON.stringify({ unrelated: true })).toString('base64url');
   return `header.${payload}.signature`;
 };
 
@@ -28,6 +39,7 @@ const state = vi.hoisted(() => ({
   clearAccountScopedState: vi.fn<() => Promise<void>>(),
   clearStoredAuth: vi.fn<() => Promise<void>>(),
   loadStoredAuth: vi.fn<() => Promise<unknown>>(),
+  isolate: vi.fn<() => Promise<void>>(),
   nextChecks: [] as unknown[],
   session: undefined as unknown,
   signOutUts: vi.fn<() => Promise<unknown>>(),
@@ -59,7 +71,7 @@ vi.mock('./account-state', () => ({
 }));
 
 vi.mock('@/src/shared/account-storage', () => ({
-  isolateAccountStorage: vi.fn(async () => {}),
+  isolateAccountStorage: () => state.isolate(),
 }));
 
 vi.mock('@/src/shared/uts-session-store', () => ({
@@ -108,6 +120,8 @@ beforeEach(() => {
   state.clearStoredAuth.mockResolvedValue();
   state.loadStoredAuth.mockReset();
   state.loadStoredAuth.mockResolvedValue(null);
+  state.isolate.mockReset();
+  state.isolate.mockResolvedValue();
   state.nextChecks = [];
   state.session = signedIn(GRANT_1);
   state.signOutUts.mockReset();
@@ -157,7 +171,7 @@ describe('UTS panel account lifecycle', () => {
 
   it('keeps a same-account reconnect’s data and establishes ownership without the legacy bearer', async () => {
     state.loadStoredAuth.mockResolvedValue({
-      token: jwtWith(SUBJECT),
+      token: deviceCodeToken(SUBJECT),
       userEmail: 'legacy@example.test',
     });
     renderApp(true);
@@ -171,14 +185,15 @@ describe('UTS panel account lifecycle', () => {
 
   it('isolates, never deletes, data whose legacy owner cannot be identified', async () => {
     state.loadStoredAuth.mockResolvedValue({
-      token: 'not-a-jwt',
+      token: opaqueToken(),
       userEmail: 'legacy@example.test',
     });
     renderApp(true);
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
     expect(state.clearAccountScopedState).not.toHaveBeenCalled();
-    expect(vi.mocked(isolateAccountStorage)).toHaveBeenCalled();
+    const isolations = state.isolate.mock.calls.length;
+    expect(isolations).toBe(1);
   });
 
   it('retries a pending legacy retirement after a same-grant check', async () => {
@@ -214,6 +229,108 @@ describe('UTS panel account lifecycle', () => {
       await vi.waitFor(() => {
         expect(state.nextChecks).toHaveLength(1);
       });
+      await vi.advanceTimersByTimeAsync(31_000);
+      await vi.waitFor(() => {
+        expect(state.nextChecks).toHaveLength(0);
+      });
+      expect(screen.getByText('signed in as synthetic@example.test')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('persists the sign-out intent with its grant and resumes it after a restart', async () => {
+    const first = renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.clearAccountScopedState.mockRejectedValueOnce(new Error('storage unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await screen.findByRole('heading', { name: 'Signing out of Kilo' });
+
+    expect(
+      JSON.parse(String(state.storageValues.get('local:kiloAccountCleanup')))
+    ).toStrictEqual({ grant: GRANT_1, mode: 'clear', reason: 'signout' });
+
+    first.unmount();
+    state.session = undefined;
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Signing out of Kilo' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    await screen.findByRole('button', { name: 'Sign in' });
+    expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(false);
+    const revocations = state.signOutUts.mock.calls.length;
+    expect(revocations).toBe(1);
+  });
+
+  it('never mounts on an account owner marker it cannot read', async () => {
+    state.storageValues.set('local:kiloAccountOwner', 'not-json');
+
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+  });
+
+  it('runs one cleanup and one revocation when Retry is pressed during a cleanup', async () => {
+    const settled = Promise.withResolvers<void>();
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.clearAccountScopedState.mockReturnValue(settled.promise);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await screen.findByRole('heading', { name: 'Signing out of Kilo' });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    settled.resolve();
+    await screen.findByRole('button', { name: 'Sign in' });
+    const cleanups = state.clearAccountScopedState.mock.calls.length;
+    const revocations = state.signOutUts.mock.calls.length;
+    expect(cleanups).toBe(1);
+    expect(revocations).toBe(1);
+  });
+
+  it('resumes the isolation itself when Retry follows a failed move', async () => {
+    state.loadStoredAuth.mockResolvedValue({
+      token: opaqueToken(),
+      userEmail: 'legacy@example.test',
+    });
+    state.isolate.mockRejectedValueOnce(new Error('storage unavailable'));
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Switching Kilo accounts' })).toBeTruthy();
+    expect(state.clearAccountScopedState).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    const isolations = state.isolate.mock.calls.length;
+    expect(isolations).toBe(2);
+    expect(state.clearAccountScopedState).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(state.clearStoredAuth).toHaveBeenCalled();
+    });
+  });
+
+  it('keeps rechecking when the failure comes from the expiry timer', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now());
+      state.nextChecks = [
+        signedIn(GRANT_1, 'synthetic@example.test', SUBJECT, 1000),
+        { canSignOut: true, kind: 'unavailable' },
+        signedIn(GRANT_1),
+      ];
+      renderApp();
+      await vi.waitFor(() => {
+        expect(screen.getByText('signed in as synthetic@example.test')).toBeTruthy();
+      });
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => {
+        expect(state.nextChecks).toHaveLength(1);
+      });
+      expect(screen.getByText('signed in as synthetic@example.test')).toBeTruthy();
+
       await vi.advanceTimersByTimeAsync(31_000);
       await vi.waitFor(() => {
         expect(state.nextChecks).toHaveLength(0);

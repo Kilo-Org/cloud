@@ -266,11 +266,23 @@ export function utsAccessToken(
   });
 }
 
-export function signOutUts(target: UtsTarget): Promise<UtsSessionStatus> {
+/**
+ * Revokes the grant this transition signed out. `expectedGrantId` fences it to that grant: a newer
+ * sign-in written by another window is left untouched instead of being revoked in its place.
+ */
+export function signOutUts(target: UtsTarget, expectedGrantId?: string): Promise<UtsSessionStatus> {
   return navigator.locks.request(utsSessionStore(target.environment), async () => {
     clearAccessTokens(target.environment);
     const current = await readSession(target.environment);
     if (current === undefined) {
+      return { kind: 'signedOut' };
+    }
+    if (
+      current.kind === 'active' &&
+      expectedGrantId !== undefined &&
+      current.account.grantId !== expectedGrantId
+    ) {
+      // Another window already replaced this grant; only that transition may revoke it.
       return { kind: 'signedOut' };
     }
     if (current.kind === 'active') {

@@ -36,23 +36,47 @@ describe('account lifecycle markers', () => {
     await expect(readOwner(storage)).resolves.toMatchObject({ subject: 'subject-1' });
     await expect(readPendingCleanup(storage)).resolves.toBeNull();
 
-    await markCleanup(storage, 'grant-1');
-    await expect(readPendingCleanup(storage)).resolves.toBe('grant-1');
+    await markCleanup(storage, {
+      grant: 'grant-1',
+      mode: 'clear',
+      reason: 'signout',
+    });
+    await expect(readPendingCleanup(storage)).resolves.toStrictEqual({
+      grant: 'grant-1',
+      mode: 'clear',
+      reason: 'signout',
+    });
     await clearCleanupMarker(storage);
     await expect(readPendingCleanup(storage)).resolves.toBeNull();
   });
 });
 
 describe('legacy ownership', () => {
-  it('reads the Kilo account id from the token without sending it', () => {
-    expect(legacyAccountId(jwtWith({ user_id: 'user-1' }))).toBe('user-1');
-    expect(legacyAccountId(jwtWith({ sub: 'user-2' }))).toBe('user-2');
+  it('reads the device-code claim from the token without sending it', () => {
+    /* `generateApiToken` signs exactly this shape for a device-code extension token. */
+    expect(legacyAccountId(jwtWith({ kiloUserId: 'user-1', apiTokenPepper: 'pepper' }))).toBe(
+      'user-1'
+    );
+    expect(legacyAccountId(jwtWith({ user_id: 'user-2' }))).toBe('user-2');
+    expect(legacyAccountId(jwtWith({ sub: 'user-3' }))).toBe('user-3');
     expect(legacyAccountId('not-a-jwt')).toBeUndefined();
   });
 
   it('separates a same-account reconnect from another account and from an undecodable one', () => {
-    expect(legacyOwnership(jwtWith({ user_id: 'user-1' }), 'user-1')).toBe('same');
-    expect(legacyOwnership(jwtWith({ user_id: 'user-2' }), 'user-1')).toBe('different');
+    expect(legacyOwnership(jwtWith({ kiloUserId: 'user-1' }), 'user-1')).toBe('same');
+    expect(legacyOwnership(jwtWith({ kiloUserId: 'user-2' }), 'user-1')).toBe('different');
     expect(legacyOwnership('opaque', 'user-1')).toBe('unknown');
+  });
+});
+
+describe('unreadable markers', () => {
+  it('reports an owner marker it cannot parse instead of treating the account as absent', async () => {
+    const storage = memoryStorage({ 'local:kiloAccountOwner': 'not-json' });
+    await expect(readOwner(storage)).rejects.toThrow(/owner marker/u);
+  });
+
+  it('reports a cleanup marker it cannot parse instead of dropping the barrier', async () => {
+    const storage = memoryStorage({ 'local:kiloAccountCleanup': 'not-json' });
+    await expect(readPendingCleanup(storage)).rejects.toThrow(/cleanup marker/u);
   });
 });

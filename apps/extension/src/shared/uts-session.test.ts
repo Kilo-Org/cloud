@@ -380,6 +380,42 @@ describe('extension account session commitment', () => {
     expect(sessions.has('production')).toBe(true);
   });
 
+  it('leaves a newer grant untouched when a stale sign-out names another grant', async context => {
+    setup(context);
+    const keys = await generateDeviceKey();
+    const newer = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId: newer, subject },
+      keys,
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const network = installNetwork();
+    await expect(signOutUts(dev, crypto.randomUUID())).resolves.toStrictEqual({
+      kind: 'signedOut',
+    });
+    expect(network.urls).toStrictEqual([]);
+    expect(store.writeSession).not.toHaveBeenCalled();
+    expect(sessions.get('development')).toMatchObject({ kind: 'active' });
+  });
+
+  it('revokes the grant the transition signed out', async context => {
+    setup(context);
+    const keys = await generateDeviceKey();
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys,
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const network = installNetwork();
+    await expect(signOutUts(dev, grantId)).resolves.toStrictEqual({ kind: 'signedOut' });
+    expect(network.urls).toStrictEqual([`${dev.issuer}/revoke`]);
+    expect(network.revocations).toStrictEqual([canonical]);
+    expect(sessions.has('development')).toBe(false);
+  });
+
   it('revokes through the selected environment’s issuer only', async context => {
     setup(context);
     sessions.set('development', { kind: 'revoking', refreshToken: canonical });

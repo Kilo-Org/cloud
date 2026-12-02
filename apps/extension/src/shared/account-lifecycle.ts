@@ -9,6 +9,19 @@ export interface AccountGrant {
 export type CleanupReason = 'absent' | 'expired' | 'signout' | 'switch' | 'legacy-different';
 
 /**
+ * What a barrier must do with the stores of the account it ends: delete them, or move them to the
+ * isolation archive when their owner cannot be named.
+ */
+export interface CleanupIntent {
+  /** The grant that started the transition; `null` when no grant was established for it. */
+  readonly grant: string | null;
+  /** The subject whose data is being isolated; only read for `isolate`. */
+  readonly label?: string;
+  readonly mode: 'clear' | 'isolate';
+  readonly reason: CleanupReason;
+}
+
+/**
  * The whole account lifecycle as one union. A panel is mounted only in `signedIn`, keyed by its
  * grant; every path that ends or replaces a grant goes through `cleaning`, a barrier: nothing is
  * mounted for the next grant until the previous account's stores are safe.
@@ -16,7 +29,7 @@ export type CleanupReason = 'absent' | 'expired' | 'signout' | 'switch' | 'legac
 export type AccountState =
   | { kind: 'checking' }
   | { kind: 'signedIn'; grant: AccountGrant; email: string; recheckAt: number }
-  | { kind: 'cleaning'; reason: CleanupReason; retry: AccountState | null }
+  | { kind: 'cleaning'; intent: CleanupIntent; retry: AccountState | null }
   | { kind: 'signedOut'; reason?: string }
   | { kind: 'revocationPending' }
   | { kind: 'unavailable'; canSignOut: boolean };
@@ -37,39 +50,67 @@ export interface MarkerStorageArea {
 
 const grantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
 const markerTextSchema = z.string().min(1);
+const cleanupIntentSchema = z.object({
+  grant: markerTextSchema.nullable(),
+  label: markerTextSchema.optional(),
+  mode: z.enum(['clear', 'isolate']),
+  reason: z.enum(['absent', 'expired', 'signout', 'switch', 'legacy-different']),
+});
 const legacyTokenSchema = z.object({
+  /** The claim a device-code token from `generateApiToken` carries. */
+  kiloUserId: z.string().min(1).optional(),
   sub: z.string().min(1).optional(),
   userId: z.string().min(1).optional(),
   user_id: z.string().min(1).optional(),
 });
 const jsonObjectSchema = z.record(z.string(), z.unknown());
 
+/**
+ * The grant this browser last claimed. A marker that cannot be read is an error, not an absence:
+ * mounting on it would show one account's stores under another account's grant.
+ */
 export const readOwner = async (storage: MarkerStorageArea): Promise<AccountGrant | null> => {
-  const stored = markerTextSchema.safeParse(await storage.getItem(ACCOUNT_OWNER_KEY));
+  const raw = await storage.getItem(ACCOUNT_OWNER_KEY);
+  if (raw === undefined) {
+    return null;
+  }
+  const stored = markerTextSchema.safeParse(raw);
   if (!stored.success) {
-    return null;
+    throw new Error('The account owner marker cannot be read.');
   }
-  try {
-    const parsed = grantSchema.safeParse(JSON.parse(stored.data));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+  const parsed = grantSchema.safeParse(JSON.parse(stored.data));
+  if (!parsed.success) {
+    throw new Error('The account owner marker is not a grant.');
   }
+  return parsed.data;
 };
 
 export const claimGrant = (storage: MarkerStorageArea, grant: AccountGrant): Promise<void> =>
   Promise.resolve(storage.setItem(ACCOUNT_OWNER_KEY, JSON.stringify(grant)));
 
-/** Written before cleanup starts; cleared only after cleanup succeeded. */
-export const markCleanup = (storage: MarkerStorageArea, forGrant: string): Promise<void> =>
-  Promise.resolve(storage.setItem(ACCOUNT_CLEANUP_KEY, forGrant));
+/** Written before a barrier starts and cleared only after it finished, so a restart resumes it. */
+export const markCleanup = (storage: MarkerStorageArea, intent: CleanupIntent): Promise<void> =>
+  Promise.resolve(storage.setItem(ACCOUNT_CLEANUP_KEY, JSON.stringify(intent)));
 
 export const clearCleanupMarker = (storage: MarkerStorageArea): Promise<void> =>
   Promise.resolve(storage.removeItem(ACCOUNT_CLEANUP_KEY));
 
-export const readPendingCleanup = async (storage: MarkerStorageArea): Promise<string | null> => {
-  const stored = markerTextSchema.safeParse(await storage.getItem(ACCOUNT_CLEANUP_KEY));
-  return stored.success ? stored.data : null;
+export const readPendingCleanup = async (
+  storage: MarkerStorageArea
+): Promise<CleanupIntent | null> => {
+  const raw = await storage.getItem(ACCOUNT_CLEANUP_KEY);
+  if (raw === undefined) {
+    return null;
+  }
+  const stored = markerTextSchema.safeParse(raw);
+  if (!stored.success) {
+    throw new Error('The cleanup marker cannot be read.');
+  }
+  const parsed = cleanupIntentSchema.safeParse(JSON.parse(stored.data));
+  if (!parsed.success) {
+    throw new Error('The cleanup marker is not an intent.');
+  }
+  return parsed.data;
 };
 
 /** Whether a legacy credential still needs removing. */
@@ -107,9 +148,10 @@ export const legacyAccountId = (token: string): string | undefined => {
     return undefined;
   }
   const claims = legacyTokenSchema.safeParse(decoded);
-  return claims.success
-    ? (claims.data.sub ?? claims.data.user_id ?? claims.data.userId)
-    : undefined;
+  if (!claims.success) {
+    return undefined;
+  }
+  return claims.data.kiloUserId ?? claims.data.sub ?? claims.data.user_id ?? claims.data.userId;
 };
 
 export type LegacyOwnership = 'different' | 'same' | 'unknown';

@@ -38,14 +38,13 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
       }
       /*
        * The legacy token is never read for a decision about the account; only its presence
-       * changes the reconnect copy. An unreadable key is treated as absent.
+       * changes the reconnect copy. It is detected independently of a UTS record: a grant may be
+       * stored while an earlier account's credential is still on disk. An unreadable key is
+       * treated as absent for the copy, never as permission to mount.
        */
-      const legacyAuth = await loadStoredAuth(storage).catch(() => null);
+      const legacyAuth = await loadStoredAuth(storage).catch(() => undefined);
       if (active.current) {
-        setEntry({
-          kind: 'next',
-          legacyDetected: hasUtsSession ? false : legacyAuth !== undefined && legacyAuth !== null,
-        });
+        setEntry({ kind: 'next', legacyDetected: legacyAuth !== undefined });
       }
     },
     [target.environment]

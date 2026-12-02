@@ -61,13 +61,13 @@ describe('release side-panel entry', () => {
     expect(await screen.findByText('reconnect panel')).toBeTruthy();
   });
 
-  it('prefers the UTS session once the install has moved', async () => {
+  it('still detects the legacy token while a UTS record exists', async () => {
     state.legacyAuth = { token: 'token-1', userEmail: 'user@kilo.ai' };
     state.session = { kind: 'revoking', refreshToken: 'refresh-token' };
 
     render(<ProductionEntry target={UTS_TARGETS.production} />);
 
-    expect(await screen.findByText('UTS panel')).toBeTruthy();
+    expect(await screen.findByText('reconnect panel')).toBeTruthy();
   });
 
   it('shows a retryable error for an unreadable UTS store and never the legacy panel', async () => {

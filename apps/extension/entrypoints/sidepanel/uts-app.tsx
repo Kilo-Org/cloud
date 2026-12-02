@@ -16,7 +16,12 @@ import {
   readOwner,
   readPendingCleanup,
 } from '@/src/shared/account-lifecycle';
-import type { AccountGrant, AccountState, CleanupReason } from '@/src/shared/account-lifecycle';
+import type {
+  AccountGrant,
+  AccountState,
+  CleanupIntent,
+  CleanupReason,
+} from '@/src/shared/account-lifecycle';
 import { isolateAccountStorage } from '@/src/shared/account-storage';
 import { clearStoredAuth, loadStoredAuth } from '@/src/shared/auth';
 import type { StoredAuth } from '@/src/shared/auth';
@@ -88,16 +93,12 @@ const grantOf = (status: UtsSessionStatus): AccountGrant | null =>
 
 function classifyOwnership({
   grant,
-  legacyDetected,
   legacyToken,
   owner,
-  subject,
 }: {
   grant: AccountGrant;
-  legacyDetected: boolean;
   legacyToken: string | undefined;
   owner: AccountGrant | null;
-  subject: string;
 }): 'different' | 'fresh' | 'same' | 'unknown' {
   if (owner !== null) {
     return owner.grantId === grant.grantId ? 'same' : 'different';
@@ -105,10 +106,7 @@ function classifyOwnership({
   if (legacyToken === undefined) {
     return 'fresh';
   }
-  if (!legacyDetected) {
-    return 'unknown';
-  }
-  return legacyOwnership(legacyToken, subject);
+  return legacyOwnership(legacyToken, grant.subject);
 }
 
 const endedState = (status: UtsSessionStatus): AccountState => {
@@ -212,7 +210,7 @@ function phaseContent({
         action: <ActionButton onClick={retryCleanup}>Retry</ActionButton>,
         detail:
           "Kilo could not remove the previous account's data yet. Nothing is shown until it is removed.",
-        heading: cleaningHeading(state.reason),
+        heading: cleaningHeading(state.intent.reason),
       };
     }
     case 'signedOut': {
@@ -273,14 +271,13 @@ export function UtsApp({
   const queryClient = useQueryClient();
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef<ViewState>(state);
   /* The mirror is written with the state, so an async callback or a click always sees the latest transition. */
   const update = useCallback((next: ViewState): void => {
     stateRef.current = next;
     setState(next);
   }, []);
-  const legacyRef = useRef(legacyDetected);
-  legacyRef.current = legacyDetected;
 
   const auth = useMemo((): StoredAuth | undefined => {
     if (state.kind !== 'signedIn') {
@@ -300,31 +297,51 @@ export function UtsApp({
   }, []);
 
   /**
-   * The cleanup barrier: nothing is mounted for the next state until the previous account's
-   * stores are gone, and the marker written first makes a failed attempt or a restart resume here.
+   * The barrier. It persists its intent first, resumes that intent after a restart, touches only
+   * the stores of the grant that started it, and clears the marker only once it has finished.
    */
   const runCleanup = useCallback(
-    async (
-      reason: CleanupReason,
-      forGrant: string,
-      next: AccountState | null
-    ): Promise<boolean> => {
-      update({ kind: 'cleaning', reason, retry: next });
-      await Promise.resolve(markCleanup(storage, forGrant));
+    async (intent: CleanupIntent, next: AccountState | null): Promise<boolean> => {
+      update({ kind: 'cleaning', intent, retry: next });
       try {
-        await clearAccountScopedState(queryClient);
-        await clearCleanupMarker(storage);
+        await markCleanup(storage, intent);
+        const owner = await readOwner(storage);
+        if (
+          intent.mode === 'clear' &&
+          intent.grant !== null &&
+          owner !== null &&
+          owner.grantId !== intent.grant
+        ) {
+          /* Another window already replaced this account; its transition owns the stores now. */
+          await clearCleanupMarker(storage);
+          update({ kind: 'signedOut' });
+          return true;
+        }
+        if (intent.mode === 'isolate') {
+          await isolateAccountStorage(storage, intent.label ?? intent.grant ?? 'unknown');
+        } else {
+          await clearAccountScopedState(queryClient);
+        }
         await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
       } catch {
-        // The cleaning state stays; Retry resumes it and no next state may mount.
+        /* The cleaning state stays; Retry resumes the same intent and nothing may mount. */
         return false;
       }
-      if (reason === 'signout') {
-        const revoked = await signOutUts(target).catch(
+      if (intent.reason === 'signout') {
+        const revoked = await signOutUts(target, intent.grant ?? undefined).catch(
           () => ({ kind: 'revocationPending' }) as const
         );
+        await clearCleanupMarker(storage).catch(() => {});
         update(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
         return true;
+      }
+      await clearCleanupMarker(storage).catch(() => {});
+      if (next?.kind === 'signedIn') {
+        try {
+          await claimGrant(storage, next.grant);
+        } catch {
+          return false;
+        }
       }
       update(next ?? { kind: 'signedOut' });
       return true;
@@ -332,16 +349,22 @@ export function UtsApp({
     [queryClient, target, update]
   );
 
+  /* Retry is single-flight: the operation latch refuses a second attempt while one runs. */
   const retryCleanup = useCallback((): void => {
     const { current } = stateRef;
-    if (current.kind !== 'cleaning') {
+    if (current.kind !== 'cleaning' || operation.current !== null) {
       return;
     }
-    const next = current.retry;
+    const capture = new AbortController();
+    operation.current = capture;
     void (async () => {
-      const owner = await readOwner(storage);
-      const forGrant = owner?.grantId ?? '';
-      await runCleanup(current.reason, forGrant, next);
+      try {
+        await runCleanup(current.intent, current.retry);
+      } finally {
+        if (operation.current === capture) {
+          operation.current = null;
+        }
+      }
     })();
   }, [runCleanup]);
 
@@ -356,17 +379,16 @@ export function UtsApp({
         if (grant === null) {
           return;
         }
-        const sameAsPanel =
-          previous.kind === 'signedIn' &&
-          grant !== null &&
-          previous.grant.grantId === grant.grantId;
+        const sameAsPanel = previous.kind === 'signedIn' && previous.grant.grantId === grant.grantId;
         const mustResumeCleanup = pending !== null && !sameAsPanel;
         if (mustResumeCleanup) {
-          const cleaned = await runCleanup('switch', pending, signedInState(status));
+          const cleaned = await runCleanup(
+            { ...pending, grant: pending.grant ?? grant.grantId },
+            signedInState(status)
+          );
           if (!cleaned) {
             return;
           }
-          await claimGrant(storage, grant);
           if (await readLegacyRetirementPending(storage)) {
             await retireLegacy();
           }
@@ -379,42 +401,40 @@ export function UtsApp({
           update(signedInState(status));
           return;
         }
-        const owner = await readOwner(storage).catch(() => null);
-        const legacyAuth = await loadStoredAuth(storage).catch(() => null);
-        const ownership = classifyOwnership({
-          grant,
-          legacyDetected: legacyRef.current,
-          legacyToken: legacyAuth?.token,
-          owner,
-          subject: status.subject,
-        });
-        if (ownership === 'different' || ownership === 'same') {
-          if (ownership === 'different') {
-            const cleaned = await runCleanup('switch', owner?.grantId ?? '', null);
-            if (!cleaned) {
-              return;
-            }
-            await claimGrant(storage, grant);
-            update(signedInState(status));
-            return;
-          }
-          await claimGrant(storage, grant);
-        } else if (ownership === 'unknown' && legacyRef.current) {
-          // Without the legacy credential this account cannot be identified; isolate its stores.
-          update({ kind: 'cleaning', reason: 'switch', retry: signedInState(status) });
-          await Promise.resolve(markCleanup(storage, ''));
-          try {
-            await isolateAccountStorage(storage, status.subject);
-            await clearCleanupMarker(storage);
-          } catch {
-            return;
-          }
-          await claimGrant(storage, grant);
-          update(signedInState(status));
+        let owner: AccountGrant | null;
+        let legacyAuth: StoredAuth | undefined;
+        try {
+          owner = await readOwner(storage);
+          legacyAuth = await loadStoredAuth(storage);
+        } catch {
+          /* Neither an unreadable owner nor an unreadable credential may mount a panel. */
+          update({ canSignOut: true, kind: 'unavailable' });
           return;
-        } else {
-          await claimGrant(storage, grant);
         }
+        const ownership = classifyOwnership({ grant, legacyToken: legacyAuth?.token, owner });
+        if (ownership === 'different') {
+          const cleaned = await runCleanup(
+            { grant: owner?.grantId ?? null, mode: 'clear', reason: 'switch' },
+            signedInState(status)
+          );
+          if (!cleaned) {
+            return;
+          }
+          await retireLegacy();
+          return;
+        }
+        if (ownership === 'unknown') {
+          const isolated = await runCleanup(
+            { grant: owner?.grantId ?? null, label: grant.subject, mode: 'isolate', reason: 'switch' },
+            signedInState(status)
+          );
+          if (!isolated) {
+            return;
+          }
+          await retireLegacy();
+          return;
+        }
+        await claimGrant(storage, grant);
         await retireLegacy();
         update(signedInState(status));
         return;
@@ -422,19 +442,28 @@ export function UtsApp({
 
       if (status.kind === 'unavailable') {
         if (previous.kind === 'signedIn') {
-          // A transient failure keeps the working panel.
+          /* A transient failure keeps the working panel. */
           return;
         }
         update({ canSignOut: status.canSignOut, kind: 'unavailable' });
         return;
       }
 
-      const storedOwner = await readOwner(storage).catch(() => null);
+      let storedOwner: AccountGrant | null;
+      try {
+        storedOwner = await readOwner(storage);
+      } catch {
+        update({ canSignOut: true, kind: 'unavailable' });
+        return;
+      }
       const hadGrant = previous.kind === 'signedIn' || storedOwner !== null;
       const reason: CleanupReason =
         status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
       if (hadGrant) {
-        await runCleanup(reason, storedOwner?.grantId ?? '', endedState(status));
+        await runCleanup(
+          { grant: storedOwner?.grantId ?? null, mode: 'clear', reason },
+          endedState(status)
+        );
         return;
       }
       update(status as AccountState);
@@ -447,14 +476,19 @@ export function UtsApp({
       if (!mounted.current || operation.current !== null) {
         return;
       }
+      /* Read the grant before the operation view replaces it: a marker must name its grant. */
+      const grant = signedInGrantId(stateRef.current);
       const capture = new AbortController();
       operation.current = capture;
       update({ kind });
       void (async () => {
         try {
           if (kind === 'signingOut') {
-            // The barrier comes first and revokes once: no store may outlive the grant it belongs to.
-            await runCleanup('signout', signedInGrantId(stateRef.current), null);
+            /* The barrier comes first and revokes once: no store may outlive the grant it belongs to. */
+            await runCleanup(
+              { grant: grant === '' ? null : grant, mode: 'clear', reason: 'signout' },
+              null
+            );
             return;
           }
           const status = await operate(kind, target, capture.signal);
@@ -464,7 +498,7 @@ export function UtsApp({
           operation.current = null;
           await commit(status);
         } catch {
-          // A failed transition releases the latch in `finally`; the panel keeps its state.
+          /* A failed transition releases the latch in `finally`; the panel keeps its state. */
         } finally {
           if (operation.current === capture) {
             operation.current = null;
@@ -475,7 +509,8 @@ export function UtsApp({
     [commit, runCleanup, target, update]
   );
 
-  /* A background recheck never unmounts a working panel; a rejection still releases the latch. */
+  /* A background recheck never unmounts a working panel; its result decides the next attempt. */
+  const revalidateRef = useRef<() => void>(() => {});
   const revalidate = useCallback(() => {
     if (!mounted.current || operation.current !== null) {
       return;
@@ -487,7 +522,7 @@ export function UtsApp({
         (): UtsSessionStatus => ({ canSignOut: true, kind: 'unavailable' })
       );
       try {
-        // The latch is released even when the check itself rejects.
+        /* The latch is released even when the check itself rejects. */
       } finally {
         if (operation.current === capture) {
           operation.current = null;
@@ -497,13 +532,16 @@ export function UtsApp({
         return;
       }
       await commit(status);
-      if (stateRef.current.kind === 'unavailable') {
-        setTimeout(() => {
-          revalidate();
+      if (status.kind === 'unavailable' && retryTimer.current === null) {
+        /* Scheduled from the result, so a failure at the expiry timer still rechecks. */
+        retryTimer.current = setTimeout(() => {
+          retryTimer.current = null;
+          revalidateRef.current();
         }, TRANSIENT_RECHECK_MS);
       }
     })();
   }, [commit, target]);
+  revalidateRef.current = revalidate;
 
   useEffect(() => {
     mounted.current = true;
@@ -516,11 +554,24 @@ export function UtsApp({
       }
     };
     changes.addEventListener('message', onChange);
-    run('checking');
+    void (async () => {
+      /* A barrier a restart interrupted finishes before any panel mounts. */
+      const pending = await readPendingCleanup(storage).catch(() => 'unreadable' as const);
+      if (pending === 'unreadable') {
+        await clearCleanupMarker(storage).catch(() => {});
+      } else if (pending !== null && !(await runCleanup(pending, null))) {
+        return;
+      }
+      run('checking');
+    })();
     return () => {
       mounted.current = false;
       operation.current?.abort();
       operation.current = null;
+      if (retryTimer.current !== null) {
+        clearTimeout(retryTimer.current);
+        retryTimer.current = null;
+      }
       changes.removeEventListener('message', onChange);
     };
   }, [revalidate, run, target.environment]);

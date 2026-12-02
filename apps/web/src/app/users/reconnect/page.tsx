@@ -1,6 +1,5 @@
 import React from 'react';
 import { headers } from 'next/headers';
-import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import {
   hasNextAuthSessionCookie,
@@ -49,12 +48,12 @@ export default async function ReconnectPage({
           This browser still has an older sign-in. Kilo no longer uses it. Reconnect once with the
           Kilo sign-in, and the older session is removed.
         </p>
-        <Link
+        <a
           className="bg-foreground text-background inline-flex h-10 items-center rounded-md px-5 text-sm font-medium"
           href={startPath}
         >
           Reconnect to Kilo
-        </Link>
+        </a>
       </div>
     </AuthPageLayout>
   );

@@ -19,6 +19,14 @@ describe('getSignInCallbackUrl', () => {
       expect(result).toBe('/users/after-sign-in?callbackPath=%2Fusers%2Fprofile');
     });
 
+    test('preserves a nested app-shell destination through after-sign-in', () => {
+      const callbackPath = '/app-shell/integrations/github';
+      expect(getSignInCallbackUrl({ callbackPath })).toBe(
+        '/users/after-sign-in?callbackPath=%2Fapp-shell%2Fintegrations%2Fgithub'
+      );
+      expect(isValidCallbackPath('/app-shell/%2e%2e/admin')).toBe(false);
+    });
+
     test('does not allow admin paths', () => {
       const searchParams = { callbackPath: '/admin/path' };
       const result = getSignInCallbackUrl(searchParams);

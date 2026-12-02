@@ -63,9 +63,9 @@ export default async function SignInPage({
           <p className="text-muted-foreground mb-6 text-sm">
             Your account is unchanged. Start the sign-in again to continue.
           </p>
-          <Link className="underline" href={startPath}>
+          <a className="underline" href={startPath}>
             Start the sign-in again
-          </Link>
+          </a>
         </div>
       </AuthPageLayout>
     );
@@ -84,7 +84,7 @@ export default async function SignInPage({
           </h1>
           <p className="text-muted-foreground mb-6 text-sm">Finish signing in from this page.</p>
           <Button asChild>
-            <Link href={startPath}>Continue to Kilo</Link>
+            <a href={startPath}>Continue to Kilo</a>
           </Button>
         </div>
       </AuthPageLayout>

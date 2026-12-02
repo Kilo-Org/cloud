@@ -8,6 +8,8 @@ import {
   UTS_EXACT_MAILBOX_REPLAY,
   UtsGuidedProviderSchema,
   type UtsGuidedProvider as Provider,
+  type AccountImportRequest,
+  type ImportReplayMode,
 } from '@kilocode/uts-contracts';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
@@ -50,6 +52,26 @@ import {
   safeGuidedWebDestination,
   storeGuidedWebDestination,
 } from './guided-web-destination';
+
+export function guidedImportReplayMode(
+  snapshot: AccountImportRequest,
+  hasReplacements: boolean,
+  confirmedPrimary: boolean
+): ImportReplayMode | undefined {
+  if (
+    confirmedPrimary &&
+    snapshot.sso_authority === null &&
+    !snapshot.verified_identities.some(
+      method =>
+        method.provider === 'email' ||
+        (hasReplacements && method.verified_email === snapshot.primary_email)
+    )
+  ) {
+    // The mailbox receipt also verifies every requested alias; it never installs an email method.
+    return UTS_EXACT_MAILBOX_REPLAY;
+  }
+  return hasReplacements ? UTS_EXACT_IMPORT_REPLAY : undefined;
+}
 
 const TEN_MINUTES = 600_000;
 const replacementSchema = z.object({
@@ -667,12 +689,11 @@ export async function handleGuidedMigrationAction(
     return { kind: snapshot === 'conflict' ? 'conflict' : 'another-method' };
   }
   if (snapshot === 'held') return { kind: 'settling' };
-  const exactReplay =
-    flow.replacements.length > 0
-      ? UTS_EXACT_IMPORT_REPLAY
-      : flow.confirmed && fresh.email === snapshot.primary_email
-        ? UTS_EXACT_MAILBOX_REPLAY
-        : undefined;
+  const exactReplay = guidedImportReplayMode(
+    snapshot,
+    flow.replacements.length > 0,
+    flow.confirmed && fresh.email === snapshot.primary_email
+  );
   const result = await createUtsAccountOperator(connection).importAccount(snapshot, {
     exactReplay,
   });

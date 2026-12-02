@@ -6,7 +6,6 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
-  ORG_RESOURCE_SCOPES,
   canIssueLegacyOrganizationToken,
   orgResourceScopes,
   createDelegatedResourceToken,

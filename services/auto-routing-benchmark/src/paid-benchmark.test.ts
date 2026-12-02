@@ -1389,15 +1389,15 @@ describe('receipt reconciliation', () => {
     it('sends a web:usage.receipts.read STS token under sts, never the secret', async () => {
       seedOne();
       const seen: Headers[] = [];
-      const secret = vi.fn(async () => 'secret');
+      const readBundle = vi.fn();
       const minted: unknown[] = [];
       const summary = await reconcilePaidUsageReceipts(
         {
           ...paidBindings(db),
-          INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
           WEB_INTERNAL_AUTH: 'sts',
           STS: {
             ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
+            getBundle: readBundle,
             async mintTokens(request) {
               minted.push(request);
               return {
@@ -1420,7 +1420,7 @@ describe('receipt reconciliation', () => {
       expect(seen).toHaveLength(1);
       expect(seen[0]?.get('authorization')).toBe('Bearer sts-receipts-token');
       expect(seen[0]?.has('x-internal-api-key')).toBe(false);
-      expect(secret).not.toHaveBeenCalled();
+      expect(readBundle).not.toHaveBeenCalled();
       expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:usage.receipts.read' }] }]);
     });
 

@@ -78,6 +78,7 @@ const PARTITION_RUNWAY = `SELECT count(*)::integer AS days
 const ROW_MAINTENANCE = {
   oauth_rows: 'SELECT kind, deleted FROM uts.maintain_oauth_rows()',
   sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_sign_in_rows()',
+  kiloclaw_access_tickets: 'SELECT kind, deleted FROM uts.maintain_kiloclaw_access_tickets()',
   provider_sign_in_rows: 'SELECT kind, deleted FROM uts.maintain_provider_sign_in_rows()',
   guided_attempts: 'SELECT kind, deleted FROM uts.maintain_guided_attempts()',
   subject_operation_rows: 'SELECT kind, deleted FROM uts.maintain_subject_operation_rows()',

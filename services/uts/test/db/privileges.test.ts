@@ -65,6 +65,7 @@ const FUNCTION_WRITTEN_TABLES = [
  * and app-event functions (migration 0014) reach the rest.
  */
 const FUNCTION_ONLY_TABLES = [
+  'kiloclaw_access_tickets',
   'sign_in_flows',
   'guided_provider_attempts',
   'guided_signin_continuations',
@@ -713,6 +714,7 @@ describe('functions', () => {
       { routine: 'complete_passkey_sign_in', grantee: 'uts_app' },
       { routine: 'complete_passkey_step_up', grantee: 'uts_app' },
       { routine: 'complete_provider_sign_in', grantee: 'uts_app' },
+      { routine: 'consume_kiloclaw_access_ticket', grantee: 'uts_app' },
       { routine: 'create_bot_key', grantee: 'uts_app' },
       { routine: 'create_device_code', grantee: 'uts_app' },
       { routine: 'create_pat', grantee: 'uts_app' },
@@ -743,6 +745,7 @@ describe('functions', () => {
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'issue_authorization_code', grantee: 'uts_app' },
+      { routine: 'issue_kiloclaw_access_ticket', grantee: 'uts_app' },
       { routine: 'issue_ticket', grantee: 'uts_app' },
       { routine: 'keep_bot_key', grantee: 'uts_app' },
       { routine: 'launch_guided_provider_attempt', grantee: 'uts_app' },
@@ -756,6 +759,7 @@ describe('functions', () => {
       { routine: 'maintain_attestation_rows', grantee: 'uts_app' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
       { routine: 'maintain_guided_attempts', grantee: 'uts_app' },
+      { routine: 'maintain_kiloclaw_access_tickets', grantee: 'uts_app' },
       { routine: 'maintain_notice_rows', grantee: 'uts_app' },
       { routine: 'maintain_oauth_rows', grantee: 'uts_app' },
       { routine: 'maintain_provider_sign_in_rows', grantee: 'uts_app' },

@@ -3,6 +3,10 @@ environments:
   - production
 identity:
   kind: worker-binding
+audiences:
+  - uts
+scopes:
+  - uts:kiloclaw-access.consume
 secrets:
   - AGENT_ENV_VARS_PRIVATE_KEY
   - FLY_API_TOKEN

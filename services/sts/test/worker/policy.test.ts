@@ -1615,6 +1615,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:browser-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
+    'uts:kiloclaw-access.consume': 'UTS KiloClaw one-use browser ticket',
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',

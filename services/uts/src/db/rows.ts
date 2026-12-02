@@ -1,4 +1,5 @@
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import * as enums from './enums';
 
@@ -723,6 +724,17 @@ export const IDENTITY_STORE_TABLES = {
   email_codes: EmailCodeRowSchema,
   email_code_limits: EmailCodeLimitRowSchema,
   tickets: TicketRowSchema,
+  kiloclaw_access_tickets: z.strictObject({
+    ticket_hash: sha256,
+    environment: UtsEnvironmentSchema,
+    session_id: uuid,
+    org_id: uuid.nullable(),
+    instance_id: uuid,
+    host: z.string(),
+    created_at: timestamp,
+    expires_at: timestamp,
+    consumed_at: timestamp.nullable(),
+  }),
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
   guided_provider_attempts: GuidedProviderAttemptRowSchema,

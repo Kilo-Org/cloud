@@ -39,8 +39,8 @@ export async function fetchBitbucketRepositoriesForOrganization(
 ): Promise<BitbucketOrganizationRepositoryListResult> {
   const canonicalOrganizationId = z.uuid().safeParse(organizationId);
   if (!canonicalOrganizationId.success) return { status: 'invalid_request' };
-  // One canonical organization for every read and the minted token's claim.
-  const canonicalOrganization = canonicalOrganizationId.data.toLowerCase();
+  // The organization reaches the token client verbatim; only the UTS mint canonicalizes it.
+  const canonicalOrganization = canonicalOrganizationId.data;
 
   const integrationType = await findBitbucketIntegrationType(canonicalOrganization);
   if (integrationType === 'workspace_access_token') {

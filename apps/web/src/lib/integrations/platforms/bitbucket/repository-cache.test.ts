@@ -22,6 +22,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import type { BitbucketRepositoryListResult } from './token-service-client';
+import type { ForgeBrowserSession } from './forge-token-mint';
 import type {
   listBitbucketRepositories as ListBitbucketRepositories,
   primeBitbucketRepositoryCache as PrimeBitbucketRepositoryCache,
@@ -67,6 +68,16 @@ const REFRESHED_REPOSITORY = {
   fullName: 'acme/gadgets',
   private: false,
 };
+
+function mintSession(userId: string): ForgeBrowserSession {
+  return {
+    userId,
+    headersList: new Headers(),
+    scopedUtsBrowserSession: true,
+    webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+    webSessionPepper: 'pepper',
+  };
+}
 
 function deferred<T>() {
   let resolvePromise: ((value: T) => void) | undefined;
@@ -332,6 +343,39 @@ describe('Bitbucket repository cache', () => {
       syncedAt: winnerAt,
     });
     expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a lost UTS cache update with no winner instead of refreshing again', async () => {
+    const previousIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
+    process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+    try {
+      const winnerAt = '2026-06-23T09:00:00.000Z';
+      const integration = await insertActiveIntegration(user.id, {
+        repositories: null,
+        syncedAt: null,
+      });
+      mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+        // The concurrent writer moved the version but stored no list: no cache winner exists.
+        await db
+          .update(platform_integrations)
+          .set({ repositories_synced_at: winnerAt })
+          .where(eq(platform_integrations.id, integration.id));
+        return { status: 'available', repositories: [LIVE_REPOSITORY] };
+      });
+
+      await expect(
+        listBitbucketRepositories({
+          owner: { type: 'user', id: user.id },
+          kiloUserId: user.id,
+          forceRefresh: true,
+          mint: mintSession(user.id),
+        })
+      ).resolves.toEqual({ status: 'temporarily_unavailable' });
+      expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
+      else process.env.GIT_FORGE_TOKEN_ISSUER = previousIssuer;
+    }
   });
 
   it('primes an uninitialized repository cache through the real cache boundary', async () => {

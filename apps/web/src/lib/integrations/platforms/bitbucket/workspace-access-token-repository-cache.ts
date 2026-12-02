@@ -526,9 +526,13 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
           organizationId,
           mint
         );
-  // An authorization refusal is the request's answer: reconciling against a newer credential
-  // generation must not turn it into a cached success.
-  if (providerResult.status === 'not_connected') return providerResult;
+  // A final UTS refusal is the request's answer: reconciling against a newer credential
+  // generation must not turn it into a cached success. The legacy arm keeps its ordering.
+  const utsArm = mint !== undefined && process.env.GIT_FORGE_TOKEN_ISSUER === 'uts';
+  const finalUtsRefusal =
+    utsArm &&
+    (providerResult.status === 'not_connected' || providerResult.status === 'invalid_request');
+  if (finalUtsRefusal) return providerResult;
   const stillCurrent = await db.transaction(async tx => {
     await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
     return isObservedCredentialGenerationCurrent(tx, organizationId, {

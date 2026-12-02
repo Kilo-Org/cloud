@@ -16,6 +16,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { fetchBitbucketRepositoriesForOrganization as FetchForOrganization } from '@/lib/cloud-agent/bitbucket-integration-helpers';
 import type { BitbucketRepositoryListResult } from './token-service-client';
+import type { ForgeBrowserSession } from './forge-token-mint';
 import type * as TokenServiceClientModule from './token-service-client';
 import type {
   getBitbucketWorkspaceAccessTokenStatus as GetStatus,
@@ -52,6 +53,16 @@ const REFRESHED_REPOSITORY = {
   fullName: 'acme/web',
   private: false,
 };
+
+function mintSession(userId: string): ForgeBrowserSession {
+  return {
+    userId,
+    headersList: new Headers(),
+    scopedUtsBrowserSession: true,
+    webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+    webSessionPepper: 'pepper',
+  };
+}
 
 let fetchBitbucketRepositoriesForOrganization: typeof FetchForOrganization;
 let getBitbucketWorkspaceAccessTokenStatus: typeof GetStatus;
@@ -712,33 +723,132 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
     }
   );
 
-  it('returns an authorization refusal instead of a newer cached winner', async () => {
-    const integration = await insertStaticIntegration(organization.id, user.id);
-    mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
-      await db.transaction(async tx => {
-        await tx
-          .update(platform_access_token_credentials)
-          .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
-          .where(eq(platform_access_token_credentials.platform_integration_id, integration.id));
-        await tx
-          .update(platform_integrations)
-          .set({
-            repositories: [CACHED_REPOSITORY],
-            repositories_synced_at: WINNER_CACHED_AT,
-          })
-          .where(eq(platform_integrations.id, integration.id));
+  it('returns an authorization refusal instead of a newer cached winner on the UTS arm', async () => {
+    const previousIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
+    process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+    try {
+      const integration = await insertStaticIntegration(organization.id, user.id);
+      mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+        await db.transaction(async tx => {
+          await tx
+            .update(platform_access_token_credentials)
+            .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
+            .where(
+              eq(platform_access_token_credentials.platform_integration_id, integration.id)
+            );
+          await tx
+            .update(platform_integrations)
+            .set({
+              repositories: [CACHED_REPOSITORY],
+              repositories_synced_at: WINNER_CACHED_AT,
+            })
+            .where(eq(platform_integrations.id, integration.id));
+        });
+        return { status: 'not_connected' as const };
       });
-      return { status: 'not_connected' as const };
-    });
 
-    await expect(
-      refreshBitbucketWorkspaceAccessTokenRepositories({
-        organizationId: organization.id,
-        kiloUserId: user.id,
-        expectedIntegrationId: integration.id,
-        authority: 'member',
-      })
-    ).resolves.toEqual({ status: 'not_connected' });
+      await expect(
+        refreshBitbucketWorkspaceAccessTokenRepositories({
+          organizationId: organization.id,
+          kiloUserId: user.id,
+          expectedIntegrationId: integration.id,
+          authority: 'member',
+          mint: mintSession(user.id),
+        })
+      ).resolves.toEqual({ status: 'not_connected' });
+    } finally {
+      if (previousIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
+      else process.env.GIT_FORGE_TOKEN_ISSUER = previousIssuer;
+    }
+  });
+
+  it('returns a receiver 400 refusal before reconciling on the UTS arm', async () => {
+    const previousIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
+    process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+    try {
+      const integration = await insertStaticIntegration(organization.id, user.id);
+      mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+        await db.transaction(async tx => {
+          await tx
+            .update(platform_access_token_credentials)
+            .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
+            .where(
+              eq(platform_access_token_credentials.platform_integration_id, integration.id)
+            );
+          await tx
+            .update(platform_integrations)
+            .set({
+              repositories: [CACHED_REPOSITORY],
+              repositories_synced_at: WINNER_CACHED_AT,
+            })
+            .where(eq(platform_integrations.id, integration.id));
+        });
+        return { status: 'invalid_request' as const };
+      });
+
+      await expect(
+        refreshBitbucketWorkspaceAccessTokenRepositories({
+          organizationId: organization.id,
+          kiloUserId: user.id,
+          expectedIntegrationId: integration.id,
+          authority: 'member',
+          mint: mintSession(user.id),
+        })
+      ).resolves.toEqual({ status: 'invalid_request' });
+    } finally {
+      if (previousIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
+      else process.env.GIT_FORGE_TOKEN_ISSUER = previousIssuer;
+    }
+  });
+
+  it('keeps the legacy ordering when the UTS issuer is off', async () => {
+    const previousIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
+    delete process.env.GIT_FORGE_TOKEN_ISSUER;
+    try {
+      const integration = await insertStaticIntegration(organization.id, user.id);
+      mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+        await db.transaction(async tx => {
+          await tx
+            .update(platform_access_token_credentials)
+            .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
+            .where(
+              eq(platform_access_token_credentials.platform_integration_id, integration.id)
+            );
+          await tx
+            .update(platform_integrations)
+            .set({
+              repositories: [
+                {
+                  id: REFRESHED_REPOSITORY.id,
+                  name: REFRESHED_REPOSITORY.name,
+                  full_name: REFRESHED_REPOSITORY.fullName,
+                  private: REFRESHED_REPOSITORY.private,
+                },
+              ],
+              repositories_synced_at: WINNER_CACHED_AT,
+            })
+            .where(eq(platform_integrations.id, integration.id));
+        });
+        return { status: 'not_connected' as const };
+      });
+
+      await expect(
+        refreshBitbucketWorkspaceAccessTokenRepositories({
+          organizationId: organization.id,
+          kiloUserId: user.id,
+          expectedIntegrationId: integration.id,
+          authority: 'member',
+          mint: mintSession(user.id),
+        })
+      ).resolves.toEqual({
+        status: 'available',
+        repositories: [REFRESHED_REPOSITORY],
+        syncedAt: WINNER_CACHED_AT,
+      });
+    } finally {
+      if (previousIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
+      else process.env.GIT_FORGE_TOKEN_ISSUER = previousIssuer;
+    }
   });
 
   it.each([

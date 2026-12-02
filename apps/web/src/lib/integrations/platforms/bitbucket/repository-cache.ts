@@ -56,6 +56,8 @@ type ListBitbucketRepositoriesInput = {
   expectedIntegrationId?: string;
   /** Present only when the call arrived through a UTS browser session. */
   mint?: ForgeBrowserSession;
+  /** Read only the stored cache; never call the provider (the lost-update re-read). */
+  cacheOnly?: boolean;
 };
 
 type PrimeBitbucketRepositoryCacheInput = {
@@ -104,6 +106,7 @@ export async function listBitbucketRepositories({
   forceRefresh = false,
   expectedIntegrationId,
   mint,
+  cacheOnly = false,
 }: ListBitbucketRepositoriesInput): Promise<CachedBitbucketRepositoryListResult> {
   const [row] = await db
     .select({
@@ -158,6 +161,9 @@ export async function listBitbucketRepositories({
     metadata.data.workspace
   );
   if (!forceRefresh && cachedResult) return cachedResult;
+  // The lost-update re-read is cache-only: an absent winner is a conflict, never a provider call
+  // (the UTS arm must not fall back to the legacy signer).
+  if (cacheOnly) return { status: 'temporarily_unavailable' };
 
   const organizationForMint = owner.type === 'org' ? owner.id : undefined;
   // A caller with no browser context keeps today's two-argument call shape.
@@ -206,9 +212,13 @@ export async function listBitbucketRepositories({
     )
     .returning({ id: platform_integrations.id });
   // A lost cache update re-reads the winner: the row already has the fresh list, so asking the
-  // provider again would spend a second refresh.
+  // provider again would spend a second refresh. In the UTS arm the re-read never reaches the
+  // legacy signer: without a winner it answers the conflict. The legacy arm keeps its re-read.
   if (!updated) {
-    return listBitbucketRepositories({ owner, kiloUserId });
+    const utsArm = mint !== undefined && process.env.GIT_FORGE_TOKEN_ISSUER === 'uts';
+    return listBitbucketRepositories(
+      utsArm ? { owner, kiloUserId, cacheOnly: true } : { owner, kiloUserId }
+    );
   }
 
   return {

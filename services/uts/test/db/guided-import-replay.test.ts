@@ -11,7 +11,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects } from '../../src/subjects/store';
-import { TestDatabase, sqlStateOf } from './harness';
+import { TestDatabase } from './harness';
 
 const environment = 'development';
 const workload = 'web';
@@ -397,7 +397,9 @@ describe('guided primary proof', () => {
       verified_identities: [identity()],
       passkeys: Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS + 1 }, () => key()),
     });
-    expect(await sqlStateOf(() => ingest(overCap, UTS_EXACT_IMPORT_REPLAY))).toBe('22004');
+    await expect(ingest(overCap, UTS_EXACT_IMPORT_REPLAY)).rejects.toMatchObject({
+      sqlState: '22004',
+    });
     expect(
       (await owner.query('SELECT 1 FROM uts.accounts WHERE id = $1', [overCap.app_user_id]))
         .rowCount

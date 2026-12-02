@@ -40,7 +40,7 @@ export async function notifyCliSessionRenamed({
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const path = `/api/session/${encodeURIComponent(sessionId)}/rename-notify`;
+  const path: `/api/${string}` = `/api/session/${encodeURIComponent(sessionId)}/rename-notify`;
   // One deadline for the credential and the notify: a cold mint must not add
   // its own wait to the request's, and a mint that never settles fails this
   // best-effort notify inside it instead of holding the caller open.

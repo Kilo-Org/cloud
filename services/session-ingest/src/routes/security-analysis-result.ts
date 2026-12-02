@@ -1,15 +1,19 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { security_analysis_queue, security_findings } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  kilocode_users,
+  security_analysis_queue,
+  security_findings,
+} from '@kilocode/db/schema';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
 } from '@kilocode/sts-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
-import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { activeOrganizationAccessSql, withDORetry } from '@kilocode/worker-utils';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
@@ -32,7 +36,7 @@ const receiver = createInternalServiceReceiver({
 
 const requestSchema = z.strictObject({
   findingId: z.uuid(),
-  claim: z.string().min(1).max(128),
+  claim: z.uuidv4(),
   cloudAgentSessionId: z.string().min(1).max(128),
   kiloSessionId: sessionIdSchema,
 });
@@ -69,13 +73,25 @@ securityAnalysisResultApi.post('/internal/security-analysis/result', async c => 
   const [attempt] = await db
     .select({
       claim: security_analysis_queue.claim_token,
-      organizationId: security_findings.owned_by_organization_id,
-      personalOwner: security_findings.owned_by_user_id,
-      userId: sql<string | null>`${security_findings.analysis}->>'triggeredByUserId'`,
+      userId: kilocode_users.id,
+      // The entire authorization must come from one fresh database snapshot.
       liveRead: sql<string>`clock_timestamp()`,
     })
     .from(security_findings)
     .innerJoin(security_analysis_queue, eq(security_analysis_queue.finding_id, security_findings.id))
+    .innerJoin(
+      kilocode_users,
+      eq(kilocode_users.id, sql`${security_findings.analysis}->>'triggeredByUserId'`)
+    )
+    .innerJoin(
+      cli_sessions_v2,
+      and(
+        eq(cli_sessions_v2.kilo_user_id, kilocode_users.id),
+        eq(cli_sessions_v2.session_id, kiloSessionId),
+        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
+        sql`${cli_sessions_v2.organization_id} IS NOT DISTINCT FROM ${security_findings.owned_by_organization_id}`
+      )
+    )
     .where(
       and(
         eq(security_findings.id, findingId),
@@ -83,36 +99,30 @@ securityAnalysisResultApi.post('/internal/security-analysis/result', async c => 
         eq(security_analysis_queue.queue_status, 'running'),
         eq(security_findings.session_id, cloudAgentSessionId),
         eq(security_findings.cli_session_id, kiloSessionId),
+        isNull(kilocode_users.blocked_at),
+        or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
+        or(
+          isNotNull(security_findings.owned_by_organization_id),
+          eq(security_findings.owned_by_user_id, kilocode_users.id)
+        ),
+        activeOrganizationAccessSql(cli_sessions_v2.organization_id, kilocode_users.id),
         sql`${security_findings.owned_by_organization_id} IS NOT DISTINCT FROM ${security_analysis_queue.owned_by_organization_id}`,
         sql`${security_findings.owned_by_user_id} IS NOT DISTINCT FROM ${security_analysis_queue.owned_by_user_id}`
       )
     )
     .limit(1);
-  if (
-    !attempt?.claim ||
-    !attempt.userId ||
-    !timingSafeEqual(claim, attempt.claim) ||
-    (attempt.organizationId === null && attempt.personalOwner !== attempt.userId)
-  ) {
+  if (!attempt?.claim || !timingSafeEqual(claim, attempt.claim)) {
     return c.json({ error: 'Result not found' }, 404);
   }
-
-  const session = await queryAccessibleCloudAgentSession(db, {
-    kiloUserId: attempt.userId,
-    cloudAgentSessionId,
-    expectedOrganizationId: attempt.organizationId,
-  });
-  if (session?.kiloSessionId !== kiloSessionId) return c.json({ error: 'Result not found' }, 404);
   const identity = { kiloUserId: attempt.userId, sessionId: kiloSessionId };
-  const stream = await withDORetry(
+  const result = await withDORetry(
     () => getSessionIngestDO(c.env, identity),
-    stub => stub.getAllStream(),
-    'SessionIngestDO.getAllStream'
+    stub => stub.readLatestAssistantResult(),
+    'SessionIngestDO.readLatestAssistantResult'
   );
-  return c.body(stream, 200, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  });
+  if (result.kind === 'too_large') return c.json({ error: 'Analysis result exceeds read limit' }, 413);
+  if (result.kind === 'unavailable') return c.json({ error: 'Result unavailable' }, 503);
+  return c.json({ text: result.text }, 200, { 'cache-control': 'no-store' });
 });
 
 export { securityAnalysisResultApi };

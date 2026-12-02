@@ -94,6 +94,7 @@ import {
 import {
   readKiloSdkMessages,
   readKiloSdkSessionSnapshot,
+  readLatestAssistantResult,
   readSessionDiff,
   type KiloSdkSessionSnapshotRead,
 } from './kilo-sdk-materialization';
@@ -1623,6 +1624,10 @@ export class SessionIngestDO extends DurableObject<Env> {
 
   async readKiloSdkMessages(params: { limit?: number; before?: string }) {
     return readKiloSdkMessages(this.db, this.env.SESSION_INGEST_R2, params);
+  }
+
+  async readLatestAssistantResult() {
+    return readLatestAssistantResult(this.db, this.env.SESSION_INGEST_R2);
   }
 
   async readSessionDiff(): Promise<SessionDiffRead> {

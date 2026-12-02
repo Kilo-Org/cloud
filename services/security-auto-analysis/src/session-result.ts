@@ -4,6 +4,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { resolveWebInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
 import { z } from 'zod';
+import { isLegacyRestartProof } from './callback-credential.js';
 import { generateInternalServiceToken } from './token.js';
 
 const SessionSnapshotSchema = z.object({
@@ -59,14 +60,38 @@ export async function fetchLatestAssistantText(params: {
   return extractLastAssistantText(SessionSnapshotSchema.parse(await response.json()));
 }
 
-export async function fetchScopedAnalysisResult(
-  env: CloudflareEnv,
-  target: {
-    findingId: string;
-    cloudAgentSessionId: string;
-    kiloSessionId: string;
-    claim: string;
+type AnalysisResultTarget = {
+  findingId: string;
+  cloudAgentSessionId: string;
+  kiloSessionId: string;
+  claim: string;
+};
+
+type AnalysisResultEnv = Pick<
+  CloudflareEnv,
+  'SECURITY_ANALYSIS_RESULT_READ_AUTH' | 'SESSION_INGEST_WORKER_URL' | 'STS'
+>;
+
+const scopedResultSchema = z.strictObject({ text: z.string().max(256 * 1024).nullable() });
+
+export async function fetchAnalysisResult(
+  env: AnalysisResultEnv,
+  target: AnalysisResultTarget,
+  fetchLegacy: () => Promise<string | null>
+): Promise<string | null> {
+  const mode = env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
+  if (mode === undefined || mode === '' || mode === 'legacy') return fetchLegacy();
+  if (mode !== 'sts') throw new Error('Security analysis result credential mode is invalid');
+  if (isLegacyRestartProof(target.claim)) return fetchLegacy();
+  if (!z.uuidv4().safeParse(target.claim).success) {
+    throw new Error('Security analysis result requires a private attempt proof');
   }
+  return fetchScopedAnalysisResult(env, target);
+}
+
+async function fetchScopedAnalysisResult(
+  env: AnalysisResultEnv,
+  target: AnalysisResultTarget
 ): Promise<string | null> {
   if (env.SESSION_INGEST_WORKER_URL !== SESSION_INGEST_PRODUCTION_ORIGIN) {
     throw new Error('Security analysis result origin is invalid');
@@ -86,5 +111,5 @@ export async function fetchScopedAnalysisResult(
   });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Session ingest result read failed with ${response.status}`);
-  return extractLastAssistantText(SessionSnapshotSchema.parse(await response.json()));
+  return scopedResultSchema.parse(await response.json()).text;
 }

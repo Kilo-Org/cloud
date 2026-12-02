@@ -17,7 +17,7 @@ import { generateTriageToken } from './token.js';
 import { extractSandboxAnalysis as runSandboxExtraction } from './extraction.js';
 import {
   fetchLatestAssistantText as fetchSessionAssistantText,
-  fetchScopedAnalysisResult,
+  fetchAnalysisResult,
 } from './session-result.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
 import { trackSecurityAnalysisCompleted } from './posthog.js';
@@ -471,34 +471,32 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
     findingId: params.findingId,
     attemptToken: params.attemptToken,
     payload: params.payload,
-    fetchLatestAssistantText: async ({ kiloSessionId, claim }) => {
-      const auth = params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
-      if (auth === 'sts') {
-        return fetchScopedAnalysisResult(params.env, {
+    fetchLatestAssistantText: ({ kiloSessionId, claim }) =>
+      fetchAnalysisResult(
+        params.env,
+        {
           findingId: params.findingId,
           cloudAgentSessionId: params.payload.cloudAgentSessionId,
           kiloSessionId,
           claim,
-        });
-      }
-      if (auth !== undefined && auth !== '' && auth !== 'legacy') {
-        throw new Error('Security analysis result credential mode is invalid');
-      }
-      const finding = await getSecurityFindingById(db, params.findingId);
-      const userId = finding?.analysis?.triggeredByUserId;
-      if (!userId) return null;
-      const nextAuthSecret = await readSecurityAutoAnalysisSecret(
-        params.env,
-        'NEXTAUTH_SECRET',
-        params.ctx
-      );
-      return fetchSessionAssistantText({
-        sessionId: kiloSessionId,
-        userId,
-        sessionIngestWorkerUrl: params.env.SESSION_INGEST_WORKER_URL,
-        nextAuthSecret,
-      });
-    },
+        },
+        async () => {
+          const finding = await getSecurityFindingById(db, params.findingId);
+          const userId = finding?.analysis?.triggeredByUserId;
+          if (!userId) return null;
+          const nextAuthSecret = await readSecurityAutoAnalysisSecret(
+            params.env,
+            'NEXTAUTH_SECRET',
+            params.ctx
+          );
+          return fetchSessionAssistantText({
+            sessionId: kiloSessionId,
+            userId,
+            sessionIngestWorkerUrl: params.env.SESSION_INGEST_WORKER_URL,
+            nextAuthSecret,
+          });
+        }
+      ),
     extractSandboxAnalysis: async ({ finding, rawMarkdown }) => {
       const triggeredByUserId = finding.analysis?.triggeredByUserId;
       if (!triggeredByUserId) {

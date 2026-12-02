@@ -3,34 +3,32 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { serviceClaims, signToken, testSigner, type TestSigner } from '../sts-token.test-fixture';
 import { securityAnalysisResultApi } from './security-analysis-result';
 
-const { lookup, sessionAccess, getStream } = vi.hoisted(() => ({
+const { lookup, readText } = vi.hoisted(() => ({
   lookup: vi.fn(),
-  sessionAccess: vi.fn(),
-  getStream: vi.fn(async () => Response.json({ messages: [] }).body),
+  readText: vi.fn(async () => ({ kind: 'value', text: 'Bounded analysis result' })),
 }));
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
     select: () => ({
-      from: () => ({ innerJoin: () => ({ where: () => ({ limit: lookup }) }) }),
+      from: () => {
+        const query = { innerJoin: () => query, where: () => ({ limit: lookup }) };
+        return query;
+      },
     }),
   }),
 }));
-vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
-  queryAccessibleCloudAgentSession: sessionAccess,
-}));
 vi.mock('../dos/SessionIngestDO', () => ({
-  getSessionIngestDO: () => ({ getAllStream: getStream }),
+  getSessionIngestDO: () => ({ readLatestAssistantResult: readText }),
 }));
 
 const fixture = {
   findingId: '6b09f898-0ed1-4b20-ac77-d77bfc84a396',
-  claim: 'fixture-active-claim',
+  claim: '9d4e3e28-3c30-4df2-a789-5d72102a44cf',
   cloudAgentSessionId: 'agent_fixture',
   kiloSessionId: 'ses_12345678901234567890123456',
 };
-const organizationId = 'd1ff63ca-2e0e-47c8-bbe0-ab2020a66132';
-const attempt = { claim: fixture.claim, organizationId, personalOwner: null, userId: 'usr_fixture' };
+const attempt = { claim: fixture.claim, userId: 'usr_fixture' };
 const { scope } = STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ;
 const issuer = STS_ISSUERS.production;
 let signer: TestSigner;
@@ -47,7 +45,6 @@ beforeEach(() => {
     return Response.json(signer.jwks);
   });
   lookup.mockResolvedValue([attempt]);
-  sessionAccess.mockResolvedValue({ kiloSessionId: fixture.kiloSessionId });
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -69,25 +66,19 @@ async function readResult(workload = 'security-auto-analysis', claim = fixture.c
 }
 
 describe('scoped security analysis result read', () => {
-  it('checks workload and current claim before attempting a transcript read', async () => {
+  it('rejects other workloads and deterministic restart claims without reading a result', async () => {
     expect((await readResult('web')).status).toBe(403);
+    expect((await readResult('security-auto-analysis', `manual-restart:${fixture.claim}`)).status).toBe(400);
     expect(lookup).not.toHaveBeenCalled();
-    expect((await readResult('security-auto-analysis', 'replaced-claim')).status).toBe(404);
-    expect(sessionAccess).not.toHaveBeenCalled();
-    expect(getStream).not.toHaveBeenCalled();
+    expect(readText).not.toHaveBeenCalled();
   });
 
-  it('requires the persisted actor and tenant to have the exact requested session', async () => {
-    sessionAccess.mockResolvedValueOnce({ kiloSessionId: 'ses_different' });
-    expect((await readResult()).status).toBe(404);
-    expect(getStream).not.toHaveBeenCalled();
-    expect(sessionAccess).toHaveBeenCalledWith(expect.anything(), {
-      kiloUserId: attempt.userId,
-      cloudAgentSessionId: fixture.cloudAgentSessionId,
-      expectedOrganizationId: organizationId,
-    });
+  it('requires the current private claim and returns only the result text', async () => {
+    expect((await readResult('security-auto-analysis', crypto.randomUUID())).status).toBe(404);
+    expect(readText).not.toHaveBeenCalled();
     const result = await readResult();
     expect(result.status).toBe(200);
-    await expect(result.json()).resolves.toEqual({ messages: [] });
+    expect(result.headers.get('cache-control')).toBe('no-store');
+    await expect(result.json()).resolves.toEqual({ text: 'Bounded analysis result' });
   });
 });

@@ -91,6 +91,55 @@ describe('SessionIngestDO integration', () => {
     });
   });
 
+  describe('latest assistant result', () => {
+    it('uses only the newest assistant text in ingest order across stored part layouts', async () => {
+      const stub = getStub(kiloUserId, 'ses_assistant_result_fixture01');
+      await runInDurableObject(stub, (_instance, { storage }) => {
+        const rows: Array<[string, string, object, number]> = [
+          ['message/msg_old', 'message', { role: 'assistant' }, 1],
+          ['msg_old/part_old', 'part', { type: 'text', text: 'Older turn' }, 2],
+          ['message/msg_result', 'message', { role: 'assistant' }, 3],
+          ['part/msg_result/part_b', 'part', { type: 'text', text: 'result' }, 5],
+          ['msg_result/part_a', 'part', { type: 'text', text: 'Final ' }, 4],
+          ['message/msg_tool', 'message', { role: 'assistant' }, 6],
+          ['part/msg_tool/part_tool', 'part', { type: 'tool', text: 'Unrelated tool' }, 7],
+          ['message/msg_user', 'message', { role: 'user' }, 8],
+          ['part/msg_user/part_user', 'part', { type: 'text', text: 'Unrelated prompt' }, 9],
+          ['session_diff', 'session_diff', { patch: 'Unrelated workspace diff' }, 10],
+        ];
+        for (const [id, type, data, at] of rows) {
+          storage.sql.exec(
+            'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) VALUES (?, ?, ?, ?)',
+            id,
+            type,
+            JSON.stringify(data),
+            at
+          );
+        }
+      });
+      await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+        kind: 'value',
+        text: 'Final result',
+      });
+    });
+
+    it('refuses an over-limit UTF-8 result rather than returning a partial or older turn', async () => {
+      const stub = getStub(kiloUserId, 'ses_assistant_result_fixture02');
+      await stub.ingest(
+        [
+          { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
+          { type: 'part', data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' } },
+          { type: 'message', data: { id: 'msg_later', role: 'assistant' } },
+          { type: 'part', data: { id: 'part_later', messageID: 'msg_later', type: 'text', text: 'é'.repeat(128 * 1024 + 1) } },
+        ],
+        kiloUserId,
+        'ses_assistant_result_fixture02',
+        1
+      );
+      await expect(stub.readLatestAssistantResult()).resolves.toEqual({ kind: 'too_large' });
+    });
+  });
+
   describe('ingest + getAllStream round-trip', () => {
     it('ingests a single session item and exports it', async () => {
       const sessionId = 'ses_roundtrip_single_000000001';

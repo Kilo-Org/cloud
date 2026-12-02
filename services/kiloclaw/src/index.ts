@@ -25,7 +25,13 @@ import { handleSnapshotRestoreQueue } from './queue/snapshot-restore';
 import { runScheduledActionNoticesSweep } from './scheduled/scheduled-action-notices';
 import { compareScheduledSecrets } from './secrets-compare';
 import { redactSensitiveParams } from './utils/logging';
-import { authMiddleware, internalApiMiddleware } from './auth';
+import { authMiddleware } from './auth';
+import {
+  KILOCLAW_WEB_READ_METADATA_PATH,
+  platformApiAuthorization,
+  requiresLegacyPlatformCredential,
+  webReadResourceMetadata,
+} from './auth/web-read-auth';
 import { deriveGatewayToken } from './auth/gateway-token';
 import { sandboxIdFromUserId, userIdFromSandboxId } from './auth/sandbox-id';
 import { InstanceIdParam } from './schemas/instance-config';
@@ -330,7 +336,9 @@ async function requireEnvVars(c: Context<AppEnv>, next: Next) {
   // Platform routes need infra bindings but not AI provider keys
   if (isPlatformRoute(c)) {
     const missing: string[] = [];
-    if (!c.env.INTERNAL_API_SECRET) missing.push('INTERNAL_API_SECRET');
+    if (!c.env.INTERNAL_API_SECRET && requiresLegacyPlatformCredential(c)) {
+      missing.push('INTERNAL_API_SECRET');
+    }
     if (!c.env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
     if (!c.env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
     if (!c.env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
@@ -404,6 +412,7 @@ app.use('*', logRequest);
 // Public routes (no auth)
 app.route('/', publicRoutes);
 app.route('/', accessGatewayRoutes);
+app.get(KILOCLAW_WEB_READ_METADATA_PATH, webReadResourceMetadata);
 
 // Google OAuth broker controller routes must have full broker config.
 app.use('/api/controller/google', requireControllerGoogleEnvVars);
@@ -425,7 +434,7 @@ app.route('/api', api);
 app.route('/api/kiloclaw', kiloclaw);
 
 // Platform routes (backend-to-backend, x-internal-api-key)
-app.use('/api/platform/*', internalApiMiddleware);
+app.use('/api/platform/*', platformApiAuthorization);
 app.route('/api/platform', platform);
 
 /**

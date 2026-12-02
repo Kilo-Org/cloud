@@ -312,6 +312,9 @@ describe('STS scope registry', () => {
           'security-auto-analysis:internal.call',
         ],
       },
+      kiloclaw: {
+        scopes: ['kiloclaw:instance-status.read', 'kiloclaw:openclaw-export.read'],
+      },
       'code-review': {
         scopes: [
           'code-review:review.dispatch',

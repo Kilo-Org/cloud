@@ -7,6 +7,15 @@ import type {
 } from '@kilocode/worker-utils';
 import { KILOCLAW_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import {
+  STS_KILOCLAW_INSTANCE_STATUS_READ,
+  STS_KILOCLAW_OPENCLAW_EXPORT_READ,
+} from '@kilocode/sts-contracts';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 import type {
   ImageVersionEntry,
   ProvisionInput,
@@ -117,9 +126,11 @@ export class KiloClawApiError extends Error {
 
 type RequestContext = { userId: string };
 
+export const KILOCLAW_READ_SENDER_AUTH = 'KILOCLAW_READ_SENDER_AUTH';
+
 /**
  * KiloClaw worker client for platform (internal) routes.
- * Uses x-internal-api-key auth. Server-only.
+ * Uses exact STS scopes for migrated reads, or the legacy API key where configured.
  */
 export class KiloClawInternalClient {
   private baseUrl: string;
@@ -139,11 +150,32 @@ export class KiloClawInternalClient {
     return secret;
   }
 
-  private async request<T>(path: string, options?: RequestInit, ctx?: RequestContext): Promise<T> {
+  private async authHeaders(request?: ServiceTokenRequest): Promise<Record<string, string>> {
+    if (!request) return { 'x-internal-api-key': await this.apiSecret() };
+    const sender = resolveServiceSenderAuth({
+      auth: process.env[KILOCLAW_READ_SENDER_AUTH],
+      url: this.baseUrl,
+      runtime: process.env,
+    });
+    return serviceSenderHeaders({
+      sender,
+      variable: KILOCLAW_READ_SENDER_AUTH,
+      label: 'KiloClaw read',
+      request,
+      legacyHeaders: async () => ({ 'x-internal-api-key': await this.apiSecret() }),
+    });
+  }
+
+  private async request<T>(
+    path: string,
+    options?: RequestInit,
+    ctx?: RequestContext,
+    credential?: ServiceTokenRequest
+  ): Promise<T> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       ...options,
       headers: {
-        'x-internal-api-key': await this.apiSecret(),
+        ...(await this.authHeaders(credential)),
         'Content-Type': 'application/json',
         ...options?.headers,
       },
@@ -452,9 +484,12 @@ export class KiloClawInternalClient {
   async getStatus(userId: string, instanceId?: string): Promise<PlatformStatusResponse> {
     const params = new URLSearchParams({ userId });
     if (instanceId) params.set('instanceId', instanceId);
-    return this.request(`/api/platform/status?${params.toString()}`, undefined, {
-      userId,
-    });
+    return this.request(
+      `/api/platform/status?${params.toString()}`,
+      { redirect: 'manual' },
+      { userId },
+      STS_KILOCLAW_INSTANCE_STATUS_READ
+    );
   }
 
   async getMorningBriefingStatus(
@@ -1146,8 +1181,9 @@ export class KiloClawInternalClient {
       `${this.baseUrl}/api/platform/files/export-openclaw-workspace${params}`,
       {
         method: 'POST',
+        redirect: 'manual',
         headers: {
-          'x-internal-api-key': await this.apiSecret(),
+          ...(await this.authHeaders(STS_KILOCLAW_OPENCLAW_EXPORT_READ)),
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ userId, ...request }),

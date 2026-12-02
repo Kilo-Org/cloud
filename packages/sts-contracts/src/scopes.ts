@@ -726,6 +726,16 @@ export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
   scope: 'web:bot-token.benchmark.mint',
 } as const;
 
+export const STS_KILOCLAW_INSTANCE_STATUS_READ = {
+  audience: 'kiloclaw',
+  scope: 'kiloclaw:instance-status.read',
+} as const;
+
+export const STS_KILOCLAW_OPENCLAW_EXPORT_READ = {
+  audience: 'kiloclaw',
+  scope: 'kiloclaw:openclaw-export.read',
+} as const;
+
 /**
  * The OpenCode release watcher is retired. `opencode.sync` remains registered but ungranted.
  */
@@ -885,6 +895,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK.scope,
       STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.scope,
     ],
+  },
+  kiloclaw: {
+    scopes: [STS_KILOCLAW_INSTANCE_STATUS_READ.scope, STS_KILOCLAW_OPENCLAW_EXPORT_READ.scope],
   },
   'code-review': {
     scopes: [

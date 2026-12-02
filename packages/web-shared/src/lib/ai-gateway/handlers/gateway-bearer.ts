@@ -44,6 +44,7 @@ export type GatewayBearer =
       organizationId: string | null;
       leaseId: string;
       target: string;
+      purpose?: 'slack-bot' | 'github-bot' | 'discord-bot';
     }
   | { kind: 'refused'; auth: RefusedAuth };
 
@@ -263,7 +264,20 @@ async function authorizePresentedBearer(
     if (!attested) {
       return refuse({ status: 403, error: 'access_denied', reason: 'bot_runtime_attestation' });
     }
-    return getGatewayUtsAccount(bearer.subject, bearer.organizationId ?? undefined);
+    const account = await getGatewayUtsAccount(bearer.subject, bearer.organizationId ?? undefined);
+    // The attestation just verified this request came through the Cloud Agent
+    // runtime proxy, so its streams get the proxy's first-byte keep-alive and
+    // cancellation behavior.
+    return account.user
+      ? {
+          ...account,
+          cloudAgentRuntimeProxied: true,
+          // The Discord service identity comes only from the lease's signed,
+          // attested discord purpose; every other lease keeps plain account
+          // behavior.
+          ...(bearer.purpose === 'discord-bot' ? { botId: 'discord-bot' } : {}),
+        }
+      : account;
   }
   if (bearer.kind === 'uts') {
     const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;

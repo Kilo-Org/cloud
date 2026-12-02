@@ -16,6 +16,21 @@ const SLACK_SCOPE = 'kilo-gateway:slack.inference';
 const GITHUB_SCOPE = 'kilo-gateway:github-bot.inference';
 const BOT_ROUTE = { actorWorkloads: ['web'] } as const;
 const installationTarget = z.templateLiteral(['installation:', z.uuid()]);
+const botPurposePair = z.union([
+  z
+    .strictObject({ purpose: z.undefined(), provider: z.undefined() })
+    .transform((): undefined => undefined),
+  z
+    .strictObject({ purpose: z.literal('slack-bot'), provider: z.literal('slack') })
+    .transform(pair => pair.purpose),
+  z
+    .strictObject({ purpose: z.literal('github-bot'), provider: z.literal('github') })
+    .transform(pair => pair.purpose),
+  z
+    .strictObject({ purpose: z.literal('discord-bot'), provider: z.literal('discord') })
+    .transform(pair => pair.purpose),
+]);
+export type GatewayBotPurpose = Exclude<z.infer<typeof botPurposePair>, undefined>;
 const ciPayer = z
   .strictObject({
     organizationId: z.uuid(),
@@ -149,6 +164,14 @@ export async function verifyGatewayUtsAccess(
     ) {
       return insufficientScope('bot_runtime_shape');
     }
+    // The issuer signs the bot purpose/provider pair from the validated link. Both
+    // absent if a lease predates the pair; a partial or mismatched pair is not a
+    // lease this branch serves.
+    const purpose = botPurposePair.safeParse({
+      purpose: claims.bot_purpose,
+      provider: claims.bot_provider,
+    });
+    if (!purpose.success) return insufficientScope('bot_runtime_shape');
     if (!scopeEntry || claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) {
       return insufficientScope('lifetime');
     }
@@ -164,6 +187,7 @@ export async function verifyGatewayUtsAccess(
       organizationId: org,
       leaseId: claims.sid,
       target: `workspace_${claims.sid}`,
+      ...(purpose.data === undefined ? {} : { purpose: purpose.data }),
     } as const;
   }
   if (

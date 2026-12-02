@@ -198,7 +198,7 @@ it('does not mint a Cloud Agent read token without a canonical resource', async 
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
-it('asks for the session deadline only on the deadline mint and parses it', async () => {
+it('asks for the session deadline and parses it', async () => {
   const sent: URLSearchParams[] = [];
   const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
     sent.push(new URLSearchParams(init.body instanceof URLSearchParams ? init.body : undefined));
@@ -227,7 +227,7 @@ it('asks for the session deadline only on the deadline mint and parses it', asyn
   });
 
   expect(sent[0]?.get('include_session_deadline')).toBe('true');
-  expect(sent[1]?.has('include_session_deadline')).toBe(false);
+  expect(sent[1]?.get('include_session_deadline')).toBe('true');
 });
 
 it('reports a mint without a session deadline as null', async () => {

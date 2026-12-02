@@ -338,12 +338,12 @@ export function createKiloWebClient(config: {
       UTS_BROWSER_SESSION_TOKEN_PATH,
       {
         session_handle: handle,
-        ...(includeSessionDeadline ? { [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true' } : {}),
+        [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
         scope: target.scope,
         resource,
         ...(target.org === undefined ? {} : { org: target.org }),
       },
-      includeSessionDeadline ? BrowserMintResponseSchema : BrowserSessionTokenSchema
+      BrowserMintResponseSchema
     );
     if (answer.kind !== 'ok') return answer;
     return answer.value.scope === target.scope

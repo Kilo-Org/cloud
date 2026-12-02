@@ -69,7 +69,7 @@ async function legacyCheck(
 }
 
 /**
- * The per-request check for binding callbacks. The capability must be live for this exact
+ * The per-request check for binding and STS callbacks. The capability must be live for this exact
  * request, namespace and trigger; it never admits on its own.
  */
 async function capabilityCheck(
@@ -126,7 +126,8 @@ async function authenticate(
     authorization,
     waitUntil: promise => c.executionCtx.waitUntil(promise),
   });
-  return refusal ?? 'sts';
+  if (refusal !== null) return refusal;
+  return (await capabilityCheck(c, resource)) ?? 'sts';
 }
 
 const callbacks = new Hono<HonoContext>();

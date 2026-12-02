@@ -58,6 +58,19 @@ function testEnv(overrides: Partial<Env>): Env {
   };
 }
 
+/** The one field these tests read, with the rest of the binding shaped, never dialled. */
+function identityStore(connectionString: string): NonNullable<Env['IDENTITY_STORE']> {
+  return {
+    connectionString,
+    host: 'hyperdrive.invalid',
+    port: 5432,
+    user: 'uts_app_a',
+    password: 'fixture',
+    database: 'uts',
+    connect: unbound('IDENTITY_STORE.connect'),
+  };
+}
+
 it('only admits bulk with live scoped authority and rejects unqualified snapshots before any write', async () => {
   const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
   const owner = await database.connectAsOwner();
@@ -682,7 +695,7 @@ it('refuses an enrolled import without a live reservation before reading provide
   };
   const env = testEnv({
     ...vars,
-    IDENTITY_STORE: { connectionString: database.url('uts_app_a') },
+    IDENTITY_STORE: identityStore(database.url('uts_app_a')),
     UTS_AUTHORITY_SYNC_MODE: 'on',
     UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
     UTS_AUTHORITY_HOLD_MODE: 'on',

@@ -308,5 +308,4 @@ describe('managed-indexing smoke fixture', () => {
     expect(index.deleteFilePaths).toHaveLength(1);
     expect(index.deleteFilePaths[0]).toHaveLength(2);
   });
-
 });

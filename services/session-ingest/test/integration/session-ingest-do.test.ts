@@ -23,10 +23,40 @@ import {
 } from '../../src/dos/session-metrics-window';
 import { INGEST_CHUNK_MAX_BYTES, MAX_INGEST_ITEM_BYTES } from '../../src/util/ingest-limits';
 import type { SessionMetricsParamsInput } from '@kilocode/worker-utils';
-import {
-  fetchAnalysisResult,
-  fetchLatestAssistantText,
-} from '../../../security-auto-analysis/src/session-result';
+import { SESSION_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import { finalizeCompletedAnalysisCallbackFromEnv } from '../../../security-auto-analysis/src/callbacks';
+
+const analysisCallbackFixture = vi.hoisted(() => ({
+  getFinding: vi.fn(),
+  getActiveClaim: vi.fn(),
+  getActor: vi.fn(),
+  settle: vi.fn(),
+}));
+
+vi.mock('../../../security-auto-analysis/src/db/queries', () => ({
+  getSecurityFindingById: analysisCallbackFixture.getFinding,
+  getActiveAnalysisAttemptToken: analysisCallbackFixture.getActiveClaim,
+  getAnalysisActorById: analysisCallbackFixture.getActor,
+}));
+vi.mock('../../../security-auto-analysis/src/analysis-start-lifecycle', () => ({
+  transitionAnalysisCallbackLifecycle: analysisCallbackFixture.settle,
+}));
+vi.mock('../../../security-auto-analysis/src/extraction', () => ({
+  extractSandboxAnalysis: async ({ rawMarkdown }: { rawMarkdown: string }) => ({
+    rawMarkdown,
+    extractionStatus: 'succeeded',
+  }),
+}));
+vi.mock('../../../security-auto-analysis/src/auto-dismiss', () => ({
+  maybeAutoDismissCompletedAnalysis: async () => undefined,
+}));
+vi.mock('../../../security-auto-analysis/src/posthog', () => ({
+  trackSecurityAnalysisCompleted: async () => undefined,
+}));
+vi.mock('../../../security-auto-analysis/src/remediation', () => ({
+  maybeAdmitAutoRemediationForCompletedAnalysis: async () => undefined,
+  dispatchSecurityLifecycleEventForFinding: async () => undefined,
+}));
 
 const encoder = new TextEncoder();
 
@@ -203,7 +233,10 @@ describe('SessionIngestDO integration', () => {
       const stub = getStub(kiloUserId, sessionId);
       const itemId = 'part/msg_result/part_large';
       const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
-      const origin = 'http://127.0.0.1:8800';
+      const origin = SESSION_INGEST_PRODUCTION_ORIGIN;
+      const findingId = crypto.randomUUID();
+      const claim = crypto.randomUUID();
+      const cloudAgentSessionId = 'agent_fixture';
       await env.SESSION_INGEST_R2.put(
         key,
         JSON.stringify({ id: 'part_large', type: 'tool', output: 'x'.repeat(2 * 1024 * 1024) })
@@ -230,6 +263,20 @@ describe('SessionIngestDO integration', () => {
           { [itemId]: key }
         );
         await expect(stub.readLatestAssistantResult()).resolves.toEqual({ kind: 'unavailable' });
+        analysisCallbackFixture.getFinding.mockResolvedValue({
+          id: findingId,
+          session_id: cloudAgentSessionId,
+          cli_session_id: sessionId,
+          ignored_reason: null,
+          analysis_status: 'running',
+          analysis: { triggeredByUserId: kiloUserId, analyzedAt: new Date().toISOString() },
+        });
+        analysisCallbackFixture.getActiveClaim.mockResolvedValue(claim);
+        analysisCallbackFixture.getActor.mockResolvedValue({
+          id: kiloUserId,
+          api_token_pepper: null,
+        });
+        analysisCallbackFixture.settle.mockResolvedValue({ status: 'completed' });
         const mintTokens = vi.fn(async () => {
           throw new Error('Legacy results do not mint STS');
         });
@@ -238,29 +285,39 @@ describe('SessionIngestDO integration', () => {
           return new Response(await stub.getAllStream());
         });
         vi.stubGlobal('fetch', fetchExport);
+        const callbackEnv = {
+          HYPERDRIVE: { connectionString: 'postgres://postgres@127.0.0.1:5432/postgres' },
+          ENVIRONMENT: 'development',
+          NEXTAUTH_SECRET: { get: async () => crypto.randomUUID() },
+          SECURITY_ANALYSIS_RESULT_READ_AUTH: 'sts',
+          SESSION_INGEST_WORKER_URL: origin,
+          STS: { mintTokens },
+        } as unknown as Parameters<typeof finalizeCompletedAnalysisCallbackFromEnv>[0]['env'];
         await expect(
-          fetchAnalysisResult(
-            {
-              SECURITY_ANALYSIS_RESULT_READ_AUTH: 'sts',
-              SESSION_INGEST_WORKER_URL: origin,
-              STS: { mintTokens },
-            },
-            {
-              findingId: crypto.randomUUID(),
-              cloudAgentSessionId: 'agent_fixture',
+          finalizeCompletedAnalysisCallbackFromEnv({
+            env: callbackEnv,
+            findingId,
+            attemptToken: claim,
+            payload: {
+              sessionId,
+              cloudAgentSessionId,
               kiloSessionId: sessionId,
-              claim: crypto.randomUUID(),
+              executionId: 'exec_fixture',
+              status: 'completed',
             },
-            false,
-            () =>
-              fetchLatestAssistantText({
-                sessionId,
-                userId: kiloUserId,
-                sessionIngestWorkerUrl: origin,
-                nextAuthSecret: crypto.randomUUID(),
-              })
-          )
-        ).resolves.toBe('Final result');
+          })
+        ).resolves.toEqual({ status: 'completed-finalized' });
+        expect(analysisCallbackFixture.settle).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            findingId,
+            attemptToken: claim,
+            outcome: {
+              type: 'completed',
+              analysis: expect.objectContaining({ rawMarkdown: 'Final result' }),
+            },
+          })
+        );
         expect(fetchExport).toHaveBeenCalledOnce();
         expect(mintTokens).not.toHaveBeenCalled();
       } finally {

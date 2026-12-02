@@ -316,7 +316,12 @@ describe('additive mode', () => {
   const legacySessions: KiloChatSession[] = [
     { user, cookieHeader: null },
     { user, cookieHeader: 'next-auth.session-token=legacy' },
-    { user, webSessionId: SID, webSessionPepper: null, cookieHeader: 'next-auth.session-token=legacy' },
+    {
+      user,
+      webSessionId: SID,
+      webSessionPepper: null,
+      cookieHeader: 'next-auth.session-token=legacy',
+    },
   ];
 
   beforeEach(() => {

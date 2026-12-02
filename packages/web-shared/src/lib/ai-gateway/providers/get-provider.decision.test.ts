@@ -219,7 +219,7 @@ const NO_DIRECT_BYOK_MODEL = {
 } as const;
 const CHATGPT_UNAVAILABLE = { step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' } as const;
 
-useFakeByokKms();
+const kms = useFakeByokKms();
 
 beforeEach(() => {
   jest.mocked(findDirectByokCatalogModels).mockResolvedValue([]);
@@ -1690,5 +1690,22 @@ describe('getProvider routing decision for custom LLMs', () => {
       { step: 'custom-llm', outcome: 'rejected', visibility: 'private', reason },
     ]);
     expect(decision.result).toEqual({ kind: 'custom-llm-unavailable' });
+  });
+
+  test('fails a custom LLM whose credentials the KMS service does not open', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    kms.fail('/decrypt');
+
+    const decision = await routeCustomLlm();
+
+    expect(decision.steps).toEqual([
+      {
+        step: 'custom-llm',
+        outcome: 'rejected',
+        visibility: 'private',
+        reason: 'unreadable-credential',
+      },
+    ]);
+    expect(decision.result).toEqual({ kind: 'custom-llm-credential-unreadable' });
   });
 });

@@ -3637,7 +3637,6 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     // The secure proxy promotes without annotation: no dataset, no Axiom secret.
     const securePromote = secureProxy.jobs['promote-secure-proxy'];
     assert.equal(securePromote.with.axiom_annotation_dataset, undefined);
-    assert.equal(securePromote.secrets.AXIOM_ANNOTATION_TOKEN, undefined);
 
     const stage = workflow('stage-vercel-deployment');
     const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';

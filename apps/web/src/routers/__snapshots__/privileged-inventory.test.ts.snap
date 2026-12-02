@@ -200,6 +200,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.github.uninstallOrganizationInstallation mutation [admin] -> trpc.admin.github",
   "admin.impactReferrals.investigateReferrer query [admin] -> trpc.admin.impactReferrals",
   "admin.internalBotUsers.create mutation [admin] -> trpc.admin.internalBotUsers",
+  "admin.internalBotUsers.ensureCiBot mutation [admin] -> trpc.admin.internalBotUsers",
   "admin.internalBotUsers.list query [admin] -> trpc.admin.internalBotUsers",
   "admin.kiloPass.cancelAndRefundKiloPassBulk mutation [admin,superadmin] -> trpc.admin.kiloPass",
   "admin.kiloclawCreditRenewals.preview query [admin,superadmin] -> trpc.admin.kiloclawCreditRenewals",

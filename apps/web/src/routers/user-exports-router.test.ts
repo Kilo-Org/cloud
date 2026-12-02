@@ -829,9 +829,13 @@ describe('user exports router guards and serialization', () => {
     expect(mockWorkerDownload).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['user', 'organization'] as const)(
-    'only hands browser authority to the Worker for a %s export after the emailed code',
-    async subject => {
+  it.each([
+    ['user', true],
+    ['user', false],
+    ['organization', true],
+  ] as const)(
+    'selects browser authority for a %s export with scoped session=%s only after the emailed code',
+    async (subject, scoped) => {
       const exportId =
         subject === 'user'
           ? await insertReadyExport(owner.id)
@@ -842,6 +846,7 @@ describe('user exports router guards and serialization', () => {
       const { challengeId, code } = await requestCode(owner.id, exportId);
       const session = {
         browserSessionFamily: 'uts' as const,
+        ...(scoped ? { scopedUtsBrowserSession: true as const } : {}),
         webSessionId: crypto.randomUUID(),
         headersList: new Headers({ cookie: 'fixture=browser' }),
         webSessionPepper: null,
@@ -853,29 +858,38 @@ describe('user exports router guards and serialization', () => {
       expect(mockWorkerDownload).toHaveBeenCalledWith({
         exportId,
         kiloUserId: owner.id,
-        ...(subject === 'user' ? { browserSession: expect.objectContaining(session) } : {}),
+        ...(subject === 'user' && scoped
+          ? { browserSession: expect.objectContaining(session) }
+          : {}),
       });
     }
   );
 
   it.each([
-    'personal UTS session',
-    'personal legacy session',
-    'organization from a UTS session',
+    'personal scoped session',
+    'personal fixed-cookie session',
+    'organization from a scoped session',
   ] as const)(
-    'dispatches an export with the requesting browser session only for a personal UTS session: %s',
+    'dispatches an export with the requesting browser session only for a personal scoped session: %s',
     async arm => {
-      const session = {
-        browserSessionFamily: 'uts' as const,
-        webSessionId: crypto.randomUUID(),
-        headersList: new Headers({ cookie: 'fixture=browser' }),
-        webSessionPepper: null,
-      };
-      const caller = userExportsRouter.createCaller(
-        arm === 'personal legacy session' ? { user: owner } : { user: owner, ...session }
-      );
+      const session =
+        arm === 'personal fixed-cookie session'
+          ? {
+              browserSessionFamily: 'uts' as const,
+              webSessionId: crypto.randomUUID(),
+              headersList: new Headers({ cookie: 'fixture=browser' }),
+              webSessionPepper: null,
+            }
+          : {
+              browserSessionFamily: 'uts' as const,
+              scopedUtsBrowserSession: true as const,
+              webSessionId: crypto.randomUUID(),
+              headersList: new Headers({ cookie: 'fixture=browser' }),
+              webSessionPepper: null,
+            };
+      const caller = userExportsRouter.createCaller({ user: owner, ...session });
       const requested =
-        arm === 'organization from a UTS session'
+        arm === 'organization from a scoped session'
           ? await caller.requestOrganization({
               organizationId: (
                 await createTestOrganization('Export Dispatch Provenance', owner.id, 0)
@@ -886,7 +900,7 @@ describe('user exports router guards and serialization', () => {
         exportId: requested.id,
         generation: expect.any(Number),
         kiloUserId: owner.id,
-        ...(arm === 'personal UTS session'
+        ...(arm === 'personal scoped session'
           ? { browserSession: expect.objectContaining(session) }
           : {}),
       });

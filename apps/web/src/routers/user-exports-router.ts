@@ -312,7 +312,7 @@ async function createExportRequest(
       // Only a personal export dispatched from a UTS browser session names that session, so
       // the Worker can authenticate the owner from it. An organization export, and every
       // other cohort, keeps the service assertion the retry paths use.
-      ...(browserSession?.browserSessionFamily === 'uts' ? { browserSession } : {}),
+      ...(browserSession?.scopedUtsBrowserSession === true ? { browserSession } : {}),
     });
   return row;
 }
@@ -583,7 +583,9 @@ export const userExportsRouter = createTRPCRouter({
     const result = await requestUserDataExportDownload({
       exportId: input.exportId,
       kiloUserId: ctx.user.id,
-      ...(subject === 'user' && ctx.browserSessionFamily === 'uts' ? { browserSession: ctx } : {}),
+      ...(subject === 'user' && ctx.scopedUtsBrowserSession === true
+        ? { browserSession: ctx }
+        : {}),
     });
     if (result.kind === 'unavailable') {
       // Signing failed, so no capability was handed out and the code stays usable.

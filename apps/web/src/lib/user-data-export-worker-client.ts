@@ -54,7 +54,7 @@ type DownloadWorkerResponse =
 
 type ExportBrowserSession = Pick<
   TRPCContext,
-  'headersList' | 'browserSessionFamily' | 'webSessionId' | 'webSessionPepper'
+  'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
 >;
 
 const DownloadResponseSchema = z.object({
@@ -81,7 +81,7 @@ async function mintBrowserExportAssertion(
   scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE
 ): Promise<string | null> {
   if (
-    session.browserSessionFamily !== 'uts' ||
+    session.scopedUtsBrowserSession !== true ||
     session.webSessionId === undefined ||
     session.webSessionPepper === undefined ||
     !session.headersList ||
@@ -177,7 +177,7 @@ async function postExportWorker(
 
   const url = new URL(path, baseUrl);
   const dispatch = path === '/internal/exports/dispatch';
-  // Each route has its own issuer switch. The browser family alone selects nothing: with the
+  // Each route has its own issuer switch. The browser session alone selects nothing: with the
   // switch off the request keeps the legacy service assertion, as it did before the issuer
   // existed. Once the UTS arm is selected, a refusal never falls back to that assertion.
   const utsIssuer = dispatch
@@ -186,7 +186,7 @@ async function postExportWorker(
   let userAssertion: string | null;
   if (
     browserSession !== undefined &&
-    browserSession.browserSessionFamily === 'uts' &&
+    browserSession.scopedUtsBrowserSession === true &&
     utsIssuer === 'uts'
   ) {
     userAssertion = await mintBrowserExportAssertion(

@@ -398,17 +398,19 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
-        // Account credentials name the issuer; a first-party service credential names that
-        // service's canonical origin, which this deployment's environment table owns.
-        const resource =
-          target.scope === 'cloud-agent-next:sessions.read'
-            ? resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE)
-            : target.scope === KILO_CHAT_USE_SCOPE
-              ? resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE)
-              : target.scope === USER_DATA_EXPORT_DOWNLOAD_SCOPE ||
-                  target.scope === USER_DATA_EXPORT_DISPATCH_SCOPE
-                ? resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE)
-                : config.issuer;
+        let resource: string | null = config.issuer;
+        switch (target.scope) {
+          case KILO_CHAT_USE_SCOPE:
+            resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
+            break;
+          case 'cloud-agent-next:sessions.read':
+            resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
+            break;
+          case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
+          case USER_DATA_EXPORT_DISPATCH_SCOPE:
+            resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
+            break;
+        }
         if (resource === null) {
           return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
         }

@@ -3,8 +3,6 @@ import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
 import { eq } from 'drizzle-orm';
 import { getGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
-import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
-import { handleMergeRequestCodeReview } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler';
 import { MergeRequestPayloadSchema } from '@/lib/integrations/platforms/gitlab/webhook-schemas';
 import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
@@ -47,7 +45,10 @@ const RESUME = 'cloud-agent-next:review-session.resume';
 const installationId = '4242424242';
 const gitlabProject = 987654321;
 const gitlabInstance = 'https://gitlab.example.test/company';
-const gitlabRepositoryId = buildGitLabPlatformRepositoryId({ instanceUrl: gitlabInstance, projectId: gitlabProject });
+const gitlabRepositoryId = buildGitLabPlatformRepositoryId({
+  instanceUrl: gitlabInstance,
+  projectId: gitlabProject,
+});
 const githubRepositoryId = '555000111';
 const orgProject = 24681012;
 const orgRepositoryId = buildGitLabPlatformRepositoryId({ projectId: orgProject });
@@ -265,36 +266,39 @@ beforeAll(async () => {
     lifecycle_state: 'active',
     repositories: githubRepositories,
   });
-  const [gitlabIntegration] = await db.insert(integrations).values([
-    {
-      id: gitlabIntegrationId,
-      owned_by_user_id: userId,
-      platform: 'gitlab',
-      integration_type: 'oauth',
-      integration_status: 'active',
-      metadata: { gitlab_instance_url: gitlabInstance },
-      repositories: [repository(gitlabProject)],
-    },
-    {
-      id: githubIntegrationId,
-      owned_by_user_id: userId,
-      platform: 'github',
-      integration_type: 'app',
-      platform_installation_id: installationId,
-      github_installation_id: githubInstallationId,
-      github_app_type: 'standard',
-      integration_status: 'active',
-      repository_access: 'all',
-    },
-    {
-      id: orgIntegrationId,
-      owned_by_organization_id: orgId,
-      platform: 'gitlab',
-      integration_type: 'oauth',
-      integration_status: 'active',
-      repositories: [repository(orgProject)],
-    },
-  ]).returning();
+  const [gitlabIntegration] = await db
+    .insert(integrations)
+    .values([
+      {
+        id: gitlabIntegrationId,
+        owned_by_user_id: userId,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        metadata: { gitlab_instance_url: gitlabInstance },
+        repositories: [repository(gitlabProject)],
+      },
+      {
+        id: githubIntegrationId,
+        owned_by_user_id: userId,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: installationId,
+        github_installation_id: githubInstallationId,
+        github_app_type: 'standard',
+        integration_status: 'active',
+        repository_access: 'all',
+      },
+      {
+        id: orgIntegrationId,
+        owned_by_organization_id: orgId,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [repository(orgProject)],
+      },
+    ])
+    .returning();
   await db.insert(reviews).values([
     reviewRow(githubReviewId, 'github', githubIntegrationId, githubRepositoryId, {
       status: 'running',
@@ -329,16 +333,60 @@ beforeAll(async () => {
   const projectUrl = `${gitlabInstance}/${projectPath}`;
   const url = `${projectUrl}/-/merge_requests/4100`;
   const timestamp = new Date().toISOString();
-  const mr = { iid: 4100, state: 'opened', source_project_id: gitlabProject, target_project_id: gitlabProject, source_branch: 'feature/fixture', target_branch: 'main' };
-  jest.mocked(fetchGitLabMergeRequest).mockResolvedValue({ ...mr, sha: 'fixture-sha-gitlab-ingress', web_url: url });
-  const response = await handleMergeRequestCodeReview(MergeRequestPayloadSchema.parse({
-    object_kind: 'merge_request', event_type: 'merge_request',
-    user: { id: 1, username: 'fixture', name: 'Fixture' },
-    project: { id: gitlabProject, name: 'review-repository', web_url: projectUrl, namespace: 'fixture', path_with_namespace: projectPath, default_branch: 'main' },
-    object_attributes: { ...mr, id: 4100, title: 'Fixture review', url, author_id: 1, created_at: timestamp, updated_at: timestamp, action: 'open', last_commit: { id: 'fixture-sha-gitlab-ingress', message: 'Fixture' } },
-  }), gitlabIntegration, { integration: gitlabIntegration, instanceUrl: gitlabInstance, projectId: gitlabProject, claimDelivery: async () => true });
+  const mr = {
+    iid: 4100,
+    state: 'opened',
+    source_project_id: gitlabProject,
+    target_project_id: gitlabProject,
+    source_branch: 'feature/fixture',
+    target_branch: 'main',
+  };
+  // Load the webhook after Jest registers the stand-in for the forge adapter.
+  const { fetchGitLabMergeRequest } = await import('@/lib/integrations/platforms/gitlab/adapter');
+  const { handleMergeRequestCodeReview } = await import(
+    '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler'
+  );
+  jest
+    .mocked(fetchGitLabMergeRequest)
+    .mockResolvedValue({ ...mr, sha: 'fixture-sha-gitlab-ingress', web_url: url });
+  const response = await handleMergeRequestCodeReview(
+    MergeRequestPayloadSchema.parse({
+      object_kind: 'merge_request',
+      event_type: 'merge_request',
+      user: { id: 1, username: 'fixture', name: 'Fixture' },
+      project: {
+        id: gitlabProject,
+        name: 'review-repository',
+        web_url: projectUrl,
+        namespace: 'fixture',
+        path_with_namespace: projectPath,
+        default_branch: 'main',
+      },
+      object_attributes: {
+        ...mr,
+        id: 4100,
+        title: 'Fixture review',
+        url,
+        author_id: 1,
+        created_at: timestamp,
+        updated_at: timestamp,
+        action: 'open',
+        last_commit: { id: 'fixture-sha-gitlab-ingress', message: 'Fixture' },
+      },
+    }),
+    gitlabIntegration,
+    {
+      integration: gitlabIntegration,
+      instanceUrl: gitlabInstance,
+      projectId: gitlabProject,
+      claimDelivery: async () => true,
+    }
+  );
   expect(response.status).toBe(202);
-  const [created] = await db.select({ id: reviews.id, repository: reviews.provider_repository_id }).from(reviews).where(eq(reviews.pr_number, 4100));
+  const [created] = await db
+    .select({ id: reviews.id, repository: reviews.provider_repository_id })
+    .from(reviews)
+    .where(eq(reviews.pr_number, 4100));
   expect(created?.repository).toBe(gitlabRepositoryId);
   gitlabReviewId = created.id;
   await db
@@ -393,25 +441,49 @@ it('shares the GitLab webhook project allowlist regardless of stored mode', asyn
   const integration = eq(integrations.id, gitlabIntegrationId);
   const owner = { type: 'user' as const, id: userId };
   try {
-    for (const configValue of [{}, { repository_selection_mode: 'all', selected_repository_ids: [] }]) {
+    for (const configValue of [
+      {},
+      { repository_selection_mode: 'all', selected_repository_ids: [] },
+    ]) {
       await db.update(agent_configs).set({ config: configValue }).where(config);
-      expect(await getGitLabReviewProjectConfig(owner, gitlabProject)).toMatchObject({ projectSelected: false });
+      expect(await getGitLabReviewProjectConfig(owner, gitlabProject)).toMatchObject({
+        projectSelected: false,
+      });
       await expectNotFound(gitlabQueued);
     }
     await db.update(integrations).set({ repositories: [] }).where(integration);
-    await db.update(agent_configs).set({ config: { repository_selection_mode: 'all', manually_added_repositories: [repository(gitlabProject)] } }).where(config);
-    expect(await getGitLabReviewProjectConfig(owner, gitlabProject)).toMatchObject({ projectSelected: true });
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          repository_selection_mode: 'all',
+          manually_added_repositories: [repository(gitlabProject)],
+        },
+      })
+      .where(config);
+    expect(await getGitLabReviewProjectConfig(owner, gitlabProject)).toMatchObject({
+      projectSelected: true,
+    });
     await expectValid(gitlabQueued);
   } finally {
-    await db.update(agent_configs).set({ config: { selected_repository_ids: [gitlabProject] } }).where(config);
-    await db.update(integrations).set({ repositories: [repository(gitlabProject)] }).where(integration);
+    await db
+      .update(agent_configs)
+      .set({ config: { selected_repository_ids: [gitlabProject] } })
+      .where(config);
+    await db
+      .update(integrations)
+      .set({ repositories: [repository(gitlabProject)] })
+      .where(integration);
   }
 });
 
 it('does not infer canonical GitLab authority from a legacy decimal repository ID', async () => {
   const review = eq(reviews.id, gitlabReviewId);
   try {
-    await db.update(reviews).set({ provider_repository_id: String(gitlabProject) }).where(review);
+    await db
+      .update(reviews)
+      .set({ provider_repository_id: String(gitlabProject) })
+      .where(review);
     await expectNotFound(gitlabQueued);
   } finally {
     await db.update(reviews).set({ provider_repository_id: gitlabRepositoryId }).where(review);
@@ -475,9 +547,20 @@ it('preserves an installation root while excluding one repository and allows onl
   const revocation = { grant_id: githubGrant, target: githubRoot };
   try {
     await expectNotFound(revocation);
-    await db.update(agent_configs).set({ runtime_state: { ...runtime, uts_work_grant_removed_repository_ids: { [githubRoot]: [githubRepositoryId] } } }).where(config);
+    await db
+      .update(agent_configs)
+      .set({
+        runtime_state: {
+          ...runtime,
+          uts_work_grant_removed_repository_ids: { [githubRoot]: [githubRepositoryId] },
+        },
+      })
+      .where(config);
     await expectNotFound(githubResumed);
-    await db.update(agent_configs).set({ runtime_state: { uts_pending_work_grant_revocations: { [githubGrant]: githubRoot } } }).where(config);
+    await db
+      .update(agent_configs)
+      .set({ runtime_state: { uts_pending_work_grant_revocations: { [githubGrant]: githubRoot } } })
+      .where(config);
     await expectValid(revocation);
     await expectNotFound({ ...revocation, target: gitlabRoot });
     await expectNotFound({ ...revocation, grant_id: randomUUID() });

@@ -14,10 +14,25 @@ import {
   security_analysis_queue as queue,
   security_findings as findings,
 } from '@kilocode/db/schema';
-import { UTS_WORK_GRANT_LINK_SCOPE, WorkGrantLinkSchema, WorkGrantRootRevokeSchema } from '@kilocode/uts-contracts';
+import {
+  UTS_WORK_GRANT_LINK_SCOPE,
+  WorkGrantLinkSchema,
+  WorkGrantRootRevokeSchema,
+} from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { alias } from 'drizzle-orm/pg-core';
-import { and, eq, gt, inArray, isNotNull, isNull, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+  sql,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import type { z } from 'zod';
 
 const GRANTS = [{ scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
@@ -34,26 +49,40 @@ function reviewIntegrationId(root: string) {
 function repositoryNotExcluded(root: string, repositoryId: SQLWrapper) {
   return sql`NOT COALESCE((
     ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> ${root}
-  ) ? ${repositoryId}, false)`;
+  ) ? (${repositoryId}), false)`;
 }
 
 async function pendingRootRevocation(input: z.infer<typeof WorkGrantRootRevokeSchema>) {
   const pending = sql`${agent_configs.runtime_state} -> 'uts_pending_work_grant_revocations' ->> ${input.grant_id} = ${input.target}`;
   if (input.target.startsWith('security-config:')) {
-    const [match] = await db.select({ id: agent_configs.id }).from(agent_configs).where(and(
-      eq(agent_configs.id, input.target.slice('security-config:'.length)),
-      eq(agent_configs.agent_type, 'security_scan'),
-      eq(agent_configs.platform, 'github'),
-      pending
-    )).limit(1);
+    const [match] = await db
+      .select({ id: agent_configs.id })
+      .from(agent_configs)
+      .where(
+        and(
+          eq(agent_configs.id, input.target.slice('security-config:'.length)),
+          eq(agent_configs.agent_type, 'security_scan'),
+          eq(agent_configs.platform, 'github'),
+          pending
+        )
+      )
+      .limit(1);
     return match !== undefined;
   }
-  const [match] = await db.select({ id: agent_configs.id }).from(integrations).innerJoin(agent_configs, and(
-    eq(agent_configs.agent_type, 'code_review'),
-    eq(agent_configs.platform, integrations.platform),
-    sql`${agent_configs.owned_by_organization_id} IS NOT DISTINCT FROM ${integrations.owned_by_organization_id}`,
-    sql`${agent_configs.owned_by_user_id} IS NOT DISTINCT FROM ${integrations.owned_by_user_id}`
-  )).where(and(eq(integrations.id, reviewIntegrationId(input.target)), pending)).limit(1);
+  const [match] = await db
+    .select({ id: agent_configs.id })
+    .from(integrations)
+    .innerJoin(
+      agent_configs,
+      and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, integrations.platform),
+        sql`${agent_configs.owned_by_organization_id} IS NOT DISTINCT FROM ${integrations.owned_by_organization_id}`,
+        sql`${agent_configs.owned_by_user_id} IS NOT DISTINCT FROM ${integrations.owned_by_user_id}`
+      )
+    )
+    .where(and(eq(integrations.id, reviewIntegrationId(input.target)), pending))
+    .limit(1);
   return match !== undefined;
 }
 
@@ -75,14 +104,17 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
     .select({ config: agent_configs.config })
     .from(findings)
     .innerJoin(queue, eq(queue.finding_id, findings.id))
-    .innerJoin(integrations, and(
-      eq(integrations.id, findings.platform_integration_id),
-      eq(integrations.platform, 'github'),
-      eq(integrations.integration_status, 'active'),
-      isNull(integrations.auth_invalid_at),
-      sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-      sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
-    ))
+    .innerJoin(
+      integrations,
+      and(
+        eq(integrations.id, findings.platform_integration_id),
+        eq(integrations.platform, 'github'),
+        eq(integrations.integration_status, 'active'),
+        isNull(integrations.auth_invalid_at),
+        sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
+        sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
+      )
+    )
     .innerJoin(installations, eq(installations.id, integrations.github_installation_id))
     .innerJoin(
       agent_configs,
@@ -232,10 +264,12 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
   if (!match) return false;
   if (match.gitLabProjectId === null) return true;
   try {
-    return buildGitLabPlatformRepositoryId({
-      instanceUrl: match.gitLabInstance ?? undefined,
-      projectId: match.gitLabProjectId,
-    }) === match.gitLabRepositoryId;
+    return (
+      buildGitLabPlatformRepositoryId({
+        instanceUrl: match.gitLabInstance ?? undefined,
+        projectId: match.gitLabProjectId,
+      }) === match.gitLabRepositoryId
+    );
   } catch (error) {
     if (error instanceof GitLabInstanceUrlError) return false;
     throw error;

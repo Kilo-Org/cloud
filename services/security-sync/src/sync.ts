@@ -1102,9 +1102,16 @@ function mapDependabotStateToStatus(state: DependabotAlertState): SecurityFindin
   }
 }
 
-const GitHubRepositoryIdentity = z.object({ id: z.number().int().positive(), full_name: z.string() });
+const GitHubRepositoryIdentity = z.object({
+  id: z.number().int().positive(),
+  full_name: z.string(),
+});
 
-async function verifyRepositoryIdentity(token: string, repoFullName: string, expected: number | undefined) {
+async function verifyRepositoryIdentity(
+  token: string,
+  repoFullName: string,
+  expected: number | undefined
+) {
   if (expected === undefined) return undefined;
   const response = await fetch(`https://api.github.com/repositories/${expected}`, {
     headers: {
@@ -1121,12 +1128,17 @@ async function verifyRepositoryIdentity(token: string, repoFullName: string, exp
     return undefined;
   }
   const identity = GitHubRepositoryIdentity.safeParse(await response.json().catch(() => null));
-  return identity.success && identity.data.id === expected && identity.data.full_name === repoFullName
+  return identity.success &&
+    identity.data.id === expected &&
+    identity.data.full_name === repoFullName
     ? expected
     : undefined;
 }
 
-function parseDependabotAlert(alert: DependabotAlertRaw, repositoryId: number | undefined): ParsedSecurityFinding {
+function parseDependabotAlert(
+  alert: DependabotAlertRaw,
+  repositoryId: number | undefined
+): ParsedSecurityFinding {
   const status = mapDependabotStateToStatus(alert.state);
 
   return {
@@ -2828,10 +2840,13 @@ async function syncRepo(params: {
 
   await clearIntegrationAuthInvalid(database, platformIntegrationId);
 
-  const verifiedRepositoryId = fetchResult.alerts.length === 0
-    ? undefined
-    : await verifyRepositoryIdentity(token, repoFullName, params.repositoryId);
-  const findings = fetchResult.alerts.map(alert => parseDependabotAlert(alert, verifiedRepositoryId));
+  const verifiedRepositoryId =
+    fetchResult.alerts.length === 0
+      ? undefined
+      : await verifyRepositoryIdentity(token, repoFullName, params.repositoryId);
+  const findings = fetchResult.alerts.map(alert =>
+    parseDependabotAlert(alert, verifiedRepositoryId)
+  );
   console.info(`Fetched ${fetchResult.alerts.length} alerts, parsed ${findings.length} findings`, {
     repo: repoFullName,
   });

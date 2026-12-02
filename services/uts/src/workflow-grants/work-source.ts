@@ -280,7 +280,10 @@ export async function handleWorkSourceRevoke(
     if (caller.workload === 'web') {
       const root = WorkGrantRootRevokeSchema.safeParse(body.data);
       if (!root.success) return jsonResponse({ error: 'not_found' }, 404);
-      const verified = await deps.validateRootRevocation({ ...root.data, grant_id: root.data.grant_id.toLowerCase() });
+      const verified = await deps.validateRootRevocation({
+        ...root.data,
+        grant_id: root.data.grant_id.toLowerCase(),
+      });
       if (verified === 'unavailable') return temporarilyUnavailable();
       if (verified !== 'valid') return jsonResponse({ error: 'not_found' }, 404);
     }

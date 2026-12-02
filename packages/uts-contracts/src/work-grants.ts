@@ -46,7 +46,10 @@ export const BotRuntimeLinkSchema = z.strictObject({
 export type BotRuntimeLink = z.infer<typeof BotRuntimeLinkSchema>;
 export const BotRuntimeLinkResultSchema = z.strictObject({ valid: z.boolean() });
 export const UtsSecurityConfigTargetSchema = z.templateLiteral(['security-config:', z.uuid()]);
-export const UtsReviewInstallationTargetSchema = z.templateLiteral(['review-installation:', z.uuid()]);
+export const UtsReviewInstallationTargetSchema = z.templateLiteral([
+  'review-installation:',
+  z.uuid(),
+]);
 export const UtsReviewAttemptTargetSchema = z.templateLiteral(['review-attempt:', z.uuid()]);
 
 export const UtsWorkGrantRootTargetSchema = z.union([

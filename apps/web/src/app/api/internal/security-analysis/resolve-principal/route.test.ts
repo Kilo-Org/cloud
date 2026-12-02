@@ -206,32 +206,82 @@ it('validates only the enrolled root on an active job under the actual owner', a
   const installation = eq(github_app_installations.id, installationId);
   const config = eq(agent_configs.id, configId);
   try {
-    await db.update(github_app_installations).set({ repositories: [{ ...repository, id: 112 }] }).where(installation);
+    await db
+      .update(github_app_installations)
+      .set({ repositories: [{ ...repository, id: 112 }] })
+      .where(installation);
     expect((await request(requestBody)).status).toBe(404);
-    await db.update(github_app_installations).set({ repositories: [repository], lifecycle_state: 'suspended' }).where(installation);
+    await db
+      .update(github_app_installations)
+      .set({ repositories: [repository], lifecycle_state: 'suspended' })
+      .where(installation);
     expect((await request(requestBody)).status).toBe(404);
-    await db.update(github_app_installations).set({ lifecycle_state: 'active' }).where(installation);
-    await db.update(agent_configs).set({ config: { ...enabledConfig, repository_selection_mode: 'selected', selected_repository_ids: [] } }).where(config);
+    await db
+      .update(github_app_installations)
+      .set({ lifecycle_state: 'active' })
+      .where(installation);
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          ...enabledConfig,
+          repository_selection_mode: 'selected',
+          selected_repository_ids: [],
+        },
+      })
+      .where(config);
     expect((await request(requestBody)).status).toBe(404);
-    await db.update(agent_configs).set({ config: enabledConfig, runtime_state: { ...securityLinkState, uts_work_grant_integrations: { [root]: randomUUID() } } }).where(config);
+    await db
+      .update(agent_configs)
+      .set({
+        config: enabledConfig,
+        runtime_state: {
+          ...securityLinkState,
+          uts_work_grant_integrations: { [root]: randomUUID() },
+        },
+      })
+      .where(config);
     expect((await request(requestBody)).status).toBe(404);
-    await db.update(agent_configs).set({ runtime_state: { ...securityLinkState, uts_work_grant_removed_repository_ids: { [root]: [String(repository.id)] } } }).where(config);
+    await db
+      .update(agent_configs)
+      .set({
+        runtime_state: {
+          ...securityLinkState,
+          uts_work_grant_removed_repository_ids: { [root]: [String(repository.id)] },
+        },
+      })
+      .where(config);
     expect((await request(requestBody)).status).toBe(404);
   } finally {
-    await db.update(github_app_installations).set({ repositories: [repository], lifecycle_state: 'active' }).where(installation);
-    await db.update(agent_configs).set({ config: enabledConfig, runtime_state: securityLinkState }).where(config);
+    await db
+      .update(github_app_installations)
+      .set({ repositories: [repository], lifecycle_state: 'active' })
+      .where(installation);
+    await db
+      .update(agent_configs)
+      .set({ config: enabledConfig, runtime_state: securityLinkState })
+      .where(config);
   }
   expect((await request(requestBody)).status).toBe(204);
   const revocation = { grant_id: rootGrantId, target: root };
   expect((await request(revocation)).status).toBe(404);
   try {
-    await db.update(agent_configs).set({ is_enabled: false, runtime_state: { uts_pending_work_grant_revocations: { [rootGrantId]: root } } }).where(config);
+    await db
+      .update(agent_configs)
+      .set({
+        is_enabled: false,
+        runtime_state: { uts_pending_work_grant_revocations: { [rootGrantId]: root } },
+      })
+      .where(config);
     expect((await request(revocation)).status).toBe(204);
     expect((await request(revocation, 'cloud-agent-next')).status).toBe(403);
     expect((await request({ ...revocation, target: requestBody.target })).status).toBe(400);
     expect((await request({ ...revocation, grant_id: randomUUID() })).status).toBe(404);
   } finally {
-    await db.update(agent_configs).set({ is_enabled: true, runtime_state: securityLinkState }).where(config);
+    await db
+      .update(agent_configs)
+      .set({ is_enabled: true, runtime_state: securityLinkState })
+      .where(config);
   }
   expect((await request(requestBody, 'cloud-agent-next')).status).toBe(403);
   expect((await request(requestBody, 'uts', scope)).status).toBe(403);

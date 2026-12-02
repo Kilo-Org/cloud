@@ -2,13 +2,15 @@ import 'server-only';
 
 import type { OpenAiChatGptConnectionEnvelope } from '@kilocode/db/schema-types';
 import {
-  assertSealable,
-  openKmsCredential,
+  CredentialKmsError,
+  readKmsCredential,
+  sealableDataKey,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import {
-  createByokDataKey,
   encryptByokWithDataKey,
+  requestByokDataKey,
   type ByokDataKey,
+  type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { OpenAiChatGptConnectionSchema, type OpenAiChatGptConnection } from './types';
@@ -99,19 +101,31 @@ export type OpenAiChatGptSealingKey = {
   dataKey: ByokDataKey;
 };
 
+export async function requestOpenAiChatGptSealingKey(
+  owner: OpenAiChatGptKmsOwner,
+  actorUserId: string
+): Promise<ByokKmsResult<OpenAiChatGptSealingKey>> {
+  const keyId = crypto.randomUUID();
+  const requested = await requestByokDataKey({
+    context: openAiChatGptKmsContext(owner, keyId),
+    actorUserId,
+  });
+  if (!requested.ok) return requested;
+  // A refresh sends the rotating refresh token only after this returns, so a key that
+  // cannot seal must fail here rather than after OpenAI has spent the old token.
+  const sealable = sealableDataKey(requested.value);
+  if (!sealable.ok) return sealable;
+  return { ok: true, value: { keyId, dataKey: sealable.value } };
+}
+
+/** `requestOpenAiChatGptSealingKey`, throwing the failure. */
 export async function createOpenAiChatGptSealingKey(
   owner: OpenAiChatGptKmsOwner,
   actorUserId: string
 ): Promise<OpenAiChatGptSealingKey> {
-  const keyId = crypto.randomUUID();
-  const dataKey = await createByokDataKey({
-    context: openAiChatGptKmsContext(owner, keyId),
-    actorUserId,
-  });
-  // A refresh sends the rotating refresh token only after this returns, so a key that
-  // cannot seal must fail here rather than after OpenAI has spent the old token.
-  assertSealable(dataKey);
-  return { keyId, dataKey };
+  const sealingKey = await requestOpenAiChatGptSealingKey(owner, actorUserId);
+  if (!sealingKey.ok) throw sealingKey.failure.error;
+  return sealingKey.value;
 }
 
 /** The payload column of a connection write. */
@@ -127,21 +141,7 @@ export function sealOpenAiChatGptConnection(
   };
 }
 
-/**
- * Decrypts and parses a stored payload. A row without an envelope or a payload that does
- * not parse returns null, so a corrupt row never takes down a sign-in or a request. A KMS
- * failure throws a `CredentialKmsError`: the row exists, and reading it as absent would tell
- * the person they are disconnected.
- */
-export async function openOpenAiChatGptConnection(
-  row: OpenAiChatGptEncryptedConnectionColumns
-): Promise<OpenAiChatGptConnection | null> {
-  const owner = openAiChatGptKmsOwnerOfRow(row);
-  if (!owner) return null;
-  const plaintext = await openKmsCredential(row.encrypted_connection_envelope, envelope =>
-    openAiChatGptKmsContext(owner, envelope.key_id)
-  );
-  if (plaintext === null) return null;
+function parseConnection(plaintext: string): OpenAiChatGptConnection | null {
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(plaintext);
@@ -149,4 +149,31 @@ export async function openOpenAiChatGptConnection(
     return null;
   }
   return OpenAiChatGptConnectionSchema.safeParse(parsedJson).data ?? null;
+}
+
+/**
+ * Decrypts and parses a stored payload. A row without an envelope or a payload that does
+ * not parse reads as null, so a corrupt row never takes down a sign-in or a request. A KMS
+ * failure is returned as a failure: the row exists, and reading it as absent would tell the
+ * person they are disconnected, or let a request run on another billing path.
+ */
+export async function readOpenAiChatGptConnection(
+  row: OpenAiChatGptEncryptedConnectionColumns
+): Promise<ByokKmsResult<OpenAiChatGptConnection | null>> {
+  const owner = openAiChatGptKmsOwnerOfRow(row);
+  if (!owner) return { ok: true, value: null };
+  const plaintext = await readKmsCredential(row.encrypted_connection_envelope, envelope =>
+    openAiChatGptKmsContext(owner, envelope.key_id)
+  );
+  if (!plaintext.ok) return plaintext;
+  return { ok: true, value: plaintext.value === null ? null : parseConnection(plaintext.value) };
+}
+
+/** `readOpenAiChatGptConnection`, throwing a KMS failure as a `CredentialKmsError`. */
+export async function openOpenAiChatGptConnection(
+  row: OpenAiChatGptEncryptedConnectionColumns
+): Promise<OpenAiChatGptConnection | null> {
+  const connection = await readOpenAiChatGptConnection(row);
+  if (!connection.ok) throw new CredentialKmsError(connection.failure.error);
+  return connection.value;
 }

@@ -1,8 +1,10 @@
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import {
-  decryptByokEnvelope,
+  byokKmsFailureName,
   encryptByokWithDataKey,
+  openByokEnvelope,
   type ByokDataKey,
+  type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 
@@ -18,7 +20,7 @@ export class CredentialKmsError extends Error {
   constructor(cause: unknown) {
     super('The BYOK KMS service did not open the credential envelope', { cause });
     this.name = 'CredentialKmsError';
-    this.causeName = cause instanceof Error ? cause.name : 'UnknownError';
+    this.causeName = byokKmsFailureName({ error: cause, retryable: false });
   }
 }
 
@@ -31,18 +33,36 @@ export function assertSealable(dataKey: ByokDataKey): void {
   encryptByokWithDataKey('', dataKey);
 }
 
+/** `assertSealable` as a result: a data key that cannot encrypt is a non-retryable failure. */
+export function sealableDataKey(dataKey: ByokDataKey): ByokKmsResult<ByokDataKey> {
+  try {
+    assertSealable(dataKey);
+    return { ok: true, value: dataKey };
+  } catch (error) {
+    return { ok: false, failure: { error, retryable: false } };
+  }
+}
+
 /**
- * Opens a KMS credential envelope; null when the row holds none. A KMS failure throws a
- * `CredentialKmsError`.
+ * Opens a KMS credential envelope; null when the row holds none. A KMS failure is returned, not
+ * thrown.
+ */
+export async function readKmsCredential<Envelope extends BYOKApiKeyEnvelope>(
+  envelope: Envelope | null,
+  contextFor: (envelope: Envelope) => ByokKmsContext
+): Promise<ByokKmsResult<string | null>> {
+  if (envelope === null) return { ok: true, value: null };
+  return await openByokEnvelope(envelope, contextFor(envelope));
+}
+
+/**
+ * `readKmsCredential` for callers that handle a KMS failure as a thrown `CredentialKmsError`.
  */
 export async function openKmsCredential<Envelope extends BYOKApiKeyEnvelope>(
   envelope: Envelope | null,
   contextFor: (envelope: Envelope) => ByokKmsContext
 ): Promise<string | null> {
-  if (envelope === null) return null;
-  try {
-    return await decryptByokEnvelope(envelope, contextFor(envelope));
-  } catch (error) {
-    throw new CredentialKmsError(error);
-  }
+  const result = await readKmsCredential(envelope, contextFor);
+  if (!result.ok) throw new CredentialKmsError(result.failure.error);
+  return result.value;
 }

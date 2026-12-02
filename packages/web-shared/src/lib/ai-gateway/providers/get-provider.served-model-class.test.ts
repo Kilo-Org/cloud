@@ -44,7 +44,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   canRouteToVercel: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
-  getOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue(null),
+  readOpenAiChatGptStoredConnection: jest.fn().mockResolvedValue({ kind: 'none' }),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
   isOpenAiModelServed: jest.fn().mockResolvedValue(true),

@@ -12,6 +12,7 @@ import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/up
 import { getGatewayUserFromAuth } from './gateway-bearer';
 import {
   countAndStoreFimUsage,
+  credentialUnavailableResponse,
   extractFimPromptInfo,
   extractHeaderAndLimitLength,
   invalidRequestResponse,
@@ -155,9 +156,12 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
 
   const byokProviderKeys: UserByokProviderId[] = ['codestral', 'mistral'];
 
-  const userByok = organizationId
+  const byokRead = organizationId
     ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
     : await getBYOKforUser(readDb, user.id, byokProviderKeys);
+  // A key the KMS service did not open never moves the request to Kilo's own account.
+  if (!byokRead.ok) return credentialUnavailableResponse('byok-key', byokRead.failure);
+  const userByok = byokRead.value;
   // Keys arrive in `BYOK_KEY_ORDER`, so the key the owner ranked first serves the model; its
   // provider also selects the upstream host.
   const userByokEntry = userByok?.find(entry => byokProviderKeys.includes(entry.providerId));

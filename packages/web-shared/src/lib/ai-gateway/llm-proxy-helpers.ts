@@ -12,6 +12,11 @@ import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactio
 import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight';
 import { type User } from '@kilocode/db/schema';
 import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  byokKmsFailureName,
+  type ByokKmsFailure,
+  type UnreadableCredential,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { redactSecretValues } from '@kilocode/web-shared/lib/observability/sentry-secret-patterns';
 
@@ -353,6 +358,42 @@ export function delegatedBillingApiKindNotSupportedResponse(message: string) {
   return NextResponse.json(
     { error: message, error_type: ProxyErrorType.api_kind_not_supported, message },
     { status: 400 }
+  );
+}
+
+const UNREADABLE_CREDENTIAL_NAMES: Record<UnreadableCredential, string> = {
+  'byok-key': 'your stored API key',
+  'chatgpt-connection': 'your ChatGPT connection',
+  'custom-llm': "this model's credentials",
+};
+
+/**
+ * Returned when the KMS service did not open a stored credential the request needs. The request
+ * was refused before any upstream call or charge, and never moved to another payer. A retryable
+ * failure, such as a KMS outage, asks the client to retry shortly.
+ */
+export function credentialUnavailableResponse(
+  credential: UnreadableCredential,
+  failure: ByokKmsFailure
+) {
+  const name = UNREADABLE_CREDENTIAL_NAMES[credential];
+  const notBilled =
+    credential === 'chatgpt-connection'
+      ? 'so this request was not sent and was not billed to Kilo credits instead'
+      : 'so this request was not sent and nothing was charged';
+  const persistent =
+    credential === 'chatgpt-connection'
+      ? `If this keeps happening, reconnect ChatGPT at ${APP_URL}/byok or contact support.`
+      : 'If this keeps happening, contact support.';
+  const error = failure.retryable
+    ? `Kilo could not read ${name} because Kilo's credential encryption service is temporarily unavailable, ${notBilled}. Try again in a moment.`
+    : `Kilo could not read ${name}, ${notBilled}. ${persistent}`;
+  warnExceptInTest(
+    `[credentialUnavailableResponse] ${credential}: ${byokKmsFailureName(failure)} (retryable: ${failure.retryable})`
+  );
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.credential_unavailable, message: error },
+    { status: 503, headers: failure.retryable ? { 'Retry-After': '5' } : undefined }
   );
 }
 

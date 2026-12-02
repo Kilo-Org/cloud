@@ -3,6 +3,7 @@ import type { CustomLlmCredentials } from '@kilocode/db/schema-types';
 import {
   decryptCustomLlmCredentials,
   encryptCustomLlmCredentials,
+  readCustomLlmCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
@@ -60,5 +61,24 @@ describe('custom LLM credentials encryption', () => {
     await expect(
       decryptCustomLlmCredentials(testCustomLlmCredentialsEnvelope('{"type":"unknown"}'))
     ).resolves.toBeNull();
+  });
+
+  describe('readCustomLlmCredentials', () => {
+    test('returns a KMS failure instead of throwing, and null for a payload that is not credentials', async () => {
+      const envelope = await encryptCustomLlmCredentials({ credentials, actorUserId });
+      await expect(readCustomLlmCredentials(envelope)).resolves.toEqual({
+        ok: true,
+        value: credentials,
+      });
+      await expect(
+        readCustomLlmCredentials(testCustomLlmCredentialsEnvelope('not json'))
+      ).resolves.toEqual({ ok: true, value: null });
+
+      kms.fail('/decrypt', 503);
+      const failed = await readCustomLlmCredentials(envelope);
+
+      expect(failed).toMatchObject({ ok: false, failure: { retryable: true } });
+      await expect(decryptCustomLlmCredentials(envelope)).rejects.toThrow();
+    });
   });
 });

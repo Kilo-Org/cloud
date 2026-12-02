@@ -4,12 +4,18 @@ import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { type IndexColumn } from 'drizzle-orm/pg-core';
 import { openai_chatgpt_connections } from '@kilocode/db/schema';
 import { db, readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
+import {
+  byokKmsFailureName,
+  type ByokKmsFailure,
+  type ByokKmsResult,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import {
   createOpenAiChatGptSealingKey,
   OPENAI_CHATGPT_ELIGIBILITY_KMS_ACTOR,
   openAiChatGptKmsOwnerFor,
   openOpenAiChatGptConnection,
+  readOpenAiChatGptConnection,
+  requestOpenAiChatGptSealingKey,
   sealOpenAiChatGptConnection,
   type OpenAiChatGptEncryptedConnectionColumns,
   type OpenAiChatGptKmsOwner,
@@ -189,6 +195,14 @@ export async function createOpenAiChatGptConnectionSealingKey(
   return await createOpenAiChatGptSealingKey(openAiChatGptKmsOwner(owner), actorUserId);
 }
 
+/** `createOpenAiChatGptConnectionSealingKey`, returning a KMS failure instead of throwing it. */
+export async function requestOpenAiChatGptConnectionSealingKey(
+  owner: OpenAiChatGptOwner,
+  actorUserId: string
+): Promise<ByokKmsResult<OpenAiChatGptSealingKey>> {
+  return await requestOpenAiChatGptSealingKey(openAiChatGptKmsOwner(owner), actorUserId);
+}
+
 /** Matches the owner's row for reads, updates and deletes. */
 export function openAiChatGptOwnerWhere(owner: OpenAiChatGptOwner): SQL {
   return openAiChatGptOwnerShape(owner).row;
@@ -276,8 +290,9 @@ function connectionWriteColumns(
  * status. Routing must use `getOpenAiChatGptStoredConnection` instead, because
  * the ordinary BYOK toggle can disable the row without rewriting the payload.
  *
- * A missing row and a payload that does not decrypt both read as null, so the
- * absent row and the unreadable credential are deliberately indistinguishable.
+ * A missing row and a payload that does not parse both read as null, so the
+ * absent row and the corrupt payload are deliberately indistinguishable. A KMS
+ * failure throws a `CredentialKmsError`.
  */
 export async function getOpenAiChatGptConnection(
   owner: OpenAiChatGptOwner
@@ -341,6 +356,41 @@ async function getStoredConnection(
   if (!row) return null;
   const connection = await decryptOpenAiChatGptConnection(row);
   return connection ? { connection, isEnabled: row.is_enabled, createdBy: row.created_by } : null;
+}
+
+/**
+ * The owner's stored row as routing reads it. `unreadable` is a row the KMS service did not
+ * open: its plain columns still say whether it is enabled and who connected it, but not what it
+ * holds.
+ */
+export type OpenAiChatGptStoredConnectionRead =
+  | { kind: 'none' }
+  | { kind: 'stored'; stored: OpenAiChatGptStoredConnection }
+  | { kind: 'unreadable'; isEnabled: boolean; createdBy: string; failure: ByokKmsFailure };
+
+/**
+ * `getOpenAiChatGptStoredConnection` for routing: a KMS failure is returned with the row's plain
+ * columns instead of thrown. Reads the replica, like `getOpenAiChatGptStoredConnection`.
+ */
+export async function readOpenAiChatGptStoredConnection(
+  owner: OpenAiChatGptOwner
+): Promise<OpenAiChatGptStoredConnectionRead> {
+  const row = await readOpenAiChatGptConnectionRow(readDb, owner);
+  if (!row) return { kind: 'none' };
+  const connection = await readOpenAiChatGptConnection(row);
+  if (!connection.ok) {
+    return {
+      kind: 'unreadable',
+      isEnabled: row.is_enabled,
+      createdBy: row.created_by,
+      failure: connection.failure,
+    };
+  }
+  if (!connection.value) return { kind: 'none' };
+  return {
+    kind: 'stored',
+    stored: { connection: connection.value, isEnabled: row.is_enabled, createdBy: row.created_by },
+  };
 }
 
 /**
@@ -482,23 +532,20 @@ async function withConnectionHoldingToken(
     if (!row) return;
     // Decrypting may wait on the KMS service while the lock is held; the data key cache
     // usually answers, since the request that produced this report read the same row.
-    let connection: OpenAiChatGptConnection | null;
-    try {
-      connection = await decryptOpenAiChatGptConnection(row);
-    } catch (error) {
+    const connection = await readOpenAiChatGptConnection(row);
+    if (!connection.ok) {
       // Without the payload the report cannot be matched to the credential that produced
       // it, and writing it anyway could land on a connection made since. During a KMS outage
       // routing cannot open the connection either, so no request is served through it.
-      if (!(error instanceof CredentialKmsError)) throw error;
       console.error(
         '[openai-chatgpt] report not applied: stored connection unreadable: %s (%s)',
-        error.causeName,
+        byokKmsFailureName(connection.failure),
         openAiChatGptOwnerKey(owner)
       );
       return;
     }
-    if (!connection || connection.access_token !== accessToken) return;
-    await write(tx, connection);
+    if (!connection.value || connection.value.access_token !== accessToken) return;
+    await write(tx, connection.value);
   });
 }
 
@@ -644,17 +691,18 @@ export async function markOpenAiChatGptNotEligible(
   owner: OpenAiChatGptOwner,
   refusal: OpenAiChatGptRefusal
 ): Promise<void> {
-  const sealingKey = await createOpenAiChatGptConnectionSealingKey(
+  const requestedKey = await requestOpenAiChatGptConnectionSealingKey(
     owner,
     OPENAI_CHATGPT_ELIGIBILITY_KMS_ACTOR
-  ).catch((error: unknown) => {
+  );
+  if (!requestedKey.ok) {
     console.error(
       '[openai-chatgpt] no data key for the refusal; deleting the refused credential: %s (%s)',
-      error instanceof Error ? error.name : 'UnknownError',
+      byokKmsFailureName(requestedKey.failure),
       openAiChatGptOwnerKey(owner)
     );
-    return null;
-  });
+  }
+  const sealingKey = requestedKey.ok ? requestedKey.value : null;
 
   await db.transaction(async tx => {
     const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
@@ -673,23 +721,21 @@ export async function markOpenAiChatGptNotEligible(
       return;
     }
 
-    let connection: OpenAiChatGptConnection | null;
-    try {
-      connection = await decryptOpenAiChatGptConnection(row);
-    } catch (error) {
-      if (!(error instanceof CredentialKmsError)) throw error;
+    const read = await readOpenAiChatGptConnection(row);
+    if (!read.ok) {
       // Without a key id the stored credential cannot be matched without decrypting it.
       const matched = refusal.credentialKeyId !== null;
       console.error(
         matched
           ? '[openai-chatgpt] refusal: stored connection unreadable; deleting the refused credential: %s (%s)'
           : '[openai-chatgpt] refusal not applied: stored connection unreadable: %s (%s)',
-        error.causeName,
+        byokKmsFailureName(read.failure),
         openAiChatGptOwnerKey(owner)
       );
       if (matched) await deleteRefusedCredential();
       return;
     }
+    const connection = read.value;
     if (!connection || connection.access_token !== refusal.accessToken) return;
 
     if (!sealingKey) {

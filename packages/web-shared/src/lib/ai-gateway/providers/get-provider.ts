@@ -70,6 +70,12 @@ import type {
   DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import {
+  byokKmsFailureName,
+  type ByokKmsFailure,
+  type ByokKmsResult,
+  type UnreadableCredential,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
+import {
   checkOpenAiChatGptByok,
   checkOpenAiChatGptUnsupportedApi,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
@@ -101,7 +107,7 @@ import {
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import { userHasCustomLlmAccess } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/access';
 import { isCustomLlmDeniedInCountry } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
-import { decryptCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
+import { readCustomLlmCredentials as readStoredCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   resolveEmbeddingOrDecisionRoute,
@@ -148,6 +154,12 @@ export type ProviderRoute = {
 /** Resolves a route. A BYOK key is decrypted only when its route is resolved. */
 export type ResolveProviderRoute = () => Promise<ProviderRoute>;
 
+/**
+ * Resolves a later route of the request, or null when it cannot serve it, such as a key the KMS
+ * service did not open.
+ */
+export type ResolveFailoverRoute = () => Promise<ProviderRoute | null>;
+
 export type GetProviderProviderResult = {
   kind: 'provider';
   /**
@@ -156,7 +168,7 @@ export type GetProviderProviderResult = {
    * BYOK key, never the ChatGPT connection or Kilo's route, so a failing key never makes another
    * payer, or Kilo, pay. Kilo's own route follows a partner route, which Kilo also pays for.
    */
-  routes: readonly [ResolveProviderRoute, ...ResolveProviderRoute[]];
+  routes: readonly [ResolveProviderRoute, ...ResolveFailoverRoute[]];
 };
 
 function servedBy(route: ProviderRoute): GetProviderProviderResult {
@@ -195,7 +207,19 @@ export type GetProviderResult =
   | { kind: 'custom-llm-unavailable' }
   | DirectByokCatalogOnlyResult
   | DirectByokUnsupportedApiKindResult
-  | DelegatedBillingUnsupportedApiKindResult;
+  | DelegatedBillingUnsupportedApiKindResult
+  | CredentialUnavailableResult;
+
+/**
+ * The KMS service did not open a stored credential the request needs: a BYOK key, the ChatGPT
+ * connection, or a custom LLM's credentials. The request fails with that cause instead of a
+ * generic error, and never moves to another payer, Kilo included.
+ */
+export type CredentialUnavailableResult = {
+  kind: 'credential-unavailable';
+  credential: UnreadableCredential;
+  failure: ByokKmsFailure;
+};
 
 /**
  * The caller's ChatGPT subscription or Claude link would pay for the request, but not over the
@@ -308,9 +332,19 @@ async function resolveDirectByokModel(
     };
   }
   const credential = await storedKeys.decrypt(providerId);
+  if (!credential.ok) {
+    // An outage is not an unknown model, even for a private provider.
+    decision.step({
+      step: 'direct-byok-model',
+      outcome: 'rejected',
+      provider_id: providerId,
+      reason: 'credential-unavailable',
+    });
+    return { kind: 'credential-unavailable', credential: 'byok-key', failure: credential.failure };
+  }
   let route: ProviderRoute;
   try {
-    route = await directByokRoute(directByok, directByokModel, credential, request, false);
+    route = await directByokRoute(directByok, directByokModel, credential.value, request, false);
   } catch (error) {
     if (!(error instanceof InvalidByokPrivateProviderCredentialsError)) throw error;
     console.error('[getProvider] Private provider credentials are invalid', { providerId });
@@ -335,9 +369,9 @@ async function isEligibleForCustomLlm(
 
 async function readCustomLlmCredentials(
   customLlm: CustomLlm
-): Promise<CustomLlmCredentials | null> {
-  if (!customLlm.encrypted_api_key) return null;
-  return await decryptCustomLlmCredentials(customLlm.encrypted_api_key);
+): Promise<ByokKmsResult<CustomLlmCredentials | null>> {
+  if (!customLlm.encrypted_api_key) return { ok: true, value: null };
+  return await readStoredCustomLlmCredentials(customLlm.encrypted_api_key);
 }
 
 async function resolveCustomLlmAuth(
@@ -386,7 +420,18 @@ async function resolveCustomLlmProvider(
   if (!(await isEligibleForCustomLlm(customLlm, user, organizationId))) {
     return reject('not-eligible');
   }
-  const credentials = await readCustomLlmCredentials(customLlm);
+  const read = await readCustomLlmCredentials(customLlm);
+  if (!read.ok) {
+    // Not an unknown model: the definition is fine and a retry can succeed.
+    decision.step({
+      step: 'custom-llm',
+      outcome: 'rejected',
+      visibility,
+      reason: 'credential-unavailable',
+    });
+    return { kind: 'credential-unavailable', credential: 'custom-llm', failure: read.failure };
+  }
+  const credentials = read.value;
   if (!credentials) {
     console.error('Custom LLM credentials are missing or invalid', customLlm.public_id);
     return reject('invalid-credentials');
@@ -533,12 +578,18 @@ async function resolvePartnerRoute(
   // discard it, and the partner may still be failing.
   if (await recentUpstreamError) return 'recent-upstream-error';
   // Unlike a custom LLM that owns its id, a partner has a fallback, so unusable
-  // credentials skip it instead of failing the request.
+  // credentials skip it instead of failing the request. Kilo pays for both routes.
+  const read = await readCustomLlmCredentials(partner);
+  if (!read.ok) {
+    console.error('Partner custom LLM credentials are unreadable', partner.public_id, {
+      errorType: byokKmsFailureName(read.failure),
+    });
+    return 'credential-unavailable';
+  }
   let auth: DirectUpstreamAuth;
   try {
-    const credentials = await readCustomLlmCredentials(partner);
-    if (!credentials) throw new Error('missing or unparseable');
-    auth = await resolveCustomLlmAuth(credentials);
+    if (!read.value) throw new Error('missing or unparseable');
+    auth = await resolveCustomLlmAuth(read.value);
   } catch (error) {
     console.error('Partner custom LLM credentials are unusable', partner.public_id, {
       errorType: error instanceof Error ? error.name : 'unknown',
@@ -830,11 +881,17 @@ async function selectProvider(
   const decryptKey = async (step: KeyPlanStep) =>
     (await loadStoredKeys()).decrypt(step.key.providerId);
 
-  const resolveKey = async (step: KeyPlanStep): Promise<ProviderRoute> => {
+  /** The key's route, or the KMS failure that kept its key closed; any other failure throws. */
+  const resolveKey = async (step: KeyPlanStep): Promise<ByokKmsResult<ProviderRoute>> => {
     const credential = await decryptKey(step);
-    return step.route === 'direct-byok'
-      ? directByokRoute(step.provider, step.model, credential, request, true)
-      : gatewayRoutedByokRoute(step, credential, isFree);
+    if (!credential.ok) return credential;
+    return {
+      ok: true,
+      value:
+        step.route === 'direct-byok'
+          ? await directByokRoute(step.provider, step.model, credential.value, request, true)
+          : gatewayRoutedByokRoute(step, credential.value, isFree),
+    };
   };
 
   /** The serving keys after `planIndex`, then the key the request ignores. */
@@ -846,20 +903,20 @@ async function selectProvider(
 
   /**
    * Serves the request with the key of `step`. Like a failover route, a key whose route cannot be
-   * resolved, such as one whose upstream authentication fails, yields to the owner's next serving
-   * key. When none resolves, the first failure fails the request, never another payer's route.
+   * resolved, such as one the KMS service did not open or whose upstream authentication fails,
+   * yields to the owner's next serving key. When none resolves, a KMS failure becomes a
+   * `credential-unavailable` result and otherwise the first failure fails the request, never
+   * another payer's route.
    */
-  const takeKey = async (
-    step: KeyPlanStep,
-    planIndex: number
-  ): Promise<GetProviderProviderResult> => {
+  const takeKey = async (step: KeyPlanStep, planIndex: number): Promise<GetProviderResult> => {
     const candidates = [step, ...failoverStepsAfter(planIndex)];
     const failures: unknown[] = [];
+    let kmsFailure: ByokKmsFailure | undefined;
     for (const [index, candidate] of candidates.entries()) {
       const { providerId } = candidate.key;
-      let route: ProviderRoute;
+      let resolved: ByokKmsResult<ProviderRoute>;
       try {
-        route = await resolveKey(candidate);
+        resolved = await resolveKey(candidate);
       } catch (error) {
         failures.push(error);
         // The error may carry upstream or credential details, so only its type is logged.
@@ -870,6 +927,16 @@ async function selectProvider(
         decision.markByokCandidate(candidate, 'skipped', 'unusable-credential');
         continue;
       }
+      if (!resolved.ok) {
+        kmsFailure ??= resolved.failure;
+        console.error('[getProvider] Skipping a BYOK key the KMS service did not open', {
+          providerId,
+          errorType: byokKmsFailureName(resolved.failure),
+        });
+        decision.markByokCandidate(candidate, 'skipped', 'unusable-credential');
+        continue;
+      }
+      const route = resolved.value;
       logSelection(providerId);
       decision.markByokCandidate(candidate, 'selected');
       decision.step({
@@ -882,11 +949,24 @@ async function selectProvider(
         kind: 'provider',
         routes: [
           async () => route,
-          ...candidates.slice(index + 1).map(failoverStep => () => resolveKey(failoverStep)),
+          ...candidates.slice(index + 1).map(failoverStep => async () => {
+            const failover = await resolveKey(failoverStep);
+            return failover.ok ? failover.value : null;
+          }),
         ],
       };
     }
+    if (kmsFailure) {
+      decision.step({ step: 'byok-key', outcome: 'rejected', reason: 'credential-unavailable' });
+      return { kind: 'credential-unavailable', credential: 'byok-key', failure: kmsFailure };
+    }
     throw failures[0];
+  };
+
+  /** An enabled ChatGPT connection the KMS service did not open is never replaced by another payer. */
+  const rejectUnreadableChatGpt = (failure: ByokKmsFailure): GetProviderResult => {
+    decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'credential-unavailable' });
+    return { kind: 'credential-unavailable', credential: 'chatgpt-connection', failure };
   };
 
   // A connection whose credential is terminally dead must fail readably instead of resolving to
@@ -902,6 +982,9 @@ async function selectProvider(
     if (openAiChatGptByok?.kind === 'reconnect') {
       decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'reconnect' });
       return { kind: 'chatgpt-reconnect', message: openAiChatGptByok.message };
+    }
+    if (openAiChatGptByok?.kind === 'credential-unavailable') {
+      return rejectUnreadableChatGpt(openAiChatGptByok.failure);
     }
     if (!openAiChatGptByok) {
       decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' });
@@ -979,6 +1062,9 @@ async function selectProvider(
           organizationId,
           botId,
         });
+        if (chatGptUnsupported?.kind === 'credential-unavailable') {
+          return rejectUnreadableChatGpt(chatGptUnsupported.failure);
+        }
         if (chatGptUnsupported) {
           decision.step({
             step: 'chatgpt',
@@ -1216,7 +1302,7 @@ export async function getEmbeddingProvider(
   user: User | AnonymousUserContext,
   organizationId: string | undefined,
   options: { allowedProviders?: ReadonlySet<string>; openRouterDisabled?: boolean } = {}
-): Promise<{ provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }> {
+): Promise<ByokKmsResult<{ provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }>> {
   const route = await resolveEmbeddingOrDecisionRoute({
     requestedModel,
     modelType: 'embedding',
@@ -1225,7 +1311,8 @@ export async function getEmbeddingProvider(
     allowedProviders: options.allowedProviders,
     openRouterDisabled: options.openRouterDisabled ?? false,
   });
-  return { ...route, isFree: isFreeModel(requestedModel) };
+  if (!route.ok) return route;
+  return { ok: true, value: { ...route.value, isFree: isFreeModel(requestedModel) } };
 }
 
 /** The route of a transcription request; see `resolveTranscriptionRoute`. */
@@ -1233,14 +1320,11 @@ export async function getTranscriptionProvider(input: {
   requestedModel: string;
   user: User | AnonymousUserContext;
   organizationId: string | undefined;
-}): Promise<{
-  provider: Provider;
-  userByok: BYOKResult[] | null;
-}> {
+}): Promise<ByokKmsResult<{ provider: Provider; userByok: BYOKResult[] | null }>> {
   if (isLocalFakeLlmEnabled()) {
     const localFakeProvider = getLocalFakeTranscriptionProvider();
     if (localFakeProvider) {
-      return { provider: localFakeProvider, userByok: null };
+      return { ok: true, value: { provider: localFakeProvider, userByok: null } };
     }
   }
   return await resolveTranscriptionRoute(input);

@@ -36,6 +36,7 @@ export const proxyErrorTypeSchema = z.enum([
   'guardrail_blocked',
   'guardrail_unavailable',
   'secure_proxy_credential_misconfigured',
+  'credential_unavailable',
 ]);
 
 export type ProxyErrorType = z.infer<typeof proxyErrorTypeSchema>;

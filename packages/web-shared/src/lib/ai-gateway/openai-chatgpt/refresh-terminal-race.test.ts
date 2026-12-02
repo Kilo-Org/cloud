@@ -250,23 +250,27 @@ describe('refresh with KMS envelopes against a real database', () => {
     });
   });
 
-  it('fails without contacting OpenAI and leaves the row alone when no data key can be created', async () => {
+  it('reports the unreadable credential without contacting OpenAI and leaves the row alone when no data key can be created', async () => {
     await saveOpenAiChatGptConnection(owner, connection(), owner.kiloUserId as string);
     const before = await readRow();
     kms.fail('/data-key');
 
-    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({ kind: 'failed' });
+    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toMatchObject({
+      kind: 'credential_unavailable',
+    });
 
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(readRow()).resolves.toEqual(before);
   });
 
-  it('fails without contacting OpenAI and leaves the row alone when the stored payload cannot be decrypted', async () => {
+  it('reports the unreadable credential without contacting OpenAI and leaves the row alone when the stored payload cannot be decrypted', async () => {
     await saveOpenAiChatGptConnection(owner, connection(), owner.kiloUserId as string);
     const before = await readRow();
     kms.fail('/decrypt');
 
-    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({ kind: 'failed' });
+    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toMatchObject({
+      kind: 'credential_unavailable',
+    });
 
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(readRow()).resolves.toEqual(before);

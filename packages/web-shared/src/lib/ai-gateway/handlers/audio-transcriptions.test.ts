@@ -174,7 +174,10 @@ function setOrganizationMemberAuth(eligibleProviderRoutes: ReadonlySet<string>) 
 function storeKeys(...keys: Pick<ByokKeyState, 'providerId' | 'isEnabled'>[]) {
   mockedGetStoredByokKeys.mockResolvedValue({
     keys: keys.map(key => ({ ...key, serveCatalogModels: false })),
-    decrypt: async providerId => ({ providerId, decryptedAPIKey: `sk-${providerId}` }),
+    decrypt: async providerId => ({
+      ok: true,
+      value: { providerId, decryptedAPIKey: `sk-${providerId}` },
+    }),
   });
 }
 
@@ -376,6 +379,33 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
         apiKey: 'sk-openrouter',
       });
     });
+
+    it.each([
+      { retryable: true, retryAfter: '5' },
+      { retryable: false, retryAfter: null },
+    ])(
+      'answers 503 and never falls back to Kilo when the KMS service does not open the key (retryable: $retryable)',
+      async ({ retryable, retryAfter }) => {
+        setUserAuth();
+        mockedGetStoredByokKeys.mockResolvedValue({
+          keys: [{ providerId: 'openrouter', isEnabled: true, serveCatalogModels: false }],
+          decrypt: async () => ({
+            ok: false,
+            failure: { error: new Error('kms down'), retryable },
+          }),
+        });
+
+        const response = await transcribe();
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe(retryAfter);
+        await expect(response.json()).resolves.toMatchObject({
+          error_type: ProxyErrorType.credential_unavailable,
+        });
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(countAndStoreTranscriptionUsage).not.toHaveBeenCalled();
+      }
+    );
 
     it('reads the organization’s keys for an organization member', async () => {
       setOrganizationMemberAuth(new Set(['openai']));

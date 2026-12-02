@@ -197,7 +197,7 @@ async function candidatesServedByConnection(
     routing.apiKind === 'responses' || routing.apiKind === null
       ? Promise.all(
           openAiChatGptOwnerCandidates({ userId, organizationId, botId }).map(owner =>
-            getOpenAiChatGptByokModelIds(owner, candidateIds)
+            getOpenAiChatGptByokModelIds(owner, candidateIds, { takesUnreadable: true })
           )
         )
       : [],

@@ -12,7 +12,11 @@ import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
-import { decryptByokEnvelope } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
+import {
+  openByokEnvelope,
+  type ByokKmsFailure,
+  type ByokKmsResult,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import {
   GatewayUserByokProviderIdSchema,
@@ -358,8 +362,11 @@ export type StoredByokKeys = {
    * provider id is omitted.
    */
   keys: ByokKeyState[];
-  /** Decrypts the enabled stored key of a provider in `keys`, from the same read. */
-  decrypt(providerId: UserByokProviderId): Promise<BYOKResult>;
+  /**
+   * Decrypts the enabled stored key of a provider in `keys`, from the same read. A KMS failure is
+   * returned, not thrown; asking for a key that is missing or disabled throws.
+   */
+  decrypt(providerId: UserByokProviderId): Promise<ByokKmsResult<BYOKResult>>;
 };
 
 /**
@@ -384,7 +391,9 @@ export async function getStoredByokKeys(
       const row = rows.find(candidate => candidate.provider_id === providerId);
       if (!row?.is_enabled) throw new Error(`No enabled BYOK key for ${providerId}`);
       try {
-        return await toByokResult(row, parseByokSettings(row.settings));
+        const result = await readByokResult(row, parseByokSettings(row.settings));
+        if (!result.ok) reportByokDecryptFailure(row.id, result.failure.error);
+        return result;
       } catch (error) {
         reportByokDecryptFailure(row.id, error);
         throw error;
@@ -603,18 +612,35 @@ export function getByokKmsContext(row: ByokKmsContextRow): ByokKmsContext {
   throw new Error('BYOK row has no owner');
 }
 
-export async function decryptByokRow(row: ByokKeyRow) {
+/**
+ * Decrypts a stored key. A KMS failure is returned, not thrown; a row that holds no envelope or an
+ * unknown provider id is an invariant violation and throws.
+ */
+export async function readByokRow(
+  row: ByokKeyRow
+): Promise<ByokKmsResult<{ decryptedAPIKey: string; providerId: UserByokProviderId }>> {
   if (!row.encrypted_api_key_envelope) {
     throw new Error(`BYOK key ${row.id} has no encryption envelope`);
   }
-  const decryptedAPIKey = await decryptByokEnvelope(
+  const decryptedAPIKey = await openByokEnvelope(
     row.encrypted_api_key_envelope,
     getByokKmsContext(row)
   );
+  if (!decryptedAPIKey.ok) return decryptedAPIKey;
   return {
-    decryptedAPIKey,
-    providerId: UserByokProviderIdSchema.parse(row.provider_id),
+    ok: true,
+    value: {
+      decryptedAPIKey: decryptedAPIKey.value,
+      providerId: UserByokProviderIdSchema.parse(row.provider_id),
+    },
   };
+}
+
+/** `readByokRow`, throwing a KMS failure, for callers that handle it as an error. */
+export async function decryptByokRow(row: ByokKeyRow) {
+  const result = await readByokRow(row);
+  if (!result.ok) throw result.failure.error;
+  return result.value;
 }
 
 export type ByokCredential = BYOKResult & { serveCatalogModels: boolean };
@@ -623,19 +649,29 @@ export type ByokCredential = BYOKResult & { serveCatalogModels: boolean };
  * The one construction of a decrypted credential: the routing and list paths differ only in the
  * settings they add, so a new credential field needs one edit. An undefined priority is omitted.
  */
-async function toByokResult(row: ByokKeyRow, settings: StoredByokSettings): Promise<BYOKResult> {
+async function readByokResult(
+  row: ByokKeyRow,
+  settings: StoredByokSettings
+): Promise<ByokKmsResult<BYOKResult>> {
   const priority = getByokKeyPriority(settings);
-  return { ...(await decryptByokRow(row)), ...(priority !== undefined && { priority }) };
+  const result = await readByokRow(row);
+  if (!result.ok) return result;
+  return { ok: true, value: { ...result.value, ...(priority !== undefined && { priority }) } };
 }
 
-/** The owner's enabled keys for `providerIds`, in `BYOK_KEY_ORDER`. */
+/**
+ * The owner's enabled keys for `providerIds`, in `BYOK_KEY_ORDER`. When no key could be decrypted
+ * and the KMS service failed for one, the first such failure is returned, so the request never
+ * falls back to Kilo-paid routing. A row that violates an invariant throws instead when no other
+ * key decrypts.
+ */
 export async function getByokCredentials(
   fromDb: ByokSourceDb,
   owner: ByokOwner,
   providerIds: UserByokProviderId[]
-): Promise<ByokCredential[]> {
+): Promise<ByokKmsResult<ByokCredential[]>> {
   if (providerIds.length === 0) {
-    return [];
+    return { ok: true, value: [] };
   }
   const rows = await fromDb
     .select({ ...encryptedByokKeyColumns, settings: byok_api_keys.settings })
@@ -644,54 +680,70 @@ export async function getByokCredentials(
     .orderBy(...BYOK_KEY_ORDER);
 
   const results = await Promise.allSettled(
-    rows.map(async row => {
+    rows.map(async (row): Promise<ByokKmsResult<ByokCredential>> => {
       const settings = parseByokSettings(row.settings);
+      const result = await readByokResult(row, settings);
+      if (!result.ok) return result;
       return {
-        ...(await toByokResult(row, settings)),
-        serveCatalogModels: servesCatalogModels(settings),
+        ok: true,
+        value: { ...result.value, serveCatalogModels: servesCatalogModels(settings) },
       };
     })
   );
 
   const credentials: ByokCredential[] = [];
-  const failures: unknown[] = [];
-  for (const [index, result] of results.entries()) {
-    if (result.status === 'fulfilled') {
-      credentials.push(result.value);
-      continue;
+  const kmsFailures: ByokKmsFailure[] = [];
+  const thrown: unknown[] = [];
+  for (const [index, settled] of results.entries()) {
+    if (settled.status === 'rejected') {
+      thrown.push(settled.reason);
+      reportByokDecryptFailure(rows[index].id, settled.reason);
+    } else if (settled.value.ok) {
+      credentials.push(settled.value.value);
+    } else {
+      kmsFailures.push(settled.value.failure);
+      reportByokDecryptFailure(rows[index].id, settled.value.failure.error);
     }
-    failures.push(result.reason);
-    reportByokDecryptFailure(rows[index].id, result.reason);
   }
 
   // Fail closed when no key could be decrypted so the request never falls back to Kilo-paid routing.
-  if (credentials.length === 0 && failures.length > 0) throw failures[0];
-  return credentials;
+  if (credentials.length === 0 && kmsFailures.length > 0) {
+    return { ok: false, failure: kmsFailures[0] };
+  }
+  if (credentials.length === 0 && thrown.length > 0) throw thrown[0];
+  return { ok: true, value: credentials };
 }
 
 async function getByokRowsForOwner(
   fromDb: ByokSourceDb,
   owner: ByokOwner,
   providerIds: UserByokProviderId[]
-): Promise<BYOKResult[] | null> {
+): Promise<ByokKmsResult<BYOKResult[] | null>> {
   const credentials = await getByokCredentials(fromDb, owner, providerIds);
-  return credentials.length === 0
-    ? null
-    : credentials.map(({ serveCatalogModels: _serveCatalogModels, ...result }) => result);
+  if (!credentials.ok) return credentials;
+  return {
+    ok: true,
+    value:
+      credentials.value.length === 0
+        ? null
+        : credentials.value.map(({ serveCatalogModels: _serveCatalogModels, ...result }) => result),
+  };
 }
 
+/** The user's enabled keys for `providerIds`, or null when it has none; see `getByokCredentials`. */
 export async function getBYOKforUser(
   fromDb: ByokSourceDb,
   userId: string,
   providerIds: UserByokProviderId[]
-): Promise<BYOKResult[] | null> {
+): Promise<ByokKmsResult<BYOKResult[] | null>> {
   return getByokRowsForOwner(fromDb, { type: 'user', id: userId }, providerIds);
 }
 
+/** The organization's enabled keys for `providerIds`, or null when it has none; see `getByokCredentials`. */
 export async function getBYOKforOrganization(
   fromDb: ByokSourceDb,
   organizationId: string,
   providerIds: UserByokProviderId[]
-): Promise<BYOKResult[] | null> {
+): Promise<ByokKmsResult<BYOKResult[] | null>> {
   return getByokRowsForOwner(fromDb, { type: 'organization', id: organizationId }, providerIds);
 }

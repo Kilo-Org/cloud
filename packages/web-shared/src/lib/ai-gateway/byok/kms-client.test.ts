@@ -22,6 +22,8 @@ import {
   encryptByokForStorage,
   encryptByokWithDataKey,
   KMS_MAX_ATTEMPTS,
+  openByokEnvelope,
+  requestByokDataKey,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
@@ -535,6 +537,151 @@ describe('byok kms client', () => {
     });
     const { data_key } = (await response.json()) as { data_key: string };
     expect(decryptApiKey(envelope.encrypted_data, data_key)).toBe('sk-secret');
+  });
+});
+
+describe('byok kms client results', () => {
+  test('opens an envelope as a value', async () => {
+    installFakeKms();
+    const envelope = await encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId });
+
+    await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+      ok: true,
+      value: 'sk-test',
+    });
+  });
+
+  test('returns an outage as a retryable failure instead of throwing', async () => {
+    installFakeKms();
+    const envelope = await encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId });
+    mockRedis.store.clear();
+    global.fetch = jest.fn(
+      async () => new Response('nope', { status: 503 })
+    ) as unknown as typeof fetch;
+    const { restore } = recordRetryWaits();
+
+    try {
+      await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+        ok: false,
+        failure: {
+          error: expect.objectContaining({ message: expect.stringContaining('503') }),
+          retryable: true,
+        },
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  test('returns a timeout as a retryable failure', async () => {
+    global.fetch = jest.fn(async () => {
+      throw new DOMException('The operation timed out.', 'TimeoutError');
+    }) as unknown as typeof fetch;
+    const { restore } = recordRetryWaits();
+
+    try {
+      const result = await requestByokDataKey({ context, actorUserId });
+      expect(result).toMatchObject({ ok: false, failure: { retryable: true } });
+    } finally {
+      restore();
+    }
+  });
+
+  test('returns a body that stalls after a 2xx status as a retryable failure', async () => {
+    global.fetch = jest.fn(
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => {
+            throw new DOMException('The operation timed out.', 'TimeoutError');
+          },
+        }) as unknown as Response
+    ) as unknown as typeof fetch;
+
+    await expect(requestByokDataKey({ context, actorUserId })).resolves.toMatchObject({
+      ok: false,
+      failure: { retryable: true },
+    });
+  });
+
+  test('returns a body that does not parse or match the schema as non-retryable', async () => {
+    global.fetch = jest.fn(
+      async () => new Response('not json', { status: 200 })
+    ) as unknown as typeof fetch;
+    await expect(requestByokDataKey({ context, actorUserId })).resolves.toMatchObject({
+      ok: false,
+      failure: { error: expect.objectContaining({ name: 'SyntaxError' }), retryable: false },
+    });
+
+    global.fetch = jest.fn(async () => Response.json({ data_key: '' })) as unknown as typeof fetch;
+    await expect(requestByokDataKey({ context, actorUserId })).resolves.toMatchObject({
+      ok: false,
+      failure: { retryable: false },
+    });
+  });
+
+  test('returns a Retry-After past the time budget as a retryable failure', async () => {
+    global.fetch = jest.fn(
+      async () => new Response('{}', { status: 429, headers: { 'retry-after': '30' } })
+    ) as unknown as typeof fetch;
+    const { restore } = recordRetryWaits();
+
+    try {
+      await expect(requestByokDataKey({ context, actorUserId })).resolves.toMatchObject({
+        ok: false,
+        failure: { retryable: true },
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  test('opens from a cached data key even when the KMS request fails', async () => {
+    installFakeKms();
+    const envelope = await encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId });
+    await expect(openByokEnvelope(envelope, context)).resolves.toMatchObject({ ok: true });
+    global.fetch = jest.fn(
+      async () => new Response('nope', { status: 503 })
+    ) as unknown as typeof fetch;
+    const { restore } = recordRetryWaits();
+
+    try {
+      await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+        ok: true,
+        value: 'sk-test',
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  test('returns a refusal, a missing configuration and a key that does not open as non-retryable', async () => {
+    installFakeKms();
+    const envelope = await encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId });
+    mockRedis.store.clear();
+
+    await expect(
+      openByokEnvelope(envelope, { ...context, key_id: 'key-9' })
+    ).resolves.toMatchObject({ ok: false, failure: { retryable: false } });
+
+    const wrongKey = encryptByokWithDataKey('sk-test', {
+      data_key: randomBytes(32).toString('base64'),
+      wrapped_dek: envelope.wrapped_dek,
+      kms_key_id: envelope.kms_key_id,
+      kms_key_version: envelope.kms_key_version,
+    });
+    await expect(openByokEnvelope(wrongKey, context)).resolves.toMatchObject({
+      ok: false,
+      failure: { retryable: false },
+    });
+
+    delete process.env.BYOK_KMS_SERVICE_URL;
+    await expect(openByokEnvelope(envelope, context)).resolves.toMatchObject({
+      ok: false,
+      failure: { error: new Error('BYOK_KMS_SERVICE_URL is required'), retryable: false },
+    });
   });
 });
 

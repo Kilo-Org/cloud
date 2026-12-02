@@ -322,6 +322,8 @@ const systemOneCustomPricingConfig: CustomPricingConfig = {
   ],
 };
 
+const foundRoute = <T>(value: T) => ({ ok: true as const, value });
+
 function makeRequest(
   body: unknown = requestBody,
   headers: Record<string, string> = {},
@@ -408,7 +410,7 @@ describe('handleSystemOneRequest', () => {
     jest.mocked(generateProviderSpecificHash).mockReturnValue('hashed-user');
     jest
       .mocked(resolveEmbeddingOrDecisionRoute)
-      .mockResolvedValue({ provider: OPENROUTER, userByok: null });
+      .mockResolvedValue(foundRoute({ provider: OPENROUTER, userByok: null }));
     jest
       .mocked(mapModelIdToVercel)
       .mockImplementation(async modelId =>
@@ -2001,10 +2003,12 @@ describe('handleSystemOneRequest', () => {
 
     it("sends the request through the owner's OpenRouter key without a balance check", async () => {
       jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({ balance: 0 });
-      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({
-        provider: userOpenRouterProvider,
-        userByok: [userOpenRouterKey],
-      });
+      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue(
+        foundRoute({
+          provider: userOpenRouterProvider,
+          userByok: [userOpenRouterKey],
+        })
+      );
 
       const response = await handleSystemOneRequest(makeRequest());
 
@@ -2028,10 +2032,12 @@ describe('handleSystemOneRequest', () => {
     });
 
     it("records the upstream inference cost of the owner's OpenRouter key as the market cost", async () => {
-      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({
-        provider: userOpenRouterProvider,
-        userByok: [userOpenRouterKey],
-      });
+      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue(
+        foundRoute({
+          provider: userOpenRouterProvider,
+          userByok: [userOpenRouterKey],
+        })
+      );
       mockedFetch.mockImplementation(async () =>
         Response.json({
           ...upstreamBody,
@@ -2055,10 +2061,12 @@ describe('handleSystemOneRequest', () => {
 
     it("passes the owner's provider key through Kilo's Vercel account, exempt from the region", async () => {
       setEnterpriseRegion('eu');
-      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({
-        provider: kiloVercelProvider,
-        userByok: [userAnthropicKey],
-      });
+      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue(
+        foundRoute({
+          provider: kiloVercelProvider,
+          userByok: [userAnthropicKey],
+        })
+      );
       mockedFetch.mockImplementation(async () => Response.json(vercelUpstreamBody));
 
       const response = await handleSystemOneRequest(
@@ -2093,7 +2101,7 @@ describe('handleSystemOneRequest', () => {
       setEnterpriseRegion('eu');
       jest
         .mocked(resolveEmbeddingOrDecisionRoute)
-        .mockResolvedValue({ provider: kiloVercelProvider, userByok: null });
+        .mockResolvedValue(foundRoute({ provider: kiloVercelProvider, userByok: null }));
       mockedFetch.mockImplementation(async () => Response.json(vercelUpstreamBody));
 
       const response = await handleSystemOneRequest(makeRequest());
@@ -2125,7 +2133,7 @@ describe('handleSystemOneRequest', () => {
       setEnterpriseRegion();
       jest
         .mocked(resolveEmbeddingOrDecisionRoute)
-        .mockResolvedValue({ provider: kiloVercelProvider, userByok: null });
+        .mockResolvedValue(foundRoute({ provider: kiloVercelProvider, userByok: null }));
       mockedFetch.mockImplementation(async () => Response.json(vercelUpstreamBody));
 
       expect((await handleSystemOneRequest(makeRequest())).status).toBe(200);
@@ -2143,7 +2151,7 @@ describe('handleSystemOneRequest', () => {
       });
       jest
         .mocked(resolveEmbeddingOrDecisionRoute)
-        .mockResolvedValue({ provider: kiloVercelProvider, userByok: null });
+        .mockResolvedValue(foundRoute({ provider: kiloVercelProvider, userByok: null }));
       mockedFetch.mockImplementation(async () => Response.json(vercelUpstreamBody));
 
       const response = await handleSystemOneRequest(
@@ -2172,7 +2180,7 @@ describe('handleSystemOneRequest', () => {
           .mockResolvedValue(['typesafe-ai', 'digitalocean']);
         jest
           .mocked(resolveEmbeddingOrDecisionRoute)
-          .mockResolvedValue({ provider: kiloVercelProvider, userByok });
+          .mockResolvedValue(foundRoute({ provider: kiloVercelProvider, userByok }));
 
         const response = await handleSystemOneRequest(makeRequest());
 
@@ -2196,7 +2204,9 @@ describe('handleSystemOneRequest', () => {
       { label: 'OpenRouter', provider: OPENROUTER },
       { label: "Kilo's Vercel AI Gateway", provider: kiloVercelProvider },
     ])('rejects client providerOptions on the $label route', async ({ provider }) => {
-      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({ provider, userByok: null });
+      jest
+        .mocked(resolveEmbeddingOrDecisionRoute)
+        .mockResolvedValue(foundRoute({ provider, userByok: null }));
 
       const response = await handleSystemOneRequest(
         makeRequest({ ...requestBody, providerOptions: { gateway: { only: ['typesafe-ai'] } } })
@@ -2214,7 +2224,7 @@ describe('handleSystemOneRequest', () => {
     it('normalizes a Vercel response to the OpenRouter-compatible shape and bills its cost', async () => {
       jest
         .mocked(resolveEmbeddingOrDecisionRoute)
-        .mockResolvedValue({ provider: kiloVercelProvider, userByok: null });
+        .mockResolvedValue(foundRoute({ provider: kiloVercelProvider, userByok: null }));
       mockedFetch.mockImplementation(async () => Response.json(vercelUpstreamBody));
 
       const response = await handleSystemOneRequest(makeRequest());
@@ -2248,7 +2258,7 @@ describe('handleSystemOneRequest', () => {
       mockMeteredClock();
       jest
         .mocked(resolveEmbeddingOrDecisionRoute)
-        .mockResolvedValue({ provider: kiloVercelProvider, userByok: null });
+        .mockResolvedValue(foundRoute({ provider: kiloVercelProvider, userByok: null }));
       const { cost: _cost, ...gateway } = vercelUpstreamBody.provider_metadata.gateway;
       mockedFetch.mockImplementation(async () =>
         Response.json({ ...vercelUpstreamBody, provider_metadata: { gateway } })
@@ -2275,11 +2285,36 @@ describe('handleSystemOneRequest', () => {
       expect(deferredUsageCallbacks()).toHaveLength(0);
     });
 
+    it.each([
+      { retryable: true, retryAfter: '5' },
+      { retryable: false, retryAfter: null },
+    ])(
+      'answers 503 before any upstream call when the KMS service does not open the owner’s key (retryable: $retryable)',
+      async ({ retryable, retryAfter }) => {
+        jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({
+          ok: false,
+          failure: { error: new Error('kms down'), retryable },
+        });
+
+        const response = await handleSystemOneRequest(makeRequest());
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe(retryAfter);
+        await expect(response.json()).resolves.toMatchObject({
+          error_type: 'credential_unavailable',
+        });
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(deferredUsageCallbacks()).toHaveLength(0);
+      }
+    );
+
     it("passes the owner's upstream balance error through instead of reporting Kilo's balance", async () => {
-      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({
-        provider: userOpenRouterProvider,
-        userByok: [userOpenRouterKey],
-      });
+      jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue(
+        foundRoute({
+          provider: userOpenRouterProvider,
+          userByok: [userOpenRouterKey],
+        })
+      );
       const safeResponse = NextResponse.json({ error: 'no credits' }, { status: 402 });
       mockedFetch.mockResolvedValue(Response.json({ error: 'no credits' }, { status: 402 }));
       jest.mocked(wrapInSafeNextResponse).mockReturnValue(safeResponse);

@@ -509,7 +509,7 @@ function storedKeys(
       serveCatalogModels,
       isEnabled,
     })) as never,
-    decrypt: async providerId => ({ decryptedAPIKey: 'key', providerId }),
+    decrypt: async providerId => ({ ok: true, value: { decryptedAPIKey: 'key', providerId } }),
   };
 }
 const mockedRewriteModelResponse = jest.mocked(rewriteModelResponse);
@@ -3349,6 +3349,33 @@ describe('POST /api/v1/chat/completions request handling', () => {
     expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
     expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { credential: 'byok-key', retryable: true, retryAfter: '5' },
+    { credential: 'custom-llm', retryable: true, retryAfter: '5' },
+    { credential: 'byok-key', retryable: false, retryAfter: null },
+  ] as const)(
+    'refuses a request whose $credential the KMS service did not open (retryable: $retryable) before any upstream call',
+    async ({ credential, retryable, retryAfter }) => {
+      mockedGetProvider.mockResolvedValue({
+        kind: 'credential-unavailable',
+        credential,
+        failure: { error: new Error('kms down'), retryable },
+      });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('openai/gpt-4o')) as never);
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe(retryAfter);
+      await expect(response.json()).resolves.toMatchObject({
+        error_type: 'credential_unavailable',
+      });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+      expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+    }
+  );
 
   it('answers an inaccessible custom LLM like an unknown model instead of falling back', async () => {
     mockedGetProvider.mockResolvedValue({ kind: 'custom-llm-unavailable' });
@@ -9984,6 +10011,42 @@ describe('BYOK failover', () => {
       );
     }
   );
+
+  it('skips a failover key the KMS service did not open and tries the next key', async () => {
+    const unopened = jest.fn(async () => null);
+    const result: GetProviderProviderResult = {
+      kind: 'provider',
+      routes: [
+        async () => byokRoute('openai', byokProvider('primary-byok-key')),
+        unopened,
+        async () => byokRoute('anthropic', byokProvider('third-byok-key')),
+      ],
+    };
+    mockedGetProvider.mockResolvedValue(result);
+    mockedUpstreamRequest
+      .mockResolvedValueOnce(upstreamWithStatus(500))
+      .mockResolvedValueOnce(upstreamWithStatus(200));
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+    expect(response.status).toBe(200);
+    expect(unopened).toHaveBeenCalledTimes(1);
+    expect(sentApiKeys()).toEqual(['primary-byok-key', 'third-byok-key']);
+  });
+
+  it('returns the first failure when no failover key could be opened', async () => {
+    const result: GetProviderProviderResult = {
+      kind: 'provider',
+      routes: [async () => byokRoute('openai', byokProvider('primary-byok-key')), async () => null],
+    };
+    mockedGetProvider.mockResolvedValue(result);
+    mockedUpstreamRequest.mockResolvedValueOnce(upstreamWithStatus(500));
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+    expect(response.status).toBe(500);
+    expect(sentApiKeys()).toEqual(['primary-byok-key']);
+  });
 
   it('returns the last failure when every BYOK key fails, never falling back to Kilo', async () => {
     const { result, failovers } = withFailover(

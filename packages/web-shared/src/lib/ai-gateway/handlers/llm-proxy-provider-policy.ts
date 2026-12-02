@@ -33,6 +33,7 @@ import {
   chatGptReconnectResponse,
   claudeBillingReconnectResponse,
   claudeBillingUnavailableResponse,
+  credentialUnavailableResponse,
   delegatedBillingApiKindNotSupportedResponse,
   directByokCatalogOnlyMessage,
   directByokCatalogOnlyResponse,
@@ -228,6 +229,13 @@ export async function resolveProviderAndPolicy(
     // another payer's allowance without telling them.
     return reject(
       claudeBillingUnavailableResponse(getProviderResult.message, getProviderResult.retryable)
+    );
+  }
+  if (getProviderResult.kind === 'credential-unavailable') {
+    // A stored credential the request needs could not be opened. Serving the request without it
+    // would move it to another payer, Kilo included.
+    return reject(
+      credentialUnavailableResponse(getProviderResult.credential, getProviderResult.failure)
     );
   }
   if (getProviderResult.kind === 'delegated-billing-unsupported-api-kind') {
@@ -426,7 +434,7 @@ export async function resolveProviderAndPolicy(
 
   const failoverRoutes = resolveFailoverRoutes.map(
     resolveRoute => async (): Promise<ProviderRoute | null> => {
-      let failoverRoute: ProviderRoute;
+      let failoverRoute: ProviderRoute | null;
       try {
         failoverRoute = await resolveRoute();
       } catch (error) {
@@ -435,6 +443,7 @@ export async function resolveProviderAndPolicy(
         });
         return null;
       }
+      if (!failoverRoute) return null;
       if (await routeRejection(failoverRoute)) {
         console.warn('[byok-failover] Skipping a failover route the policy refuses', {
           providerIds: failoverRoute.userByok?.map(byok => byok.providerId) ?? [],

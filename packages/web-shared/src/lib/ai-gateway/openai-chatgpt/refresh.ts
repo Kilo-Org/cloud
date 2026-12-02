@@ -8,19 +8,23 @@ import {
   OPENAI_RESOURCE,
   OPENAI_TOKEN_ENDPOINT,
 } from '@kilocode/web-shared/lib/auth/openai/config';
+import type {
+  ByokKmsFailure,
+  ByokKmsResult,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import {
-  createOpenAiChatGptConnectionSealingKey,
-  decryptOpenAiChatGptConnection,
   healthyOpenAiChatGptConnection,
   markOpenAiChatGptConnectionErrored,
   openAiChatGptOwnerKey,
   readOpenAiChatGptConnectionRow,
+  requestOpenAiChatGptConnectionSealingKey,
   writeOpenAiChatGptConnection,
   type OpenAiChatGptDatabase,
   type OpenAiChatGptOwner,
 } from './store';
 import {
   OPENAI_CHATGPT_REFRESH_KMS_ACTOR,
+  readOpenAiChatGptConnection,
   type OpenAiChatGptSealingKey,
 } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
@@ -102,7 +106,10 @@ const KMS_UNAVAILABLE_ERROR_CODE = 'kms_unavailable';
  * the stored credential for good (the connection is disabled and cleared), so
  * the caller must not keep serving the request through another billing path.
  * `failed` is a transient refresh failure that leaves the stored credential in
- * place.
+ * place. `credential_unavailable` is an enabled connection the KMS service did not
+ * open or could not reseal: the caller must not serve the request through another
+ * billing path either, since the connection may well be usable once the service
+ * answers.
  */
 export type OpenAiChatGptAccessTokenOutcome =
   | {
@@ -117,7 +124,8 @@ export type OpenAiChatGptAccessTokenOutcome =
     }
   | { kind: 'no_connection' }
   | { kind: 'terminal' }
-  | { kind: 'failed' };
+  | { kind: 'failed' }
+  | { kind: 'credential_unavailable'; failure: ByokKmsFailure };
 
 /**
  * One locked refresh attempt. `retry` is a retryable failure that the caller
@@ -377,18 +385,29 @@ async function attemptRefresh(
  * the refresh token on use, so the key must exist before the token request is sent: a
  * rotated pair that cannot be stored would leave only the spent refresh token behind.
  */
-type SealingKeySource = () => Promise<OpenAiChatGptSealingKey>;
+type SealingKeySource = () => Promise<ByokKmsResult<OpenAiChatGptSealingKey>>;
 
 function memoizedSealingKey(owner: OpenAiChatGptOwner): SealingKeySource {
-  let pending: Promise<OpenAiChatGptSealingKey> | null = null;
-  return () => {
-    pending ??= createOpenAiChatGptConnectionSealingKey(owner, OPENAI_CHATGPT_REFRESH_KMS_ACTOR);
-    // A failed attempt is not reused, so the next attempt asks the KMS service again.
-    pending.catch(() => {
-      pending = null;
-    });
-    return pending;
+  let created: OpenAiChatGptSealingKey | null = null;
+  return async () => {
+    if (created) return { ok: true, value: created };
+    // A failed attempt is not kept, so the next attempt asks the KMS service again.
+    const requested = await requestOpenAiChatGptConnectionSealingKey(
+      owner,
+      OPENAI_CHATGPT_REFRESH_KMS_ACTOR
+    );
+    if (requested.ok) created = requested.value;
+    return requested;
   };
+}
+
+/** A sealing key the KMS service did not create stops the refresh before anything is sent. */
+function sealingKeyUnavailable(
+  owner: OpenAiChatGptOwner,
+  failure: ByokKmsFailure
+): OpenAiChatGptAccessTokenOutcome {
+  logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+  return { kind: 'credential_unavailable', failure };
 }
 
 /**
@@ -411,7 +430,9 @@ async function resolveInsideLock(
   const row = await readOpenAiChatGptConnectionRow(tx, owner, { forUpdate: true });
   if (!row || !row.is_enabled) return { kind: 'no_connection' };
 
-  const connection = await decryptOpenAiChatGptConnection(row);
+  const read = await readOpenAiChatGptConnection(row);
+  if (!read.ok) return { kind: 'credential_unavailable', failure: read.failure };
+  const connection = read.value;
   if (!connection || !row.encrypted_connection_envelope) return { kind: 'no_connection' };
 
   if (isUsableWithoutRefresh(connection, nowSeconds())) {
@@ -424,13 +445,9 @@ async function resolveInsideLock(
 
   // Usually already created before the lock was taken; a row the replica had not shown
   // yet creates it here, still before anything is sent to OpenAI.
-  let sealingKey: OpenAiChatGptSealingKey;
-  try {
-    sealingKey = await sealingKeySource();
-  } catch {
-    logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-    return { kind: 'failed' };
-  }
+  const requestedKey = await sealingKeySource();
+  if (!requestedKey.ok) return sealingKeyUnavailable(owner, requestedKey.failure);
+  const sealingKey = requestedKey.value;
 
   const attempt = await attemptRefresh(tx, owner, connection, sealingKey, clientSecret);
   if (attempt.kind === 'terminal') {
@@ -465,7 +482,9 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     // The replica is enough here: a lagging row still holds an unexpired token,
     // and the refresh below re-reads the row on the primary under the lock.
     const row = await readOpenAiChatGptConnectionRow(readDb, owner);
-    const current = row?.is_enabled === true ? await decryptOpenAiChatGptConnection(row) : null;
+    const read = row?.is_enabled === true ? await readOpenAiChatGptConnection(row) : null;
+    if (read && !read.ok) return { kind: 'credential_unavailable', failure: read.failure };
+    const current = read?.value ?? null;
     const currentKeyId = row?.encrypted_connection_envelope?.key_id;
     if (current && currentKeyId && isUsableWithoutRefresh(current, nowSeconds())) {
       return {
@@ -479,12 +498,8 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     // keeping the KMS round trip out of the time the lock is held.
     const sealingKeySource = memoizedSealingKey(owner);
     if (current) {
-      try {
-        await sealingKeySource();
-      } catch {
-        logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
-        return { kind: 'failed' };
-      }
+      const requestedKey = await sealingKeySource();
+      if (!requestedKey.ok) return sealingKeyUnavailable(owner, requestedKey.failure);
     }
 
     for (let attempt = 1; attempt <= OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS; attempt++) {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   getProvider,
   type GetProviderProviderResult,
+  type GetProviderResult,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
@@ -170,11 +171,11 @@ async function insertKeys(user: User, keys: KeyFixture[], organizationId?: strin
   );
 }
 
-async function routeAndRecord(
+async function routeWithDecision(
   input: Omit<Parameters<typeof getProviderInput>[0], 'onDecision'>
-): Promise<ProviderRoutingDecision> {
+): Promise<{ decision: ProviderRoutingDecision; result: GetProviderResult }> {
   const decisions: ProviderRoutingDecision[] = [];
-  await getProvider(
+  const result = await getProvider(
     getProviderInput({ ...input, onDecision: decision => decisions.push(decision) })
   );
   expect(decisions).toHaveLength(1);
@@ -194,7 +195,13 @@ async function routeAndRecord(
     expect(serialized).not.toContain(input.user.id);
     expect(serialized).not.toContain(input.user.google_user_email);
   }
-  return decision;
+  return { decision, result };
+}
+
+async function routeAndRecord(
+  input: Omit<Parameters<typeof getProviderInput>[0], 'onDecision'>
+): Promise<ProviderRoutingDecision> {
+  return (await routeWithDecision(input)).decision;
 }
 
 function candidate(
@@ -1525,7 +1532,7 @@ describe('getProvider BYOK failover candidates', () => {
   async function failoverProviderIds(result: GetProviderProviderResult) {
     const providerIds = [];
     for (const resolveRoute of result.routes.slice(1)) {
-      providerIds.push((await resolveRoute()).userByok?.[0]?.providerId);
+      providerIds.push((await resolveRoute())?.userByok?.[0]?.providerId);
     }
     return providerIds;
   }
@@ -1596,7 +1603,7 @@ describe('getProvider BYOK failover candidates', () => {
     expect(decryptApiKey).toHaveBeenCalledTimes(3);
   });
 
-  test('lists a key that cannot be decrypted as a route that rejects, followed by the next key', async () => {
+  test('lists a key that cannot be decrypted as a route that resolves to null, followed by the next key', async () => {
     const user = await insertTestUser();
     await insertKeys(user, [
       { providerId: 'moonshotai', priority: 0 },
@@ -1614,14 +1621,14 @@ describe('getProvider BYOK failover candidates', () => {
     expect(await byokProviderIds(result)).toEqual(['moonshotai']);
     const [, resolveOpenrouterRoute, resolveAnthropicRoute, ...rest] = result.routes;
     expect(rest).toEqual([]);
-    await expect(resolveOpenrouterRoute?.()).rejects.toThrow();
+    await expect(resolveOpenrouterRoute?.()).resolves.toBeNull();
     expect(await resolveAnthropicRoute?.()).toMatchObject({
       provider: { type: 'vercel' },
       userByok: [{ providerId: 'anthropic', decryptedAPIKey: 'anthropic-secret' }],
     });
   });
 
-  test('lists an undecryptable last key as a route that rejects', async () => {
+  test('lists an undecryptable last key as a route that resolves to null', async () => {
     const user = await insertTestUser();
     await insertKeys(user, [
       { providerId: 'moonshotai', priority: 0 },
@@ -1637,7 +1644,7 @@ describe('getProvider BYOK failover candidates', () => {
 
     expect(await byokProviderIds(result)).toEqual(['moonshotai']);
     expect(result.routes).toHaveLength(2);
-    await expect(result.routes[1]?.()).rejects.toThrow();
+    await expect(result.routes[1]?.()).resolves.toBeNull();
   });
 
   test('resolves a catalog-mode key to its direct BYOK provider', async () => {
@@ -1808,7 +1815,13 @@ describe('getProvider routing decision for custom LLMs', () => {
     countryCode = null,
     member = true,
     credentials = JSON.stringify({ type: 'api_key', api_key: 'upstream-key' }),
-  }: { countryCode?: string | null; member?: boolean; credentials?: string } = {}) {
+    undecryptable = false,
+  }: {
+    countryCode?: string | null;
+    member?: boolean;
+    credentials?: string;
+    undecryptable?: boolean;
+  } = {}) {
     const user = await insertTestUser();
     const organization = await createTestOrganization(`Custom ${crypto.randomUUID()}`, user.id, 0);
     const publicId = `acme/decision-${crypto.randomUUID()}-free`;
@@ -1821,10 +1834,16 @@ describe('getProvider routing decision for custom LLMs', () => {
       organization_ids: [organization.id],
       country_deny_list: ['KP'],
     };
+    const envelope = testCustomLlmCredentialsEnvelope(credentials);
     await insertCustomLlmForTest(
       publicId,
       definition,
-      testCustomLlmCredentialsEnvelope(credentials)
+      undecryptable
+        ? {
+            ...envelope,
+            encrypted_data: testByokEnvelope(credentials, OTHER_BYOK_DATA_KEY).encrypted_data,
+          }
+        : envelope
     );
     return routeAndRecord({
       requestedModel: publicId,
@@ -1864,5 +1883,112 @@ describe('getProvider routing decision for custom LLMs', () => {
       { step: 'custom-llm', outcome: 'rejected', visibility: 'private', reason },
     ]);
     expect(decision.result).toEqual({ kind: 'custom-llm-unavailable' });
+  });
+
+  test('records a custom LLM whose credentials the KMS service does not open, not an unknown model', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const decision = await routeCustomLlm({ undecryptable: true });
+
+    expect(decision.steps).toEqual([
+      {
+        step: 'custom-llm',
+        outcome: 'rejected',
+        visibility: 'private',
+        reason: 'credential-unavailable',
+      },
+    ]);
+    expect(decision.result).toEqual({ kind: 'credential-unavailable' });
+  });
+});
+
+describe('getProvider with a stored key the KMS service does not open', () => {
+  async function routeKeys(keys: KeyFixture[], requestedModel = MODEL) {
+    const user = await insertTestUser();
+    await insertKeys(user, keys);
+    jest.mocked(shouldRouteToVercel).mockClear();
+    return routeWithDecision({
+      requestedModel,
+      request: request('chat_completions'),
+      user,
+      organizationId: undefined,
+    });
+  }
+
+  test('answers credential-unavailable for a provider model id, never an unknown model', async () => {
+    const { provider, model } = catalogModel('zai-coding', ['chat_completions']);
+    jest.mocked(getDirectByokModel).mockResolvedValueOnce({ provider, model });
+
+    const { decision, result } = await routeKeys(
+      [{ providerId: 'zai-coding', undecryptable: true }],
+      'zai-coding/kimi-k2.6'
+    );
+
+    expect(result).toMatchObject({
+      kind: 'credential-unavailable',
+      credential: 'byok-key',
+      failure: { retryable: false },
+    });
+    expect(decision.steps).toEqual([
+      NO_CUSTOM_LLM,
+      {
+        step: 'direct-byok-model',
+        outcome: 'rejected',
+        provider_id: 'zai-coding',
+        reason: 'credential-unavailable',
+      },
+    ]);
+    expect(decision.result).toEqual({ kind: 'credential-unavailable' });
+    expect(shouldRouteToVercel).not.toHaveBeenCalled();
+  });
+
+  test('moves to the owner’s next serving key', async () => {
+    const { decision, result } = await routeKeys([
+      { providerId: 'moonshotai', priority: 0, undecryptable: true },
+      { providerId: 'anthropic', priority: 1 },
+    ]);
+
+    expectProviderResult(result);
+    expect(result.routes).toHaveLength(1);
+    expect(await result.routes[0]()).toMatchObject({
+      userByok: [{ providerId: 'anthropic', decryptedAPIKey: 'anthropic-secret' }],
+    });
+    expect(decision.byok_candidates).toEqual([
+      candidate('vercel-byok', 'moonshotai', 0, 'skipped', {
+        priority: 0,
+        reason: 'unusable-credential',
+      }),
+      candidate('vercel-byok', 'anthropic', 1, 'selected', { priority: 1 }),
+    ]);
+  });
+
+  test('answers credential-unavailable without reaching Kilo’s route when no key opens', async () => {
+    const { decision, result } = await routeKeys([
+      { providerId: 'moonshotai', priority: 0, undecryptable: true },
+      { providerId: 'anthropic', priority: 1, undecryptable: true },
+    ]);
+
+    expect(result).toMatchObject({
+      kind: 'credential-unavailable',
+      credential: 'byok-key',
+      failure: { retryable: false },
+    });
+    expect(decision.steps).toEqual([
+      NO_CUSTOM_LLM,
+      NO_DIRECT_BYOK_MODEL,
+      { step: 'byok-key', outcome: 'rejected', reason: 'credential-unavailable' },
+    ]);
+    expect(decision.byok_candidates).toEqual([
+      candidate('vercel-byok', 'moonshotai', 0, 'skipped', {
+        priority: 0,
+        reason: 'unusable-credential',
+      }),
+      candidate('vercel-byok', 'anthropic', 1, 'skipped', {
+        priority: 1,
+        reason: 'unusable-credential',
+      }),
+    ]);
+    expect(decision.result).toEqual({ kind: 'credential-unavailable' });
+    expect(shouldRouteToVercel).not.toHaveBeenCalled();
   });
 });

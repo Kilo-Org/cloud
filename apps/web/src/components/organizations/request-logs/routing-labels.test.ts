@@ -64,6 +64,24 @@ describe('describeStep', () => {
     );
   });
 
+  test('explains a stored credential the KMS service did not open', () => {
+    expect(
+      describeStep({ step: 'chatgpt', outcome: 'rejected', reason: 'credential-unavailable' })
+        .detail
+    ).toBe(
+      'The ChatGPT connection could not be read, so the request was refused instead of using Kilo credits.'
+    );
+    expect(
+      describeStep({ step: 'byok-key', outcome: 'rejected', reason: 'credential-unavailable' })
+        .detail
+    ).toBe(
+      'The BYOK keys that serve this model could not be read, so the request was refused instead of using Kilo credits.'
+    );
+    expect(rejectedResultLabel({ kind: 'credential-unavailable' })).toBe(
+      'Rejected: a stored credential could not be read'
+    );
+  });
+
   test('names the gateway Kilo routed through', () => {
     expect(describeStep({ step: 'kilo', outcome: 'selected', gateway: 'openrouter' })).toEqual({
       title: 'Kilo credits',

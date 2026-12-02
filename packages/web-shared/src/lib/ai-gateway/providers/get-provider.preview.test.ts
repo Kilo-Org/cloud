@@ -626,7 +626,12 @@ describe('previewByokRouting', () => {
           providerId: 'zai-coding',
         });
       } else {
-        await expect(routed).rejects.toThrow();
+        // Kilo's route never takes a request whose only serving key stays closed.
+        await expect(routed).resolves.toMatchObject({
+          kind: 'credential-unavailable',
+          credential: 'byok-key',
+          failure: { retryable: false },
+        });
       }
       error.mockRestore();
     }
@@ -930,7 +935,7 @@ describe('getProvider with an organization provider allow-list', () => {
           getAllowedProviders: async () => new Set(['moonshotai']),
         })
       )
-    ).rejects.toThrow();
+    ).resolves.toMatchObject({ kind: 'credential-unavailable', credential: 'byok-key' });
   });
 
   test('uses the next key in order when the allow-list rejects the first one', async () => {

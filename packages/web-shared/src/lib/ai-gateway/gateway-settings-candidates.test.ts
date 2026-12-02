@@ -854,7 +854,8 @@ describe('gatewaySettingsIneligibleCandidates', () => {
           ]);
           expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledWith(
             { kiloUserId: 'user-1', organizationId: 'org-1' },
-            [GPT_US_ONLY, US_ONLY]
+            [GPT_US_ONLY, US_ONLY],
+            { takesUnreadable: true }
           );
         }
       );
@@ -904,7 +905,9 @@ describe('gatewaySettingsIneligibleCandidates', () => {
           await expect(
             ineligible([GPT_US_ONLY], withKeys({ apiKind: 'responses', caller }))
           ).resolves.toEqual([]);
-          expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledWith(OWN, [GPT_US_ONLY]);
+          expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledWith(OWN, [GPT_US_ONLY], {
+            takesUnreadable: true,
+          });
         });
 
         it('unions what the two connections serve', async () => {
@@ -936,7 +939,9 @@ describe('gatewaySettingsIneligibleCandidates', () => {
             )
           ).resolves.toEqual([GPT_US_ONLY]);
           expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledTimes(1);
-          expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledWith(OWN, [GPT_US_ONLY]);
+          expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledWith(OWN, [GPT_US_ONLY], {
+            takesUnreadable: true,
+          });
           expect(
             jest.mocked(getOpenAiChatGptByokModelIds).mock.calls.map(([owner]) => owner)
           ).toEqual([OWN]);
@@ -955,7 +960,11 @@ describe('gatewaySettingsIneligibleCandidates', () => {
       it('asks only about the candidates still ineligible', async () => {
         await ineligible([IN_REGION, GPT_US_ONLY], withKeys({ apiKind: 'responses' }));
 
-        expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledWith(expect.anything(), [GPT_US_ONLY]);
+        expect(getOpenAiChatGptByokModelIds).toHaveBeenCalledWith(
+          expect.anything(),
+          [GPT_US_ONLY],
+          { takesUnreadable: true }
+        );
       });
     });
 

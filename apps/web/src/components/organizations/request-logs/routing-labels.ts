@@ -83,6 +83,7 @@ const REJECTED_RESULT_LABELS: Record<string, string> = {
     'Rejected: the key or private provider only serves Kilo catalog model IDs',
   'delegated-billing-unsupported-api-kind':
     'Rejected: the ChatGPT subscription or Claude organization does not serve this API',
+  'credential-unavailable': 'Rejected: a stored credential could not be read',
 };
 
 const NOT_SENT_LABELS: Record<RequestLogNotSentReason, string> = {
@@ -95,6 +96,7 @@ const PROMOTIONAL_MODEL_REJECTION_LABELS: Record<string, string> = {
   'country-denied': 'This promotional model is not available in the country the request came from.',
   'not-eligible': 'This promotional model is not available to this user.',
   'invalid-credentials': 'This promotional model is temporarily unavailable.',
+  'credential-unavailable': 'This promotional model is temporarily unavailable.',
 };
 
 function lookup(labels: Record<string, string>, value: string): string {
@@ -241,6 +243,8 @@ const PRIVATE_PROVIDER_REJECTION_LABELS: Record<string, (privateProvider: string
   'unknown-model': privateProvider => `The ${privateProvider} does not offer the requested model.`,
   'invalid-credentials': privateProvider =>
     `The ${privateProvider}'s credentials could not be used.`,
+  'credential-unavailable': privateProvider =>
+    `The ${privateProvider}'s stored credential could not be read.`,
 };
 
 function isPrivateProviderStep(step: RequestLogRoutingStep): boolean {
@@ -273,8 +277,11 @@ function describeChatGpt(step: RequestLogRoutingStep): string {
     case 'selected':
       return 'Served by the connected ChatGPT subscription.';
     case 'rejected':
-      return step.reason === 'unsupported-api-kind'
-        ? describeUnsupportedDelegatedApi('The ChatGPT subscription', step)
+      if (step.reason === 'unsupported-api-kind') {
+        return describeUnsupportedDelegatedApi('The ChatGPT subscription', step);
+      }
+      return step.reason === 'credential-unavailable'
+        ? 'The ChatGPT connection could not be read, so the request was refused instead of using Kilo credits.'
         : 'The ChatGPT connection must be reconnected.';
     case 'deferred':
       return 'A higher-ranked BYOK key serves this model, so the connection was not checked.';
@@ -291,6 +298,9 @@ function describeByokKey(step: RequestLogRoutingStep, failedOver: boolean): stri
       ? `Tried the ${key}${through} first. It failed, so the request failed over to the next BYOK key.`
       : `Served with the ${key}${through}.`;
   }
+  if (step.reason === 'credential-unavailable') {
+    return 'The BYOK keys that serve this model could not be read, so the request was refused instead of using Kilo credits.';
+  }
   return step.reason === 'none-served'
     ? 'None of the BYOK keys could serve the request.'
     : 'No BYOK key can serve this model.';
@@ -303,6 +313,7 @@ const PARTNER_SKIP_REASON_LABELS: Record<string, string> = {
   'openrouter-disabled': 'Excluded by the organization gateway settings.',
   'provider-settings': 'Excluded by provider settings.',
   'unsupported-reasoning-effort': 'The requested reasoning effort is not supported.',
+  'credential-unavailable': 'Its stored credentials could not be read.',
   'recent-upstream-error':
     'Kept session affinity with the fallback after an earlier error in this session.',
 };

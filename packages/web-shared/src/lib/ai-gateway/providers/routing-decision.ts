@@ -56,6 +56,8 @@ const PartnerSkipReasonSchema = z.enum([
   'provider-settings',
   'unsupported-reasoning-effort',
   'invalid-credentials',
+  /** The KMS service did not open the partner's credentials. Kilo pays for both routes. */
+  'credential-unavailable',
   /** The partner's upstream failed earlier in the session; see `partner-upstream-error-cache.ts`. */
   'recent-upstream-error',
 ]);
@@ -84,7 +86,13 @@ const RoutingDecisionStepSchema = z.union([
     step: z.literal('custom-llm'),
     outcome: z.literal('rejected'),
     visibility: CustomLlmVisibilitySchema,
-    reason: z.enum(['country-denied', 'not-eligible', 'invalid-credentials']),
+    reason: z.enum([
+      'country-denied',
+      'not-eligible',
+      'invalid-credentials',
+      /** The KMS service did not open the definition's credentials. */
+      'credential-unavailable',
+    ]),
   }),
   z.object({
     step: z.literal('direct-byok-model'),
@@ -120,6 +128,8 @@ const RoutingDecisionStepSchema = z.union([
       'disabled',
       'unknown-model',
       'invalid-credentials',
+      /** The KMS service did not open the key. */
+      'credential-unavailable',
     ]),
   }),
   z.object({ step: z.literal('organization-policy'), excluded_provider_ids: z.array(z.string()) }),
@@ -127,7 +137,8 @@ const RoutingDecisionStepSchema = z.union([
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('rejected'),
-    reason: z.literal('reconnect'),
+    /** `credential-unavailable`: the KMS service did not open an enabled connection. */
+    reason: z.enum(['reconnect', 'credential-unavailable']),
   }),
   z.object({
     step: z.literal('chatgpt'),
@@ -174,6 +185,12 @@ const RoutingDecisionStepSchema = z.union([
     step: z.literal('byok-key'),
     outcome: z.literal('skipped'),
     reason: z.enum(['no-candidates', 'none-served']),
+  }),
+  /** The KMS service opened none of the owner's keys that serve the request. */
+  z.object({
+    step: z.literal('byok-key'),
+    outcome: z.literal('rejected'),
+    reason: z.literal('credential-unavailable'),
   }),
   z.object({
     step: z.literal('unsupported-api-kind'),
@@ -244,6 +261,7 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
       'byok-private-provider-unavailable',
       'direct-byok-catalog-only',
       'delegated-billing-unsupported-api-kind',
+      'credential-unavailable',
     ]),
   }),
 ]);

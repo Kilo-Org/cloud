@@ -123,6 +123,7 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
 const mockedResolveModelDecision = jest.mocked(resolveOrganizationMemberModelDecision);
 const mockedGetEmbeddingProvider = jest.mocked(getEmbeddingProvider);
+const found = <T>(value: T) => ({ ok: true as const, value });
 const mockedMapModelIdToVercel = jest.mocked(mapModelIdToVercel);
 const mockedGetVercelInferenceProviders = jest.mocked(getCachedVercelInferenceProviderIdsForModel);
 const mockedGetKiloEmbeddingModelCatalogFromDatabase = jest.mocked(
@@ -205,11 +206,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     globalThis.fetch = mockedFetch;
     setUserAuth();
     mockedResolveModelDecision.mockResolvedValue(allowedModelDecision);
-    mockedGetEmbeddingProvider.mockResolvedValue({
-      provider: OPENROUTER,
-      userByok: null,
-      isFree: false,
-    });
+    mockedGetEmbeddingProvider.mockResolvedValue(
+      found({
+        provider: OPENROUTER,
+        userByok: null,
+        isFree: false,
+      })
+    );
     mockedMapModelIdToVercel.mockResolvedValue(model);
     mockedGetVercelInferenceProviders.mockResolvedValue(null);
     jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
@@ -325,11 +328,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
   });
 
   it('reports no cost for a free model', async () => {
-    mockedGetEmbeddingProvider.mockResolvedValue({
-      provider: OPENROUTER,
-      userByok: null,
-      isFree: true,
-    });
+    mockedGetEmbeddingProvider.mockResolvedValue(
+      found({
+        provider: OPENROUTER,
+        userByok: null,
+        isFree: true,
+      })
+    );
     mockedFetch.mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -505,11 +510,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
 
     it('explains a rejected BYOK key', async () => {
-      mockedGetEmbeddingProvider.mockResolvedValue({
-        provider: VERCEL_AI_GATEWAY,
-        userByok: [{ providerId: 'openai', decryptedAPIKey: 'test-byok-key' }],
-        isFree: false,
-      });
+      mockedGetEmbeddingProvider.mockResolvedValue(
+        found({
+          provider: VERCEL_AI_GATEWAY,
+          userByok: [{ providerId: 'openai', decryptedAPIKey: 'test-byok-key' }],
+          isFree: false,
+        })
+      );
       mockedFetch.mockResolvedValue(
         Response.json({ error: { message: 'Incorrect API key provided' } }, { status: 401 })
       );
@@ -834,11 +841,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     },
   ] as const)('translates privacy into Vercel BYOK gateway options: %j', async testCase => {
     setUserAuth(testCase.settings);
-    mockedGetEmbeddingProvider.mockResolvedValue({
-      provider: VERCEL_AI_GATEWAY,
-      userByok: [{ providerId: 'openai', decryptedAPIKey: 'test-byok-key' }],
-      isFree: false,
-    });
+    mockedGetEmbeddingProvider.mockResolvedValue(
+      found({
+        provider: VERCEL_AI_GATEWAY,
+        userByok: [{ providerId: 'openai', decryptedAPIKey: 'test-byok-key' }],
+        isFree: false,
+      })
+    );
     const { handleEmbeddingsRequest } = await import('./embeddings');
     const response = await handleEmbeddingsRequest(makeRequest({ provider: testCase.privacy }));
 
@@ -952,11 +961,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     it('serves Kilo’s Vercel route with the mapped model, pinned to the inference region', async () => {
       setUserAuth({ data_region: 'eu' });
       enableGatewaySettings();
-      mockedGetEmbeddingProvider.mockResolvedValue({
-        provider: VERCEL_AI_GATEWAY,
-        userByok: null,
-        isFree: false,
-      });
+      mockedGetEmbeddingProvider.mockResolvedValue(
+        found({
+          provider: VERCEL_AI_GATEWAY,
+          userByok: null,
+          isFree: false,
+        })
+      );
       mockedMapModelIdToVercel.mockResolvedValue('openai/vercel-embedding-model');
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
@@ -979,11 +990,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     it('serves Kilo’s Vercel route when only OpenRouter is disabled, without a region', async () => {
       setUserAuth({ disable_openrouter: true });
       enableGatewaySettings();
-      mockedGetEmbeddingProvider.mockResolvedValue({
-        provider: VERCEL_AI_GATEWAY,
-        userByok: null,
-        isFree: false,
-      });
+      mockedGetEmbeddingProvider.mockResolvedValue(
+        found({
+          provider: VERCEL_AI_GATEWAY,
+          userByok: null,
+          isFree: false,
+        })
+      );
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
@@ -1002,11 +1015,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         ...allowedModelDecision,
         decision: { allowed: true, eligibleProviderRoutes: new Set(['openai']) },
       });
-      mockedGetEmbeddingProvider.mockResolvedValue({
-        provider: VERCEL_AI_GATEWAY,
-        userByok: null,
-        isFree: false,
-      });
+      mockedGetEmbeddingProvider.mockResolvedValue(
+        found({
+          provider: VERCEL_AI_GATEWAY,
+          userByok: null,
+          isFree: false,
+        })
+      );
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
@@ -1024,7 +1039,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     it('serves provider-key BYOK requests when OpenRouter is disabled, without a region', async () => {
       setUserAuth({ disable_openrouter: true, data_region: 'eu' });
       enableGatewaySettings();
-      mockedGetEmbeddingProvider.mockResolvedValue(vercelByok);
+      mockedGetEmbeddingProvider.mockResolvedValue(found(vercelByok));
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
@@ -1045,11 +1060,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     it('accepts the owner’s OpenRouter key when OpenRouter is disabled', async () => {
       setUserAuth({ disable_openrouter: true });
       enableGatewaySettings();
-      mockedGetEmbeddingProvider.mockResolvedValue({
-        provider: createUserOpenRouterProvider('sk-owner-openrouter'),
-        userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'sk-owner-openrouter' }],
-        isFree: false,
-      });
+      mockedGetEmbeddingProvider.mockResolvedValue(
+        found({
+          provider: createUserOpenRouterProvider('sk-owner-openrouter'),
+          userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'sk-owner-openrouter' }],
+          isFree: false,
+        })
+      );
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
@@ -1068,11 +1085,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     it('accepts the owner’s OpenRouter key under an inference region, unpinned', async () => {
       setUserAuth({ data_region: 'eu' });
       enableGatewaySettings();
-      mockedGetEmbeddingProvider.mockResolvedValue({
-        provider: createUserOpenRouterProvider('sk-owner-openrouter'),
-        userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'sk-owner-openrouter' }],
-        isFree: false,
-      });
+      mockedGetEmbeddingProvider.mockResolvedValue(
+        found({
+          provider: createUserOpenRouterProvider('sk-owner-openrouter'),
+          userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'sk-owner-openrouter' }],
+          isFree: false,
+        })
+      );
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(makeRequest());
@@ -1087,11 +1106,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     it('sends the owner’s Vercel AI Gateway key without byok or a region', async () => {
       setUserAuth({ disable_openrouter: true, data_region: 'eu', data_collection: 'deny' });
       enableGatewaySettings();
-      mockedGetEmbeddingProvider.mockResolvedValue({
-        provider: createUserVercelAiGatewayProvider('vck-owner'),
-        userByok: [{ providerId: 'vercel-ai-gateway', decryptedAPIKey: 'vck-owner' }],
-        isFree: false,
-      });
+      mockedGetEmbeddingProvider.mockResolvedValue(
+        found({
+          provider: createUserVercelAiGatewayProvider('vck-owner'),
+          userByok: [{ providerId: 'vercel-ai-gateway', decryptedAPIKey: 'vck-owner' }],
+          isFree: false,
+        })
+      );
       mockedMapModelIdToVercel.mockResolvedValue('openai/vercel-embedding-model');
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
@@ -1114,11 +1135,13 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
     it('keeps the caller’s provider routing on a personal Vercel AI Gateway key', async () => {
       setUserAuth();
-      mockedGetEmbeddingProvider.mockResolvedValue({
-        provider: createUserVercelAiGatewayProvider('vck-owner'),
-        userByok: [{ providerId: 'vercel-ai-gateway', decryptedAPIKey: 'vck-owner' }],
-        isFree: false,
-      });
+      mockedGetEmbeddingProvider.mockResolvedValue(
+        found({
+          provider: createUserVercelAiGatewayProvider('vck-owner'),
+          userByok: [{ providerId: 'vercel-ai-gateway', decryptedAPIKey: 'vck-owner' }],
+          isFree: false,
+        })
+      );
       mockedMapModelIdToVercel.mockResolvedValue('openai/vercel-embedding-model');
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
@@ -1165,7 +1188,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
           ignore: ['azure'],
         },
       ])('rejects $label without calling the provider', async ({ route, only, ignore }) => {
-        mockedGetEmbeddingProvider.mockResolvedValue(route);
+        mockedGetEmbeddingProvider.mockResolvedValue(found(route));
 
         const { handleEmbeddingsRequest } = await import('./embeddings');
         const response = await handleEmbeddingsRequest(makeRequest({ provider: { only, ignore } }));
@@ -1183,7 +1206,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       });
 
       it('keeps the last provider key when the ignore list names every provider', async () => {
-        mockedGetEmbeddingProvider.mockResolvedValue(vercelByok);
+        mockedGetEmbeddingProvider.mockResolvedValue(found(vercelByok));
 
         const { handleEmbeddingsRequest } = await import('./embeddings');
         const response = await handleEmbeddingsRequest(
@@ -1198,6 +1221,32 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
   });
 
+  describe('stored key the KMS service does not open', () => {
+    it.each([
+      { retryable: true, retryAfter: '5' },
+      { retryable: false, retryAfter: null },
+    ])(
+      'answers 503 before any upstream call or usage accounting (retryable: $retryable)',
+      async ({ retryable, retryAfter }) => {
+        mockedGetEmbeddingProvider.mockResolvedValue({
+          ok: false,
+          failure: { error: new Error('kms down'), retryable },
+        });
+
+        const { handleEmbeddingsRequest } = await import('./embeddings');
+        const response = await handleEmbeddingsRequest(makeRequest());
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe(retryAfter);
+        await expect(response.json()).resolves.toMatchObject({
+          error_type: ProxyErrorType.credential_unavailable,
+        });
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(countAndStoreEmbeddingUsage).not.toHaveBeenCalled();
+      }
+    );
+  });
+
   describe('client providerOptions', () => {
     it.each([
       { label: 'OpenRouter', route: { provider: OPENROUTER, userByok: null, isFree: false } },
@@ -1206,7 +1255,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         route: { provider: VERCEL_AI_GATEWAY, userByok: null, isFree: false },
       },
     ])('rejects providerOptions on the $label route', async ({ route }) => {
-      mockedGetEmbeddingProvider.mockResolvedValue(route);
+      mockedGetEmbeddingProvider.mockResolvedValue(found(route));
 
       const { handleEmbeddingsRequest } = await import('./embeddings');
       const response = await handleEmbeddingsRequest(
@@ -1295,7 +1344,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         cost: 0.000006,
       },
     ])('bills what the response reports for $name', async testCase => {
-      if (testCase.provider) mockedGetEmbeddingProvider.mockResolvedValue(testCase.provider);
+      if (testCase.provider) mockedGetEmbeddingProvider.mockResolvedValue(found(testCase.provider));
       if (testCase.customPricing) {
         jest.mocked(getCustomPricingConfig).mockResolvedValue(testCase.customPricing);
       }

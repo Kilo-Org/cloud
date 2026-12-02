@@ -14,6 +14,7 @@ import type {
   PromptInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { ByokKmsResult } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type {
   OrganizationPlan,
@@ -30,6 +31,7 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import {
+  credentialUnavailableResponse,
   extractHeaderAndLimitLength,
   makeErrorReadable,
   modelDoesNotExistResponse,
@@ -137,7 +139,9 @@ export type UsageEndpoint<Body> = {
     organizationDecision: () => Promise<EffectiveModelDecision | undefined>;
     /** The organization's gateway settings; the pipeline checks the chosen route against them. */
     gatewaySettings: OrganizationGatewaySettings;
-  }): Promise<{ provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }>;
+  }): Promise<
+    ByokKmsResult<{ provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }>
+  >;
   /** A request rejection after the account checks, before bouncer decides. */
   validate?(body: Body, requestedModelLowerCased: string): NextResponse | null;
   buildUpstreamBody(input: UsageEndpointUpstreamBodyInput<Body>): Promise<
@@ -249,13 +253,18 @@ export async function handleUsageEndpointRequest<Body>(
     settings: account?.settings,
   });
 
-  const { provider, userByok, isFree } = await endpoint.resolveProvider({
+  const resolvedProvider = await endpoint.resolveProvider({
     requestedModelLowerCased,
     user,
     organizationId,
     organizationDecision,
     gatewaySettings,
   });
+  // A key the KMS service did not open never moves the request to a route Kilo pays for, and it
+  // fails before any upstream call or usage accounting.
+  if (!resolvedProvider.ok)
+    return credentialUnavailableResponse('byok-key', resolvedProvider.failure);
+  const { provider, userByok, isFree } = resolvedProvider.value;
 
   const bouncerIp = bareIpLiteral(ipAddress);
   const ja4Digest = usageBase.context.fraudHeaders.http_x_vercel_ja4_digest;

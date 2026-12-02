@@ -5,8 +5,9 @@ import {
 } from '@kilocode/db/schema-types';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import {
-  decryptByokEnvelope,
   encryptByokForStorage,
+  openByokEnvelope,
+  type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 
@@ -39,16 +40,29 @@ export async function encryptCustomLlmCredentials({
   return { ...envelope, key_id: keyId };
 }
 
-/** Null when the decrypted payload is not valid credentials JSON; a KMS failure throws. */
+/**
+ * The credentials in `envelope`. A KMS failure is returned, not thrown; the value is null when the
+ * decrypted payload is not valid credentials JSON.
+ */
+export async function readCustomLlmCredentials(
+  envelope: CustomLlmCredentialsEnvelope
+): Promise<ByokKmsResult<CustomLlmCredentials | null>> {
+  const decrypted = await openByokEnvelope(envelope, customLlmKmsContext(envelope.key_id));
+  if (!decrypted.ok) return decrypted;
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(decrypted.value);
+  } catch {
+    return { ok: true, value: null };
+  }
+  return { ok: true, value: CustomLlmCredentialsSchema.safeParse(parsedJson).data ?? null };
+}
+
+/** `readCustomLlmCredentials`, throwing a KMS failure. */
 export async function decryptCustomLlmCredentials(
   envelope: CustomLlmCredentialsEnvelope
 ): Promise<CustomLlmCredentials | null> {
-  const decrypted = await decryptByokEnvelope(envelope, customLlmKmsContext(envelope.key_id));
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(decrypted);
-  } catch {
-    return null;
-  }
-  return CustomLlmCredentialsSchema.safeParse(parsedJson).data ?? null;
+  const result = await readCustomLlmCredentials(envelope);
+  if (!result.ok) throw result.failure.error;
+  return result.value;
 }

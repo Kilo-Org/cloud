@@ -39,6 +39,7 @@ import {
   type ByokOwner,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import type { ByokKmsResult } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { byok_api_keys, kilocode_users, organizations } from '@kilocode/db/schema';
@@ -56,6 +57,18 @@ const mockedCaptureException = jest.requireMock<typeof SentryNextjs>('@sentry/ne
   .captureException as unknown as jest.Mock;
 
 useFakeByokKms();
+
+/** The value of a result that must have opened its credentials. */
+function opened<T>(result: ByokKmsResult<T>): T {
+  if (!result.ok) throw new Error('expected the credentials to open', { cause: result.failure });
+  return result.value;
+}
+
+/** The failure of a result that must not have opened its credentials. */
+function failureOf<T>(result: ByokKmsResult<T>) {
+  if (result.ok) throw new Error('expected the credentials not to open');
+  return result.failure;
+}
 
 const createdUserIds: string[] = [];
 const createdOrganizationIds: string[] = [];
@@ -137,7 +150,9 @@ describe('getBYOKforUser', () => {
       '2026-01-04T00:00:00.000Z'
     );
 
-    const byok = await getBYOKforUser(db, user.id, ['openai', 'minimax', 'anthropic', 'zai']);
+    const byok = opened(
+      await getBYOKforUser(db, user.id, ['openai', 'minimax', 'anthropic', 'zai'])
+    );
 
     expect(byok?.map(entry => entry.providerId)).toEqual(['minimax', 'anthropic']);
     expect(byok?.map(entry => entry.decryptedAPIKey)).toEqual([minimaxSecret, anthropicSecret]);
@@ -157,7 +172,9 @@ describe('getBYOKforUser', () => {
     });
     await insertByokKey(owner, user.id, 'zai', '2026-01-04T00:00:00.000Z');
 
-    const byok = await getBYOKforUser(db, user.id, ['anthropic', 'bedrock', 'minimax', 'zai']);
+    const byok = opened(
+      await getBYOKforUser(db, user.id, ['anthropic', 'bedrock', 'minimax', 'zai'])
+    );
 
     expect(byok?.map(({ providerId, priority }) => [providerId, priority])).toEqual([
       ['bedrock', 0],
@@ -183,9 +200,9 @@ describe('getBYOKforUser', () => {
       '2026-01-01T00:00:00.000Z'
     );
 
-    await expect(getBYOKforUser(db, user.id, [])).resolves.toBeNull();
-    await expect(getBYOKforUser(db, user.id, ['zai'])).resolves.toBeNull();
-    await expect(getBYOKforUser(db, userWithoutKeys.id, ['anthropic'])).resolves.toBeNull();
+    expect(opened(await getBYOKforUser(db, user.id, []))).toBeNull();
+    expect(opened(await getBYOKforUser(db, user.id, ['zai']))).toBeNull();
+    expect(opened(await getBYOKforUser(db, userWithoutKeys.id, ['anthropic']))).toBeNull();
     await expect(getUserByokProviderIds(db, userWithoutKeys.id)).resolves.toEqual([]);
   });
 });
@@ -222,12 +239,9 @@ describe('getBYOKforOrganization', () => {
       '2026-01-04T00:00:00.000Z'
     );
 
-    const byok = await getBYOKforOrganization(db, organization.id, [
-      'openai',
-      'minimax',
-      'anthropic',
-      'zai',
-    ]);
+    const byok = opened(
+      await getBYOKforOrganization(db, organization.id, ['openai', 'minimax', 'anthropic', 'zai'])
+    );
 
     expect(byok?.map(entry => entry.providerId)).toEqual(['minimax', 'anthropic']);
     expect(byok?.map(entry => entry.decryptedAPIKey)).toEqual([minimaxSecret, anthropicSecret]);
@@ -251,11 +265,14 @@ describe('getBYOKforOrganization', () => {
 
     await expect(
       db.transaction(tx => getBYOKforOrganization(tx, organization.id, ['anthropic']))
-    ).resolves.toEqual([{ decryptedAPIKey: expect.any(String), providerId: 'anthropic' }]);
-    await expect(getBYOKforOrganization(db, organization.id, [])).resolves.toBeNull();
-    await expect(
-      getBYOKforOrganization(db, organizationWithoutKeys.id, ['anthropic'])
-    ).resolves.toBeNull();
+    ).resolves.toEqual({
+      ok: true,
+      value: [{ decryptedAPIKey: expect.any(String), providerId: 'anthropic' }],
+    });
+    expect(opened(await getBYOKforOrganization(db, organization.id, []))).toBeNull();
+    expect(
+      opened(await getBYOKforOrganization(db, organizationWithoutKeys.id, ['anthropic']))
+    ).toBeNull();
     await expect(getOrganizationByokProviderIds(db, organizationWithoutKeys.id)).resolves.toEqual(
       []
     );
@@ -496,17 +513,30 @@ describe('getByokCredentials', () => {
 
     await expect(
       getByokCredentials(db, userOwner, ['openai', 'minimax', 'anthropic', 'zai'])
-    ).resolves.toEqual([
-      { decryptedAPIKey: minimaxSecret, providerId: 'minimax', serveCatalogModels: false },
-      { decryptedAPIKey: anthropicSecret, providerId: 'anthropic', serveCatalogModels: true },
-    ]);
+    ).resolves.toEqual({
+      ok: true,
+      value: [
+        { decryptedAPIKey: minimaxSecret, providerId: 'minimax', serveCatalogModels: false },
+        { decryptedAPIKey: anthropicSecret, providerId: 'anthropic', serveCatalogModels: true },
+      ],
+    });
     await expect(
       db.transaction(tx => getByokCredentials(tx, organizationOwner, ['anthropic', 'minimax']))
-    ).resolves.toEqual([
-      { decryptedAPIKey: organizationSecret, providerId: 'anthropic', serveCatalogModels: false },
-    ]);
-    await expect(getByokCredentials(db, userOwner, [])).resolves.toEqual([]);
-    await expect(getByokCredentials(db, organizationOwner, ['openai'])).resolves.toEqual([]);
+    ).resolves.toEqual({
+      ok: true,
+      value: [
+        {
+          decryptedAPIKey: organizationSecret,
+          providerId: 'anthropic',
+          serveCatalogModels: false,
+        },
+      ],
+    });
+    await expect(getByokCredentials(db, userOwner, [])).resolves.toEqual({ ok: true, value: [] });
+    await expect(getByokCredentials(db, organizationOwner, ['openai'])).resolves.toEqual({
+      ok: true,
+      value: [],
+    });
   });
 
   test('backs getBYOKforUser without exposing catalog mode', async () => {
@@ -521,9 +551,10 @@ describe('getByokCredentials', () => {
       }
     );
 
-    await expect(getBYOKforUser(db, user.id, ['anthropic'])).resolves.toEqual([
-      { decryptedAPIKey: expect.any(String), providerId: 'anthropic', priority: 2 },
-    ]);
+    await expect(getBYOKforUser(db, user.id, ['anthropic'])).resolves.toEqual({
+      ok: true,
+      value: [{ decryptedAPIKey: expect.any(String), providerId: 'anthropic', priority: 2 }],
+    });
   });
 
   test('emits one credential shape across the routing and list paths', async () => {
@@ -535,12 +566,16 @@ describe('getByokCredentials', () => {
     await insertByokKey(owner, user.id, 'minimax', '2026-01-02T00:00:00.000Z');
     const providers: UserByokProviderId[] = ['anthropic', 'minimax'];
 
-    const [credentials, rows, stored] = await Promise.all([
+    const [credentialsResult, rowsResult, stored] = await Promise.all([
       getByokCredentials(db, owner, providers),
       getBYOKforUser(db, user.id, providers),
       getStoredByokKeys(db, owner),
     ]);
-    const decrypted = await Promise.all(stored.keys.map(key => stored.decrypt(key.providerId)));
+    const credentials = opened(credentialsResult);
+    const rows = opened(rowsResult);
+    const decrypted = await Promise.all(
+      stored.keys.map(async key => opened(await stored.decrypt(key.providerId)))
+    );
 
     // A credential field added in one place must reach every consumer, and an undefined priority is
     // omitted by each of them: the own keys, not only the values, are the contract here.
@@ -591,12 +626,11 @@ describe('getStoredByokKeys', () => {
     await db.delete(byok_api_keys).where(eq(byok_api_keys.kilo_user_id, user.id));
 
     await expect(stored.decrypt('synthetic')).resolves.toEqual({
-      decryptedAPIKey: syntheticSecret,
-      providerId: 'synthetic',
-      priority: 1,
+      ok: true,
+      value: { decryptedAPIKey: syntheticSecret, providerId: 'synthetic', priority: 1 },
     });
     expect(mockedCaptureException).not.toHaveBeenCalled();
-    await expect(stored.decrypt('edenai')).rejects.toThrow();
+    expect(failureOf(await stored.decrypt('edenai')).retryable).toBe(false);
     expect(mockedCaptureException).toHaveBeenCalledTimes(1);
     await expect(stored.decrypt('openai')).rejects.toThrow('No enabled BYOK key for openai');
     await expect(stored.decrypt('anthropic')).rejects.toThrow('No enabled BYOK key for anthropic');
@@ -645,7 +679,7 @@ describe('envelope-encrypted BYOK rows', () => {
     const fetchMock = jest.fn(async () => Response.json({ data_key: dek }));
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    const byok = await getBYOKforUser(db, user.id, ['anthropic']);
+    const byok = opened(await getBYOKforUser(db, user.id, ['anthropic']));
 
     expect(byok).toEqual([{ decryptedAPIKey: secret, providerId: 'anthropic' }]);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
@@ -662,7 +696,7 @@ describe('envelope-encrypted BYOK rows', () => {
     });
   });
 
-  test('fails key resolution when the KMS service is unconfigured', async () => {
+  test('returns a failure when the KMS service is unconfigured', async () => {
     const user = await createUser();
     await insertEnvelopeRow(user.id, 'secret', randomBytes(32).toString('base64'));
     delete process.env.BYOK_KMS_SERVICE_URL;
@@ -670,8 +704,12 @@ describe('envelope-encrypted BYOK rows', () => {
     const fetchMock = jest.fn();
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    await expect(getBYOKforUser(db, user.id, ['anthropic'])).rejects.toThrow(
-      'BYOK_KMS_SERVICE_URL is required'
+    const failure = failureOf(await getBYOKforUser(db, user.id, ['anthropic']));
+
+    expect(failure.error).toEqual(
+      expect.objectContaining({
+        message: expect.stringContaining('BYOK_KMS_SERVICE_URL is required'),
+      })
     );
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -689,7 +727,7 @@ describe('envelope-encrypted BYOK rows', () => {
     );
   });
 
-  test('fails key resolution when the KMS service rejects the request', async () => {
+  test('returns a non-retryable failure when the KMS service rejects the request', async () => {
     const user = await createUser();
     await insertEnvelopeRow(user.id, 'secret', randomBytes(32).toString('base64'));
     process.env.BYOK_KMS_SERVICE_URL = 'http://kms.test';
@@ -698,7 +736,12 @@ describe('envelope-encrypted BYOK rows', () => {
       async () => new Response('{}', { status: 403 })
     ) as unknown as typeof fetch;
 
-    await expect(getBYOKforUser(db, user.id, ['anthropic'])).rejects.toThrow('403');
+    const failure = failureOf(await getBYOKforUser(db, user.id, ['anthropic']));
+
+    expect(failure.error).toEqual(
+      expect.objectContaining({ message: expect.stringContaining('403') })
+    );
+    expect(failure.retryable).toBe(false);
   });
 
   test('keeps the keys that decrypt when another key fails and fails closed when none do', async () => {
@@ -722,10 +765,15 @@ describe('envelope-encrypted BYOK rows', () => {
         : fakeKms(input, init);
     }) as unknown as typeof fetch;
 
-    await expect(getBYOKforUser(db, user.id, ['anthropic', 'openai'])).resolves.toEqual([
-      { decryptedAPIKey: openaiSecret, providerId: 'openai' },
-    ]);
-    await expect(getBYOKforUser(db, user.id, ['anthropic'])).rejects.toThrow('502');
+    await expect(getBYOKforUser(db, user.id, ['anthropic', 'openai'])).resolves.toEqual({
+      ok: true,
+      value: [{ decryptedAPIKey: openaiSecret, providerId: 'openai' }],
+    });
+    const failure = failureOf(await getBYOKforUser(db, user.id, ['anthropic']));
+    expect(failure.error).toEqual(
+      expect.objectContaining({ message: expect.stringContaining('502') })
+    );
+    expect(failure.retryable).toBe(true);
   });
 
   test('reports a key that keeps failing once per window and still fails closed', async () => {
@@ -736,8 +784,12 @@ describe('envelope-encrypted BYOK rows', () => {
     const fetchMock = jest.fn(async () => new Response('{}', { status: 400 }));
     global.fetch = fetchMock as unknown as typeof fetch;
 
-    await expect(getBYOKforUser(db, user.id, ['anthropic'])).rejects.toThrow('status 400');
-    await expect(getBYOKforUser(db, user.id, ['anthropic'])).rejects.toThrow('status 400');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const failure = failureOf(await getBYOKforUser(db, user.id, ['anthropic']));
+      expect(failure.error).toEqual(
+        expect.objectContaining({ message: expect.stringContaining('status 400') })
+      );
+    }
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(mockedCaptureException).toHaveBeenCalledTimes(1);
@@ -756,14 +808,10 @@ describe('envelope-encrypted BYOK rows', () => {
       async () => new Response('{}', { status: 400 })
     ) as unknown as typeof fetch;
 
-    await expect(getBYOKforUser(db, user.id, ['anthropic', 'openai'])).rejects.toThrow(
-      'status 400'
-    );
+    failureOf(await getBYOKforUser(db, user.id, ['anthropic', 'openai']));
     expect(mockedCaptureException).toHaveBeenCalledTimes(2);
 
-    await expect(getBYOKforUser(db, user.id, ['anthropic', 'openai'])).rejects.toThrow(
-      'status 400'
-    );
+    failureOf(await getBYOKforUser(db, user.id, ['anthropic', 'openai']));
     expect(mockedCaptureException).toHaveBeenCalledTimes(2);
   });
 });

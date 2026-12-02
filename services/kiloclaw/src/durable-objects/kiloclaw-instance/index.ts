@@ -10,6 +10,11 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import type { KiloClawEnv } from '../../types';
+import {
+  GATEWAY_KEY_UNAVAILABLE,
+  readGatewayTokenSecret,
+  requireGatewayTokenSecret,
+} from '../../secrets';
 import { getInstanceById, getInstanceByIdIncludingDestroyed, getWorkerDb } from '../../db';
 import type { OpenclawFileWriteValidation } from '../gateway-controller-types';
 import type {
@@ -416,8 +421,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
    * Exposed as a private method so tests that cast to access internals
    * can still call `instance.buildUserEnvVars()`.
    */
-  private buildUserEnvVars() {
-    return buildUserEnvVars(this.env, this.ctx, this.s);
+  private async buildUserEnvVars() {
+    return buildUserEnvVars(this.env, this.ctx, this.s, await requireGatewayTokenSecret(this.env));
   }
 
   private provider() {
@@ -843,6 +848,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     }
   ): Promise<{ sandboxId: string }> {
     const provisionStart = performance.now();
+    const gatewayTokenSecret = await requireGatewayTokenSecret(this.env);
     await this.loadState();
 
     if (this.s.status === 'destroying') {
@@ -1052,7 +1058,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     }
 
     if (isNew) {
-      await this.startAsync(userId, { reason: 'initial_provision' });
+      await this.startAsyncWithKey(gatewayTokenSecret, userId, { reason: 'initial_provision' });
     }
 
     this.emitEvent({
@@ -2015,6 +2021,14 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   async start(
     userId?: string,
     options?: { skipCooldown?: boolean; reason?: KiloclawStartReason }
+  ) {
+    return this.startWithKey(await requireGatewayTokenSecret(this.env), userId, options);
+  }
+
+  private async startWithKey(
+    gatewayTokenSecret: string,
+    userId: string | undefined,
+    options: { skipCooldown?: boolean; reason?: KiloclawStartReason } | undefined
   ): Promise<{
     started: boolean;
     previousStatus: string | null;
@@ -2036,13 +2050,14 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     this.startInProgress = true;
 
     try {
-      return await this._startInner(userId, options);
+      return await this._startInner(gatewayTokenSecret, userId, options);
     } finally {
       this.startInProgress = false;
     }
   }
 
   private async _startInner(
+    gatewayTokenSecret: string,
     userId?: string,
     options?: { skipCooldown?: boolean; reason?: KiloclawStartReason }
   ): Promise<{
@@ -2207,7 +2222,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     const { envVars, bootstrapEnv, minSecretsVersion } = await buildUserEnvVars(
       this.env,
       this.ctx,
-      this.s
+      this.s,
+      gatewayTokenSecret
     );
     const imageTag = resolveImageTag(this.s, this.env);
     console.log(
@@ -2365,6 +2381,14 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
    * the full runtime startup sequence.
    */
   async startAsync(userId?: string, options?: { reason?: KiloclawStartReason }): Promise<void> {
+    await this.startAsyncWithKey(await requireGatewayTokenSecret(this.env), userId, options);
+  }
+
+  private async startAsyncWithKey(
+    gatewayTokenSecret: string,
+    userId?: string,
+    options?: { reason?: KiloclawStartReason }
+  ): Promise<void> {
     await this.loadState();
 
     if (this.s.status === 'destroying') {
@@ -2412,7 +2436,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     // Run the actual start in the background; the reconcile alarm will
     // pick up the result and transition to 'running' (or fall back on error).
     this.ctx.waitUntil(
-      this.start(userId, { reason: options?.reason }).catch(async err => {
+      this.startWithKey(gatewayTokenSecret, userId, { reason: options?.reason }).catch(async err => {
         doError(this.s, 'startAsync: background start failed', {
           error: toLoggable(err),
         });
@@ -3637,6 +3661,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   async enqueueSnapshotRestore(
     snapshotId: string
   ): Promise<{ acknowledged: boolean; previousVolumeId: string }> {
+    await requireGatewayTokenSecret(this.env);
     await this.loadState();
 
     if (!this.s.userId || !this.s.flyVolumeId || !this.s.flyRegion || !this.s.sandboxId) {
@@ -3724,6 +3749,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
    * Clears flyMachineId so start() will create a fresh machine.
    */
   async destroyMachineForRestore(): Promise<void> {
+    await requireGatewayTokenSecret(this.env);
     await this.loadState();
     if (this.s.status !== 'restoring') {
       throw new Error('Cannot destroy machine: instance is not in restoring state');
@@ -3761,6 +3787,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
    * Swaps the volume reference and stores the previous volume ID for admin revert.
    */
   async completeSnapshotRestore(newVolumeId: string, newRegion: string): Promise<void> {
+    await requireGatewayTokenSecret(this.env);
     await this.loadState();
     if (this.s.status !== 'restoring') {
       throw new Error('Cannot complete restore: instance is not in restoring state');
@@ -4249,6 +4276,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   async restartMachine(options?: {
     imageTag?: string;
   }): Promise<{ success: boolean; error?: string }> {
+    const gatewayTokenSecret = await readGatewayTokenSecret(this.env);
+    if (!gatewayTokenSecret) return { success: false, error: GATEWAY_KEY_UNAVAILABLE };
     await this.loadState();
 
     if (!getRuntimeId(this.s)) {
@@ -4393,7 +4422,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
         label: action,
       });
 
-      this.ctx.waitUntil(this.restartMachineInBackground());
+      this.ctx.waitUntil(this.restartMachineInBackground(gatewayTokenSecret));
       return { success: true };
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Unknown error';
@@ -4421,7 +4450,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     return { ok: true };
   }
 
-  private async restartMachineInBackground(): Promise<void> {
+  private async restartMachineInBackground(gatewayTokenSecret: string): Promise<void> {
     try {
       await this.loadState();
 
@@ -4446,7 +4475,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       const { envVars, bootstrapEnv, minSecretsVersion } = await buildUserEnvVars(
         this.env,
         this.ctx,
-        this.s
+        this.s,
+        gatewayTokenSecret
       );
       const imageTag = resolveImageTag(this.s, this.env);
       doLog(this.s, 'restartMachine: deploying update', {

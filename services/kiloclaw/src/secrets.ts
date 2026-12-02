@@ -50,3 +50,9 @@ export async function readGatewayTokenSecret(env: ProviderSecretsEnv): Promise<s
     return undefined;
   }
 }
+
+export async function requireGatewayTokenSecret(env: ProviderSecretsEnv): Promise<string> {
+  const key = await readGatewayTokenSecret(env);
+  if (!key) throw new Error(GATEWAY_KEY_UNAVAILABLE);
+  return key;
+}

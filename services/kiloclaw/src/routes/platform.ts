@@ -849,7 +849,7 @@ function describeUnknownError(error: unknown): string | null {
 }
 
 function jsonError(message: string, status: number, code?: string): Response {
-  if (message === GATEWAY_KEY_UNAVAILABLE) {
+  if (message.replace(/^(?:[A-Za-z]+Error:\s*)+/, '') === GATEWAY_KEY_UNAVAILABLE) {
     return Response.json(
       { error: 'Configuration error' },
       { status: 503, headers: { 'Retry-After': '5' } }
@@ -4016,8 +4016,6 @@ async function handleStartRequest(c: Context<AppEnv>, mode: 'sync' | 'async') {
   const iidResult = parseInstanceIdQuery(c);
   if ('error' in iidResult) return iidResult.error;
   const { instanceId } = iidResult;
-
-  if (!(await readGatewayTokenSecret(c.env))) return jsonError(GATEWAY_KEY_UNAVAILABLE, 503);
 
   try {
     const route = mode === 'async' ? '/api/platform/start-async' : '/api/platform/start';

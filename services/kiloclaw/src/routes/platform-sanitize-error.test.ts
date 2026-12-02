@@ -121,6 +121,53 @@ describe('gateway signing key failure', () => {
     await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
   });
 
+  it('preserves retryable 503 for the raw config restore RPC error', async () => {
+    const env = envWithDOError(
+      new Error('GatewayControllerError: GATEWAY_TOKEN_SECRET is not configured')
+    );
+    const response = await platform.request(
+      '/config/restore?userId=user-1',
+      { method: 'POST', body: JSON.stringify({ userId: 'user-1', version: 'base' }) },
+      env
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+  });
+
+  it('preserves retryable 503 for the raw controller version RPC error', async () => {
+    const env = {
+      KILOCLAW_INSTANCE: {
+        idFromName: (id: string) => id,
+        get: () => ({
+          getStatus: async () => ({ status: 'running', provider: 'northflank' }),
+          getControllerVersion: async () => {
+            throw new Error('GatewayControllerError: GATEWAY_TOKEN_SECRET is not configured');
+          },
+        }),
+      },
+    };
+    const response = await platform.request('/controller-version?userId=user-1', {}, env);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+  });
+
+  it('returns retryable 503 when the DO refuses to enqueue snapshot restore', async () => {
+    const env = envWithDOError(new Error('Error: GATEWAY_TOKEN_SECRET is not configured'));
+    const response = await platform.request(
+      '/restore-volume-snapshot',
+      { method: 'POST', body: JSON.stringify({ userId: 'user-1', snapshotId: 'vs-fixture' }) },
+      env
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+  });
+
   it('returns a retryable 503 without resolving an instance when the key is missing', async () => {
     const response = await platform.request('/gateway-token?userId=user-1', {}, {});
 

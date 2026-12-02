@@ -1,4 +1,3 @@
-import { readGatewayTokenSecret } from '../../secrets';
 import { signKiloToken, withTimeout } from '@kilocode/worker-utils';
 import type { KiloClawEnv } from '../../types';
 import { buildEnvVars } from '../../gateway/env';
@@ -132,15 +131,15 @@ export async function mintFreshApiKey(
 export async function buildUserEnvVars(
   env: KiloClawEnv,
   ctx: DurableObjectState,
-  state: InstanceMutableState
+  state: InstanceMutableState,
+  gatewayTokenSecret: string
 ): Promise<{
   envVars: Record<string, string>;
   bootstrapEnv: Record<string, string>;
   minSecretsVersion: number;
 }> {
-  const gatewayTokenSecret = state.sandboxId ? await readGatewayTokenSecret(env) : undefined;
-  if (!state.sandboxId || !gatewayTokenSecret) {
-    throw new Error('Cannot build env vars: sandboxId or GATEWAY_TOKEN_SECRET missing');
+  if (!state.sandboxId) {
+    throw new Error('Cannot build env vars: sandboxId missing');
   }
   if (!state.userId) {
     throw new Error('Cannot build env vars: userId missing');

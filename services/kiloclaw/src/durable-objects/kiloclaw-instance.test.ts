@@ -8733,6 +8733,66 @@ describe("provision: async start sets status to 'starting'", () => {
   });
 });
 
+describe('gateway key admission', () => {
+  const keyError = 'GATEWAY_TOKEN_SECRET is not configured';
+
+  const startMethods = ['start', 'startAsync'] as const;
+  it.each(startMethods)('refuses %s before changing instance state', async method => {
+    const env = { ...createFakeEnv(), PROVIDER_SECRETS_SOURCE: 'sts' };
+    const { instance, storage, waitUntilPromises } = createInstance(undefined, env);
+    await seedProvisioned(storage, { status: 'stopped' });
+
+    await expect(instance[method]('user-1')).rejects.toThrow(keyError);
+    expect(storage._store.get('status')).toBe('stopped');
+    expect(waitUntilPromises).toHaveLength(0);
+    expect(flyClient.createMachine).not.toHaveBeenCalled();
+  });
+
+  it('refuses a restart with an image pin before persisting the pin or scheduling a restart', async () => {
+    const env = { ...createFakeEnv(), PROVIDER_SECRETS_SOURCE: 'sts' };
+    const { instance, storage, waitUntilPromises } = createInstance(undefined, env);
+    await seedRunning(storage, { trackedImageTag: 'old-tag' });
+
+    await expect(instance.restartMachine({ imageTag: 'new-tag' })).resolves.toEqual({
+      success: false,
+      error: keyError,
+    });
+    expect(storage._store.get('trackedImageTag')).toBe('old-tag');
+    expect(storage._store.get('status')).toBe('running');
+    expect(waitUntilPromises).toHaveLength(0);
+  });
+
+  it('refuses snapshot enqueue before transitioning a running instance', async () => {
+    const send = vi.fn();
+    const env = {
+      ...createFakeEnv(),
+      PROVIDER_SECRETS_SOURCE: 'sts',
+      SNAPSHOT_RESTORE_QUEUE: { send },
+    };
+    const { instance, storage } = createInstance(undefined, env);
+    await seedRunning(storage);
+
+    await expect(instance.enqueueSnapshotRestore('vs-fixture')).rejects.toThrow(keyError);
+    expect(storage._store.get('status')).toBe('running');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not destroy the machine or swap its volume if the key disappears after enqueue', async () => {
+    const env = { ...createFakeEnv(), PROVIDER_SECRETS_SOURCE: 'sts' };
+    const { instance, storage } = createInstance(undefined, env);
+    await seedProvisioned(storage, { status: 'restoring', flyMachineId: 'machine-1' });
+
+    await expect(instance.destroyMachineForRestore()).rejects.toThrow(keyError);
+    await expect(instance.completeSnapshotRestore('restored-volume', 'iad')).rejects.toThrow(
+      keyError
+    );
+    expect(flyClient.destroyMachine).not.toHaveBeenCalled();
+    expect(storage._store.get('flyMachineId')).toBe('machine-1');
+    expect(storage._store.get('flyVolumeId')).toBe('vol-1');
+    expect(storage._store.get('status')).toBe('restoring');
+  });
+});
+
 describe("status guards: 'starting'", () => {
   it('stop() is a no-op when starting', async () => {
     const { instance, storage } = createInstance();

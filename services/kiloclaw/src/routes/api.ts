@@ -1,4 +1,4 @@
-import { readGatewayTokenSecret, readProviderSecret } from '../secrets';
+import { GATEWAY_KEY_UNAVAILABLE, readProviderSecret } from '../secrets';
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { isValidImageTag } from '../lib/image-tag-validation';
@@ -66,8 +66,17 @@ async function verifyInstanceOwnership(
   return null;
 }
 
-function restartMachineFailureStatus(error: string | undefined): 404 | 500 {
-  return error === 'No machine exists' ? 404 : 500;
+function restartMachineFailure(error: string | undefined): Response {
+  if (error === GATEWAY_KEY_UNAVAILABLE) {
+    return Response.json(
+      { error: 'Configuration error' },
+      { status: 503, headers: { 'Retry-After': '5' } }
+    );
+  }
+  return Response.json(
+    { success: false, error },
+    { status: error === 'No machine exists' ? 404 : 500 }
+  );
 }
 
 /**
@@ -105,10 +114,6 @@ adminApi.post('/machine/restart', c =>
       return c.json({ success: false, error: 'Invalid image tag format' }, 400);
     }
 
-    if (!(await readGatewayTokenSecret(c.env))) {
-      return c.json({ error: 'Configuration error' }, { status: 503, headers: { 'Retry-After': '5' } });
-    }
-
     const imageTag = rawTag;
     const result = await stub.restartMachine(imageTag ? { imageTag } : undefined);
 
@@ -120,10 +125,7 @@ adminApi.post('/machine/restart', c =>
           : 'Machine restarting with updated configuration...',
       });
     } else {
-      return c.json(
-        { success: false, error: result.error },
-        restartMachineFailureStatus(result.error)
-      );
+      return restartMachineFailure(result.error);
     }
   })
 );
@@ -145,10 +147,6 @@ adminApi.post('/gateway/restart', c =>
       return c.json({ success: false, error: 'Invalid image tag format' }, 400);
     }
 
-    if (!(await readGatewayTokenSecret(c.env))) {
-      return c.json({ error: 'Configuration error' }, { status: 503, headers: { 'Retry-After': '5' } });
-    }
-
     const imageTag = rawTag;
     const result = await stub.restartMachine(imageTag ? { imageTag } : undefined);
 
@@ -160,10 +158,7 @@ adminApi.post('/gateway/restart', c =>
           : 'Machine restarting with updated configuration...',
       });
     } else {
-      return c.json(
-        { success: false, error: result.error },
-        restartMachineFailureStatus(result.error)
-      );
+      return restartMachineFailure(result.error);
     }
   })
 );

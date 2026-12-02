@@ -4,11 +4,10 @@ import { readProviderSecret } from '../secrets';
  *
  * Processes one restore job at a time (max_batch_size: 1). Each job:
  * 1. Checks idempotency (volume already swapped → ack and skip)
- * 2. Marks restore as started (UI transitions from "Queued" to "Restoring...")
- * 3. Stops the machine if running
- * 4. Creates a new volume from the snapshot via Fly API
- * 5. Swaps the volume reference in DO state
- * 6. Starts the machine with the restored volume
+ * 2. Checks the signing key in the instance DO before destroying the old machine
+ * 3. Creates a new volume from the snapshot via Fly API
+ * 4. Checks the key again before swapping the volume reference in DO state
+ * 5. Starts the machine with the restored volume
  *
  * The old volume is NOT deleted — it's retained for admin revert via Volume Reassociation.
  *
@@ -131,20 +130,12 @@ export async function handleSnapshotRestoreQueue(
         value: message.attempts,
       });
 
-      // Step 1: Stop the machine if running
-      try {
-        await stub.stop({ reason: 'snapshot_restore' });
-      } catch (err) {
-        // stop() no-ops for non-running statuses, but may throw for unprovisioned
-        console.warn('[queue] Stop during restore (non-fatal):', err);
-      }
-
-      // Step 2: Destroy the machine to release the old volume's attachment.
+      // Destroy the machine to release the old volume's attachment.
       // Fly only clears attached_machine_id when the machine is destroyed.
       // start() will create a fresh machine with the new volume mount.
       await stub.destroyMachineForRestore();
 
-      // Step 3: Create new volume from snapshot via Fly API (or reuse from a prior failed attempt)
+      // Create new volume from snapshot via Fly API (or reuse from a prior failed attempt).
       const flyAppName = status.flyAppName ?? env.FLY_APP_NAME;
       const apiToken = flyAppName && (await readProviderSecret(env, 'FLY_API_TOKEN'));
       if (!flyAppName || !apiToken) {
@@ -181,10 +172,10 @@ export async function handleSnapshotRestoreQueue(
       // Persist the new volume ID before swapping so retries can find it
       await stub.setPendingRestoreVolumeId(newVolume.id);
 
-      // Step 4: Swap volume in DO state (also persists previousVolumeId for revert path)
+      // Swap volume in DO state (also persists previousVolumeId for revert path).
       await stub.completeSnapshotRestore(newVolume.id, newVolume.region);
 
-      // Step 5: Start the machine with the restored volume (creates a fresh machine)
+      // Start the machine with the restored volume (creates a fresh machine).
       try {
         await stub.start(userId, { reason: 'snapshot_restore' });
         console.log(`[queue] Machine started after restore for user=${userId}`);

@@ -8,7 +8,7 @@ type RestartFailure = {
   error: string;
 };
 
-function createRestartHarness(result: RestartFailure, useSts = false) {
+function createRestartHarness(result: RestartFailure) {
   const restartMachine = vi.fn().mockResolvedValue(result);
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => {
@@ -20,8 +20,6 @@ function createRestartHarness(result: RestartFailure, useSts = false) {
   return {
     app,
     env: {
-      GATEWAY_TOKEN_SECRET: 'legacy-gateway-fixture',
-      ...(useSts ? { PROVIDER_SECRETS_SOURCE: 'sts' } : {}),
       KILOCLAW_INSTANCE: {
         idFromName: (id: string) => id,
         get: () => ({ restartMachine }),
@@ -31,8 +29,8 @@ function createRestartHarness(result: RestartFailure, useSts = false) {
   };
 }
 
-async function postRestart(path: string, result: RestartFailure, useSts = false) {
-  const { app, env, restartMachine } = createRestartHarness(result, useSts);
+async function postRestart(path: string, result: RestartFailure) {
+  const { app, env, restartMachine } = createRestartHarness(result);
   const response = await app.request(
     path,
     {
@@ -48,18 +46,16 @@ async function postRestart(path: string, result: RestartFailure, useSts = false)
 
 describe('admin machine restart route failures', () => {
   it.each(['/api/admin/machine/restart', '/api/admin/gateway/restart'])(
-    'refuses %s before scheduling when the selected signing key is unavailable',
+    'returns retryable 503 from the DO for %s',
     async path => {
-      const { response, restartMachine } = await postRestart(
-        path,
-        { success: false, error: 'Unexpected restart' },
-        true
-      );
+      const { response } = await postRestart(path, {
+        success: false,
+        error: 'GATEWAY_TOKEN_SECRET is not configured',
+      });
 
       expect(response.status).toBe(503);
       expect(response.headers.get('Retry-After')).toBe('5');
       await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
-      expect(restartMachine).not.toHaveBeenCalled();
     }
   );
 

@@ -270,7 +270,7 @@ describe('POST /api/internal/bot-token', () => {
         ].map(async headers => POST(createRequest(BENCHMARK_BODY, await headers)))
       );
       expect(responses.map(response => response.status)).toEqual([
-        403, 403, 403, 401, 400, 401, 401,
+        403, 403, 403, 401, 400, 401, 403,
       ]);
       delete process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH;
       expect((await POST(createRequest(BENCHMARK_BODY, valid))).status).toBe(401);

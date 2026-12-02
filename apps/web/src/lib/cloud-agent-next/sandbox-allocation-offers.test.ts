@@ -166,11 +166,12 @@ it('refuses a UTS access denial without falling back to the control token', asyn
 });
 
 it.each([
-  ['unset', undefined, organizationId, ctx],
-  ['nonexact selector', 'UTS', organizationId, ctx],
-  ['personal owner', 'uts', undefined, ctx],
-  ['legacy browser or bearer', 'uts', organizationId, { user, headersList: new Headers() }],
-] as const)('keeps the existing control mint for %s', async (_name, value, orgId, context) => {
+  ['unset', undefined, organizationId, 'request'],
+  ['nonexact selector', 'UTS', organizationId, 'request'],
+  ['personal owner', 'uts', undefined, 'request'],
+  ['legacy browser or bearer', 'uts', organizationId, 'legacy'],
+] as const)('keeps the existing control mint for %s', async (_name, value, orgId, kind) => {
+  const context = kind === 'request' ? ctx : { user, headersList: new Headers() };
   if (value === undefined) delete process.env[flag];
   else process.env[flag] = value;
   mockLegacyOptions.mockResolvedValue(capabilities);

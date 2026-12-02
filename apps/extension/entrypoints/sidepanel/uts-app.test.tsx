@@ -53,8 +53,13 @@ vi.mock('@/src/shared/uts-session', () => ({
 }));
 
 vi.mock('./auth-views', () => ({
-  SignedInView: ({ auth }: { auth: { userEmail?: string } }) => (
-    <div>{`signed in as ${auth.userEmail ?? 'unknown'}`}</div>
+  SignedInView: ({ auth, onSignOut }: { auth: { userEmail?: string }; onSignOut: () => void }) => (
+    <div>
+      {`signed in as ${auth.userEmail ?? 'unknown'}`}
+      <button onClick={onSignOut} type="button">
+        Sign out
+      </button>
+    </div>
   ),
 }));
 

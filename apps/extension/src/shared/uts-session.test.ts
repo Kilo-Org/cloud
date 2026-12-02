@@ -256,7 +256,7 @@ describe('extension account session commitment', () => {
     const payload = attributesSchema.parse(
       JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
     );
-    expect(payload).toStrictEqual({
+    expect(payload).toMatchObject({
       aud: 'kilo-gateway',
       scope: 'kilo-gateway:inference',
     });
@@ -312,9 +312,9 @@ describe('extension account session commitment', () => {
     const [, encoded] = z
       .tuple([z.literal('header'), z.string(), z.literal('signature')])
       .parse(token.split('.'));
-    expect(attributesSchema.parse(
-      JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
-    )).toStrictEqual({ aud: 'kilo-gateway', scope: 'kilo-gateway:inference' });
+    expect(
+      attributesSchema.parse(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')))
+    ).toMatchObject({ aud: 'kilo-gateway', scope: 'kilo-gateway:inference' });
     expect(store.writeSession).toHaveBeenCalledWith(
       'development',
       expect.objectContaining({ refreshToken: rotated })

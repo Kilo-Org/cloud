@@ -44,7 +44,8 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
       if (active.current) {
         setEntry({
           kind: 'next',
-          legacyDetected: hasUtsSession ? false : legacyAuth !== null,
+          legacyDetected:
+            hasUtsSession ? false : legacyAuth !== undefined && legacyAuth !== null,
         });
       }
     },

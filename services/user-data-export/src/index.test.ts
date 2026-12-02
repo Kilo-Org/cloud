@@ -494,40 +494,35 @@ describe('export download signing', () => {
     const start = Date.parse('2026-08-09T03:00:00.000Z');
     const exportExpiresAt = new Date(start + 290_000).toISOString();
     vi.useFakeTimers({ now: start });
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const { request, env } = await pipelineDownload(exportExpiresAt, () => {
       vi.setSystemTime(start + 200_000);
     });
-    try {
-      const response = await worker.fetch(request, env, invocationContext());
-      expect(response.status).toBe(200);
-      const { downloadUrl, expiresAt } = (await response.json()) as {
-        downloadUrl: string;
-        expiresAt: string;
-      };
-      const signed = new URL(downloadUrl);
-      const signedDate = signed.searchParams.get('X-Amz-Date');
-      expect(signedDate).toBe('20260809T030320Z');
-      expect(signed.searchParams.get('X-Amz-Expires')).toBe('90');
-      expect(expiresAt).toBe('2026-08-09T03:04:50.000Z');
-      const isoDate = `${signedDate?.slice(0, 4)}-${signedDate?.slice(4, 6)}-${signedDate?.slice(
-        6,
-        8
-      )}T${signedDate?.slice(9, 11)}:${signedDate?.slice(11, 13)}:${signedDate?.slice(13, 15)}Z`;
-      expect(Date.parse(isoDate) + Number(signed.searchParams.get('X-Amz-Expires')) * 1000).toBe(
-        Date.parse(expiresAt)
-      );
-      expect(Date.parse(expiresAt)).toBeLessThanOrEqual(Date.parse(exportExpiresAt));
-    } finally {
-      log.mockRestore();
-    }
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(200);
+    const { downloadUrl, expiresAt } = (await response.json()) as {
+      downloadUrl: string;
+      expiresAt: string;
+    };
+    const signed = new URL(downloadUrl);
+    const signedDate = signed.searchParams.get('X-Amz-Date');
+    expect(signedDate).toBe('20260809T030320Z');
+    expect(signed.searchParams.get('X-Amz-Expires')).toBe('90');
+    expect(expiresAt).toBe('2026-08-09T03:04:50.000Z');
+    const isoDate = `${signedDate?.slice(0, 4)}-${signedDate?.slice(4, 6)}-${signedDate?.slice(
+      6,
+      8
+    )}T${signedDate?.slice(9, 11)}:${signedDate?.slice(11, 13)}:${signedDate?.slice(13, 15)}Z`;
+    expect(Date.parse(isoDate) + Number(signed.searchParams.get('X-Amz-Expires')) * 1000).toBe(
+      Date.parse(expiresAt)
+    );
+    expect(Date.parse(expiresAt)).toBeLessThanOrEqual(Date.parse(exportExpiresAt));
   });
 
   it('refuses when the export expires while the signing key is read', async () => {
     const start = Date.parse('2026-08-09T03:00:00.000Z');
     const exportExpiresAt = new Date(start + 10_000).toISOString();
     vi.useFakeTimers({ now: start });
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { request, env, exportId } = await pipelineDownload(exportExpiresAt, () => {
       vi.setSystemTime(start + 11_000);
     });

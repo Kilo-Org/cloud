@@ -48,6 +48,7 @@ import {
 } from '@kilocode/web-shared/lib/email-address';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { resolveEffectiveOrganizationSsoPolicy } from './organization-sso-policy';
+import { loadEffectiveMembershipRows } from './effective-membership';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
 import {
   classifyOrganizationEntitlement,
@@ -592,7 +593,13 @@ export async function updateUserRoleInOrganization(
   options?: {
     tx?: DrizzleTransaction;
     afterUpdate?: (tx: DrizzleTransaction) => Promise<void>;
-    authorization?: { actorId: string; check: (lockedRole: OrganizationRole) => Promise<void> };
+    authorization?: {
+      actorId: string;
+      check: (
+        lockedRole: OrganizationRole,
+        actorRoles: { role: OrganizationRole }[]
+      ) => Promise<void>;
+    };
   }
 ): Promise<{
   success: boolean;
@@ -606,13 +613,24 @@ export async function updateUserRoleInOrganization(
   const readLockedMember = async (tx: DrizzleTransaction) => {
     const authorization = options?.authorization;
     if (authorization) {
-      const [organization] = await tx
-        .select({ parent: organizations.parent_organization_id })
+      const id = organizationId.toLowerCase();
+      const fields = {
+        id: organizations.id,
+        parent: organizations.parent_organization_id,
+        deletedAt: organizations.deleted_at,
+      };
+      const [before] = await tx.select(fields).from(organizations).where(eq(organizations.id, id));
+      if (!before) return;
+      const ids = before.parent ? [id, before.parent] : [id];
+      const locked = await tx
+        .select(fields)
         .from(organizations)
-        .where(eq(organizations.id, organizationId))
+        .where(inArray(organizations.id, ids))
+        .orderBy(organizations.id)
         .for('update');
-      await lockOrganizationMembershipMutation(tx, organizationId, userId);
-      const ids = organization?.parent ? [organizationId, organization.parent] : [organizationId];
+      const current = locked.find(row => row.id === id);
+      if (!current || current.deletedAt || current.parent !== before.parent) return;
+      await lockOrganizationMembershipMutation(tx, id, userId);
       const rows = await tx
         .select({
           role: organization_memberships.role,
@@ -631,7 +649,12 @@ export async function updateUserRoleInOrganization(
       const member = rows.find(
         row => row.orgId === organizationId.toLowerCase() && row.userId === userId
       );
-      if (member) await authorization.check(member.role);
+      if (member) {
+        await authorization.check(
+          member.role,
+          await loadEffectiveMembershipRows(authorization.actorId, id, tx)
+        );
+      }
       return member;
     }
     await lockOrganizationMembershipMutation(tx, organizationId, userId);

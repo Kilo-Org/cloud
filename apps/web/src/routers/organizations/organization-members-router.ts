@@ -128,15 +128,21 @@ const OWNER_AUTHORITY_MESSAGE = 'Only an organization owner can manage owners';
 async function requireOwnerAuthority(
   ctx: OrganizationAccessContext,
   organizationId: string,
-  target: { currentRole?: OrganizationRole | null; nextRole?: OrganizationRole | null }
+  target: { currentRole?: OrganizationRole | null; nextRole?: OrganizationRole | null },
+  actorRoles?: { role: OrganizationRole }[]
 ): Promise<void> {
-  const actorRole = await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+  const actorRole = await ensureOrganizationAccess(
+    ctx,
+    organizationId,
+    ORGANIZATION_MANAGE_ROLES,
+    actorRoles
+  );
   if (actorRole === 'owner') return;
   if (target.currentRole !== 'owner' && target.nextRole !== 'owner') return;
   if (
     ctx.user.is_admin &&
     !isSupportAccessEnabled() &&
-    (await ensureOrganizationAccess(ctx, organizationId, ['owner'])) === 'owner'
+    (await ensureOrganizationAccess(ctx, organizationId, ['owner'], actorRoles)) === 'owner'
   ) {
     return;
   }
@@ -386,17 +392,25 @@ export const organizationsMembersRouter = createTRPCRouter({
       // membership and rechecks the same authority against the locked role, so
       // a target promoted to owner before the plan cannot be demoted by an
       // admin who was cleared only for the former role.
-      const authorizeLockedRole = async (lockedRole: OrganizationRole) => {
+      const authorizeLockedRole = async (
+        lockedRole: OrganizationRole,
+        actorRoles: { role: OrganizationRole }[]
+      ) => {
         if (lockedRole !== targetMember.role) {
           throw new TRPCError({
             code: 'CONFLICT',
             message: 'Member role changed; retry the operation',
           });
         }
-        await requireOwnerAuthority(ctx, organizationId, {
-          currentRole: lockedRole,
-          nextRole: role,
-        });
+        await requireOwnerAuthority(
+          ctx,
+          organizationId,
+          {
+            currentRole: lockedRole,
+            nextRole: role,
+          },
+          actorRoles
+        );
       };
 
       return runElevatedOrganizationWrite(

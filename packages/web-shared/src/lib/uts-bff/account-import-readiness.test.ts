@@ -28,15 +28,18 @@ it('requires the exact UTS readiness contract under the authority scope', async 
   );
 });
 
-it('sends an authenticated heartbeat only to the write endpoint', async () => {
-  const fetcher = jest.fn(async () => Response.json({ outcome: 'ready' }));
+it('accepts only a heartbeat echo for the exact generation and cutoff', async () => {
+  const request = { accept_by: 12345, generation: 72 };
+  const fetcher = jest.fn(async () => Response.json({ ready: true, ...request }));
   const pulse = createUtsAuthorityHeartbeat(issuer, async () => 'synthetic', fetcher);
-  expect(await pulse(AbortSignal.timeout(1000))).toBe(true);
+  expect(await pulse(AbortSignal.timeout(1000), request)).toBe('accepted');
+  fetcher.mockResolvedValueOnce(Response.json({ ready: true, ...request, generation: 71 }));
+  expect(await pulse(AbortSignal.timeout(1000), request)).toBeUndefined();
   expect(fetcher).toHaveBeenCalledWith(
     new URL('/internal/authority/readiness/heartbeat', issuer),
     expect.objectContaining({
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify(request),
       headers: { Authorization: 'Bearer synthetic', 'Content-Type': 'application/json' },
       redirect: 'error',
     })

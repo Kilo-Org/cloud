@@ -1,11 +1,17 @@
 import 'server-only';
 import { sql } from 'drizzle-orm';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_organization_authority_intents,
 } from '@kilocode/db/schema';
-import { UTS_INTERNAL_AUDIENCE, UTS_SUBJECT_OPERATIONS } from '@kilocode/uts-contracts';
+import {
+  UTS_INTERNAL_AUDIENCE,
+  UTS_SUBJECT_OPERATIONS,
+  UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS,
+  UTS_WEB_HEARTBEAT_MAX_WINDOW_MS,
+} from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { sendUtsAuthorityHeartbeat } from './account-operator';
@@ -28,23 +34,52 @@ export async function renewWebAuthorityReadiness(
   verifyScopes = checkSenderScopes,
   heartbeat = sendUtsAuthorityHeartbeat
 ): Promise<boolean> {
-  if (signal.aborted) return false;
+  return (
+    (await withWebAuthorityReadiness(
+      signal,
+      async () => true,
+      undefined,
+      verifyScopes,
+      heartbeat
+    )) === true
+  );
+}
+
+export async function withWebAuthorityReadiness<T>(
+  signal: AbortSignal,
+  guarded: () => Promise<T>,
+  allowed?: { stream: 'organization' | 'user'; intentId: string },
+  verifyScopes = checkSenderScopes,
+  heartbeat = sendUtsAuthorityHeartbeat
+): Promise<T | undefined> {
+  if (signal.aborted) return;
   await verifyScopes();
-  // The emptiness read and the heartbeat are one fenced generation. A writer
-  // holds the shared fence until it commits; renewal takes it exclusive, so no
-  // intent or outbox row can appear between the read and the acceptance, and a
-  // renewal that returned false never publishes a later one.
   return db.transaction(async tx => {
     await lockWebAuthoritySenderFence(tx);
-    const { rows } = await tx.execute<{ settled: boolean }>(sql`
+    const exclude = (
+      stream: 'organization' | 'user',
+      intent:
+        | typeof uts_web_authority_intents.intent_id
+        | typeof uts_web_organization_authority_intents.intent_id
+    ) => (allowed?.stream === stream ? sql`WHERE ${intent} <> ${allowed.intentId}` : sql``);
+    const { rows } = await tx.execute<{ settled: boolean; generation: string }>(sql`
       SELECT NOT (
         EXISTS (SELECT 1 FROM ${uts_web_authority_outbox}) OR
-        EXISTS (SELECT 1 FROM ${uts_web_authority_intents}) OR
-        EXISTS (SELECT 1 FROM ${uts_web_organization_authority_intents})
-      ) AS settled
+        EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude('user', uts_web_authority_intents.intent_id)}) OR
+        EXISTS (SELECT 1 FROM ${uts_web_organization_authority_intents} ${exclude('organization', uts_web_organization_authority_intents.intent_id)})
+      ) AS settled, txid_current()::text AS generation
     `);
-    // Never refresh from an empty claim alone: leases, backoff and quarantines are invisible to it.
-    // Failure stops renewal; existing UTS freshness expires on its original deadline.
-    return rows[0]?.settled === true && !signal.aborted && heartbeat(signal);
+    const state = rows[0];
+    if (!state?.settled || signal.aborted) return;
+    const accept_by =
+      Date.now() + UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS;
+    const result = await heartbeat(signal, { accept_by, generation: Number(state.generation) });
+    if (result === undefined) {
+      // A lost response cannot prove the receiver did not renew. Never release
+      // the writer fence while that in-flight renewal could still be fresh.
+      await sleep(Math.max(0, accept_by + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS - Date.now()));
+    }
+    if (result !== 'accepted' || signal.aborted || Date.now() >= accept_by) return;
+    return guarded();
   });
 }

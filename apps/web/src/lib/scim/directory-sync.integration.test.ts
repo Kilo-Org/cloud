@@ -601,13 +601,18 @@ describe('upsertDirectorySubOrganization', () => {
         source_version: 1,
         hold_required: true,
       });
-      await expect(
-        upsertDirectorySubOrganization(directoryGroupId, {
+      const response = await putSubOrganization(
+        directoryRequest({
           directoryId: otherDirectoryId,
           directoryIdpId,
           name: 'Moved group',
-        })
-      ).rejects.toThrow('SSO changes are paused');
+        }),
+        { params: Promise.resolve({ directoryGroupId }) }
+      );
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({
+        code: 'held_organization_rebind_unsupported',
+      });
       const [child] = await db.select().from(organizations).where(eq(organizations.id, childId));
       expect(child.parent_organization_id).toBe(rootId);
     } finally {

@@ -16,6 +16,7 @@ import {
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { AUTHORITY_HOLD_MAX_EFFECTS } from '@kilocode/uts-contracts';
 import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
@@ -23,9 +24,13 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import {
   assertNoHeldOrganizationAuthority,
+  lockOrganizationAuthorityBinding,
+  readOrganizationAuthorityBinding,
   requiresWebOrganizationAuthorityHold,
+  WebOrganizationAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { lookupSso } from '@/lib/organizations/workos-authority';
+import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { randomUUID } from 'node:crypto';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -44,7 +49,7 @@ import {
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { OrganizationAuthorityEffect } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
-import { and, eq, inArray, isNotNull, isNull, or, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import {
@@ -518,7 +523,15 @@ export async function upsertDirectorySubOrganization(
         child.directory_id !== input.directoryId ||
         child.directory_idp_id !== input.directoryIdpId
       ) {
-        await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
+        try {
+          await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
+        } catch (error) {
+          if (!(error instanceof WebOrganizationAuthorityHoldUnavailable)) throw error;
+          throw new DirectorySyncConflictError(
+            'held_organization_rebind_unsupported',
+            'Cannot rebind a directory group with enrolled SSO authority; an operator must resolve the binding'
+          );
+        }
       }
 
       const { rowCount } = await tx
@@ -738,6 +751,7 @@ async function applyDirectoryUserChanges(
   const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
   const changes: Partial<typeof kilocode_users.$inferInsert> = {};
   let movedMailbox = false;
+  let held = false;
   let proof: DirectoryMailboxProof | undefined;
 
   if (displayName !== '' && displayName !== bound.name) {
@@ -747,15 +761,8 @@ async function applyDirectoryUserChanges(
   // Case-insensitive: the stored spelling is authoritative, so a change that
   // only differs in case is not a move to a different mailbox.
   if (input.email.toLowerCase() !== bound.email.toLowerCase()) {
-    proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
-
-    const holder = await findUserByNormalizedEmail(input.email);
-    if (holder && holder.id !== bound.id) {
-      throw new DirectorySyncConflictError(
-        'address_held_by_another_account',
-        `Cannot move directory user ${externalId} to an address another Kilo account already holds`
-      );
-    }
+    held = await requiresWebAuthorityHold(bound.id);
+    proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email, held);
 
     movedMailbox = true;
     changes.google_user_email = input.email;
@@ -789,8 +796,11 @@ async function applyDirectoryUserChanges(
     }
     return updated.rowCount === 1;
   };
-  if (!effect || !(await requiresWebAuthorityHold(bound.id))) {
-    await db.transaction(apply);
+  if (!effect || !held) {
+    await db.transaction(async tx => {
+      if (effect) await assertPrimaryMailboxAvailable(tx, bound.id, input.email);
+      return apply(tx);
+    });
     return;
   }
 
@@ -828,6 +838,7 @@ async function applyDirectoryUserChanges(
           owner.id,
           owner.domain,
           owner.externalOrgId,
+          proof.sourceVersion ?? null,
           externalId,
           bound.email,
           input.email,
@@ -882,7 +893,8 @@ async function applyDirectoryUserChanges(
  */
 async function assertDirectoryOwnsEmailDomain(
   directoryId: string,
-  email: string
+  email: string,
+  requireStable = false
 ): Promise<DirectoryMailboxProof> {
   const emailDomain = getLowerDomainFromEmail(email);
 
@@ -927,6 +939,9 @@ async function assertDirectoryOwnsEmailDomain(
     );
   }
 
+  const sourceVersion = requireStable
+    ? ((await readOrganizationAuthorityBinding(owner.id))?.sourceVersion ?? null)
+    : undefined;
   const policy = await resolveEffectiveOrganizationSsoPolicy(owner.id);
   if (policy.status === 'misconfigured') {
     // Fails closed even though a DNS-verified domain might match: an ambiguous
@@ -942,10 +957,17 @@ async function assertDirectoryOwnsEmailDomain(
     return {
       ownerId: owner.id,
       ownerDomain: policy.domain,
+      sourceVersion,
       externalOrgId: owner.externalOrgId,
       verifiedDomains: [],
       emailDomain,
     };
+  }
+  if (requireStable) {
+    throw new DirectorySyncConflictError(
+      'held_mailbox_requires_captured_domain',
+      `Directory ${directoryId} must capture ${emailDomain} before moving an enrolled mailbox`
+    );
   }
 
   // Otherwise the address is allowed only by a DNS-verified organization
@@ -1017,6 +1039,7 @@ export type DirectoryMailboxProof = {
   ownerDomain: string | null;
   externalOrgId: string | null;
   verifiedDomains: readonly string[];
+  sourceVersion?: number | null;
   emailDomain: string;
 };
 
@@ -1042,21 +1065,20 @@ export async function assertDirectoryMailboxProof(
   ) {
     throw new WebAuthorityHoldUnavailable();
   }
-  const normalized = normalizeEmail(email);
-  const [holder] = await tx
-    .select({ id: kilocode_users.id })
-    .from(kilocode_users)
-    .where(
-      or(
-        eq(kilocode_users.normalized_email, normalized),
-        and(
-          isNull(kilocode_users.normalized_email),
-          sql`lower(${kilocode_users.google_user_email}) = lower(${email.trim()})`
-        )
-      )
-    )
-    .for('update');
-  if (holder && holder.id !== subject) {
+  if (proof.sourceVersion !== undefined) {
+    const source = await lockOrganizationAuthorityBinding(tx, lockedOwner.id);
+    if ((source?.sourceVersion ?? null) !== proof.sourceVersion)
+      throw new WebAuthorityHoldUnavailable();
+  }
+  await assertPrimaryMailboxAvailable(tx, subject, email);
+}
+
+async function assertPrimaryMailboxAvailable(
+  tx: DrizzleTransaction,
+  subject: string,
+  email: string
+) {
+  if (await lockAndFindConflictingPrimaryMailbox(tx, email, normalizeEmail(email), subject)) {
     throw new DirectorySyncConflictError(
       'address_held_by_another_account',
       `Cannot move directory user ${subject} to an address another Kilo account already holds`
@@ -1368,27 +1390,55 @@ export async function revokeAllDirectoryMemberships(
           eq(organization_memberships.kilo_user_id, user.id)
         )
       );
-  const memberships = await readMemberships(db);
+  const lockAndRead = async (tx: DrizzleTransaction, held = false) => {
+    const [bound] = await tx
+      .select({ externalId: kilocode_users.external_id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id))
+      .for('update');
+    if (bound?.externalId !== externalId) return { current: [], groups: [], parents: [] };
 
-  const groups = memberships.filter(row => row.directoryGroupId !== null);
+    const candidates = await readMemberships(tx);
+    if (
+      held &&
+      candidates.filter(row => row.directoryGroupId !== null || row.parent === null).length >
+        AUTHORITY_HOLD_MAX_EFFECTS
+    ) {
+      throw new DirectorySyncConflictError(
+        'held_membership_removal_limit_exceeded',
+        'Directory membership removal exceeds the supported hold size; an operator must resolve the memberships'
+      );
+    }
+    const ids = [
+      ...new Set(candidates.flatMap(row => (row.parent ? [row.id, row.parent] : [row.id]))),
+    ].sort();
+    if (ids.length === 0) return { current: [], groups: [], parents: [] };
+    await lockOrganizationHierarchyMutations(tx, ids);
+    await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(inArray(organizations.id, ids))
+      .orderBy(organizations.id)
+      .for('update');
+    for (const id of ids) await lockOrganizationMembershipMutation(tx, id, user.id);
 
-  // Parents of the groups being left, plus this directory's own organization
-  // when the user is directly a member of it — the latter is the only candidate
-  // left once the groups themselves are gone. `parent_organization_id IS NULL`
-  // is what identifies the owner: a sub-organization inherits the same
-  // `directory_id`, so the column alone does not.
-  const candidateParents = new Set<string>();
-  for (const group of groups) {
-    if (group.parent !== null) candidateParents.add(group.parent);
-  }
-  for (const row of memberships) {
-    if (row.parent === null) candidateParents.add(row.id);
-  }
-
-  // Sorted so the work, the log, and the response are the same on every run;
-  // the order itself carries no meaning.
-  let groupIds = groups.map(row => row.id).toSorted();
-  let parentIds = [...candidateParents].toSorted();
+    const current = await readMemberships(tx);
+    const locked = new Set(ids);
+    if (current.some(row => !locked.has(row.id) || (row.parent && !locked.has(row.parent)))) {
+      throw new WebAuthorityHoldUnavailable();
+    }
+    return {
+      current,
+      groups: current
+        .filter(row => row.directoryGroupId !== null)
+        .map(row => row.id)
+        .sort(),
+      parents: current
+        .filter(row => row.parent === null)
+        .map(row => row.id)
+        .sort(),
+    };
+  };
 
   // One transaction for every row deletion. Each removal in its own
   // transaction, with no `txn`, also awaits an outbound session-invalidation
@@ -1396,10 +1446,14 @@ export async function revokeAllDirectoryMemberships(
   // request budget — which it reads as `unavailable` and retries, re-walking
   // the groups that remain. Sharing the transaction keeps the network work out
   // of the loop; it runs once per organization after commit.
-  const revoke = async (txn: DrizzleTransaction, captureAuthority = true) => {
+  const revoke = async (
+    txn: DrizzleTransaction,
+    { groups, parents }: { groups: readonly string[]; parents: readonly string[] },
+    captureAuthority: boolean
+  ) => {
     const revoked: string[] = [];
 
-    for (const group of groupIds) {
+    for (const group of groups) {
       const { rowCount } = await removeUserFromOrganization(
         group,
         user.id,
@@ -1416,7 +1470,7 @@ export async function revokeAllDirectoryMemberships(
     // parent membership alive. A sub-organization with no directory binding
     // does not: `revokeParentWhenLastGroupLeft` counts only rows carrying a
     // `directory_group_id`, which is what rule 4 requires.
-    for (const parent of parentIds) {
+    for (const parent of parents) {
       if (
         await revokeParentWhenLastGroupLeft(parent, user.id, {
           directoryId: input.directoryId,
@@ -1435,57 +1489,27 @@ export async function revokeAllDirectoryMemberships(
       kind: 'membership' as const,
       body: { app_organization_id: id, role: null, actor: 'system:membership-removed' },
     }));
+  let heldPlan: { groups: readonly string[]; parents: readonly string[] } | undefined;
   const revokedOrganizationIds = (await requiresWebAuthorityHold(user.id))
     ? ((await runHeldWebAuthorityMutation({
         subject: user.id,
         async plan(tx) {
-          const [bound] = await tx
-            .select({ externalId: kilocode_users.external_id })
-            .from(kilocode_users)
-            .where(eq(kilocode_users.id, user.id))
-            .for('update');
-          if (bound?.externalId !== externalId) throw new WebAuthorityHoldUnavailable();
-          const candidates = await readMemberships(tx);
-          const candidateIds = [
-            ...new Set(candidates.flatMap(row => (row.parent ? [row.id, row.parent] : [row.id]))),
-          ].sort();
-          // #13514's rebind writer moves a group between roots under the
-          // hierarchy keys and the organization rows, in that order. Take both
-          // before the directory-scoped read, so a group that moves now is seen
-          // at its new binding; the memberships themselves stay fenced below.
-          await lockOrganizationHierarchyMutations(tx, candidateIds);
-          if (candidateIds.length > 0) {
-            await tx
-              .select({ id: organizations.id })
-              .from(organizations)
-              .where(inArray(organizations.id, candidateIds))
-              .orderBy(organizations.id)
-              .for('update');
+          const plan = await lockAndRead(tx, true);
+          const ids = [...plan.groups, ...plan.parents];
+          if (ids.length > AUTHORITY_HOLD_MAX_EFFECTS) {
+            throw new DirectorySyncConflictError(
+              'held_membership_removal_limit_exceeded',
+              'Directory membership removal exceeds the supported hold size; an operator must resolve the memberships'
+            );
           }
-          for (const id of candidateIds) {
-            await lockOrganizationMembershipMutation(tx, id, user.id);
-          }
-          const current = await readMemberships(tx);
-          const locked = new Set(candidateIds);
-          if (current.some(row => !locked.has(row.id) || (row.parent && !locked.has(row.parent)))) {
-            throw new WebAuthorityHoldUnavailable();
-          }
-          groupIds = current
-            .filter(row => row.directoryGroupId !== null)
-            .map(row => row.id)
-            .sort();
-          parentIds = current
-            .filter(row => row.parent === null)
-            .map(row => row.id)
-            .sort();
-          const ids = [...groupIds, ...parentIds];
+          heldPlan = plan;
           return ids.length
             ? {
                 mutation: [
                   'scim-revoke-all',
                   externalId,
                   input.directoryId,
-                  ...current
+                  ...plan.current
                     .toSorted((a, b) => a.id.localeCompare(b.id))
                     .flatMap(row => [row.id, row.parent, row.directoryGroupId]),
                 ],
@@ -1494,11 +1518,12 @@ export async function revokeAllDirectoryMemberships(
             : null;
         },
         async apply(tx) {
-          const value = await revoke(tx, false);
+          if (!heldPlan) throw new WebAuthorityHoldUnavailable();
+          const value = await revoke(tx, heldPlan, false);
           return { value, effects: effects(value) };
         },
       })) ?? [])
-    : await db.transaction(revoke);
+    : await db.transaction(async tx => revoke(tx, await lockAndRead(tx), true));
 
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal

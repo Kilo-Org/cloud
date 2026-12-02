@@ -41,6 +41,7 @@ import {
   runHeldWebOrganizationAuthorityMutation,
   type OrganizationAuthorityMutation,
 } from './web-organization-authority-hold';
+import { withWebAuthorityReadiness } from './web-authority-readiness';
 
 type Effect = AuthorityHoldPrepare['effects'][number];
 const HoldPlanSchema = AuthorityHoldPrepareSchema.safeExtend({
@@ -53,10 +54,16 @@ const HoldPlanSchema = AuthorityHoldPrepareSchema.safeExtend({
     plan.effects.length <= AUTHORITY_HOLD_CHUNK_SIZE ||
     plan.effects.every(effect => effect.kind === 'membership' && effect.body.role === null)
 );
+const MultipartSchema = z.strictObject({
+  parts: z.array(z.string()).min(2),
+  nextOffset: z.number().int().nonnegative(),
+});
+type Multipart = z.infer<typeof MultipartSchema>;
 const HoldProgressSchema = z
   .strictObject({
     prepare: HoldPlanSchema,
     acknowledged: z.number().int().nonnegative(),
+    multipart: MultipartSchema.optional(),
   })
   .refine(progress => progress.acknowledged <= progress.prepare.effects.length);
 export type WebAuthorityHoldTransport = {
@@ -166,37 +173,46 @@ export function createWebAuthorityHoldTransport({
 
 async function prepareHold(
   transport: WebAuthorityHoldTransport,
-  request: AuthorityHoldPrepare
+  request: AuthorityHoldPrepare,
+  multipart: Multipart | undefined,
+  stage: (nextOffset: number) => Promise<boolean>
 ): Promise<AuthorityHoldAnswer | null> {
   const { effects, ...reference } = request;
-  if (effects.length <= AUTHORITY_HOLD_CHUNK_SIZE) return transport.command('prepare', request);
-
-  const parts: string[] = [];
-  for (let offset = 0; offset < effects.length; offset += AUTHORITY_HOLD_CHUNK_SIZE) {
-    parts.push(JSON.stringify(effects.slice(offset, offset + AUTHORITY_HOLD_CHUNK_SIZE)));
-  }
-  const plan_digest = await authorityHoldPlanDigest(parts);
-  const deadline = AbortSignal.timeout(45_000);
-  for (const [index, effects_json] of parts.entries()) {
-    if (deadline.aborted) return null;
-    const offset = index * AUTHORITY_HOLD_CHUNK_SIZE;
-    const answer = await transport.prepareChunk({
-      ...reference,
-      offset,
-      total_effects: effects.length,
-      plan_digest,
-      effects_json,
-    });
-    if (answer?.outcome === 'refused') return answer;
-    if (index === parts.length - 1) return answer?.outcome === 'staged' ? null : answer;
+  const signal = AbortSignal.timeout(45_000);
+  const send = async <T>(call: () => Promise<T>) =>
+    transport === production
+      ? ((await withWebAuthorityReadiness(signal, call, {
+          stream: 'user',
+          intentId: request.intent_id,
+        })) ?? null)
+      : call();
+  if (!multipart) return send(() => transport.command('prepare', request));
+  const plan_digest = await authorityHoldPlanDigest(multipart.parts);
+  let offset = multipart.nextOffset;
+  while (offset < effects.length && !signal.aborted) {
+    const effects_json = multipart.parts[offset / AUTHORITY_HOLD_CHUNK_SIZE];
+    if (effects_json === undefined) return null;
+    const answer = await send(() =>
+      transport.prepareChunk({
+        ...reference,
+        offset,
+        total_effects: effects.length,
+        plan_digest,
+        effects_json,
+      })
+    );
+    if (answer?.outcome !== 'staged') return answer;
     if (
-      answer?.outcome !== 'staged' ||
       answer.intent_id !== request.intent_id ||
       answer.subject !== request.subject ||
       answer.plan_digest !== plan_digest ||
-      answer.next_offset !== offset + AUTHORITY_HOLD_CHUNK_SIZE
+      answer.next_offset < offset + AUTHORITY_HOLD_CHUNK_SIZE ||
+      answer.next_offset % AUTHORITY_HOLD_CHUNK_SIZE !== 0 ||
+      answer.next_offset >= effects.length
     )
       return null;
+    offset = answer.next_offset;
+    if (!(await stage(offset))) return null;
   }
   return null;
 }
@@ -248,9 +264,10 @@ export async function runHeldWebAuthorityMutation<Result>(
   if (!webAuthorityHoldEnabled() || (transport === production && !isProduction())) {
     throw new WebAuthorityHoldUnavailable();
   }
-  if (!(await transport.ready())) throw new WebAuthorityHoldUnavailable();
+  if (transport !== production && !(await transport.ready()))
+    throw new WebAuthorityHoldUnavailable();
   const lease = randomUUID();
-  const request = await db.transaction(async tx => {
+  const reservation = await db.transaction(async tx => {
     await acquireWebAuthoritySenderFence(tx);
     const plan = await mutation.plan(tx);
     if (!plan) return null;
@@ -272,11 +289,50 @@ export async function runHeldWebAuthorityMutation<Result>(
       )
       .limit(1);
     if (older) throw new WebAuthorityHoldUnavailable();
+    const [existing] = await tx
+      .select()
+      .from(uts_web_authority_intents)
+      .where(eq(uts_web_authority_intents.subject, mutation.subject))
+      .for('update');
+    const digest = mutationDigest(plan);
+    if (existing) {
+      const progress = HoldProgressSchema.safeParse(existing.request).data;
+      const previous = progress?.prepare ?? HoldPlanSchema.safeParse(existing.request).data;
+      const custody =
+        existing.phase === 'prepared' && existing.recovery_required && mutation.beforeApply;
+      const staged = existing.phase === 'reserved' && progress?.multipart;
+      if (
+        (!custody && !staged) ||
+        !previous ||
+        previous.subject !== mutation.subject ||
+        previous.intent_id !== existing.intent_id ||
+        previous.mutation_digest !== digest ||
+        previous.predecessor_version !== version.source_version ||
+        (custody && !existing.batch_digest)
+      ) {
+        throw new WebAuthorityHoldUnavailable();
+      }
+      const reclaimed = await tx
+        .update(uts_web_authority_intents)
+        .set({ lease_id: lease, due_at: foregroundLease })
+        .where(
+          and(
+            eq(uts_web_authority_intents.intent_id, existing.intent_id),
+            lte(uts_web_authority_intents.due_at, sql<string>`clock_timestamp()`)
+          )
+        );
+      if (reclaimed.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
+      return {
+        request: previous,
+        multipart: progress?.multipart,
+        batchDigest: existing.batch_digest,
+      };
+    }
     const planned = HoldPlanSchema.safeParse({
       intent_id: randomUUID(),
       subject: mutation.subject,
       predecessor_version: version.source_version,
-      mutation_digest: mutationDigest(plan),
+      mutation_digest: digest,
       effects: plan.effects.map(({ kind, body }, index) => ({
         kind,
         body: {
@@ -288,25 +344,55 @@ export async function runHeldWebAuthorityMutation<Result>(
       })),
     }).data;
     if (!planned) throw new WebAuthorityHoldUnavailable();
+    const parts: string[] = [];
+    if (planned.effects.length > AUTHORITY_HOLD_CHUNK_SIZE) {
+      for (let offset = 0; offset < planned.effects.length; offset += AUTHORITY_HOLD_CHUNK_SIZE) {
+        parts.push(
+          JSON.stringify(planned.effects.slice(offset, offset + AUTHORITY_HOLD_CHUNK_SIZE))
+        );
+      }
+    }
+    const multipart = parts.length ? { parts, nextOffset: 0 } : undefined;
     const reserved = await tx
       .insert(uts_web_authority_intents)
       .values({
         subject: mutation.subject,
         intent_id: planned.intent_id,
         phase: 'reserved',
-        request: planned,
+        request: multipart ? { prepare: planned, acknowledged: 0, multipart } : planned,
         lease_id: lease,
         due_at: foregroundLease,
       })
       .onConflictDoNothing();
     if (reserved.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
-    return planned;
+    return { request: planned, multipart, batchDigest: null };
   });
-  if (!request) return null;
-  const prepared = await prepareHold(transport, request);
+  if (!reservation) return null;
+  const { request, multipart, batchDigest } = reservation;
   const owns = intentOwner(request.intent_id, lease);
+  const prepared = batchDigest
+    ? await transport.command('status', {
+        intent_id: request.intent_id,
+        subject: request.subject,
+        batch_digest: batchDigest,
+      })
+    : await prepareHold(transport, request, multipart, async nextOffset => {
+        if (!multipart) return false;
+        const saved = await db
+          .update(uts_web_authority_intents)
+          .set({
+            request: {
+              prepare: request,
+              acknowledged: 0,
+              multipart: { parts: multipart.parts, nextOffset },
+            },
+          })
+          .where(and(owns, leaseIsCurrent));
+        return saved.rowCount === 1;
+      });
   if (
-    request.effects.length <= AUTHORITY_HOLD_CHUNK_SIZE &&
+    !multipart &&
+    !batchDigest &&
     prepared?.outcome === 'refused' &&
     (prepared.error === 'heartbeat_stale' ||
       prepared.error === 'membership_not_ready' ||
@@ -319,15 +405,18 @@ export async function runHeldWebAuthorityMutation<Result>(
   if (
     prepared?.outcome !== 'prepared' ||
     prepared.intent_id !== request.intent_id ||
-    prepared.applied_count !== 0
+    prepared.applied_count !== 0 ||
+    (batchDigest !== null && prepared.batch_digest !== batchDigest)
   ) {
     throw new WebAuthorityHoldUnavailable();
   }
-  const acknowledged = await db
-    .update(uts_web_authority_intents)
-    .set({ phase: 'prepared', batch_digest: prepared.batch_digest })
-    .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
-  if (acknowledged.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
+  if (!batchDigest) {
+    const acknowledged = await db
+      .update(uts_web_authority_intents)
+      .set({ phase: 'prepared', batch_digest: prepared.batch_digest })
+      .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
+    if (acknowledged.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
+  }
   if (mutation.beforeApply) {
     // The provider write is irreversible and happens outside the source
     // transaction. Record custody first, so a failed or ambiguous call can
@@ -335,14 +424,7 @@ export async function runHeldWebAuthorityMutation<Result>(
     const fenced = await db
       .update(uts_web_authority_intents)
       .set({ recovery_required: true })
-      .where(
-        and(
-          owns,
-          leaseIsCurrent,
-          eq(uts_web_authority_intents.phase, 'prepared'),
-          eq(uts_web_authority_intents.recovery_required, false)
-        )
-      );
+      .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'prepared')));
     if (fenced.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
     try {
       await mutation.beforeApply();
@@ -416,7 +498,8 @@ async function claimIntent() {
       .where(
         and(
           lte(uts_web_authority_intents.due_at, sql<string>`clock_timestamp()`),
-          eq(uts_web_authority_intents.recovery_required, false)
+          eq(uts_web_authority_intents.recovery_required, false),
+          sql`NOT (${uts_web_authority_intents.phase} = 'reserved' AND ${uts_web_authority_intents.request} ? 'multipart')`
         )
       )
       .orderBy(uts_web_authority_intents.due_at, uts_web_authority_intents.subject)
@@ -435,17 +518,34 @@ async function claimIntent() {
   });
 }
 
-export async function drainWebAuthorityHold(transport = production) {
+export async function drainWebAuthorityHold(
+  transport = production,
+  reconcileDeletion?: (subject: string) => Promise<void>
+) {
   if (!webAuthorityHoldEnabled() || (transport === production && !isProduction()))
     return 'disabled';
   const row = await claimIntent();
   if (!row) {
     const [custody] = await db
-      .select({ subject: uts_web_authority_intents.subject })
+      .select({
+        subject: uts_web_authority_intents.subject,
+        phase: uts_web_authority_intents.phase,
+        due: sql<boolean>`${uts_web_authority_intents.due_at} <= clock_timestamp()`,
+      })
       .from(uts_web_authority_intents)
       .where(eq(uts_web_authority_intents.recovery_required, true))
+      .orderBy(uts_web_authority_intents.due_at)
       .limit(1);
     if (!custody) return 'idle';
+    if (custody.phase === 'committed') return 'recovery_required';
+    if (custody.phase === 'prepared' && custody.due && reconcileDeletion) {
+      try {
+        await reconcileDeletion(custody.subject);
+        return 'pending';
+      } catch {
+        return 'external_reconciliation_required';
+      }
+    }
     console.warn('[uts-web-authority] external reconciliation required', {
       subject: custody.subject,
     });

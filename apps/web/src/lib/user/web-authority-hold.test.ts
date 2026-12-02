@@ -334,7 +334,7 @@ describe('durable Web authority hold', () => {
       ...noRecoveryTransport,
       ready: async () => true,
       async command(action, request) {
-        if (action === 'prepare' && 'effects' in request) {
+        if (action === 'prepare' || action === 'status') {
           return {
             outcome: 'prepared',
             intent_id: request.intent_id,
@@ -378,6 +378,25 @@ describe('durable Web authority hold', () => {
         .where(eq(uts_web_authority_intents.subject, subject))
     ).resolves.toMatchObject([{ phase: 'prepared', recovery_required: true }]);
     expect(await mutationState(subject)).toBeNull();
+    const [original] = await db
+      .select()
+      .from(uts_web_authority_intents)
+      .where(eq(uts_web_authority_intents.subject, subject));
+    const retry = jest.fn(async () => undefined);
+    await expect(
+      drainWebAuthorityHold(transport, async id => {
+        await runHeldWebAuthorityMutation({ ...mutationFor(id), beforeApply: retry }, transport);
+      })
+    ).resolves.toBe('pending');
+    expect(retry).toHaveBeenCalledTimes(1);
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toMatchObject([
+      { intent_id: original.intent_id, phase: 'committed', recovery_required: false },
+    ]);
   });
 
   it('keeps ambiguous reservations until the receiver fences the exact delayed prepare', async () => {
@@ -432,7 +451,7 @@ describe('durable Web authority hold', () => {
 
   it('never renews readiness across a concurrent writer', async () => {
     const subject = await setup();
-    const heartbeat = jest.fn(async () => true);
+    const heartbeat = jest.fn(async () => 'accepted' as const);
     const signal = AbortSignal.timeout(5000);
     const locked = Promise.withResolvers<number>();
     const gate = Promise.withResolvers<void>();

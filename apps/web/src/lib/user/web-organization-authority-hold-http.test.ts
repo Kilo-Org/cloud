@@ -52,7 +52,18 @@ async function mint(scope: string) {
   return `${token}.${sign(null, Buffer.from(token), key).toString('base64url')}`;
 }
 const send = createOrganizationAuthorityHoldTransport(issuer, () => mint('uts:authority.sync'));
-const pulse = createUtsAuthorityHeartbeat(issuer, ({ scope }) => mint(scope));
+const sendHeartbeat = createUtsAuthorityHeartbeat(issuer, ({ scope }) => mint(scope));
+async function pulse(signal: AbortSignal) {
+  const { rows } = await db.execute<{ generation: string }>(
+    sql`SELECT txid_current()::text AS generation`
+  );
+  return (
+    (await sendHeartbeat(signal, {
+      accept_by: Date.now() + 14_750,
+      generation: Number(rows[0].generation),
+    })) === 'accepted'
+  );
+}
 
 function expire() {
   const url = new URL(process.env.UTS_WEB_ORG_HOLD_LOCAL_ADMIN_URL ?? '');

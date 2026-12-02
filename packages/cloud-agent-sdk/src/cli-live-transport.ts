@@ -2,7 +2,7 @@
  * CLI live transport - consumes a shared user web connection and translates
  * one remote CLI session into normalized transport events and commands.
  */
-import { normalizeCliEvent, isChatEvent, type NormalizedEvent } from './normalizer';
+import { normalizeCliEvent, isChatEvent, type ChatEvent, type NormalizedEvent } from './normalizer';
 import {
   replaySnapshotPage,
   replayStoredMessages,
@@ -788,9 +788,13 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         resetOwnerState(previousOwnerConnectionId);
         let resyncTimer: ReturnType<typeof setTimeout> | undefined;
         const pendingRefreshes = new Map<KiloSessionId, number>();
-        // A null entry marks a whole message; a set marks removed parts of that message.
-        const recoveringChildren = new Map<string, RecoveryRemovals>();
+        // A null removal marks a whole message; a set marks removed parts of that message.
         type RecoveryRemovals = Map<string, Set<string> | null>;
+        type PartUpdate = Extract<ChatEvent, { type: 'message.part.updated' }>;
+        const recoveringChildren = new Map<
+          string,
+          { removals: RecoveryRemovals; latestParts: Map<string, PartUpdate> }
+        >();
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
         let bufferedSessionId = config.kiloSessionId;
@@ -838,7 +842,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           sessionId = config.kiloSessionId
         ): void => {
           const isRoot = sessionId === config.kiloSessionId;
-          const recoveryRemovals = recoveringChildren.get(sessionId);
+          const recovery = recoveringChildren.get(sessionId);
+          const recoveryRemovals = recovery?.removals;
           snapshotReplayGeneration += 1;
           const expectedSnapshotReplayGeneration = snapshotReplayGeneration;
           cancelSnapshotRead();
@@ -870,6 +875,13 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             if (reportError) {
               const message = error instanceof Error ? error.message : 'Failed to fetch snapshot';
               config.onError?.(message, failure);
+            }
+            if (recovery) {
+              for (const event of recovery.latestParts.values()) {
+                const removed = recovery.removals.get(event.part.messageID);
+                if (removed !== null && !removed?.has(event.part.id)) sink.onChatEvent(event);
+              }
+              recovery.latestParts.clear();
             }
             bufferedCliEvents = [
               ...bufferedEventsFromSupersededSnapshot,
@@ -1053,15 +1065,18 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         }
 
         function recoverChild(sessionId: KiloSessionId, overflowEvent?: NormalizedEvent): void {
-          const removals = recoveringChildren.get(sessionId) ?? new Map();
-          recoveringChildren.set(sessionId, removals);
+          const recovery = recoveringChildren.get(sessionId) ?? {
+            removals: new Map(),
+            latestParts: new Map(),
+          };
+          recoveringChildren.set(sessionId, recovery);
           pendingRefreshes.set(sessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
           for (const msg of bufferedCliEvents ?? []) {
             if (msg.event === 'message.removed' || msg.event === 'message.part.removed') {
-              deliverRecoveryRemoval(removals, normalizeCliEvent(msg.event, msg.data));
+              deliverRecoveryRemoval(recovery.removals, normalizeCliEvent(msg.event, msg.data));
             }
           }
-          if (overflowEvent) deliverRecoveryRemoval(removals, overflowEvent);
+          if (overflowEvent) deliverRecoveryRemoval(recovery.removals, overflowEvent);
         }
 
         replayCurrentSnapshot(true);
@@ -1089,8 +1104,17 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 normalized.type === 'session.created' ||
                 normalized.type === 'session.updated');
             if (recovering) {
-              if (deliverRecoveryRemoval(recovering, normalized)) return;
+              if (deliverRecoveryRemoval(recovering.removals, normalized)) return;
               if (shouldBuffer) {
+                if (normalized.type === 'message.part.updated') {
+                  const latest = recovering.latestParts;
+                  latest.delete(normalized.part.id);
+                  if (latest.size >= CLI_SNAPSHOT_BUFFER_MAX_EVENTS) {
+                    const oldest = latest.keys().next();
+                    if (!oldest.done) latest.delete(oldest.value);
+                  }
+                  latest.set(normalized.part.id, normalized);
+                }
                 if (snapshotRead && msg.sessionId === bufferedSessionId) {
                   pendingRefreshes.set(bufferedSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
                 }

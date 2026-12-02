@@ -22,7 +22,7 @@ import {
 } from '@/lib/auth/token-owner';
 import { sendRefreshRequest } from '@/lib/auth/refresh-request';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
-import { getRetiredLegacyRecordKey } from '@/lib/auth/legacy-retirement';
+import { readLegacyOwnership } from '@/lib/auth/legacy-retirement';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { AUTH_TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRES_AT_KEY } from '@/lib/storage-keys';
@@ -421,7 +421,7 @@ async function doRefresh(): Promise<RefreshOutcome> {
     if (
       !MOBILE_USES_UTS &&
       getActiveToken() === null &&
-      (await getRetiredLegacyRecordKey()) !== null
+      (await readLegacyOwnership()) === 'retired'
     ) {
       return { kind: 'unreadable' };
     }

@@ -5,7 +5,9 @@ import {
   CountSurfaces,
   routerNavigate,
   segments,
+  tabsAuth,
 } from '@/components/agents/agents-tab-badge.test-helpers';
+import { MobileSessionShell } from '@/components/managed-session-shell';
 import { i18n } from '@/i18n';
 import { type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -37,6 +39,7 @@ describe('Tabs layout with the keyboard raised', () => {
   });
 
   afterEach(() => {
+    tabsAuth.utsUserId = undefined;
     // Module-level state: the wiring test installs the sheet segments and must
     // return the holder to its default however the test exits, or the remaining
     // suites render the layout in a state they were not written for.
@@ -45,6 +48,15 @@ describe('Tabs layout with the keyboard raised', () => {
       result.unmount();
     }
     mounts.length = 0;
+  });
+
+  it('renders the normal tab destinations under the hosted navigator without a legacy bearer', async () => {
+    tabsAuth.utsUserId = 'hosted-fixture';
+    const result = await renderWithProviders(createElement(MobileSessionShell, null, null));
+    mounts.push(result);
+    expect(
+      result.renderer.root.findAll(tab => isHostType(tab, 'TabScreen')).map(tab => tab.props.name)
+    ).toEqual(['(0_home)', '(2_agents)', '(4_chat)', '(3_profile)']);
   });
 
   // The wiring that hides the bar's entries under a presented form sheet: the

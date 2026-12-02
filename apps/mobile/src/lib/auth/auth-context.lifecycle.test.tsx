@@ -46,12 +46,31 @@ const identityWire = vi.hoisted(() =>
 );
 vi.mock('expo/fetch', () => ({ fetch: identityWire }));
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '1.2.3' }));
-const pushTokenLookup = vi.hoisted(() => vi.fn().mockResolvedValue({ kind: 'none' }));
-vi.mock('@/lib/notifications', () => ({ getDevicePushTokenOutcome: pushTokenLookup }));
-vi.mock('expo-router', () => ({
-  Stack: Object.assign(() => createElement('ManagedNavigator'), { Screen: () => null }),
+vi.mock('@/lib/notifications', () => ({
+  getDevicePushTokenOutcome: vi.fn().mockResolvedValue({ kind: 'none' }),
+  getInstallationPushToken: vi.fn().mockResolvedValue('fixture-installation'),
+  getPlatform: () => 'ios',
 }));
-vi.mock('@/components/app-screen-layout', () => ({ appScreenLayout: vi.fn() }));
+vi.mock('expo-router', () => ({
+  Stack: Object.assign(
+    ({
+      screenLayout,
+    }: {
+      screenLayout: (scene: {
+        route: { name: string };
+        children: React.ReactElement;
+      }) => React.ReactElement;
+    }) =>
+      screenLayout({
+        route: { name: '(tabs)' },
+        children: createElement('ManagedNavigator'),
+      }),
+    { Screen: () => null }
+  ),
+}));
+vi.mock('@/components/app-screen-layout', () => ({
+  appScreenLayout: ({ children }: { children: React.ReactNode }) => children,
+}));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: vi.fn() }));
 vi.mock('@/components/ui/button', () => ({ Button: vi.fn() }));
 vi.mock('@/components/ui/text', () => ({ Text: vi.fn() }));
@@ -3981,7 +4000,6 @@ function fixtureReconnect({
   beforeWrite?: (write: number) => Promise<void>;
 } = {}) {
   const storage = mockUtsCredentialStore(beforeWrite);
-  pushTokenLookup.mockReset().mockResolvedValue({ kind: 'none' });
   vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_GUIDED_RECONNECT', enabled ? 'true' : 'false');
   vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'false');
   storage.records.set(AUTH_TOKEN_KEY, incumbentToken);
@@ -4007,6 +4025,12 @@ function fixtureIdentity(assignedUser: string) {
       if (target.origin === 'http://localhost:3000' && token === 'Bearer fixture-profile-A') {
         return Response.json({ result: { data: { id: assignedUser } } });
       }
+    }
+    if (
+      target.pathname === '/api/trpc/user.getMyPushTokens' &&
+      token === `Bearer ${incumbentToken}`
+    ) {
+      return Response.json({ result: { data: [] } });
     }
     if (
       target.href === 'https://api.example.com/api/trpc/user.revokeCurrentDeviceSession' &&
@@ -4060,6 +4084,7 @@ describe('guided same-account reconnect', () => {
     expect(identityWire.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
       '/api/trpc/user.getMe',
       '/api/trpc/user.getMe',
+      '/api/trpc/user.getMyPushTokens',
       '/api/trpc/user.revokeCurrentDeviceSession',
     ]);
     expect(uts.revoke).not.toHaveBeenCalled();
@@ -4121,7 +4146,7 @@ describe('guided same-account reconnect', () => {
   it('does not restore or send a retired bearer after rolling back the issuer flag', async () => {
     const storage = fixtureReconnect();
     fixtureIdentity(incumbentUserId);
-    mockUtsAuthorization(incumbentUserId);
+    const { refreshToken } = mockUtsAuthorization(incumbentUserId);
     const first = await mountAndGetContext();
     await act(async () => {
       await first.ctx.reconnectWithUts(new AbortController().signal);
@@ -4141,10 +4166,35 @@ describe('guided same-account reconnect', () => {
       utsUserId: undefined,
       restoreFailed: false,
     });
+    uts.revoke.mockRejectedValueOnce(new Error('offline during rollback'));
     await act(async () => {
       await rolledBack.ctx.signIn('fresh-legacy-fixture', 'fresh-refresh-fixture', 900);
     });
     expect(rolledBack.getCtx().token).toBe('fresh-legacy-fixture');
+    expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+    expect(storage.records.get(utsStorageKey)).toContain(refreshToken);
+    rolledBack.unmount();
+    const restarted = await mountAndGetContext();
+    onTestFinished(restarted.unmount);
+    expect(restarted.getCtx().token).toBe('fresh-legacy-fixture');
+    await vi.waitFor(() => {
+      expect(uts.revoke).toHaveBeenCalledTimes(2);
+      expect(storage.records.has(utsStorageKey)).toBe(false);
+    });
+  });
+
+  it('fails closed on an invalid hosted record and recovers through an explicit legacy sign-in', async () => {
+    const storage = fixtureReconnect();
+    storage.records.set(utsStorageKey, '{invalid fixture');
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'legacy');
+    const first = await mountAndGetContext();
+    onTestFinished(first.unmount);
+    expect(first.getCtx()).toMatchObject({ token: undefined, restoreFailed: true });
+    await act(async () => {
+      await first.ctx.signIn('fresh-recovery-fixture', 'fresh-refresh-fixture', 900);
+    });
+    expect(first.getCtx()).toMatchObject({ token: 'fresh-recovery-fixture', restoreFailed: false });
+    expect(storage.records.has(utsStorageKey)).toBe(false);
   });
 
   it('does not write a hosted grant if refresh refuses while the managed record is being read', async () => {
@@ -4182,47 +4232,88 @@ describe('guided same-account reconnect', () => {
     expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
   });
 
-  it('keeps the incumbent when unregister fails and leaves no push row after managed sign-out', async () => {
-    const storage = fixtureReconnect();
-    mockUtsAuthorization(incumbentUserId);
-    fixtureIdentity(incumbentUserId);
-    pushTokenLookup.mockResolvedValue({ kind: 'token', token: 'fixture-installation' });
-    const base = identityWire.getMockImplementation();
-    const registration = new Set(['fixture-installation']);
-    let cleanupAvailable = false;
-    identityWire.mockImplementation(async (url, init) => {
-      if (new URL(url).pathname === '/api/trpc/user.unregisterPushToken') {
-        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${incumbentToken}`);
-        expect(init?.body).toBe(JSON.stringify({ token: 'fixture-installation' }));
-        if (!cleanupAvailable) {
-          throw new Error('Fixture cleanup unavailable');
+  it.each(['cutover', 'lost reply', 'failed write'])(
+    'retires recorded notifications with OS permission off and restores Expo registration after %s when needed',
+    async mode => {
+      const storage = fixtureReconnect({
+        beforeWrite: async () => {
+          await Promise.resolve();
+          if (mode === 'failed write') {
+            throw new Error('Fixture storage unavailable');
+          }
+        },
+      });
+      mockUtsAuthorization(incumbentUserId);
+      fixtureIdentity(incumbentUserId);
+      const original = identityWire.getMockImplementation();
+      if (!original) {
+        throw new Error('Expected identity fixture');
+      }
+      const pushRow = {
+        token: 'fixture-installation',
+        platform: 'ios',
+        appVersion: '1.2.3',
+        locale: 'en',
+      };
+      const rows = new Set([pushRow]);
+      const startRows = new Set(['push-to-start-fixture']);
+      identityWire.mockImplementation(async (url, init) => {
+        if (
+          url.startsWith('https://api.example.com/api/trpc/user.') &&
+          new Headers(init?.headers).get('authorization') === `Bearer ${incumbentToken}`
+        ) {
+          switch (new URL(url).pathname) {
+            case '/api/trpc/user.getMyPushTokens': {
+              return Response.json({ result: { data: Array.from(rows) } });
+            }
+            case '/api/trpc/user.unregisterPushToken': {
+              expect(init?.body).toBe(JSON.stringify({ token: pushRow.token }));
+              rows.delete(pushRow);
+              if (mode === 'lost reply') {
+                throw new Error('Fixture reply unavailable');
+              }
+              return Response.json({ result: { data: { success: true } } });
+            }
+            case '/api/trpc/user.registerPushToken': {
+              expect(init?.body).toBe(JSON.stringify(pushRow));
+              rows.add(pushRow);
+              return Response.json({ result: { data: { success: true } } });
+            }
+          }
         }
-        registration.delete('fixture-installation');
-        return Response.json({ result: { data: { success: true } } });
+        const result = await original(url, init);
+        return result;
+      });
+      const first = await mountAndGetContext();
+      onTestFinished(first.unmount);
+      const { getGlanceableDelivery, setGlanceableDelivery } =
+        await import('@/lib/glanceable/sink-registry');
+      setGlanceableDelivery({
+        ...getGlanceableDelivery(),
+        async unregisterTokens(_lifetime, _activity, owner) {
+          await Promise.resolve();
+          expect(owner?.userId).toBe(incumbentUserId);
+          expect(first.getCtx().token).toBe(incumbentToken);
+          startRows.clear();
+          return { ok: true, tokens: [] };
+        },
+      });
+      if (mode === 'cutover') {
+        await act(async () => {
+          await first.ctx.reconnectWithUts(new AbortController().signal);
+          await first.getCtx().signOut();
+        });
+        expect(rows.size).toBe(0);
+        expect(startRows.size).toBe(0);
+        expect(first.getCtx()).toMatchObject({ token: undefined, utsUserId: undefined });
+      } else {
+        await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toThrow();
+        expect(first.getCtx().token).toBe(incumbentToken);
+        expect(rows).toEqual(new Set([pushRow]));
+        expect(storage.records.has(utsStorageKey)).toBe(false);
       }
-      if (!base) {
-        throw new Error('Expected the identity fixture');
-      }
-      const result = await base(url, init);
-      return result;
-    });
-    const first = await mountAndGetContext();
-    onTestFinished(first.unmount);
-    await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toThrow(
-      'Fixture cleanup unavailable'
-    );
-    expect(first.getCtx().token).toBe(incumbentToken);
-    expect(storage.writes()).toBe(0);
-    expect(registration.has('fixture-installation')).toBe(true);
-    cleanupAvailable = true;
-    mockUtsAuthorization(incumbentUserId);
-    await act(async () => {
-      await first.ctx.reconnectWithUts(new AbortController().signal);
-      await first.getCtx().signOut();
-    });
-    expect(registration.has('fixture-installation')).toBe(false);
-    expect(first.getCtx()).toMatchObject({ token: undefined, utsUserId: undefined });
-  });
+    }
+  );
 
   it.each([
     { subject: 'other-fixture', verified: 'other-fixture', code: 'account_mismatch' },

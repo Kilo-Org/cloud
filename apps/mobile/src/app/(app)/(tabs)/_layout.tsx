@@ -13,6 +13,7 @@ import { TabBarLabel } from '@/components/ui/tab-bar-label';
 import { TabSwitchInputSettle } from '@/components/tab-screen-input-gate';
 import { BlurBar } from '@/components/ui/blur-bar';
 import { usePendingAppAction } from '@/lib/app-actions/use-pending-app-action';
+import { useAuth } from '@/lib/auth/auth-context';
 import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
@@ -56,6 +57,8 @@ function TabBarBackground() {
 }
 
 export default function TabsLayout() {
+  const { utsUserId } = useAuth();
+  const legacyFeatures = utsUserId === undefined;
   const pathname = usePathname();
   const segments = useSegments();
   const colors = useThemeColors();
@@ -138,7 +141,7 @@ export default function TabsLayout() {
   const { organizationId, isLoaded: orgLoaded } = useOrganization();
   const { activeSessions, isLoading, isError } = useLiveAgentSessions({
     organizationId,
-    enabled: orgLoaded,
+    enabled: orgLoaded && legacyFeatures,
   });
   const attentionRevision = useSessionAttentionRevision();
   const attentionHydration = useSessionAttentionHydration();
@@ -171,14 +174,22 @@ export default function TabsLayout() {
     })
   ).length;
   const needsInputBadge =
-    orgLoaded && !isLoading && !isError && needsInputCount > 0 ? needsInputCount : undefined;
+    legacyFeatures && orgLoaded && !isLoading && !isError && needsInputCount > 0
+      ? needsInputCount
+      : undefined;
 
   // The in-app consumer for an action another surface asked for: the URL rails
   // park one (`action-url-handler.ts`), and a completed StartAgent parks the
   // session it created. The consumer lives in `usePendingAppAction` and is
   // mounted here because this layout owns both the router and the live session
   // list — the destination is decided here and nowhere else.
-  usePendingAppAction({ attentionHydration, needsInputRows, orgLoaded, isLoading, isError });
+  usePendingAppAction({
+    attentionHydration,
+    needsInputRows,
+    orgLoaded: orgLoaded && legacyFeatures,
+    isLoading,
+    isError,
+  });
 
   // The centered-state band ends at the tab bar's top edge, the region the bar
   // does not cover. The 16pt scroll-content gap (`TAB_SCREEN_BOTTOM_GAP`) is
@@ -309,7 +320,7 @@ export default function TabsLayout() {
   return (
     <TabBarLabelContext value={hideTabs ? null : labelState}>
       {tabsLayout}
-      <SessionPreviewOverlay />
+      {legacyFeatures ? <SessionPreviewOverlay /> : null}
     </TabBarLabelContext>
   );
 }

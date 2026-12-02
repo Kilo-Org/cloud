@@ -6,13 +6,23 @@ import { z } from 'zod';
 
 import { API_BASE_URL, WEB_BASE_URL } from '@/lib/config';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
-import { getDevicePushTokenOutcome } from '@/lib/notifications';
+import { getInstallationPushToken, getPlatform } from '@/lib/notifications';
+import { getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
 import { buildAuthHeaders } from './auth-header';
 import { PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { type MobileUtsSession } from './uts-session';
 
 const profileSchema = z.object({ id: z.string().min(1) });
+const pushRows = z.array(
+  z.object({
+    token: z.string().min(1),
+    platform: z.enum(['ios', 'android']),
+    appVersion: z.string().nullable(),
+    locale: z.string().nullable(),
+  })
+);
+type PushRow = z.infer<typeof pushRows>[number];
 const requestUrlSchema = z.string();
 const requestBodySchema = z.string().optional();
 
@@ -77,25 +87,56 @@ export async function verifyReconnectAccount(
   if (userId !== candidateUserId) {
     throw new MobileUtsError('account_mismatch');
   }
+  let removed: PushRow | undefined = undefined;
   return {
     userId,
     unregisterIncumbentPush: async () => {
       await withDeadline(
         CONTROL_PLANE_DEADLINE_MS,
         async cleanupSignal => {
-          const outcome = await getDevicePushTokenOutcome();
-          if (outcome.kind === 'lookup-failed') {
-            throw new MobileUtsError('push_cleanup_unavailable');
+          const result = await incumbent.user.getMyPushTokens.query(undefined, {
+            signal: cleanupSignal,
+          });
+          const rows = pushRows.parse(result);
+          const platform = getPlatform();
+          if (rows.some(row => row.platform === platform)) {
+            const token = await getInstallationPushToken();
+            const registered = rows.find(row => row.token === token && row.platform === platform);
+            if (registered && !cleanupSignal.aborted) {
+              removed = registered;
+              await incumbent.user.unregisterPushToken.mutate({ token }, { signal: cleanupSignal });
+            }
           }
-          if (outcome.kind === 'token') {
-            await incumbent.user.unregisterPushToken.mutate(
-              { token: outcome.token },
-              { signal: cleanupSignal }
-            );
+          if (!cleanupSignal.aborted) {
+            const activity = await getGlanceableDelivery().unregisterTokens(undefined, undefined, {
+              userId,
+            });
+            if (!activity.ok) {
+              throw new MobileUtsError('push_cleanup_unavailable');
+            }
           }
         },
         signal
       );
+    },
+    restoreIncumbentPush: async (currentToken: string) => {
+      if (!removed) {
+        return;
+      }
+      const row = removed;
+      const client =
+        currentToken === incumbentToken ? incumbent : accountClient(API_BASE_URL, currentToken);
+      await withDeadline(CONTROL_PLANE_DEADLINE_MS, async restoreSignal => {
+        await client.user.registerPushToken.mutate(
+          {
+            token: row.token,
+            platform: row.platform,
+            appVersion: row.appVersion ?? undefined,
+            locale: row.locale ?? undefined,
+          },
+          { signal: restoreSignal }
+        );
+      });
     },
     revokeIncumbent: async () => {
       await withDeadline(CONTROL_PLANE_DEADLINE_MS, async revokeSignal => {

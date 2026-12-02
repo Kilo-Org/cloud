@@ -1,5 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { getRetiredLegacyRecordKey } from '@/lib/auth/legacy-retirement';
+import { readLegacyOwnership } from '@/lib/auth/legacy-retirement';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { AUTH_TOKEN_KEY } from '@/lib/storage-keys';
@@ -136,7 +136,7 @@ export async function getAuthTokenForRequest(): Promise<string | null> {
   let token: string | null = null;
   try {
     token = await readStoredValueWithRetry(AUTH_TOKEN_KEY);
-    if (token && (await getRetiredLegacyRecordKey()) !== null) {
+    if (token && (await readLegacyOwnership()) === 'retired') {
       return null;
     }
   } catch (error) {

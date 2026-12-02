@@ -156,7 +156,8 @@ export type GlanceableDelivery = {
    */
   unregisterTokens(
     lifetime?: ActivityTokenLifetime,
-    activityToken?: Promise<string | null>
+    activityToken?: Promise<string | null>,
+    verifiedAccount?: { readonly userId: string }
   ): Promise<{ ok: boolean; tokens: string[] }>;
 };
 

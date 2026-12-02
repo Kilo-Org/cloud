@@ -1,5 +1,7 @@
-import { HomeScreen } from '@/components/home/home-screen';
+import { HomeScreen, HostedHome } from '@/components/home/home-screen';
+import { useAuth } from '@/lib/auth/auth-context';
 
 export default function Home() {
-  return <HomeScreen />;
+  const { utsUserId } = useAuth();
+  return utsUserId === undefined ? <HomeScreen /> : <HostedHome />;
 }

@@ -46,7 +46,7 @@ import {
   withRecordedRefusal,
   writeCredentials,
 } from '@/lib/auth/credentials';
-import { getRetiredLegacyRecordKey } from '@/lib/auth/legacy-retirement';
+import { readLegacyOwnership } from '@/lib/auth/legacy-retirement';
 import { PUSH_REGISTRATION_QUEUE } from '@/lib/auth/push-registration-queue';
 import {
   clearActiveToken,
@@ -134,7 +134,7 @@ const rawPreloadedAuthToken = MOBILE_USES_UTS
   : readStoredValue(AUTH_TOKEN_KEY);
 async function preloadAllowedLegacyToken(): Promise<string | null> {
   const token = await rawPreloadedAuthToken;
-  return token && (await getRetiredLegacyRecordKey()) !== null ? null : token;
+  return token && (await readLegacyOwnership()) === 'retired' ? null : token;
 }
 // oxlint-disable-next-line unicorn/prefer-top-level-await -- awaiting SecureStore at module load would block app startup
 export const preloadedAuthToken = preloadAllowedLegacyToken();
@@ -330,8 +330,18 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           firstAttempt = undefined;
         }
         let stored = await readStoredValueWithRetry(AUTH_TOKEN_KEY, undefined, firstAttempt?.token);
-        if (!MOBILE_USES_UTS && stored && (await getRetiredLegacyRecordKey()) !== null) {
-          stored = null;
+        if (!MOBILE_USES_UTS && stored) {
+          const ownership = await readLegacyOwnership();
+          if (ownership === 'retired') {
+            stored = null;
+          } else if (ownership === 'retiring') {
+            void chainSave('auth-transition', async () => {
+              if ((await readLegacyOwnership()) === 'retiring') {
+                const { retireMobileGrant } = await import('@/lib/auth/uts-session');
+                await retireMobileGrant(true);
+              }
+            }).catch(() => undefined);
+          }
         }
         const storedRefresh = MOBILE_USES_UTS
           ? null
@@ -561,13 +571,14 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         clearActiveToken();
         // Clear behind any in-flight hint write before persisting new credentials.
         if (credential.kind === 'legacy') {
-          const retired = await getRetiredLegacyRecordKey();
-          if (retired !== null) {
+          const ownership = await readLegacyOwnership(true);
+          if (ownership !== 'untouched') {
             await writeCredentials(async () => {
               await deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
               await deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
               await deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
-              await deleteStoredValue(retired, IOS_BEARER_SECURE_STORE_OPTIONS);
+              const { retireMobileGrant } = await import('@/lib/auth/uts-session');
+              await retireMobileGrant(true);
             });
           }
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
@@ -590,6 +601,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // Clear the guard so a later refused refresh can sign out again.
         isSignedOutReference.current = false;
         setSessionEnded(false);
+        setRestoreFailed(false);
         trackEvent('login');
         resetPurchaseErrorToastDedup();
         // A direct account switch must not keep the prior account's query
@@ -735,23 +747,33 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (!incumbent) {
         throw new MobileUtsError('superseded');
       }
-      const { userId, revokeIncumbent, unregisterIncumbentPush } = await verifyReconnectAccount(
-        incumbent.token,
-        candidate,
-        signal
-      );
+      const { userId, revokeIncumbent, restoreIncumbentPush, unregisterIncumbentPush } =
+        await verifyReconnectAccount(incumbent.token, candidate, signal);
       const store = await import('@/lib/auth/uts-session');
       await chainSave('auth-transition', async () => {
         await chainSave(PUSH_REGISTRATION_QUEUE, async () => {
-          await store.persistReconnectedMobileGrant(candidate, userId, {
-            prepare: unregisterIncumbentPush,
-            assertIncumbent: () => {
-              assertIncumbent();
-              if (getActiveToken()?.token !== incumbent.token) {
-                throw new MobileUtsError('superseded');
-              }
-            },
-          });
+          try {
+            await store.persistReconnectedMobileGrant(candidate, userId, {
+              prepare: unregisterIncumbentPush,
+              assertIncumbent: () => {
+                assertIncumbent();
+                if (getActiveToken()?.token !== incumbent.token) {
+                  throw new MobileUtsError('superseded');
+                }
+              },
+            });
+          } catch (error) {
+            const current = getActiveToken();
+            if (
+              current &&
+              isCurrentAuthEpoch(epoch) &&
+              !isSignOutActive() &&
+              !isLegacyReconnectRefused(epoch)
+            ) {
+              await restoreIncumbentPush(current.token).catch(() => undefined);
+            }
+            throw error;
+          }
           transition.committed = true;
           bumpAuthEpoch();
           beginAuthenticatedOwner();

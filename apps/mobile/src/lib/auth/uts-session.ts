@@ -30,6 +30,7 @@ const recordSchema = z.discriminatedUnion('kind', [
     kind: z.literal('revoking'),
     refreshToken: refreshGrantSchema,
     legacyRetired: z.literal(true).optional(),
+    legacyAllowed: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal('retired') }),
 ]);
@@ -89,6 +90,10 @@ async function writeRecord(record: StoredRecord): Promise<void> {
 
 async function clearRevokedRecord(record: StoredGrant): Promise<void> {
   await revokeMobileGrant(record.refreshToken);
+  if (record.kind === 'revoking' && record.legacyAllowed === true) {
+    await deleteStoredValue(storeKey(), storageOptions);
+    return;
+  }
   await (retainLegacyRetirement(record)
     ? writeRecord({ kind: 'retired' })
     : deleteStoredValue(storeKey(), storageOptions));
@@ -132,6 +137,9 @@ export async function restoreMobileGrant(
   if (record === null) {
     return { kind: 'absent' };
   }
+  if (record.kind === 'revoking' && record.legacyAllowed === true) {
+    return { kind: 'absent' };
+  }
   if (record.kind !== 'grant') {
     return { kind: 'retired' };
   }
@@ -171,10 +179,17 @@ export async function persistReconnectedMobileGrant(
   commit: { prepare: () => Promise<void>; assertIncumbent: () => void }
 ): Promise<void> {
   const previous = await readRecord();
-  if (previous !== null || active || session.subject.userId !== boundUserId) {
+  if (active || session.subject.userId !== boundUserId) {
     throw new MobileUtsError('superseded');
   }
   commit.assertIncumbent();
+  if (previous !== null) {
+    if (previous.kind !== 'revoking' || previous.legacyAllowed !== true) {
+      throw new MobileUtsError('superseded');
+    }
+    await clearRevokedRecord(previous);
+    commit.assertIncumbent();
+  }
   await commit.prepare();
   commit.assertIncumbent();
   const { key, refreshToken } = session;
@@ -211,7 +226,7 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
   active = { session, epoch, renewals: new Map() };
 }
 
-export async function retireMobileGrant(): Promise<void> {
+export async function retireMobileGrant(allowLegacy = false): Promise<void> {
   let record: StoredRecord | null = null;
   try {
     record = await readRecord();
@@ -219,22 +234,25 @@ export async function retireMobileGrant(): Promise<void> {
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
     }
-    await (MOBILE_GUIDED_RECONNECT
+    await (MOBILE_GUIDED_RECONNECT && !allowLegacy
       ? writeRecord({ kind: 'retired' })
       : deleteStoredValue(storeKey(), storageOptions));
     active = undefined;
     return;
   }
   if (record === null || record.kind === 'retired') {
-    if (record === null && MOBILE_GUIDED_RECONNECT) {
+    if (allowLegacy && record?.kind === 'retired') {
+      await deleteStoredValue(storeKey(), storageOptions);
+    } else if (record === null && MOBILE_GUIDED_RECONNECT && !allowLegacy) {
       await writeRecord({ kind: 'retired' });
     }
     return;
   }
+  const marker = retainLegacyRetirement(record) ? { legacyRetired: true as const } : {};
   const retiring: StoredGrant = {
     kind: 'revoking',
     refreshToken: record.refreshToken,
-    ...(retainLegacyRetirement(record) ? { legacyRetired: true } : {}),
+    ...(allowLegacy ? { legacyAllowed: true } : marker),
   };
   await writeRecord(retiring);
   active = undefined;

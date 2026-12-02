@@ -4,6 +4,7 @@ import { addPushToStartTokenListener } from 'expo-widgets';
 
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { MOBILE_GUIDED_RECONNECT } from '@/lib/auth/token-issuer';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import {
   attemptLogoutReconciliation,
@@ -35,6 +36,7 @@ import {
 import {
   _resetSessionTokenIdentityForTests,
   readSessionTokenIdentitiesForScope,
+  rememberSessionTokenIdentity,
   retireSessionTokenIdentities,
   type SessionTokenAccount,
 } from './session-token-identity';
@@ -109,6 +111,17 @@ async function registerToken(target: Registration, token: string): Promise<void>
         return;
       }
       target.tokens.add(token);
+      if (
+        MOBILE_GUIDED_RECONNECT &&
+        target.kind === 'ios_push_to_start' &&
+        target.userId !== null
+      ) {
+        rememberSessionTokenIdentity(
+          'scope:ios_push_to_start',
+          { userId: target.userId, organizationId: target.organizationId },
+          token
+        );
+      }
       await trpcClient.user.registerActivityToken.mutate({
         token,
         kind: target.kind,
@@ -228,7 +241,7 @@ const delivery: GlanceableDelivery = {
     void unregisterActivityTokensAndTombstone(lifetime, activityToken);
   },
 
-  async unregisterTokens(lifetime, activityToken) {
+  async unregisterTokens(lifetime, activityToken, verifiedAccount) {
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
       return unregisterSessionActivityToken(activityToken);
@@ -276,7 +289,9 @@ const delivery: GlanceableDelivery = {
          deleted with this account's credentials, and its identities must stay
          able to name them. An account the keychain cannot name leaves every
          identity alone, for a teardown that can. */
-      const retiringAccount = includeScope ? await readRetiringAccount() : null;
+      const retiringAccount = includeScope
+        ? (verifiedAccount ?? (await readRetiringAccount()))
+        : null;
       const recorded =
         retiringAccount === null ? [] : await readSessionTokenIdentitiesForScope(retiringAccount);
       const tokens = unionTokens(

@@ -1399,8 +1399,9 @@ proof names one). The web app calls `POST <issuer>/internal/...` with an STS tok
 - `/internal/app-events/read` and `/ack`: `uts:app-events.read`.
 
 Production admits the web app on exactly the two identity-import scopes above
-(`uts:accounts.import`, `uts:accounts.read`); every other `/internal/` route stays closed there,
-and production offers no exchange.
+(`uts:accounts.import`, `uts:accounts.read`); every other `/internal/` route stays closed there.
+Its only exchange caller is the broker (`kilo-mcp`, scope `uts:token-exchange`), in every
+environment.
 
 The deployed token check uses `@kilocode/verify`. A missing identity-store binding or unavailable
 dependency is not a negative account check. The local development entry also accepts a stand-in

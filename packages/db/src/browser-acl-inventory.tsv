@@ -540,8 +540,8 @@ apps/web/src/lib/integrations/platforms/github/adapter.test.ts	16b4ab756ec32c450
 apps/web/src/lib/integrations/platforms/github/adapter.ts	28830c0aa2f170f6ecaeb7a630f2912a7ea903cf90fa3a88c6cd01adbbf7893b	none
 apps/web/src/lib/integrations/platforms/github/identity-store.ts	ff638df648ce3444341d0f7c9f1d17287eabd14dcf212d903cdd6b907b861fc3	none
 apps/web/src/lib/integrations/platforms/github/pr-refresh-budget.test.ts	832164ac3e07df413b64592e28e3c2964357962507f47bc694f98beab2fed2f8	none
-apps/web/src/lib/integrations/platforms/github/user-authorization.test.ts	bed2067baafc46032b42d597ad66a4625ced40b4407ffa386ea1c082134f00fd	none
-apps/web/src/lib/integrations/platforms/github/user-authorization.ts	931b909fafa8b4eaf873a5018934fd38fd5de21eeead1fc0633a47b65171b7c9	none
+apps/web/src/lib/integrations/platforms/github/user-authorization.test.ts	d56c439063c6f9439ba59bbe4755e97785b217ed81ef5fba02174fe2cc84ae20	none
+apps/web/src/lib/integrations/platforms/github/user-authorization.ts	8902450a68902c8894a5582594ca5cf45aff44abccfe281c7a9c219c0405466b	none
 apps/web/src/lib/integrations/platforms/github/user-token-client.ts	1ddb05875a8ea5775e41f18801267cf62baf39aa81049ae1c8a87a839b51939d	none
 apps/web/src/lib/integrations/platforms/gitlab/adapter.ts	03e7b6580a132fa348c5ce176ecc5dc66ed9b3ee2798cdb5c8a8e78b4e345821	none
 apps/web/src/lib/integrations/platforms/gitlab/oauth-integration-writer.test.ts	2ff398dbe61400e6a7a72144ac128120d147b0d88528196aabd1e86c114e6494	none
@@ -654,7 +654,7 @@ apps/web/src/routers/credits-router.test.ts	9c0e99f0639e6f22622d09669e8fea1b6c34
 apps/web/src/routers/credits-router.ts	a76dd2610a82dea6c26f4d536fa94697394afd44329fefccf011c2839276c5be	none
 apps/web/src/routers/dolthub-router.ts	2731375c7b81a25dd07110583b75f2224a83ee20d9bdd0ee8334283cc710df4c	none
 apps/web/src/routers/github-apps-router.test.ts	d8a44a2c5ff8ebec3139599a88994952e1f192f9c4febb252f09b695f064a31c	none
-apps/web/src/routers/github-apps-router.ts	9b625935a9e7d7825d5f9c84073a6022c30ee5384cbd9c558aee84e739eb2111	none
+apps/web/src/routers/github-apps-router.ts	a8741fa6ff0a0cc18babcd29a91dcf7a58e18a327433dbba4da2cc09509f53f2	none
 apps/web/src/routers/gitlab-router.ts	9fce93f28119d3f103e4d8189aaecd5effa14e5f4e8e9c5ebcb5da3b71fa1f36	none
 apps/web/src/routers/kilo-pass-router.test.ts	336f4656178736332c0e47cb1c4ba28866e86bec4237d7d1b62582e062015259	none
 apps/web/src/routers/kilo-pass-router.ts	31ef126c306aea6f45bb7b8738908815afb335ecb20beebc153d0d31d0f9985d	none
@@ -904,7 +904,7 @@ packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5f
 packages/web-shared/src/lib/user/server.ts	0d902bc7cec9f7a2d79f1d80ea7ec651d4d02953f0bb4498226cc11910ba803e	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none
 packages/web-shared/src/lib/uts-bff/browser-session.ts	f400986a81067e92d7595df9ce94deb4d11801772669ebf3c69b3e1238d50962	none
-packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	3a44cb6805483f0242cf94b1bb7f4be04292eca0950156756e11e36f51ff3056	none
+packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	3b78944c2925f71531ccb5914fa1b11e454b73ca06d66f7f1c496522674b72f6	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	ab5b9fe8f82d8cfb57e1db34f3768e9e64d70ebaf944e74ed96e552059eeb46e	none
 packages/web-shared/src/routers/organizations/utils.test.ts	2785d575d421db24b8338e96f557cb8e6d1fb1b35b6dafc0990db302ea613d5b	none
@@ -1200,9 +1200,9 @@ services/git-token-service/src/github-user-authorization-service.ts	2200be240aa0
 services/git-token-service/src/gitlab-oauth-credential-refresher.test.ts	e1bdfc276c8beedf3dffc743f308c12649860c02affb866a8238432e6707668e	none
 services/git-token-service/src/gitlab-oauth-credential-refresher.ts	2e532cbc8d22da38f91e9eb0b9862a04cf446bbd0d7d2be3a0f215b87ccd12a8	none
 services/git-token-service/src/index.test.ts	15b4cc09017a291dfc6831642c00afb9e9060ab958d3d0db697c40f34f9c3b5b	none
-services/git-token-service/src/index.ts	1dc3ea5c0a8ae9a7d396c8af32d1b8a04da25e81a2be40d37b36292b7331ed6e	none
+services/git-token-service/src/index.ts	daf3dcfb62465c462f7ecfcf9c3d76aea443e5d7f5124c99b5e8f515f63871eb	none
 services/git-token-service/src/secrets.ts	e1f7eace9b8b3ef2e2669ba5f5e3f763886eb17097789395433b7cddf4522f51	none
-services/git-token-service/wrangler.jsonc	9378589d6bf2cace1e2558ea9ef175690eb82f4e977c076fc3d10002fe836453	none
+services/git-token-service/wrangler.jsonc	af9f33efb6c3f524cf190831eb895197750a16ff04756bf2ad66850c4c645fe6	none
 services/github-relay/README.md	74d9a60135f018bb1c60dcca965e87e2affbdb22df8f73256ec0bb41f85dc258	none
 services/github-relay/deploy/github-relay.service	846b6f022236c9955132b9fd7ba8847163e31dacf33567eeab00d6f88e485cfc	none
 services/github-relay/src/callers.ts	1c1dad52778dc07844f2b9b6327a12f41e304fc01d51ef3253cc19f4ccd8da48	none

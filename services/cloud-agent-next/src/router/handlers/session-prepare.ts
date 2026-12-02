@@ -175,6 +175,9 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       repository = {
         type: 'gitlab',
         url: gitUrl,
+        ...(input.gitlabMergeRequestIid === undefined
+          ? {}
+          : { mergeRequestIid: input.gitlabMergeRequestIid }),
         branch: input.upstreamBranch,
       };
     } else if (

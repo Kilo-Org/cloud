@@ -37,6 +37,8 @@ export async function createSessionCallerForUser(
   opts?: {
     webSessionId?: string;
     webSessionPepper?: string | null;
+    browserSessionFamily?: 'uts';
+    interactiveUtsBrowser?: true;
     headers?: Record<string, string>;
   }
 ) {
@@ -50,6 +52,11 @@ export async function createSessionCallerForUser(
     authViaToken: false,
     webSessionId: opts?.webSessionId ?? 'test-web-session',
     webSessionPepper: opts?.webSessionPepper ?? user.web_session_pepper,
+    ...(opts?.browserSessionFamily === 'uts' && {
+      browserSessionFamily: 'uts' as const,
+      scopedUtsBrowserSession: true as const,
+    }),
+    ...(opts?.interactiveUtsBrowser === true && { interactiveUtsBrowser: true as const }),
     headersList: new Headers(opts?.headers),
   });
 }

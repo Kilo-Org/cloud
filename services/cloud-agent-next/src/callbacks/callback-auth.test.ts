@@ -118,7 +118,7 @@ describe('callbackAuth', () => {
     }
   );
 
-  it('sends only the STS token to a listed route under sts', async () => {
+  it('sends the STS bearer and preserves the webhook execution capability', async () => {
     const STS = mintBinding();
     const target = {
       url: WEBHOOK_URL,
@@ -138,6 +138,7 @@ describe('callbackAuth', () => {
       kind: 'headers',
       headers: {
         'Content-Type': 'application/json',
+        'X-Webhook-Callback-Capability': 'binding-credential',
         'x-webhook-namespace': 'ns',
         'x-webhook-trigger-id': 'trigger',
         'x-webhook-request-id': 'request',

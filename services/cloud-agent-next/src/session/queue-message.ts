@@ -135,6 +135,7 @@ export type QueueMessageContext = {
   botId?: string;
   authToken?: string;
   botModelAuthorized?: boolean;
+  utsWrite?: true;
 };
 
 /**
@@ -161,16 +162,17 @@ async function preflightChatRuntimeAuthorization(
   cloudAgentSessionId: string,
   ctx: QueueMessageContext
 ): Promise<string | undefined> {
-  if (!ctx.authToken) return;
-  const claims = jwt.decode(ctx.authToken);
+  const authToken = ctx.authToken;
+  if (!authToken && !ctx.utsWrite) return;
+  const claims = authToken ? jwt.decode(authToken) : null;
+  const scoped = claims !== null && typeof claims === 'object';
   if (
-    !claims ||
-    typeof claims !== 'object' ||
-    !('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims)
+    !ctx.utsWrite &&
+    (!scoped || !('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims))
   ) {
     return;
   }
-  const cloudAgentScoped = 'cloudAgentAuthority' in claims;
+  const cloudAgentScoped = scoped && 'cloudAgentAuthority' in claims;
   const sessionId = cloudAgentSessionId as SessionId;
   const state = await withDORetry(
     () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
@@ -188,7 +190,7 @@ async function preflightChatRuntimeAuthorization(
     );
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
   }
-  if (cloudAgentScoped) {
+  if (cloudAgentScoped || !authToken) {
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'delegation_expired');
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
   }
@@ -202,7 +204,7 @@ async function preflightChatRuntimeAuthorization(
   if (!secret)
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
   const created = await createRuntimeAuthorization({
-    token: ctx.authToken,
+    token: authToken,
     secret,
     connectionString: ctx.env.HYPERDRIVE.connectionString,
     resourceKind: 'cloud-agent-next',

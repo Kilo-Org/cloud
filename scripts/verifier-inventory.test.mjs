@@ -328,6 +328,11 @@ const EXCEPTIONS = {
     reason: sharedWeb,
     signals: { 'helper-call': 1, 'helper-import': 1 },
   },
+  'packages/web-shared/src/lib/user/kilo-api-bearer-family.ts': {
+    reason: `${sharedWeb}: reads a bearer's family from its header and the PAT prefix only`,
+    signals: { 'verify-library': 2 },
+    pins: ["'@kilocode/verify/limits'", "'@kilocode/verify/pat-format'"],
+  },
   'packages/web-shared/src/lib/user/kilo-api-uts-transport.ts': {
     reason: `${sharedWeb}: constructs the scoped kilo-api UTS bearer verifier`,
     signals: { 'verify-library': 1 },
@@ -479,6 +484,15 @@ const EXCEPTIONS = {
       "console.log('scim_sync_secrets_compare', { secret, result })",
     ],
   },
+  'services/sts/src/dos/TokenKeySetDO.ts': {
+    reason:
+      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: [
+      'const proof = await new CompactSign(new TextEncoder().encode(version))',
+      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+    ],
+  },
   'services/sts/src/identity/verify.ts': {
     reason: 'STS workload identity: Fly, GitHub Actions and Vercel OIDC tokens',
     signals: { primitive: 1, 'auth-library-import': 1 },
@@ -492,6 +506,21 @@ const EXCEPTIONS = {
     reason: 'STS: Infisical webhook signature',
     signals: { primitive: 1 },
     pins: ['x-infisical-signature'],
+  },
+  'services/sts/src/local.ts': {
+    reason: 'Local STS entrypoint checks a generated development workload identity',
+    signals: { primitive: 1 },
+    pins: ['url.origin !== LOCAL_STS_ISSUER', 'env.STS_ISSUER !== LOCAL_STS_ISSUER'],
+  },
+  'services/uts/src/dev.ts': {
+    reason: 'Local UTS entrypoint checks a fixture handoff against a synthetic account',
+    signals: { primitive: 1 },
+    pins: [
+      "config.environment !== 'development'",
+      "env.UTS_DEV_REAL_STS === 'true'",
+      'url.origin !== config.endpoints.issuer',
+      'kilo_dev_fixture.active_account_matches',
+    ],
   },
   'services/sts/proof/vercel-exchange/lib/exchange.ts': {
     reason:

@@ -86,7 +86,13 @@ const RoutingDecisionStepSchema = z.union([
     step: z.literal('custom-llm'),
     outcome: z.literal('rejected'),
     visibility: CustomLlmVisibilitySchema,
-    reason: z.enum(['country-denied', 'not-eligible', 'invalid-credentials']),
+    /** `unreadable-credential`: the KMS service did not open the stored credentials. */
+    reason: z.enum([
+      'country-denied',
+      'not-eligible',
+      'invalid-credentials',
+      'unreadable-credential',
+    ]),
   }),
   z.object({
     step: z.literal('direct-byok-model'),
@@ -246,6 +252,7 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
       'claude-billing-unavailable',
       'claude-billing-reconnect',
       'custom-llm-unavailable',
+      'custom-llm-credential-unreadable',
       'byok-private-provider-unavailable',
       'direct-byok-catalog-only',
     ]),

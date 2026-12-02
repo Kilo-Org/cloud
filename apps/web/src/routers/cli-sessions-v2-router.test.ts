@@ -45,6 +45,7 @@ import type {
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
 } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
+import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
@@ -848,7 +849,14 @@ describe('cli-sessions-v2-router', () => {
       await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
     });
 
-    it('returns the bounded page and the opaque next cursor for an owned session', async () => {
+    it('returns the bounded transcript without live metadata for a retired runtime ID', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: 'agent_11111111-1111-4111-8111-111111111111' })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      jest.mocked(createControlTokenForRequest).mockClear();
+      mockGetSession.mockClear();
+      mockGetPreparationAttempts.mockClear();
       const history = {
         messages: [
           {
@@ -895,6 +903,9 @@ describe('cli-sessions-v2-router', () => {
         parentSessionId: null,
         preparationAttempts: [],
       });
+      expect(createControlTokenForRequest).not.toHaveBeenCalled();
+      expect(mockGetSession).not.toHaveBeenCalled();
+      expect(mockGetPreparationAttempts).not.toHaveBeenCalled();
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
         budgetMs: expect.any(Number),
@@ -971,7 +982,7 @@ describe('cli-sessions-v2-router', () => {
     it('shares one upstream deadline between the credential mint and the page fetch', async () => {
       await db
         .update(cli_sessions_v2)
-        .set({ cloud_agent_session_id: 'agent_session_deadline_fixture' })
+        .set({ cloud_agent_session_id: 'workspace_11111111-1111-4111-8111-111111111111' })
         .where(eq(cli_sessions_v2.session_id, sessionId));
       const mintStarted = Promise.withResolvers<void>();
       const credential = jest.requireMock('@/lib/auth/interactive-session-ingest') as {
@@ -1637,11 +1648,13 @@ describe('cli-sessions-v2-router', () => {
     );
 
     describe('watermark', () => {
-      const cloudAgentSessionId = 'agent_wm123456-1234-1234-1234-123456789abc';
+      const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
       const watermarkSessionId = 'ses_watermark_test_123456';
 
       beforeEach(async () => {
         mockGetSession.mockReset().mockRejectedValue(new Error('not mocked'));
+        mockGetPreparationAttempts.mockClear();
+        jest.mocked(createControlTokenForRequest).mockClear();
         await db.insert(cli_sessions_v2).values({
           session_id: watermarkSessionId,
           cloud_agent_session_id: cloudAgentSessionId,
@@ -1786,8 +1799,7 @@ describe('cli-sessions-v2-router', () => {
         });
       });
 
-      it('skips the watermark read on cursor pages (continuation reads)', async () => {
-        mockGetSession.mockRejectedValue(new Error('must not be called'));
+      it('skips live stream metadata on cursor pages for supported runtimes', async () => {
         fetchSessionMessagesPage.mockResolvedValueOnce({
           kiloSessionId: watermarkSessionId,
           history: { messages: [], nextCursor: null, omittedItemCount: 0 },
@@ -1803,9 +1815,10 @@ describe('cli-sessions-v2-router', () => {
           cursor: validCursor,
         });
 
-        // Cursor pages must skip the Cloud Agent read entirely.
+        expect(createControlTokenForRequest).not.toHaveBeenCalled();
         expect(mockGetSession).not.toHaveBeenCalled();
-        expect(result.watermarkEventId).toBeNull();
+        expect(mockGetPreparationAttempts).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ watermarkEventId: null, preparationAttempts: [] });
       });
 
       it('starts fetchSessionMessagesPage while getSession is still unresolved (concurrency proof)', async () => {

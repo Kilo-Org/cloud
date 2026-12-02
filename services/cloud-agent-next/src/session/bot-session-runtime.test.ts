@@ -100,6 +100,8 @@ const env = {
   ENVIRONMENT: 'development',
   INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
   UTS_BOT_WORK_GRANT_ACCEPT: 'true',
+  USER_BEARER_ACCEPT: 'legacy-and-uts',
+  UTS_KILO_API_WRITE_ACCEPT: 'true',
   NEXTAUTH_SECRET: 'synthetic-intent-key',
   UTS_FEED: fixture.feed,
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:8811',
@@ -318,6 +320,19 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
       result: { data: { streamUrl: `/stream?cloudAgentSessionId=${sessionId}` } },
     });
     expect(active.renewals).toBe(1);
+  });
+
+  it('refuses installation grants on human writes and user grants on bot preparation', async () => {
+    resetRuntime();
+    const bot = await launchToken({ scope: 'cloud-agent-next:slack.session.continue' });
+    const human = await fixture.mint({
+      aud: 'kilo-api',
+      scope: 'kilo-api:cloud-agent.sessions.write',
+      client_id: 'kilo-extension',
+    });
+    expect((await request('answerQuestion', bot, {})).status).toBe(401);
+    expect((await request('prepareSession', human, prepareBody)).status).toBe(403);
+    expect(session.reserve).not.toHaveBeenCalled();
   });
 
   it('retries the same launch against the reserved workspace, deadline, and session IDs', async () => {

@@ -319,6 +319,8 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
           let interruptResult: Awaited<ReturnType<typeof interruptControlSession>>;
@@ -451,7 +453,7 @@ export function createSessionManagementHandlers() {
             ...(cloudAgentAuthority
               ? { expectedOrganizationId: cloudAgentAuthority.organizationId }
               : utsUserId !== undefined
-                ? { expectedOrganizationId: null }
+                ? { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }
                 : {}),
           });
 
@@ -829,7 +831,9 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
+            ...(utsSessionReaderUserId === undefined
+              ? {}
+              : { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }),
           });
           const attempts: PreparationAttempt[] = await withDORetry(
             () => getSandboxSessionStub(env, userId, sessionId),

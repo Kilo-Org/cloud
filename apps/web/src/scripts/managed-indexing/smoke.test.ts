@@ -100,7 +100,11 @@ function mockIndexServer(search: (index: MockIndex) => Response): MockIndex {
       const fileHash = init.body.get('fileHash');
       const filePath = init.body.get('filePath');
       const gitBranch = init.body.get('gitBranch');
-      if (typeof fileHash !== 'string' || typeof filePath !== 'string' || typeof gitBranch !== 'string') {
+      if (
+        typeof fileHash !== 'string' ||
+        typeof filePath !== 'string' ||
+        typeof gitBranch !== 'string'
+      ) {
         return jsonResponse(400, { error: 'missing fields' });
       }
       index.branch = gitBranch;
@@ -134,7 +138,13 @@ function knownMatch(index: MockIndex): Response {
     200,
     Object.values(index.manifestFiles)
       .slice(0, 1)
-      .map(filePath => ({ filePath, startLine: 1, endLine: 1, score: 0.9, gitBranch: index.branch }))
+      .map(filePath => ({
+        filePath,
+        startLine: 1,
+        endLine: 1,
+        score: 0.9,
+        gitBranch: index.branch,
+      }))
   );
 }
 
@@ -208,9 +218,7 @@ describe('managed-indexing smoke fixture', () => {
     writeFileSync(join(fixtureDir, 'a.ts'), 'export const a = 1;\n');
     const index = mockIndexServer(() => jsonResponse(500, { error: 'search down' }));
 
-    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
-      'search down'
-    );
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow('search down');
 
     expect(index.deleteFilePaths).toHaveLength(1);
     expect((index.deleteFilePaths[0] ?? []).some(filePath => filePath.endsWith('a.ts'))).toBe(true);

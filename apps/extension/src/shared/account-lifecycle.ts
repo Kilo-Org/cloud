@@ -21,22 +21,21 @@ export type AccountState =
   | { kind: 'revocationPending' }
   | { kind: 'unavailable'; canSignOut: boolean };
 
-/** localStorage markers: they survive failures and restarts, so unkeyed stores stay hidden. */
+/** Extension-storage markers: they survive failures and restarts, so unkeyed stores stay hidden. */
 export const ACCOUNT_OWNER_KEY = 'local:kiloAccountOwner';
 export const ACCOUNT_CLEANUP_KEY = 'local:kiloAccountCleanup';
 export const LEGACY_RETIREMENT_KEY = 'local:kiloLegacyRetirement';
 
-/** The JSON shapes the extension storage area holds for this module. */
-type StoredValue = boolean | number | string | null | StoredValue[] | { [key: string]: StoredValue };
+/** Every marker this module writes is a string or a boolean. */
+export type StoredMarker = boolean | string | undefined;
 
 export interface MarkerStorageArea {
-  getItem(key: string): Promise<StoredValue | undefined> | StoredValue | undefined;
+  getItem(key: string): Promise<StoredMarker> | StoredMarker;
   removeItem(key: string): Promise<void> | void;
-  setItem(key: string, value: StoredValue): Promise<void> | void;
+  setItem(key: string, value: Exclude<StoredMarker, undefined>): Promise<void> | void;
 }
 
 const grantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
-const cleanupMarkerSchema = z.object({ for: z.string() });
 const legacyTokenSchema = z.object({
   sub: z.string().min(1).optional(),
   user_id: z.string().min(1).optional(),
@@ -45,25 +44,34 @@ const legacyTokenSchema = z.object({
 const jsonObjectSchema = z.record(z.string(), z.unknown());
 
 export const readOwner = async (storage: MarkerStorageArea): Promise<AccountGrant | null> => {
-  const parsed = grantSchema.safeParse(await storage.getItem(ACCOUNT_OWNER_KEY));
-  return parsed.success ? parsed.data : null;
+  const stored = await storage.getItem(ACCOUNT_OWNER_KEY);
+  if (typeof stored !== 'string') {
+    return null;
+  }
+  try {
+    const parsed = grantSchema.safeParse(JSON.parse(stored));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 };
 
 export const claimGrant = (storage: MarkerStorageArea, grant: AccountGrant): Promise<void> =>
-  Promise.resolve(storage.setItem(ACCOUNT_OWNER_KEY, grant));
+  Promise.resolve(storage.setItem(ACCOUNT_OWNER_KEY, JSON.stringify(grant)));
 
 /** Written before cleanup starts; cleared only after cleanup succeeded. */
 export const markCleanup = (storage: MarkerStorageArea, forGrant: string): Promise<void> =>
-  Promise.resolve(storage.setItem(ACCOUNT_CLEANUP_KEY, { for: forGrant }));
+  Promise.resolve(storage.setItem(ACCOUNT_CLEANUP_KEY, forGrant));
 
 export const clearCleanupMarker = (storage: MarkerStorageArea): Promise<void> =>
   Promise.resolve(storage.removeItem(ACCOUNT_CLEANUP_KEY));
 
 export const readPendingCleanup = async (storage: MarkerStorageArea): Promise<string | null> => {
-  const parsed = cleanupMarkerSchema.safeParse(await storage.getItem(ACCOUNT_CLEANUP_KEY));
-  return parsed.success ? parsed.data.for : null;
+  const stored = await storage.getItem(ACCOUNT_CLEANUP_KEY);
+  return typeof stored === 'string' ? stored : null;
 };
 
+/** Whether a legacy credential still needs removing. */
 export const readLegacyRetirementPending = async (
   storage: MarkerStorageArea
 ): Promise<boolean> => (await storage.getItem(LEGACY_RETIREMENT_KEY)) === true;

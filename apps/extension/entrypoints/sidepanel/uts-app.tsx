@@ -214,6 +214,8 @@ export function UtsApp({
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
   const stateRef = useRef(state);
+  // The ref mirrors state for async callbacks that run after a render.
+  // eslint-disable-next-line react/immutability -- a ref mirror, not a state read during initialization
   stateRef.current = state;
   const legacyRef = useRef(legacyDetected);
   legacyRef.current = legacyDetected;
@@ -343,8 +345,8 @@ export function UtsApp({
         return;
       }
 
-      const hadGrant =
-        previous.kind === 'signedIn' || (await readOwner(storage).catch(() => null)) !== null;
+      const storedOwner = await readOwner(storage).catch(() => null);
+      const hadGrant = previous.kind === 'signedIn' || storedOwner !== null;
       const reason: CleanupReason =
         status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
       if (hadGrant) {
@@ -366,20 +368,10 @@ export function UtsApp({
       setState({ kind });
       void (async () => {
         try {
-          const status = await operate(kind, target, capture.signal);
-          if (operation.current !== capture || capture.signal.aborted) {
-            return;
-          }
-          operation.current = null;
           if (kind === 'signingOut') {
-            // Stop local use of the grant first: cleanup is the barrier, revocation follows it.
-            await runCleanup(
-              'signout',
-              signedInGrantId(stateRef.current),
-              null
-            );
+            // The barrier comes first: revocation only after the previous account's stores are gone.
+            await runCleanup('signout', signedInGrantId(stateRef.current), null);
             if (stateRef.current.kind === 'cleaning') {
-              // The barrier failed; revocation waits so Retry keeps the grant.
               return;
             }
             const revoked = await signOutUts(target).catch(
@@ -388,11 +380,14 @@ export function UtsApp({
             setState(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
             return;
           }
+          const status = await operate(kind, target, capture.signal);
+          if (operation.current !== capture || capture.signal.aborted) {
+            return;
+          }
+          operation.current = null;
           await commit(status);
         } catch {
-          if (kind === 'signingOut') {
-            setState({ kind: 'revocationPending' });
-          }
+          // A failed transition releases the latch in `finally`; the panel keeps its state.
         } finally {
           if (operation.current === capture) {
             operation.current = null;

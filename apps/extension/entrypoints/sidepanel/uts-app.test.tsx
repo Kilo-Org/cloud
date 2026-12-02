@@ -9,6 +9,8 @@ import { UTS_TARGETS } from '@/src/shared/uts-target';
 import { UtsApp } from './uts-app';
 
 const SUBJECT = 'subject-1';
+const GRANT_1 = '11111111-1111-4111-8111-111111111111';
+const GRANT_2 = '22222222-2222-4222-8222-222222222222';
 const signedIn = (grantId: string, email = 'synthetic@example.test', subject = SUBJECT) => ({
   email,
   grantId,
@@ -101,15 +103,15 @@ const renderApp = (legacyDetected = false) => {
 beforeEach(() => {
   state.channel = undefined;
   state.clearAccountScopedState.mockReset();
-  state.clearAccountScopedState.mockResolvedValue();
+  state.clearAccountScopedState.mockReturnValue(Promise.resolve());
   state.clearStoredAuth.mockReset();
-  state.clearStoredAuth.mockResolvedValue();
+  state.clearStoredAuth.mockReturnValue(Promise.resolve());
   state.loadStoredAuth.mockReset();
-  state.loadStoredAuth.mockResolvedValue(undefined);
+  state.loadStoredAuth.mockResolvedValue(null);
   state.nextChecks = [];
-  state.session = signedIn('grant-1');
+  state.session = signedIn(GRANT_1);
   state.signOutUts.mockReset();
-  state.signOutUts.mockResolvedValue({ kind: 'signedOut' });
+  state.signOutUts.mockReturnValue(Promise.resolve({ kind: 'signedOut' }));
   state.storageValues.clear();
 });
 
@@ -128,7 +130,7 @@ describe('UTS panel account lifecycle', () => {
     renderApp();
     await screen.findByText('signed in as synthetic@example.test');
     state.clearAccountScopedState.mockImplementationOnce(() => settled.promise);
-    state.nextChecks = [signedIn('grant-2', 'other@example.test')];
+    state.nextChecks = [signedIn(GRANT_2, 'other@example.test')];
 
     state.channel?.dispatchEvent(new Event('message'));
 
@@ -174,11 +176,12 @@ describe('UTS panel account lifecycle', () => {
   });
 
   it('retries a pending legacy retirement after a same-grant check', async () => {
-    state.storageValues.set('local:kiloLegacyRetirement', true);
+    state.clearStoredAuth.mockRejectedValueOnce(new Error('storage unavailable'));
     renderApp();
     await screen.findByText('signed in as synthetic@example.test');
+    expect(state.storageValues.get('local:kiloLegacyRetirement')).toBe(true);
     state.clearStoredAuth.mockClear();
-    state.nextChecks = [signedIn('grant-1')];
+    state.nextChecks = [signedIn(GRANT_1)];
 
     state.channel?.dispatchEvent(new Event('message'));
 
@@ -191,7 +194,7 @@ describe('UTS panel account lifecycle', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(Date.now());
-      state.nextChecks = [signedIn('grant-1'), { canSignOut: true, kind: 'unavailable' }, signedIn('grant-1')];
+      state.nextChecks = [signedIn(GRANT_1), { canSignOut: true, kind: 'unavailable' }, signedIn(GRANT_1)];
       renderApp();
       await vi.waitFor(() => {
         expect(screen.getByText('signed in as synthetic@example.test')).toBeTruthy();
@@ -199,11 +202,11 @@ describe('UTS panel account lifecycle', () => {
 
       state.channel?.dispatchEvent(new Event('message'));
       await vi.waitFor(() => {
-        expect(state.nextChecks.length).toBe(1);
-      }); // the unavailable answer was consumed, one check queued for later
+        expect(state.nextChecks).toHaveLength(1);
+      });
       await vi.advanceTimersByTimeAsync(31_000);
       await vi.waitFor(() => {
-        expect(state.nextChecks.length).toBe(0);
+        expect(state.nextChecks).toHaveLength(0);
       });
       expect(screen.getByText('signed in as synthetic@example.test')).toBeTruthy();
     } finally {

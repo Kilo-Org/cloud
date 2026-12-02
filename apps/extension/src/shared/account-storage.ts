@@ -42,9 +42,9 @@ export const isolateAccountStorage = async (
     ([name]) => !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(`local:${name}`)
   );
   await Promise.all(
-    entries.map(([name, value]) =>
-      Promise.resolve(storageArea.setItem(`local:kiloUnclaimed:${label}:${name}`, value))
-    )
+    entries.map(async ([name, value]) => {
+      await storageArea.setItem(`local:kiloUnclaimed:${label}:${name}`, value);
+    })
   );
   await storageArea.removeItems(entries.map(([name]): LocalStorageKey => `local:${name}`));
 };

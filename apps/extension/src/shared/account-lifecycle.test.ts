@@ -33,13 +33,13 @@ describe('account lifecycle markers', () => {
   it('claims a grant and resumes a cleanup a restart left pending', async () => {
     const storage = memoryStorage();
     await claimGrant(storage, { grantId: crypto.randomUUID(), subject: 'subject-1' });
-    expect(await readOwner(storage)).toMatchObject({ subject: 'subject-1' });
-    expect(await readPendingCleanup(storage)).toBeNull();
+    await expect(readOwner(storage)).resolves.toMatchObject({ subject: 'subject-1' });
+    await expect(readPendingCleanup(storage)).resolves.toBeNull();
 
     await markCleanup(storage, 'grant-1');
-    expect(await readPendingCleanup(storage)).toBe('grant-1');
+    await expect(readPendingCleanup(storage)).resolves.toBe('grant-1');
     await clearCleanupMarker(storage);
-    expect(await readPendingCleanup(storage)).toBeNull();
+    await expect(readPendingCleanup(storage)).resolves.toBeNull();
   });
 });
 

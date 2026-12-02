@@ -5,7 +5,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { load } from 'js-yaml';
-import './ci/mcp-catalog-token.test.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 

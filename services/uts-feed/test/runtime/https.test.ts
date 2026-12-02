@@ -253,7 +253,11 @@ describe('the caller check', () => {
           feedReads().binding
         )
       ).https
-    ).toEqual({ status: 'on', stsIssuer: STS_ISSUERS.production, workloads: ['web', 'ai-gateway'] });
+    ).toEqual({
+      status: 'on',
+      stsIssuer: STS_ISSUERS.production,
+      workloads: ['web', 'ai-gateway'],
+    });
   });
 
   it('accepts the STS issuer of its own STS environment, and a loopback stand-in outside production', () => {

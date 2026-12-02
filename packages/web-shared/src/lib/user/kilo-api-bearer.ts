@@ -67,6 +67,7 @@ export const KILO_API_UTS_SCOPES = {
   organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
   /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
   organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
+  permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
   /** `GET /api/auto-routing/mode`. */
   autoRoutingRead: `${KILO_API_AUDIENCE}:auto-routing.read`,
   /** `PUT /api/auto-routing/mode`. */

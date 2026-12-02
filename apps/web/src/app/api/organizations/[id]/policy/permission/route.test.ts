@@ -1,3 +1,10 @@
+const mockVerifierState = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/kilo-api-uts-transport'),
+  kiloApiUserVerifier: () => mockVerifierState(),
+}));
+
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import {
   createKiloChatEventServiceTokenResponse,
@@ -22,6 +29,13 @@ import {
   updateNamedOrganizationPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  UTS_FIXTURE_RESOURCE,
+  createUtsFixture,
+  emptyRevocationList,
+} from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { and, eq, inArray } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { createHmac } from 'node:crypto';
@@ -158,6 +172,109 @@ function accountToken(account: User, organizationId?: string): Promise<string> {
     expiresIn: TOKEN_EXPIRY.thirtyDays,
   });
 }
+
+describe('organization permission policy with UTS', () => {
+  const scope = 'kilo-api:permission-policy.read';
+  const revokedSession = 'revoked-policy-session';
+  let fixture: Awaited<ReturnType<typeof createUtsFixture>>;
+  let originalMode: string | undefined;
+
+  beforeAll(async () => {
+    fixture = await createUtsFixture([], (audience, requestedScope) => {
+      const entry = utsScopeEntry(requestedScope);
+      return entry?.audience === audience ? entry : null;
+    });
+  });
+
+  beforeEach(() => {
+    originalMode = process.env.KILO_API_BEARER_ACCEPT;
+    process.env.KILO_API_BEARER_ACCEPT = 'legacy-and-uts-additive';
+    const list = emptyRevocationList();
+    list.revoked_sids.push(revokedSession);
+    mockVerifierState.mockReturnValue({
+      status: 'ready',
+      resource: UTS_FIXTURE_RESOURCE,
+      verifier: createKiloApiUserVerifier(fixture.transport({ list, available: true })),
+      prewarmFeedToken: () => {},
+    });
+  });
+
+  afterEach(() => {
+    if (originalMode === undefined) delete process.env.KILO_API_BEARER_ACCEPT;
+    else process.env.KILO_API_BEARER_ACCEPT = originalMode;
+    mockVerifierState.mockReset();
+  });
+
+  function tokenFor(claims: Record<string, unknown> = {}) {
+    return fixture.token({
+      sub: member.id,
+      org: organizationId,
+      scope,
+      sid: 'policy-session',
+      ...claims,
+    });
+  }
+
+  test('returns the same OS-specific representation and conditional response as the legacy bearer', async () => {
+    await setAllowlist();
+    const policy = await seed('agent_permissions', 'Browser access', {
+      tools: { browser_open: 'ask' },
+      by_os: { windows: { tools: { browser_open: 'deny' } } },
+    });
+    await link({ type: 'default' }, 'agent_permissions', policy);
+    const token = await tokenFor();
+    const query = '?os=windows';
+    const legacy = await request({ token: await accountToken(member), query });
+    const response = await request({ token, query });
+    expect(legacy.status).toBe(200);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe(
+      'application/vnd.kilo.permission-policy+json'
+    );
+    const body = await response.text();
+    expect(body).toBe(await legacy.text());
+    expect(JSON.parse(body)).toMatchObject({
+      managed: true,
+      policy: {
+        agent_permissions: {
+          layers: [
+            { schema_version: 1, tools: { browser_open: 'ask' } },
+            { schema_version: 1, tools: { browser_open: 'deny' } },
+          ],
+        },
+      },
+    });
+    const tag = requireTag(legacy);
+    expect(requireTag(response)).toBe(tag);
+    expect((await request({ token, query, tag })).status).toBe(304);
+
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, member.id)
+        )
+      );
+    expect((await request({ token, query, tag })).status).toBe(403);
+  });
+
+  test.each([
+    ['missing organization', { org: undefined }, 403],
+    ['another organization', { org: '00000000-0000-4000-8000-000000000000' }, 403],
+    ['missing scope', { scope: undefined }, 401],
+    ['organization listing scope', { scope: 'kilo-api:organizations.read' }, 403],
+    ['missing session', { sid: undefined }, 401],
+    ['revoked session', { sid: revokedSession }, 401],
+    ['another client', { client_id: 'kilo-mobile' }, 403],
+    ['another audience', { aud: 'kilo-gateway' }, 403],
+  ] as const)('refuses a signed token with %s', async (_case, claims, status) => {
+    const response = await request({ token: await tokenFor(claims) });
+    expect(response.status).toBe(status);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('ETag')).toBeNull();
+  });
+});
 
 function requestProfile({
   token,

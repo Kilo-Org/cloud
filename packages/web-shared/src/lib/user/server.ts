@@ -116,6 +116,7 @@ import {
   KILO_API_RESOURCE_METADATA_PATH,
   kiloApiBearerAcceptance,
   type KiloApiUtsPolicy,
+  type KiloApiUtsRoute,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   kiloApiBearerFamily,
@@ -1299,7 +1300,7 @@ const accountBearerClaimNames: ReadonlySet<string> = new Set([
 
 export async function getUserFromAccountBearer(
   requestHeaders: Headers,
-  profileScope?: { organizationHeader: string | null; singleLegacyAudience: boolean }
+  options?: { organizationHeader?: string | null; singleLegacyAudience: boolean }
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
   if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
@@ -1319,7 +1320,7 @@ export async function getUserFromAccountBearer(
   ) {
     return authError(401, 'Unauthorized', userId);
   }
-  if (profileScope?.singleLegacyAudience && Array.isArray(claims.aud) && claims.aud.length > 1) {
+  if (options?.singleLegacyAudience && Array.isArray(claims.aud) && claims.aud.length > 1) {
     return legacyMultipleAudiencesRefused();
   }
 
@@ -1327,14 +1328,16 @@ export async function getUserFromAccountBearer(
   if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
     return authError(401, 'Unauthorized', userId);
   }
-  const organizationId = profileScope
-    ? requestOrganizationId(claims.organizationId, profileScope.organizationHeader)
-    : claims.organizationId;
+  const organizationHeader = options?.organizationHeader;
+  const organizationId =
+    organizationHeader === undefined
+      ? claims.organizationId
+      : requestOrganizationId(claims.organizationId, organizationHeader);
   const result = await validateUserAuthorization({
     kiloUserId: userId,
     user,
     opts: { adminOnly: false },
-    organizationId: profileScope ? organizationId : undefined,
+    organizationId: organizationHeader === undefined ? undefined : organizationId,
   });
   if (!result.user) return result;
 
@@ -1355,6 +1358,20 @@ export async function getUserFromAccountBearer(
 
   // Without a profile scope the caller authorizes the route against the signed binding.
   return { ...result, organizationId };
+}
+
+export async function getUserFromAccountBearerOrUts(
+  headers: Headers,
+  policy: KiloApiUtsRoute
+): Promise<GetAuthResponse> {
+  const resolved = await resolveKiloApiBearer(
+    KILO_API_UTS_ACCOUNT_PERMISSIONS,
+    policy,
+    headers,
+    headers.get('Authorization')
+  );
+  if (typeof resolved !== 'string') return resolved;
+  return getUserFromAccountBearer(headers, { singleLegacyAudience: resolved === 'legacy-and-uts' });
 }
 
 const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false };

@@ -3072,16 +3072,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     // session-ingest call: a budget expiry is a retryable upstream answer, not
     // an internal defect.
     try {
-      // Cloud Agent keeps responsibility for its managed sessions, so only a plain
-      // personal row is eligible for the scoped browser bearer.
-      const credential =
-        session &&
-        (session.cloud_agent_session_id !== null ||
-          session.cloud_agent_session_scope_id !== null ||
-          session.cloud_agent_worktree_id !== null)
-          ? ctx.user.id
-          : await sessionIngestUserCredential(ctx, session?.organization_id ?? null, 'delete');
-      if (!session && typeof credential === 'string') {
+      if (!session) {
         const [retirement] = await db
           .select({ id: cli_session_retirements.session_id })
           .from(cli_session_retirements)
@@ -3094,9 +3085,18 @@ export const cliSessionsV2Router = createTRPCRouter({
           .limit(1);
         if (!retirement) throw sessionNotFound();
       }
+      // Cloud Agent keeps responsibility for its managed sessions, so only a plain
+      // personal row is eligible for the scoped browser bearer.
+      const credential =
+        session &&
+        (session.cloud_agent_session_id !== null ||
+          session.cloud_agent_session_scope_id !== null ||
+          session.cloud_agent_worktree_id !== null)
+          ? ctx.user.id
+          : await sessionIngestUserCredential(ctx, session?.organization_id ?? null, 'delete');
       const ingestCleanup = await deleteSessionIngest(session_id, credential).catch(
         async (error: unknown) => {
-          if (!(error instanceof TRPCError) || error.code !== 'NOT_FOUND') throw error;
+          if (!session || !(error instanceof TRPCError) || error.code !== 'NOT_FOUND') throw error;
           const [remaining] = await db
             .select({ id: cli_sessions_v2.session_id })
             .from(cli_sessions_v2)

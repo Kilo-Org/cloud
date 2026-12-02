@@ -51,6 +51,7 @@ import {
   ServiceFetchTimeoutError,
 } from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
+import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 
 function enableSupportAccess(enabled: boolean) {
   if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
@@ -2060,31 +2061,77 @@ describe('cli-sessions-v2-router', () => {
       }
     );
 
-    it('delegates a legacy retry for an owned retired root and preserves pending cleanup', async () => {
-      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
-      const owner = and(
-        eq(cli_session_retirements.kilo_user_id, regularUser.id),
-        eq(cli_session_retirements.session_id, sessionId)
-      );
-      await db.insert(cli_session_retirements).values({
-        kilo_user_id: regularUser.id,
-        session_id: sessionId,
-        erase_root_session_id: sessionId,
-      });
-      try {
-        fetchSpy.mockResolvedValueOnce(
-          Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
-        );
-        const caller = await createCallerForUser(regularUser.id);
-        await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
-          success: true,
-          session_id: sessionId,
-          cleanup: 'pending',
-        });
-      } finally {
-        await db.delete(cli_session_retirements).where(owner);
+    it.each([false, true])(
+      'rejects a scoped retry without an owner-bound retirement (another owner: %s)',
+      async foreign => {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+        const other = foreign ? await insertTestUser() : null;
+        if (other) {
+          await db.insert(cli_session_retirements).values({
+            kilo_user_id: other.id,
+            session_id: sessionId,
+            erase_root_session_id: sessionId,
+          });
+        }
+        try {
+          fetchSpy.mockResolvedValueOnce(
+            Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+          );
+          await jest.mocked(sessionIngestUserCredential).withImplementation(
+            async () => ({ token: 'scoped-fixture' }),
+            async () => {
+              const caller = await createCallerForUser(regularUser.id);
+              await expect(
+                caller.cliSessionsV2.delete({ session_id: sessionId })
+              ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+            }
+          );
+          expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+          if (other)
+            await db
+              .delete(cli_session_retirements)
+              .where(
+                and(
+                  eq(cli_session_retirements.kilo_user_id, other.id),
+                  eq(cli_session_retirements.session_id, sessionId)
+                )
+              );
+        }
       }
-    });
+    );
+
+    it.each([false, true])(
+      'delegates a retry for an owned retired root (scoped: %s)',
+      async scoped => {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+        const owner = and(
+          eq(cli_session_retirements.kilo_user_id, regularUser.id),
+          eq(cli_session_retirements.session_id, sessionId)
+        );
+        await db.insert(cli_session_retirements).values({
+          kilo_user_id: regularUser.id,
+          session_id: sessionId,
+          erase_root_session_id: sessionId,
+        });
+        try {
+          fetchSpy.mockResolvedValueOnce(
+            Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+          );
+          await jest.mocked(sessionIngestUserCredential).withImplementation(
+            async () => (scoped ? { token: 'scoped-fixture' } : regularUser.id),
+            async () => {
+              const caller = await createCallerForUser(regularUser.id);
+              await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual(
+                { success: true, session_id: sessionId, cleanup: 'pending' }
+              );
+            }
+          );
+        } finally {
+          await db.delete(cli_session_retirements).where(owner);
+        }
+      }
+    );
 
     it('continues idempotent ownership cleanup after a typed runtime NOT_FOUND', async () => {
       const error = new TRPCClientError('Runtime session not found', {

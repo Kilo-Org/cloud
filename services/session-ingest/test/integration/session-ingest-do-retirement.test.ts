@@ -1,6 +1,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readCommittedSessionRetirement } from '../../src/services/session-creation-fence';
+import {
+  readCommittedSessionRetirement,
+  sendWithSessionRetirementFence,
+} from '../../src/services/session-creation-fence';
 
 const owner = 'oauth/retirement-fixture';
 
@@ -12,7 +15,11 @@ function makeDestination() {
 }
 
 const retirement = vi.mocked(readCommittedSessionRetirement);
-afterEach(() => retirement.mockResolvedValue(false));
+const fence = vi.mocked(sendWithSessionRetirementFence);
+afterEach(() => {
+  retirement.mockResolvedValue(false);
+  fence.mockReset().mockImplementation(async (_db, _owner, _ids, send) => send(new Set()));
+});
 
 describe('SessionIngestDO committed retirement', () => {
   it('refuses ingest before physical erasure reaches the object', async () => {
@@ -84,6 +91,14 @@ it('stops forwarding transcript events to an existing subscription while physica
 
   const connection = env.USER_CONNECTION_DO.getByName(owner);
   await runInDurableObject(connection, async (relay, state) => {
+    const previous = {
+      USER_BEARER_ACCEPT: relay['env'].USER_BEARER_ACCEPT,
+      SESSION_INGEST_UTS_DELETE: relay['env'].SESSION_INGEST_UTS_DELETE,
+    };
+    Object.assign(relay['env'], {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
+    });
     const cli = new WebSocketPair();
     const viewer = new WebSocketPair();
     state.acceptWebSocket(cli[1], ['cli']);
@@ -126,7 +141,9 @@ it('stops forwarding transcript events to an existing subscription while physica
     await send(sessionId, 'before');
     await before.promise;
 
-    retirement.mockImplementation(async (_env, user, id) => user === owner && id === sessionId);
+    fence.mockImplementation(async (_db, _owner, ids, send) => {
+      send(new Set(ids.filter(id => id === sessionId)));
+    });
     try {
       await send(sessionId, 'private-before-notice');
       await relay.notifySessionEvent(
@@ -145,7 +162,7 @@ it('stops forwarding transcript events to an existing subscription while physica
         },
         true
       );
-      retirement.mockResolvedValue(false);
+      fence.mockImplementation(async (_db, _owner, _ids, send) => send(new Set()));
       await send(sessionId, 'private-after-notice');
       await send(other, 'after');
       await after.promise;
@@ -153,11 +170,147 @@ it('stops forwarding transcript events to an existing subscription while physica
     } finally {
       cli[0].close();
       viewer[0].close();
-      retirement.mockResolvedValue(false);
+      Object.assign(relay['env'], previous);
     }
   });
   // Neither the committed ledger nor the event notice performed the physical erase.
   expect(await env.SESSION_INGEST_R2.head(key)).not.toBeNull();
   await stub.clear({ kiloUserId: owner, sessionId });
   expect(await env.SESSION_INGEST_R2.head(key)).toBeNull();
+});
+
+async function withRelayFixture(
+  enabled: boolean,
+  run: (fixture: {
+    emit(id: string, label: string, parent?: string): Promise<void>;
+    received: string[];
+    done: Promise<void>;
+    close: Promise<number>;
+  }) => Promise<void>
+) {
+  const kiloUserId = `relay-${crypto.randomUUID()}`;
+  await runInDurableObject(env.USER_CONNECTION_DO.getByName(kiloUserId), async (relay, state) => {
+    const previous = {
+      USER_BEARER_ACCEPT: relay['env'].USER_BEARER_ACCEPT,
+      SESSION_INGEST_UTS_DELETE: relay['env'].SESSION_INGEST_UTS_DELETE,
+    };
+    Object.assign(relay['env'], {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      SESSION_INGEST_UTS_DELETE: enabled ? 'legacy-and-uts' : undefined,
+    });
+    const cli = new WebSocketPair();
+    const web = new WebSocketPair();
+    state.acceptWebSocket(cli[1], ['cli']);
+    state.acceptWebSocket(web[1], ['web']);
+    cli[1].serializeAttachment({ role: 'cli', connectionId: 'cli', sessions: [], kiloUserId });
+    web[1].serializeAttachment({
+      role: 'web',
+      connectionId: 'web',
+      subscribedSessions: ['alpha', 'beta'],
+      kiloUserId,
+    });
+    cli[0].accept();
+    web[0].accept();
+    const received: string[] = [];
+    const done = Promise.withResolvers<void>();
+    const close = Promise.withResolvers<number>();
+    web[0].addEventListener('message', event => {
+      const payload = JSON.parse(String(event.data));
+      if (payload.type !== 'event') return;
+      received.push(payload.data.id);
+      if (payload.data.id === 'done') done.resolve();
+    });
+    web[0].addEventListener('close', event => {
+      close.resolve(event.code);
+    });
+    try {
+      await run({
+        emit: (sessionId, id, parentSessionId) =>
+          relay.webSocketMessage(
+            cli[1],
+            JSON.stringify({
+              type: 'event',
+              sessionId,
+              parentSessionId,
+              event: 'message.updated',
+              data: { id },
+            })
+          ),
+        received,
+        done: done.promise,
+        close: close.promise,
+      });
+    } finally {
+      cli[0].close();
+      web[0].close();
+      Object.assign(relay['env'], previous);
+    }
+  });
+}
+
+it('batches distinct relay IDs, keeps arrival order, and rechecks previously live IDs in the next batch', async () => {
+  await withRelayFixture(true, async ({ emit, received, done }) => {
+    await Promise.all([emit('alpha', 'a1'), emit('beta', 'b1'), emit('alpha', 'a2')]);
+    expect(fence.mock.calls.map(([, , ids]) => ids)).toEqual([['alpha', 'beta']]);
+    fence.mockImplementationOnce(async (_db, _owner, _ids, send) => send(new Set(['alpha'])));
+    await Promise.all([
+      emit('alpha', 'blocked'),
+      emit('child', 'blocked-via-parent', 'alpha'),
+      emit('beta', 'done'),
+    ]);
+    await done;
+    expect(received).toEqual(['a1', 'b1', 'a2', 'done']);
+    expect(fence.mock.calls.map(([, , ids]) => ids)).toEqual([
+      ['alpha', 'beta'],
+      ['alpha', 'child', 'beta'],
+    ]);
+  });
+});
+
+it('requests viewer resync when the retirement lookup fails', async () => {
+  fence.mockRejectedValueOnce(new Error('ledger offline'));
+  await withRelayFixture(true, async ({ emit, received, close }) => {
+    await emit('alpha', 'not-delivered');
+    expect(await close).toBe(1012);
+    expect(received).toEqual([]);
+  });
+});
+
+it('requests viewer resync on overflow and invalidates an in-flight batch', async () => {
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  fence.mockImplementationOnce(async (_db, _owner, _ids, send) => {
+    held.resolve();
+    await release.promise;
+    send(new Set());
+  });
+  await withRelayFixture(true, async ({ emit, received, close }) => {
+    const first = emit('alpha', 'in-flight');
+    await Promise.race([
+      held.promise,
+      first.then(() => {
+        throw new Error('Expected held first batch');
+      }),
+    ]);
+    try {
+      const overflow = Array.from({ length: 65 }, (_, i) => emit('beta', `frame-${i}`));
+      await Promise.all(overflow);
+      expect(await close).toBe(1012);
+    } finally {
+      release.resolve();
+      await first;
+    }
+    expect(received).toEqual([]);
+  });
+});
+
+it('does not consult the retirement ledger for live relay when scoped deletion is off', async () => {
+  retirement.mockResolvedValue(true);
+  fence.mockRejectedValueOnce(new Error('ledger offline'));
+  await withRelayFixture(false, async ({ emit, received, done }) => {
+    await emit('alpha', 'done');
+    await done;
+    expect(received).toEqual(['done']);
+    expect(fence).not.toHaveBeenCalled();
+  });
 });

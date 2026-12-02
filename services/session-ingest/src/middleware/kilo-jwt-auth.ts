@@ -27,6 +27,7 @@ import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
+import { deleteScopeEnabled } from '../services/session-delete-policy';
 
 export type KiloJwtAuthVariables = {
   user_id: string;
@@ -49,15 +50,6 @@ const userGate = createUtsUserGate({
 
 function userBearerEnv(env: Env) {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
-}
-
-// The deletion route is opted in on its own: it is a destructive personal mutation,
-// so it moves only after its web issuer does, independently of read and share.
-export function deleteScopeEnabled(env: Env): boolean {
-  return (
-    userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true &&
-    env.SESSION_INGEST_UTS_DELETE === 'legacy-and-uts'
-  );
 }
 
 export async function userBearerMetadata(env: Env): Promise<Response | null> {

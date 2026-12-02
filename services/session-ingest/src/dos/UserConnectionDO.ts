@@ -11,7 +11,8 @@ import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
 } from '../services/session-access';
-import { readCommittedSessionRetirement } from '../services/session-creation-fence';
+import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
+import { deleteScopeEnabled } from '../services/session-delete-policy';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import { errorClass } from '../util/error-class';
@@ -19,6 +20,7 @@ import {
   CLIOutboundMessageSchema,
   heartbeatSessionCount,
   type CLIInboundMessage,
+  type CLIOutboundMessage,
   type Instance,
   type SessionEventPayload,
   SessionEventPayloadSchema,
@@ -26,6 +28,17 @@ import {
   type WebInboundMessage,
   WebOutboundMessageSchema,
 } from '../types/user-connection-protocol';
+
+type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
+const MAX_RELAY_BATCH_FRAMES = 64;
+const MAX_RELAY_BATCH_BYTES = 2 * 1024 * 1024;
+const RELAY_BATCH_DELAY_MS = 5;
+type CliRelayBatch = {
+  frames: CliRelayFrame[];
+  wireBytes: number;
+  done: PromiseWithResolvers<void>;
+};
+type CliRelay = { generation: number; pending?: CliRelayBatch };
 
 type HeartbeatSession = {
   id: string;
@@ -460,7 +473,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private ownerWaiters = new Map<string, Set<(owned: boolean) => void>>();
   // Which web sockets want events for a session
   private webSubscriptions = new Map<string, Set<WebSocket>>();
-  private readonly cliEventDeliveries = new WeakMap<WebSocket, Promise<void>>();
+  private cliRelay?: CliRelay;
   // Live session snapshots from heartbeats and authoritative status notifications.
   private connectionSessions = new Map<string, HeartbeatSession[]>();
   // Protocol version per CLI connection (from heartbeat); absent = legacy CLI
@@ -780,7 +793,11 @@ export class UserConnectionDO extends DurableObject<Env> {
         );
         break;
       case 'event':
-        return this.queueCliEvent(ws, attachment.kiloUserId, msg);
+        if (!deleteScopeEnabled(this.env)) {
+          this.handleCliEvent(msg);
+          break;
+        }
+        return this.queueCliEvent(attachment.kiloUserId, msg, binaryByteCount ?? raw.length * 3);
       case 'response':
         // Extend the DO lifetime for the async durable write (fix: reply
         // must persist before hibernation, but the surrounding handler stays
@@ -1143,47 +1160,105 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private queueCliEvent(
-    ws: WebSocket,
     owner: string | undefined,
-    msg: { sessionId: string; parentSessionId?: string; event: string; data?: unknown }
+    frame: CliRelayFrame,
+    wireBytes: number
   ): Promise<void> | undefined {
-    const { sessionId, parentSessionId, event, data } = msg;
+    const { sessionId, parentSessionId } = frame;
     if (
       !this.webSubscriptions.has(sessionId) &&
       (!parentSessionId || !this.webSubscriptions.has(parentSessionId))
     )
       return;
-    const kiloUserId = owner ?? this.ctx.id.name;
-    if (!kiloUserId) return;
-    const deliver = async () => {
-      if (
-        this.isSessionDeleted(sessionId) ||
-        (parentSessionId && this.isSessionDeleted(parentSessionId))
-      )
-        return;
-      if (await readCommittedSessionRetirement(this.env, kiloUserId, sessionId, parentSessionId))
-        return;
-      this.handleCliEvent(sessionId, parentSessionId, event, data);
-    };
-    const previous = this.cliEventDeliveries.get(ws);
-    // Keep frames from the same CLI in order across the retirement lookup.
-    const delivery = (previous ? previous.then(deliver) : deliver()).catch(error => {
-      console.error('Unable to verify session retirement for live delivery', {
-        errorClass: errorClass(error),
-      });
+    if (
+      this.isSessionDeleted(sessionId) ||
+      (parentSessionId && this.isSessionDeleted(parentSessionId))
+    )
+      return;
+    const kiloUserId = this.ctx.id.name ?? owner;
+    if (!kiloUserId) {
+      this.resyncCliViewers();
+      return;
+    }
+    const relay: CliRelay = this.cliRelay ?? { generation: 0 };
+    const batch = (relay.pending ??= {
+      frames: [],
+      wireBytes: 0,
+      done: Promise.withResolvers<void>(),
     });
-    this.cliEventDeliveries.set(ws, delivery);
-    return delivery.finally(() => {
-      if (this.cliEventDeliveries.get(ws) === delivery) this.cliEventDeliveries.delete(ws);
-    });
+    if (
+      batch.frames.length >= MAX_RELAY_BATCH_FRAMES ||
+      batch.wireBytes + wireBytes > MAX_RELAY_BATCH_BYTES
+    ) {
+      this.resyncCliViewers();
+      return;
+    }
+    batch.frames.push(frame);
+    batch.wireBytes += wireBytes;
+    if (this.cliRelay !== relay) {
+      this.cliRelay = relay;
+      this.ctx.waitUntil(this.drainCliEvents(relay, kiloUserId));
+    }
+    return batch.done.promise;
   }
 
-  private handleCliEvent(
-    sessionId: string,
-    parentSessionId: string | undefined,
-    event: string,
-    data: unknown
-  ): void {
+  private async drainCliEvents(relay: CliRelay, kiloUserId: string): Promise<void> {
+    try {
+      while (relay.pending) {
+        await scheduler.wait(RELAY_BATCH_DELAY_MS);
+        if (!relay.pending) break;
+        const batch = relay.pending;
+        relay.pending = undefined;
+        const generation = relay.generation;
+        try {
+          const ids = new Set<string>();
+          for (const frame of batch.frames) {
+            ids.add(frame.sessionId);
+            if (frame.parentSessionId) ids.add(frame.parentSessionId);
+          }
+          await sendWithSessionRetirementFence(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString, { connectionTimeoutMillis: 2_000 }),
+            kiloUserId,
+            Array.from(ids),
+            retired => {
+              if (relay.generation !== generation) return;
+              for (const frame of batch.frames) {
+                if (
+                  !retired.has(frame.sessionId) &&
+                  (!frame.parentSessionId || !retired.has(frame.parentSessionId))
+                ) {
+                  this.handleCliEvent(frame);
+                }
+              }
+            }
+          );
+        } catch (error) {
+          console.error('Unable to relay live events; viewers must resync', {
+            errorClass: errorClass(error),
+          });
+          if (relay.generation === generation) this.resyncCliViewers();
+        } finally {
+          batch.done.resolve();
+        }
+      }
+    } finally {
+      this.cliRelay = undefined;
+    }
+  }
+
+  private resyncCliViewers(): void {
+    if (this.cliRelay) {
+      this.cliRelay.generation++;
+      this.cliRelay.pending?.done.resolve();
+      this.cliRelay.pending = undefined;
+    }
+    this.webSubscriptions.clear();
+    for (const ws of this.activeWebSockets()) {
+      if (ws.readyState === WebSocket.OPEN) ws.close(1012, 'session stream resync required');
+    }
+  }
+
+  private handleCliEvent({ sessionId, parentSessionId, event, data }: CliRelayFrame): void {
     if (
       this.isSessionDeleted(sessionId) ||
       (parentSessionId && this.isSessionDeleted(parentSessionId))

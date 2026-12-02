@@ -1,4 +1,4 @@
-import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
+import { createDrizzleClient, getWorkerDb, type DrizzleClient } from '@kilocode/db/client';
 import {
   cli_session_retirements,
   cli_sessions_v2,
@@ -13,13 +13,15 @@ import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { SESSION_INGEST_DELETE_SCOPE } from '@kilocode/uts-contracts';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { app } from '../../src/app';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
 import { lockSessionRetirement } from '../../src/services/session-row';
+import { sendWithSessionRetirementFence } from '../../src/services/session-creation-fence';
+import type { SessionDeleteTransaction } from '../../src/services/session-delete-serialization';
 import worker from '../../src/index';
 
 vi.mock('cloudflare:workers', () => ({
@@ -317,6 +319,69 @@ async function waitsForDelete(candidate: string, deleter: string, operation: Pro
 }
 
 describe('Session Ingest personal browser deletion', () => {
+  it('orders a live send after a ledger miss before the concurrent scoped delete can commit', async () => {
+    const id = await seedSession();
+    const relayTag = `relay-${id}`;
+    const deleteTag = `delete-${id}`;
+    const relayDb = getWorkerDb(taggedConnection(relayTag));
+    const read = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const gated = {
+      transaction<T>(run: (tx: SessionDeleteTransaction) => Promise<T>) {
+        return relayDb.transaction(tx =>
+          run(
+            new Proxy(tx, {
+              get(target, key, receiver) {
+                if (key !== 'execute') return Reflect.get(target, key, receiver);
+                return async (query: SQL) => {
+                  const result = await target.execute(query);
+                  if (query.queryChunks.includes(cli_session_retirements)) {
+                    expect(result.rows).toEqual([]);
+                    read.resolve();
+                    await release.promise;
+                  }
+                  return result;
+                };
+              },
+            })
+          )
+        );
+      },
+    };
+    const relay = sendWithSessionRetirementFence(gated, userId, [id], retired => {
+      expect(retired.has(id)).toBe(false);
+      order.push('send');
+    });
+    await Promise.race([
+      read.promise,
+      relay.then(() => {
+        throw new Error('Expected a paused ledger miss');
+      }),
+    ]);
+    const deletionResult = request(
+      `/api/session/${id}`,
+      deleteBearer,
+      deletion,
+      deletionEnvFor(deleteTag)
+    ).then(response => {
+      order.push('deleted');
+      return response;
+    });
+    try {
+      expect(await waitsForDelete(deleteTag, relayTag, deletionResult)).toBe(true);
+      expect(order).toEqual([]);
+    } finally {
+      release.resolve();
+      await Promise.all([relay, deletionResult]);
+    }
+    expect((await deletionResult).status).toBe(200);
+    expect(order).toEqual(['send', 'deleted']);
+    await sendWithSessionRetirementFence(relayDb, userId, [id], retired =>
+      expect(retired.has(id)).toBe(true)
+    );
+  });
+
   it('enables and advertises the deletion permission independently', async () => {
     const id = await seedSession(null, { title: 'Committed' });
     const path = `/api/session/${id}`;

@@ -7,10 +7,12 @@ import type { SessionDeleteTransaction } from './session-delete-serialization';
 export async function lockSessionRetirement(
   tx: SessionDeleteTransaction,
   kiloUserId: string,
-  sessionIds: readonly string[]
+  sessionIds: readonly string[],
+  mode: 'shared' | 'exclusive' = 'exclusive'
 ): Promise<void> {
+  const lock = mode === 'shared' ? sql`pg_advisory_xact_lock_shared` : sql`pg_advisory_xact_lock`;
   await tx.execute(sql`
-    SELECT pg_advisory_xact_lock(key)
+    SELECT ${lock}(key)
     FROM (
       SELECT DISTINCT hashtextextended(jsonb_build_array('session-retirement', ${kiloUserId}::text, id)::text, 0) AS key
       FROM unnest(${sql.param(sessionIds)}::text[]) AS ids(id)

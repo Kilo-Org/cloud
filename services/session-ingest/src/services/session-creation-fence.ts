@@ -1,5 +1,5 @@
 import { cli_session_retirements } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import type { Env } from '../env';
 import type { SessionDeleteTransaction } from './session-delete-serialization';
@@ -25,22 +25,15 @@ export async function sessionRetirementForCreation(
 export function readCommittedSessionRetirement(
   env: Env,
   kiloUserId: string,
-  sessionId: string,
-  parentSessionId?: string
+  sessionId: string
 ): Promise<boolean> {
-  return isSessionRetired(
-    getWorkerDb(env.HYPERDRIVE.connectionString),
-    kiloUserId,
-    sessionId,
-    parentSessionId
-  );
+  return isSessionRetired(getWorkerDb(env.HYPERDRIVE.connectionString), kiloUserId, sessionId);
 }
 
 async function isSessionRetired(
   db: Pick<WorkerDb, 'select'>,
   kiloUserId: string,
-  sessionId: string,
-  parentSessionId?: string
+  sessionId: string
 ): Promise<boolean> {
   const [row] = await db
     .select({ sessionId: cli_session_retirements.session_id })
@@ -48,12 +41,34 @@ async function isSessionRetired(
     .where(
       and(
         eq(cli_session_retirements.kilo_user_id, kiloUserId),
-        parentSessionId === undefined || parentSessionId === sessionId
-          ? eq(cli_session_retirements.session_id, sessionId)
-          : inArray(cli_session_retirements.session_id, [sessionId, parentSessionId])
+        eq(cli_session_retirements.session_id, sessionId)
       )
     )
     .limit(1)
     .for('key share');
   return row !== undefined;
+}
+
+export function sendWithSessionRetirementFence(
+  db: Pick<WorkerDb, 'transaction'>,
+  kiloUserId: string,
+  sessionIds: readonly string[],
+  send: (retired: ReadonlySet<string>) => void
+): Promise<void> {
+  return db.transaction(
+    async tx => {
+      await tx.execute(
+        sql`SELECT set_config('lock_timeout', '1s', true), set_config('statement_timeout', '2s', true)`
+      );
+      await lockSessionRetirement(tx, kiloUserId, sessionIds, 'shared');
+      const { rows } = await tx.execute<{ session_id: string }>(sql`
+      SELECT session_id FROM ${cli_session_retirements}
+      WHERE kilo_user_id = ${kiloUserId} AND session_id = ANY(${sql.param(sessionIds)}::text[])
+    `);
+      // The send is synchronous: a delete cannot commit while this transaction
+      // still holds the shared locks.
+      send(new Set(rows.map(row => row.session_id)));
+    },
+    { isolationLevel: 'read committed' }
+  );
 }

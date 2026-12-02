@@ -1,14 +1,11 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
-import { eq } from 'drizzle-orm';
 import { join, relative, resolve } from 'path';
 import { createHash } from 'crypto';
 import { homedir } from 'os';
 import pLimit from 'p-limit';
-import { getAuthToken } from '@/scripts/lib/auth';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { decodeJwt } from 'jose';
+import { KILO_API_INDEXING_SCOPES, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db/schema';
 
 type ManifestResponse = {
   organizationId: string | null;
@@ -36,7 +33,7 @@ type UploadResult = {
 };
 
 type AuthConfig = {
-  authToken: string;
+  tokens: { upsert: string; manifest: string; search: string };
   baseUrl: string;
   organizationId: string | null;
 };
@@ -51,32 +48,59 @@ const DEFAULT_SEARCHES = [
   { name: 'Self-search', query: 'script to test qdrant' },
 ];
 
-async function getAuthConfig(organizationId: string): Promise<AuthConfig> {
-  console.log('🔑 Generating authentication token...');
-  if (z.uuid().safeParse(organizationId).success) {
-    console.log(`   Organization ID: ${organizationId}`);
-    const authToken = await getAuthToken(organizationId);
-    const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
-    console.log('   ✅ Token generated successfully');
-    return { authToken, baseUrl, organizationId };
-  } else {
-    const user = await db
-      .select()
-      .from(kilocode_users)
-      .where(eq(kilocode_users.google_user_email, organizationId))
-      .limit(1);
-    if (!user || user.length === 0) {
-      throw new Error(`User with email ${organizationId} not found`);
-    }
+function isLocalOrigin(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === 'http:' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) &&
+    !url.username &&
+    !url.password &&
+    (value === url.origin || value === `${url.origin}/`)
+  );
+}
 
-    console.log(`   User Email: ${organizationId}`);
-    const authToken = await generateApiToken(user[0], undefined, {
-      expiresIn: TOKEN_EXPIRY.oneHour,
-    });
-    const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
-    console.log('   ✅ Token generated successfully');
-    return { authToken, baseUrl, organizationId: null };
+function fixtureToken(variable: string, scope: string, organizationId: string | null) {
+  const token = process.env[variable];
+  if (!token) throw new Error(`Missing fixture credential ${variable}`);
+  const claims = (() => {
+    try {
+      return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
+    } catch {
+      return undefined;
+    }
+  })();
+  if (
+    !claims ||
+    !isLocalOrigin(claims.iss) ||
+    claims.aud !== 'kilo-api' ||
+    claims.client_id !== 'kilo-web' ||
+    claims.scope !== scope ||
+    claims.act !== undefined ||
+    !claims.sid ||
+    claims.exp <= Math.floor(Date.now() / 1000) ||
+    (claims.org ?? null) !== organizationId
+  ) {
+    throw new Error(`Wrong fixture credential ${variable}`);
   }
+  return { token, subject: claims.sub };
+}
+
+function getAuthConfig(target: string): AuthConfig {
+  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://127.0.0.1:3000';
+  if (!isLocalOrigin(baseUrl)) throw new Error('Managed indexing smoke requires a local Web origin');
+  const organizationId = target === 'personal' ? null : z.uuid().parse(target).toLowerCase();
+  const upsert = fixtureToken('INDEXING_FIXTURE_UPSERT_TOKEN', KILO_API_INDEXING_SCOPES.upsert, organizationId);
+  const manifest = fixtureToken('INDEXING_FIXTURE_MANIFEST_TOKEN', KILO_API_INDEXING_SCOPES.manifest, organizationId);
+  const search = fixtureToken('INDEXING_FIXTURE_SEARCH_TOKEN', KILO_API_INDEXING_SCOPES.search, organizationId);
+  if (upsert.subject !== manifest.subject || upsert.subject !== search.subject) {
+    throw new Error('Managed indexing fixture credentials must name one account');
+  }
+  return {
+    baseUrl: new URL(baseUrl).origin,
+    organizationId,
+    tokens: { upsert: upsert.token, manifest: manifest.token, search: search.token },
+  };
 }
 
 function findTypeScriptFiles(dir: string): string[] {
@@ -131,7 +155,10 @@ async function uploadFile(
   formData.append('isBaseBranch', 'true');
 
   try {
-    const response = await fetch(`${baseUrl}/api/code-indexing/upsert-by-file`, {
+    const url = new URL('/api/code-indexing/upsert-by-file', baseUrl);
+    if (organizationId) url.searchParams.set('organizationId', organizationId);
+    const response = await fetch(url, {
+      redirect: 'error',
       method: 'PUT',
       body: formData,
       headers: {
@@ -171,6 +198,7 @@ async function fetchManifest(
 
   const response = await fetch(url.toString(), {
     method: 'GET',
+    redirect: 'error',
     headers: {
       Authorization: `Bearer ${authToken}`,
     },
@@ -204,6 +232,7 @@ async function performSearch(
 ): Promise<SearchResult[]> {
   const response = await fetch(`${baseUrl}/api/code-indexing/search`, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       Authorization: `Bearer ${authToken}`,
       'Content-Type': 'application/json',
@@ -255,13 +284,12 @@ function displaySearchResults(searchName: string, query: string, results: Search
 }
 
 async function indexFiles(
-  organizationId: string | null,
+  auth: AuthConfig,
   projectId: string,
   gitBranch: string,
-  baseUrl: string,
-  authToken: string,
   folderPath: string
 ): Promise<void> {
+  const { organizationId, baseUrl, tokens } = auth;
   console.log('🚀 Starting code indexing...');
   console.log(`   Organization ID: ${organizationId}`);
   console.log(`   Project ID: ${projectId}`);
@@ -277,7 +305,7 @@ async function indexFiles(
       projectId,
       gitBranch,
       baseUrl,
-      authToken
+      tokens.manifest
     );
     console.log(
       `   Found ${Object.keys(existingManifest.files).length} files in existing manifest`
@@ -377,7 +405,7 @@ async function indexFiles(
         projectId,
         gitBranch,
         baseUrl,
-        authToken
+        tokens.upsert
       );
 
       completedCount++;
@@ -412,7 +440,7 @@ async function indexFiles(
   console.log('📋 Fetching final manifest...');
   try {
     const startTime = Date.now();
-    const manifest = await fetchManifest(organizationId, projectId, gitBranch, baseUrl, authToken);
+    const manifest = await fetchManifest(organizationId, projectId, gitBranch, baseUrl, tokens.manifest);
     const elapsedTime = Date.now() - startTime;
 
     const distinctFilesCount = Object.keys(manifest.files).length;
@@ -478,15 +506,15 @@ export async function run(
   projectId: string = 'test-project',
   folderPath: string = './src'
 ): Promise<void> {
-  const { authToken, baseUrl, organizationId } = await getAuthConfig(orgId);
+  const auth = getAuthConfig(orgId);
 
   const gitBranch = DEFAULT_GIT_BRANCH;
 
   // First, index files
-  await indexFiles(organizationId, projectId, gitBranch, baseUrl, authToken, folderPath);
+  await indexFiles(auth, projectId, gitBranch, folderPath);
 
   // Then, perform searches
-  await runSearches(organizationId, projectId, baseUrl, authToken);
+  await runSearches(auth.organizationId, projectId, auth.baseUrl, auth.tokens.search);
 
   console.log('\n✨ Test complete!');
 }

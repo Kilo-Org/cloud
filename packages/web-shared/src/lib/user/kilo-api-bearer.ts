@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_INDEXING_SCOPES } from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
@@ -79,6 +80,7 @@ export const KILO_API_UTS_SCOPES = {
   feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
   /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
   creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
+  ...KILO_API_INDEXING_SCOPES,
 } as const;
 export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
 

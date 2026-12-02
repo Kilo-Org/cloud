@@ -6,6 +6,8 @@ import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
+import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
+import { CodebaseIndexingSearchRequestSchema } from '@/routers/code-indexing/code-indexing-router';
 
 export async function POST(request: NextRequest) {
   if (!isCodeIndexingEnabled()) {
@@ -20,8 +22,16 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  return handleTRPCRequest(request, async caller => {
-    // Targeted cast: body is untrusted JSON input, tRPC validates shape.
-    return caller.codeIndexing.search(body as never);
-  });
+  const input = CodebaseIndexingSearchRequestSchema.safeParse(body);
+  if (!input.success) {
+    const message = input.error.issues
+      .map(issue => `${issue.path.join('.')}: ${issue.message}`)
+      .join(', ');
+    return NextResponse.json({ error: 'Validation failed', message }, { status: 400 });
+  }
+  return handleTRPCRequest(
+    request,
+    async caller => caller.codeIndexing.search(input.data),
+    codeIndexingUtsRoute('search', input.data.organizationId)
+  );
 }

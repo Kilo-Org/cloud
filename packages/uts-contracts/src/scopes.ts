@@ -107,6 +107,15 @@ export const UTS_PROBE_READ_SCOPE = 'uts:probe.read';
  * reads). It does not cover `/api/user`, which stays on the legacy credential.
  */
 export const KILO_API_PROFILE_READ_SCOPE = 'kilo-api:profile.read';
+
+export const KILO_API_INDEXING_SCOPES = {
+  enabled: 'kilo-api:indexing.enabled',
+  manifest: 'kilo-api:indexing.manifest',
+  search: 'kilo-api:indexing.search',
+  upsert: 'kilo-api:indexing.upsert',
+  delete: 'kilo-api:indexing.delete',
+} as const;
+
 /**
  * The mobile home-screen widget's two Kilo API routes: read the widget snapshot
  * (`GET /api/mobile/widgets`) and register or remove the widget's own push token
@@ -284,6 +293,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,
   }),
+  ...Object.fromEntries(
+    Object.values(KILO_API_INDEXING_SCOPES).map(scope => [
+      scope,
+      firstPartyScope(KILO_API_AUDIENCE, [BFF], { requiresSession: true }),
+    ])
+  ),
   // The browser extension's model picker: the user's last-selected model and favorites.
   'kilo-api:model-preferences.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,

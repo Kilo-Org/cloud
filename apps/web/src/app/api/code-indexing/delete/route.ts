@@ -18,6 +18,7 @@ import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
+import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 import {
   CodebaseIndexingDeleteRequestSchema,
   deleteCodeIndexFiles,
@@ -49,12 +50,15 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    const input = CodebaseIndexingDeleteRequestSchema.safeParse(body);
+    const uts = codeIndexingUtsRoute('delete', input.success ? input.data.organizationId : null);
     const auth = await readContextAuth({
       headersList: request.headers,
       requestPathname: request.nextUrl.pathname,
+      ...(uts && { uts }),
     });
     // Keep the selected session's refusal; tRPC error mapping loses its response headers.
-    if (auth.utsBrowserRefusal === true && auth.authFailedResponse) {
+    if ((auth.utsBrowserRefusal === true || auth.utsRefusal) && auth.authFailedResponse) {
       return auth.authFailedResponse;
     }
     const refusal = contextAuthRefusal(auth, request.headers);
@@ -70,7 +74,6 @@ export async function POST(request: NextRequest) {
     }
     await assertMinimumAppVersion(request.headers);
 
-    const input = CodebaseIndexingDeleteRequestSchema.safeParse(body);
     if (!input.success) {
       const message = input.error.issues
         .map(issue => `${issue.path.join('.')}: ${issue.message}`)

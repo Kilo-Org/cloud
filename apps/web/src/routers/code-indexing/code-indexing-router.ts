@@ -72,7 +72,7 @@ const codeIndexingProcedure = baseProcedure.use(async ({ next }) => {
   return next();
 });
 
-const CodebaseIndexingSearchRequestSchema = z.object({
+export const CodebaseIndexingSearchRequestSchema = z.object({
   organizationId: z.uuid().nullable().optional(),
   query: z.string().min(1),
   path: z.string().optional(),

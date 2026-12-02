@@ -23,6 +23,7 @@ import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
+import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 
 const MAX_CHUNK_LENGTH = 8192;
 
@@ -71,7 +72,8 @@ export async function PUT(
     return codeIndexingGoneResponse();
   }
 
-  const auth = await getUserFromAuth({ adminOnly: false });
+  const uts = codeIndexingUtsRoute('upsert', request.nextUrl.searchParams.get('organizationId'));
+  const auth = await getUserFromAuth({ adminOnly: false, ...(uts && { uts }) });
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
   }
@@ -116,6 +118,13 @@ export async function PUT(
     }
 
     const { file, projectId, filePath, fileHash, gitBranch, isBaseBranch } = validationResult.data;
+    if (
+      auth.userBearerFamily === 'uts' &&
+      (validationResult.data.organizationId || '').toLowerCase() !==
+        (auth.organizationId || '').toLowerCase()
+    ) {
+      return NextResponse.json({ error: 'org_mismatch' }, { status: 403 });
+    }
 
     const organizationId = await getCodeIndexOrganizationId(
       ctx,

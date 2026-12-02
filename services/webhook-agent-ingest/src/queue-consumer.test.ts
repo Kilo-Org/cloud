@@ -325,6 +325,7 @@ describe('creator Cloud Agent dispatch', () => {
       getConfig: vi.fn(async () => config),
       updateRequest: vi.fn(async () => ({ success: true })),
       claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
+      settleExecutionCallback: vi.fn(async () => 'settled'),
       failUnclaimedRequest: vi.fn(async () => ({ failed: true })),
     };
     const cache = { get: vi.fn(async () => 'cached-bot-token'), put: vi.fn() };
@@ -439,7 +440,7 @@ describe('creator Cloud Agent dispatch', () => {
         expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith('req-1', failed, null);
         expect(h.stub.updateRequest).not.toHaveBeenCalled();
       } else {
-        expect(h.stub.updateRequest).toHaveBeenCalledWith('req-1', failed);
+        expect(h.stub.settleExecutionCallback).toHaveBeenCalledWith('req-1', 'session-1', failed);
       }
       expect(h.fetch).not.toHaveBeenCalled();
       expect(h.cache.get).not.toHaveBeenCalled();

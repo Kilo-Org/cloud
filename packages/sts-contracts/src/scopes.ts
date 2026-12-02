@@ -105,6 +105,11 @@ export const STS_GITHUB_RELAY_MIGRATION_PROXY_READ = {
   scope: 'github-relay:migration-proxy.read',
 } as const;
 
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.mint',
+} as const;
+
 export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
   audience: 'github-relay',
   scope: 'github-relay:migration-proxy.mint-proof',
@@ -857,6 +862,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.audience]: {
     scopes: [
       STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
+      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope,
       STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
     ],
   },

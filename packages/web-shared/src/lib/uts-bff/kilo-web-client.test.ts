@@ -84,10 +84,10 @@ it('rejects a pre-aborted caller signal before key work', async () => {
 it('stops a stalled signing step at the caller deadline without sending a request', async () => {
   const controller = new AbortController();
   const fetchImpl = jest.fn();
-  mockSignClientAssertion.mockImplementationOnce(async () => {
+  const signing = Promise.withResolvers<string>();
+  mockSignClientAssertion.mockImplementationOnce(() => {
     controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
-    await new Promise(resolve => setTimeout(resolve, 50));
-    return 'stalled-assertion';
+    return signing.promise;
   });
 
   const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(
@@ -95,7 +95,13 @@ it('stops a stalled signing step at the caller deadline without sending a reques
     { scope: KILO_CHAT_USE_SCOPE },
     controller.signal
   );
+  // The abort settles the mint while signing is still pending: this line is reached before
+  // `signing` is released below.
   expect(outcome).toEqual({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
+  expect(fetchImpl).not.toHaveBeenCalled();
+
+  signing.resolve('late-assertion');
+  await new Promise(resolve => setTimeout(resolve, 0));
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 

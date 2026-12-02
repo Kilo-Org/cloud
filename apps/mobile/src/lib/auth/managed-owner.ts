@@ -1,13 +1,16 @@
+import { isCurrentAuthEpoch } from './auth-epoch';
+
 export type ManagedAuthOwner =
   | { kind: 'unresolved' }
   | { kind: 'signedOut' }
   | { kind: 'account'; userId: string; epoch: number };
 
-let owner: ManagedAuthOwner = { kind: 'unresolved' };
+const unresolved = { kind: 'unresolved' } as const;
+let owner: ManagedAuthOwner = unresolved;
 const listeners = new Set<() => void>();
 
 export function getManagedAuthOwner(): ManagedAuthOwner {
-  return owner;
+  return owner.kind === 'account' && !isCurrentAuthEpoch(owner.epoch) ? unresolved : owner;
 }
 
 export function setManagedAuthOwner(next: ManagedAuthOwner): void {

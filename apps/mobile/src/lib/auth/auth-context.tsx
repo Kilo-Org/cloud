@@ -824,9 +824,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
         };
         const release = pauseActivityUpserts(epoch);
-        let restoreDelivery:
-          | Parameters<ReconnectActivityRetirement['restoreUsing']>[0]
-          | undefined = undefined;
+        const recovery: { restore?: Parameters<ReconnectActivityRetirement['restoreUsing']>[0] } = {};
         try {
           await retireManagedDelivery({
             userId,
@@ -834,7 +832,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             getToken: () => token.value,
             assertCurrent: assertVerifiedIncumbent,
             restoreUsing: restore => {
-              restoreDelivery = restore;
+              recovery.restore = restore;
             },
           });
           assertVerifiedIncumbent();
@@ -850,7 +848,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         store.publishMobileGrant(candidate, currentAuthEpoch());
         const managedEpoch = currentAuthEpoch();
         setManagedAuthOwner({ kind: 'account', userId, epoch: managedEpoch });
-        void restoreDelivery?.(() => {
+        void recovery.restore?.(() => {
           if (!isCurrentAuthEpoch(managedEpoch) || isSignOutActive()) {
             throw new MobileUtsError('superseded');
           }

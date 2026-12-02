@@ -315,6 +315,27 @@ describe('kiloJwtAuthMiddleware', () => {
     }
     expect(dbState.queries).toBe(2);
 
+    // The account-wide roster is its own route scope: it reads no single session, and a
+    // live-connection token never reads the roster.
+    const instances = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:instances.read',
+    });
+    const roster = await request(instances, { env, path: '/api/instances/active' }).response;
+    expect(roster.status).toBe(200);
+    expect(await roster.json()).toEqual({ user_id: 'usr_123', instances: [] });
+    const liveConnect = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:live.connect',
+    });
+    expect(
+      (await request(liveConnect, { env, path: '/api/instances/active' }).response).status
+    ).toBe(403);
+    expect((await request(instances, { env, path: '/api/me' }).response).status).toBe(403);
+    expect(dbState.queries).toBe(2);
+
     userRowByUserId.set('usr_123', { blockedReason: 'disabled' });
     expect((await request(token, { env }).response).status).toBe(401);
     dbState.fails = true;
@@ -325,49 +346,11 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(legacySecret).not.toHaveBeenCalled();
   });
 
-  it('admits the account-wide instances read on its own route only', async () => {
-    const fixture = await createUtsFixture();
-    const legacySecret = vi.fn(async () => {
-      throw new Error('UTS must not reach the legacy verifier');
-    });
-    const env = {
-      ...makeEnv(null),
-      NEXTAUTH_SECRET_PROD: { get: legacySecret },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      WORKER_ENV: 'development',
-      UTS_FEED: fixture.feed,
-    };
-    userRowByUserId.set('usr_123', { pepper: 'an-unrelated-legacy-pepper', blockedReason: null });
-    const instances = await fixture.mint({
-      aud: SESSION_INGEST_AUDIENCE,
-      sub: 'usr_123',
-      scope: 'session-ingest:instances.read',
-    });
-
-    const roster = await request(instances, { env, path: '/api/instances/active' }).response;
-    expect(roster.status).toBe(200);
-    expect(await roster.json()).toEqual({ user_id: 'usr_123', instances: [] });
-
-    // A live-connection token never reads the account-wide roster, and the roster scope never
-    // reads one session.
-    const liveConnect = await fixture.mint({
-      aud: SESSION_INGEST_AUDIENCE,
-      sub: 'usr_123',
-      scope: 'session-ingest:live.connect',
-    });
-    expect(
-      (await request(liveConnect, { env, path: '/api/instances/active' }).response).status
-    ).toBe(403);
-    expect((await request(instances, { env, path: '/api/me' }).response).status).toBe(403);
-    expect(legacySecret).not.toHaveBeenCalled();
-
-    // A switched route still admits the legacy internal-service bearer while the receiver
-    // accepts both families.
+  it('keeps the legacy internal-service bearer on the instances route while both families are accepted', async () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
-    const legacyEnv = { ...makeEnv(TEST_JWT_SECRET), USER_BEARER_ACCEPT: 'legacy-and-uts' };
+    const env = { ...makeEnv(TEST_JWT_SECRET), USER_BEARER_ACCEPT: 'legacy-and-uts' };
     const legacy = await signUserToken('pepper-current');
-    const legacyRoster = await request(legacy, { env: legacyEnv, path: '/api/instances/active' })
-      .response;
+    const legacyRoster = await request(legacy, { env, path: '/api/instances/active' }).response;
     expect(legacyRoster.status).toBe(200);
     expect(await legacyRoster.json()).toEqual({ user_id: 'usr_123', instances: [] });
   });

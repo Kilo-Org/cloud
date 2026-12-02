@@ -39,7 +39,11 @@ const scope = 'web:cloud-agent-bot.authorize';
 let key: CryptoKey;
 let signed: string;
 
-async function token(workload = 'cloud-agent-next', tokenScope = scope, issuer: string = LOCAL_STS_ISSUER) {
+async function token(
+  workload = 'cloud-agent-next',
+  tokenScope = scope,
+  issuer: string = LOCAL_STS_ISSUER
+) {
   return new SignJWT({ client_id: workload, req: workload, env: 'staging', scope: tokenScope })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'bot-admission-fixture' })
     .setIssuer(issuer)
@@ -64,6 +68,9 @@ async function check(overrides: Record<string, unknown> = {}, bearer = signed) {
 }
 
 beforeAll(async () => {
+  jest.replaceProperty(process, 'env', { ...process.env });
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
   key = pair.privateKey;
   signed = await token();
@@ -101,21 +108,15 @@ beforeAll(async () => {
   });
 });
 
-afterAll(async () => {
-  jest.restoreAllMocks();
-  await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
-  await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
-  await db.delete(platform_integrations).where(eq(platform_integrations.id, integrationId));
-  await db.delete(organization_memberships).where(eq(organization_memberships.organization_id, organizationId));
-  await db.delete(organizations).where(eq(organizations.id, organizationId));
-  await db.delete(kilocode_users).where(eq(kilocode_users.id, subject));
-});
+afterAll(() => jest.restoreAllMocks());
 
 it('admits only the signed Worker credential for the exact scope and issuer', async () => {
   expect(await check()).toBe(204);
   expect(await check({}, await token('web'))).toBe(403);
   expect(await check({}, await token('cloud-agent-next', 'web:bot-session.callback'))).toBe(403);
-  expect(await check({}, await token('cloud-agent-next', scope, 'https://issuer.invalid'))).toBe(403);
+  expect(await check({}, await token('cloud-agent-next', scope, 'https://issuer.invalid'))).toBe(
+    403
+  );
   expect(await check({}, 'not-an-STS-credential')).toBe(403);
 });
 
@@ -144,31 +145,70 @@ it('checks exact session ownership before initiation and checks the linked balan
   });
   try {
     expect(await check({ phase: 'initiate' })).toBe(403);
-    await db.update(cli_sessions_v2).set({ organization_id: null }).where(eq(cli_sessions_v2.session_id, sessionId));
+    await db
+      .update(cli_sessions_v2)
+      .set({ organization_id: null })
+      .where(eq(cli_sessions_v2.session_id, sessionId));
     expect(await check({ phase: 'initiate' })).toBe(204);
     expect(await check({ phase: 'continue', modelId: undefined })).toBe(402);
+    await db
+      .update(kilocode_users)
+      .set({ total_microdollars_acquired: 1_000_000 })
+      .where(eq(kilocode_users.id, subject));
+    expect(await check({ phase: 'continue', modelId: undefined })).toBe(204);
   } finally {
     await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
   }
 });
 
 it('refuses an installation that no longer owns the live grant', async () => {
-  await db.update(platform_bot_grants).set({ revoked_at: new Date().toISOString() }).where(eq(platform_bot_grants.grant_id, grantId));
+  await db
+    .update(platform_bot_grants)
+    .set({ revoked_at: new Date().toISOString() })
+    .where(eq(platform_bot_grants.grant_id, grantId));
   try {
     expect(await check()).toBe(403);
   } finally {
-    await db.update(platform_bot_grants).set({ revoked_at: null }).where(eq(platform_bot_grants.grant_id, grantId));
+    await db
+      .update(platform_bot_grants)
+      .set({ revoked_at: null })
+      .where(eq(platform_bot_grants.grant_id, grantId));
   }
 });
 
 it('refuses an organization-blocked model even when the model is free', async () => {
-  await db.update(organizations).set({ settings: { model_deny_list: [body.modelId] } }).where(eq(organizations.id, organizationId));
-  await db.update(platform_integrations).set({ owned_by_user_id: null, owned_by_organization_id: organizationId }).where(eq(platform_integrations.id, integrationId));
-  await db.update(platform_bot_grants).set({ organization_id: organizationId }).where(eq(platform_bot_grants.grant_id, grantId));
+  await db
+    .update(platform_integrations)
+    .set({ owned_by_user_id: null, owned_by_organization_id: organizationId })
+    .where(eq(platform_integrations.id, integrationId));
+  await db
+    .update(platform_bot_grants)
+    .set({ organization_id: organizationId })
+    .where(eq(platform_bot_grants.grant_id, grantId));
   try {
+    expect(await check({ organizationId })).toBe(204);
+    await db
+      .update(organizations)
+      .set({ settings: { model_deny_list: [body.modelId] } })
+      .where(eq(organizations.id, organizationId));
     expect(await check({ organizationId })).toBe(403);
   } finally {
-    await db.update(platform_bot_grants).set({ organization_id: null }).where(eq(platform_bot_grants.grant_id, grantId));
-    await db.update(platform_integrations).set({ owned_by_user_id: subject, owned_by_organization_id: null }).where(eq(platform_integrations.id, integrationId));
+    await db
+      .update(platform_bot_grants)
+      .set({ organization_id: null })
+      .where(eq(platform_bot_grants.grant_id, grantId));
+    await db
+      .update(platform_integrations)
+      .set({ owned_by_user_id: subject, owned_by_organization_id: null })
+      .where(eq(platform_integrations.id, integrationId));
+  }
+});
+
+it('distinguishes unavailable STS configuration from a refused credential', async () => {
+  process.env.VERCEL_ENV = 'development';
+  try {
+    expect(await check()).toBe(503);
+  } finally {
+    delete process.env.VERCEL_ENV;
   }
 });

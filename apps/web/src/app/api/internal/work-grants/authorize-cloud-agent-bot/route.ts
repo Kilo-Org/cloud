@@ -11,23 +11,29 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 
 const grants = [
-  { scope: 'web:cloud-agent-bot.authorize', workload: 'cloud-agent-next', caller: 'cloud-agent-next' },
+  {
+    scope: 'web:cloud-agent-bot.authorize',
+    workload: 'cloud-agent-next',
+    caller: 'cloud-agent-next',
+  },
 ];
 const platformByPurpose = {
   'slack-bot': 'slack',
   'github-bot': 'github',
   'discord-bot': 'discord',
 } as const;
-const admission = z.strictObject({
-  grantId: z.uuid(),
-  subject: z.string().min(1).max(255),
-  purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
-  target: z.templateLiteral(['installation:', z.uuid()]),
-  organizationId: z.uuid().nullable(),
-  phase: z.enum(['prepare', 'initiate', 'continue']),
-  cloudAgentSessionId: cloudAgentSessionIdSchema,
-  modelId: z.string().min(1).max(255).optional(),
-}).refine(input => input.phase === 'continue' || input.modelId !== undefined);
+const admission = z
+  .strictObject({
+    grantId: z.uuid(),
+    subject: z.string().min(1).max(255),
+    purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
+    target: z.templateLiteral(['installation:', z.uuid()]),
+    organizationId: z.uuid().nullable(),
+    phase: z.enum(['prepare', 'initiate', 'continue']),
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    modelId: z.string().min(1).max(255).optional(),
+  })
+  .refine(input => input.phase === 'continue' || input.modelId !== undefined);
 
 function outcome(status: 204 | 402 | 403 | 503): Response {
   return new Response(null, { status, headers: { 'cache-control': 'no-store' } });
@@ -47,8 +53,16 @@ export async function POST(request: Request): Promise<Response> {
 
     const parsed = admission.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return outcome(403);
-    const { grantId, subject, purpose, target, organizationId, phase, cloudAgentSessionId, modelId } =
-      parsed.data;
+    const {
+      grantId,
+      subject,
+      purpose,
+      target,
+      organizationId,
+      phase,
+      cloudAgentSessionId,
+      modelId,
+    } = parsed.data;
     const platform = platformByPurpose[purpose];
     if (
       !(await validateBotGrant({

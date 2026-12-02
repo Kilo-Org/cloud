@@ -185,6 +185,7 @@ async function ingestStagedSessionItems(
     rawItem => chunker.stage(rawItem)
   );
 
+  await chunker.retainOrganizationFence();
   if (parseError) {
     throw new MalformedIngestPayloadError(msg.r2Key, parseError, chunker.hasReplayableDiffs());
   }
@@ -353,6 +354,7 @@ function createIngestChunker(
   let finalDiff:
     | { item: Extract<SessionDataItem, { type: 'session_diff' }>; index: number }
     | undefined;
+  let supersededOrganizationDiff = false;
   let replayableDiffs = false;
 
   const flushChunkToSessionDO = async (): Promise<void> => {
@@ -424,6 +426,7 @@ function createIngestChunker(
       stripScopedUploadMutations(item);
     }
     if (item.type === 'session_diff') {
+      if (finalDiff?.item.orgId != null) supersededOrganizationDiff = true;
       finalDiff = { item, index };
       return true;
     }
@@ -542,6 +545,14 @@ function createIngestChunker(
 
   return {
     stage,
+    retainOrganizationFence: async () => {
+      if (!accepted || !supersededOrganizationDiff) return;
+      await withDORetry(
+        () => getSessionIngestDO(env, { kiloUserId, sessionId }),
+        async stub => stub.fencePersonalDiffForOrganization(),
+        'SessionIngestDO.fencePersonalDiffForOrganization'
+      );
+    },
     stageFinalDiff: async () => {
       if (accepted && finalDiff) {
         const { item, index } = finalDiff;

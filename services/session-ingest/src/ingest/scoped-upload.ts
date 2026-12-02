@@ -8,7 +8,7 @@ import {
   parentOrganizationMembershipsTable,
   liveOrganizationCondition,
 } from '@kilocode/worker-utils/organization-membership';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { SessionDataItem } from '../types/session-sync';
 
 export async function lockScopedUploadAccess(
@@ -16,7 +16,7 @@ export async function lockScopedUploadAccess(
   kiloUserId: string,
   sessionId: string,
   organizationId: string | null
-): Promise<{ personalDiffEligible: boolean; revision: string } | false> {
+): Promise<{ personalDiffEligible: boolean; revision: string | null } | false> {
   const [account] = await tx
     .select({ id: kilocode_users.id })
     .from(kilocode_users)
@@ -32,7 +32,7 @@ export async function lockScopedUploadAccess(
 
   const [session] = await tx
     .select({
-      revision: sql<string>`${cli_sessions_v2}.xmin::text`,
+      revision: cli_sessions_v2.ingest_scope_revision,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
       cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
       cloudAgentWorktreeId: cli_sessions_v2.cloud_agent_worktree_id,

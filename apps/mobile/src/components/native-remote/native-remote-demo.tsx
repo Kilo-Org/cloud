@@ -40,12 +40,14 @@ function NativeRemoteScreen({ client, organizationID, onViewChanges }: NativeRem
   const { t } = useTranslation();
   const inventory = useNativeInventory(client, organizationID);
   const [session, setSession] = useState<NativeSessionSummary>();
+  const [diffRefresh, setDiffRefresh] = useState(0);
   const selection = useRef(0);
   const remote = useNativeSession(client, session);
 
   function select(next: NativeSessionSummary) {
     selection.current += 1;
     setSession(next);
+    setDiffRefresh(value => value + 1);
   }
 
   async function create(instance: NativePresenceState['instances'][number], directory: string) {
@@ -70,12 +72,17 @@ function NativeRemoteScreen({ client, organizationID, onViewChanges }: NativeRem
           inventory={inventory}
           select={select}
           create={(instance, directory) => void create(instance, directory)}
+          refresh={() => {
+            setDiffRefresh(value => value + 1);
+            void inventory.load();
+          }}
         />
         {session ? (
           <NativeRemoteTranscript
             key={session.sessionID}
             sessionID={session.sessionID}
             remote={remote}
+            diffRefresh={diffRefresh}
             onViewChanges={onViewChanges}
           />
         ) : null}

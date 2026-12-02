@@ -225,6 +225,35 @@ it('keeps the certified final diff when an upload with more than one diff is del
   }
 });
 
+it('retains the organization fence without publishing a superseded queued diff', async () => {
+  const id = sessionId('queued-org-fence');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const firstReceivedAt = Date.now();
+  await deliverQueued(
+    id,
+    JSON.stringify({
+      data: [
+        {
+          type: 'session_diff',
+          orgId: crypto.randomUUID(),
+          data: [{ ...file, file: 'organization.ts' }],
+        },
+        { type: 'session_diff', orgId: null, data: [file] },
+      ],
+    }),
+    firstReceivedAt
+  );
+  expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [file] });
+  const next = { ...file, file: 'next.ts' };
+  await deliverQueued(
+    id,
+    JSON.stringify({ data: [{ type: 'session_diff', orgId: null, data: [next] }] }),
+    firstReceivedAt + 1
+  );
+  expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [next] });
+  expect(await stub.readPersonalSessionDiff()).toBeNull();
+});
+
 it.each(['direct', 'queue'] as const)(
   'does not certify a duplicate root data member (%s)',
   async path => {

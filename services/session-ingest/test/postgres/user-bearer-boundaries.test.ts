@@ -239,11 +239,17 @@ async function reclassify(id: string) {
     .where(eq(cli_sessions_v2.session_id, id));
 }
 
-it('does not treat a tenant round trip as the same live publication revision', async () => {
+it('keeps the live publication revision on activity but not across a tenant round trip', async () => {
   const id = await seedSession();
   const lock = () => client.db.transaction(tx => lockScopedUploadAccess(tx, userId, id, null));
   const original = await lock();
   if (!original) throw new Error('fixture could not acquire the personal session');
+  await client.db
+    .update(cli_sessions_v2)
+    .set({ last_activity_at: new Date().toISOString(), total_cost_microdollars: 42 })
+    .where(eq(cli_sessions_v2.session_id, id));
+  expect(await lock()).toEqual(original);
+
   await reclassify(id);
   expect(await lock()).toBe(false);
   await client.db

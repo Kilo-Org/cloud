@@ -22,10 +22,12 @@ export function NativeRemoteInventory({
   inventory,
   select,
   create,
+  refresh,
 }: {
   inventory: NativeInventory;
   select: (session: NativeSessionSummary) => void;
   create: (instance: Instance, directory: string) => void;
+  refresh: () => void;
 }) {
   const { t } = useTranslation();
   const [instanceID, setInstanceID] = useState('');
@@ -44,11 +46,7 @@ export function NativeRemoteInventory({
           <NativeRemoteSessionList sessions={inventory.sessions} select={select} />
         ) : null}
         <View className="flex-row flex-wrap gap-2">
-          <Button
-            variant="outline"
-            disabled={inventory.loading}
-            onPress={() => void inventory.load()}
-          >
+          <Button variant="outline" disabled={inventory.loading} onPress={refresh}>
             <Text>{t('common.refresh')}</Text>
           </Button>
           {inventory.cursor ? (

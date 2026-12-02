@@ -31,10 +31,12 @@ const commandKeys = {
 export function NativeRemoteTranscript({
   sessionID,
   remote,
+  diffRefresh = 0,
   onViewChanges,
 }: {
   sessionID: string;
   remote: NativeRemoteSession;
+  diffRefresh?: number;
   onViewChanges?: (sessionId: string) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -47,7 +49,11 @@ export function NativeRemoteTranscript({
         {sessionID}
       </Text>
       {onViewChanges ? (
-        <PersonalSessionChangesAction sessionId={sessionID} onViewChanges={onViewChanges} />
+        <PersonalSessionChangesAction
+          sessionId={sessionID}
+          revalidationKey={`${diffRefresh}:${state?.snapshot?.revision ?? ''}:${state?.snapshot?.position ?? ''}:${state?.session?.time.updated ?? ''}:${state?.messages.length ?? ''}`}
+          onViewChanges={onViewChanges}
+        />
       ) : null}
       <Text accessibilityLiveRegion="polite" variant="muted">
         {t('nativeRemote.status', {

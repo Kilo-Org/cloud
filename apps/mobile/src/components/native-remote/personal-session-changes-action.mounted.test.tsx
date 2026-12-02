@@ -1,0 +1,166 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { expect, it, vi } from 'vitest';
+import { type PersonalSessionDiff } from '@/lib/session-ingest-diff';
+import { waitFor } from '@/test/render-with-providers';
+import { act, TestRenderer } from '@/test/renderer';
+import { diffStoreRead, flush, mount, press, text } from './native-remote-test-utils';
+import { nativeRemoteFixture, readySession, summary } from './native-remote.test-helpers';
+import { PersonalSessionChangesAction } from './personal-session-changes-action';
+
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+
+it('offers Changes when the open session later publishes a readable diff', async () => {
+  diffStoreRead
+    .mockReset()
+    .mockResolvedValueOnce({ kind: 'unavailable' })
+    .mockResolvedValueOnce({ kind: 'files', files: [] });
+  const fixture = nativeRemoteFixture();
+  const renderer = await mount(fixture.client, undefined, vi.fn<(id: string) => void>());
+  await press(renderer, 'ses-first');
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  expect(diffStoreRead).toHaveBeenCalledExactlyOnceWith('ses-first');
+  await act(() => {
+    fixture.publishSession('ses-first', {
+      ...readySession,
+      session: {
+        id: 'ses-first',
+        origin: { directory: '/sample' },
+        time: { created: 1, updated: 2 },
+      },
+    });
+  });
+  await waitFor(() => text(renderer.root).includes('agentChat.sessionChanges.viewChanges'));
+  expect(diffStoreRead).toHaveBeenCalledTimes(2);
+  expect(diffStoreRead).toHaveBeenNthCalledWith(2, 'ses-first');
+});
+
+it('rechecks the selected diff when the session inventory is refreshed', async () => {
+  diffStoreRead
+    .mockReset()
+    .mockResolvedValueOnce({ kind: 'files', files: [] })
+    .mockResolvedValueOnce({ kind: 'unavailable' });
+  const fixture = nativeRemoteFixture();
+  const renderer = await mount(fixture.client, undefined, vi.fn<(id: string) => void>());
+  await press(renderer, 'ses-first');
+  await waitFor(() => text(renderer.root).includes('agentChat.sessionChanges.viewChanges'));
+  await press(renderer, 'common.refresh');
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await waitFor(() => diffStoreRead.mock.calls.length === 2);
+  expect(diffStoreRead).toHaveBeenNthCalledWith(2, 'ses-first');
+});
+
+it('keeps Changes hidden on reselect until the current read settles', async () => {
+  const currentRead = Promise.withResolvers<PersonalSessionDiff>();
+  diffStoreRead
+    .mockReset()
+    .mockResolvedValueOnce({ kind: 'files', files: [] })
+    .mockResolvedValueOnce({ kind: 'unavailable' })
+    .mockImplementationOnce(() => currentRead.promise);
+  const fixture = nativeRemoteFixture();
+  fixture.api.listSessions.mockResolvedValue({
+    items: [summary, { ...summary, sessionID: 'ses-second' }],
+    cursor: null,
+  });
+  const renderer = await mount(fixture.client, undefined, vi.fn<(id: string) => void>());
+  await press(renderer, 'ses-second');
+  await waitFor(() => text(renderer.root).includes('agentChat.sessionChanges.viewChanges'));
+  await press(renderer, 'ses-first');
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await press(renderer, 'ses-second');
+  expect(diffStoreRead).toHaveBeenCalledTimes(3);
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await act(async () => {
+    currentRead.resolve({ kind: 'unavailable' });
+    await flush();
+  });
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+});
+
+it('does not validate a live update from a read started before it', async () => {
+  const staleRead = Promise.withResolvers<PersonalSessionDiff>();
+  const freshRead = Promise.withResolvers<PersonalSessionDiff>();
+  diffStoreRead
+    .mockReset()
+    .mockImplementationOnce(() => staleRead.promise)
+    .mockImplementationOnce(() => freshRead.promise);
+  const fixture = nativeRemoteFixture();
+  const renderer = await mount(fixture.client, undefined, vi.fn<(id: string) => void>());
+  await press(renderer, 'ses-first');
+  expect(diffStoreRead).toHaveBeenCalledExactlyOnceWith('ses-first');
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await act(() => {
+    fixture.publishSession('ses-first', {
+      ...readySession,
+      session: {
+        id: 'ses-first',
+        origin: { directory: '/sample' },
+        time: { created: 1, updated: 2 },
+      },
+    });
+  });
+  await waitFor(() => diffStoreRead.mock.calls.length === 2);
+  await act(async () => {
+    staleRead.resolve({ kind: 'files', files: [] });
+    await flush();
+  });
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await act(async () => {
+    freshRead.resolve({ kind: 'files', files: [] });
+    await flush();
+  });
+  await waitFor(() => text(renderer.root).includes('agentChat.sessionChanges.viewChanges'));
+});
+
+it('keeps Changes hidden through a rapid reselect of a previously readable session', async () => {
+  const pendingB = Promise.withResolvers<PersonalSessionDiff>();
+  const freshA = Promise.withResolvers<PersonalSessionDiff>();
+  diffStoreRead
+    .mockReset()
+    .mockResolvedValueOnce({ kind: 'files', files: [] })
+    .mockImplementationOnce(() => pendingB.promise)
+    .mockImplementationOnce(() => freshA.promise);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const action = (sessionId: string) => (
+    <QueryClientProvider client={queryClient}>
+      <PersonalSessionChangesAction
+        sessionId={sessionId}
+        onViewChanges={vi.fn<(id: string) => void>()}
+      />
+    </QueryClientProvider>
+  );
+  let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+  await act(async () => {
+    renderer = TestRenderer.create(action('ses-a'));
+    await flush();
+  });
+  if (!renderer) {
+    throw new Error('Action did not mount');
+  }
+  await waitFor(() => text(renderer.root).includes('agentChat.sessionChanges.viewChanges'));
+  await act(async () => {
+    renderer.update(action('ses-b'));
+    await flush();
+  });
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await act(async () => {
+    renderer.update(action('ses-a'));
+    await flush();
+  });
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await waitFor(() => diffStoreRead.mock.calls.length === 3);
+  expect(diffStoreRead).toHaveBeenNthCalledWith(3, 'ses-a');
+  await act(async () => {
+    pendingB.resolve({ kind: 'files', files: [] });
+    await flush();
+  });
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  await act(async () => {
+    freshA.resolve({ kind: 'unavailable' });
+    await flush();
+  });
+  expect(text(renderer.root)).not.toContain('agentChat.sessionChanges.viewChanges');
+  act(() => {
+    renderer.unmount();
+  });
+});
+

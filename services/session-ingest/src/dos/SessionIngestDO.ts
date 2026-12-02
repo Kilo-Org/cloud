@@ -801,6 +801,14 @@ export class SessionIngestDO extends DurableObject<Env> {
     return result;
   }
 
+  fencePersonalDiffForOrganization(): void {
+    if (this.isDeleted()) return;
+    writeIngestMetaIfChanged(this.db, {
+      key: 'personalDiffOrganizationFence',
+      incomingValue: 'true',
+    });
+  }
+
   async ingest(
     payload: IngestBatch,
     kiloUserId: string,
@@ -1169,11 +1177,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         }
       }
       if (sawOrgHint) {
-        // Content is committed before the organization projection.
-        writeIngestMetaIfChanged(this.db, {
-          key: 'personalDiffOrganizationFence',
-          incomingValue: 'true',
-        });
+        this.fencePersonalDiffForOrganization();
       }
       if (storedItems.some(item => item.type === 'session_diff')) {
         const version =

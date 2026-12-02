@@ -2871,6 +2871,20 @@
       "when": 1796233878177,
       "tag": "0409_cli_session_ingest_publications",
       "breakpoints": true
+    },
+    {
+      "idx": 410,
+      "version": "7",
+      "when": 1796242332165,
+      "tag": "0410_cli_session_ingest_scope_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 411,
+      "version": "7",
+      "when": 1796242348814,
+      "tag": "0411_cli_session_ingest_scope_revision_trigger",
+      "breakpoints": true
     }
   ]
 }

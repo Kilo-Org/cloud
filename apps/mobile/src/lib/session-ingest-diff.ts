@@ -25,6 +25,7 @@ export function personalSessionDiffQuery(userId: string | undefined, sessionId: 
     queryKey: ['session-changes', 'session-ingest-diff', userId, sessionId] as const,
     queryFn: ({ signal }) => fetchPersonalSessionDiff(sessionId, signal),
     enabled: userId !== undefined,
+    staleTime: 0,
   });
 }
 

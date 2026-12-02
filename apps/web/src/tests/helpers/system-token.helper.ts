@@ -1,19 +1,14 @@
-import { device_sessions, type User } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import type { User } from '@kilocode/db/schema';
 import { verifyKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import { expect } from '@jest/globals';
-import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
-import { POST as exchangeNativeCredentials } from '@/app/api/auth/native/exchange/route';
 
 export async function expectNonExchangeableSystemToken(
   token: string,
@@ -57,31 +52,4 @@ export async function expectNonExchangeableSystemToken(
     mode: 'allow-legacy',
   });
   expect(isKiloCredentialExchangeEligible(context, { legacy: 'five-year-api' })).toBe(false);
-
-  const getSessions = () =>
-    db
-      .select({ id: device_sessions.id })
-      .from(device_sessions)
-      .where(eq(device_sessions.kilo_user_id, user.id))
-      .orderBy(device_sessions.id);
-  const sessionsBefore = await getSessions();
-  const response = await exchangeNativeCredentials(
-    new NextRequest(`${APP_URL}/api/auth/native/exchange`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        admission: {
-          platform: 'android',
-          kind: 'assertion',
-          challenge: 'challenge',
-          payload: 'integrity-token',
-        },
-      }),
-    })
-  );
-  expect(response.status).toBe(401);
-  const body = await response.json();
-  expect(body).not.toHaveProperty('token');
-  expect(body).not.toHaveProperty('refreshToken');
-  expect(await getSessions()).toEqual(sessionsBefore);
 }

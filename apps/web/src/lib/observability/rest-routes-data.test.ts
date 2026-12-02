@@ -16,10 +16,6 @@ jest.mock('@/lib/device-auth/device-auth', () => {
     DeviceAuthPendingLimitError,
     ...jest.requireActual('@/lib/device-auth/refusal-codes'),
     createDeviceAuthRequest: jest.fn(),
-    pollDeviceAuthRequest: jest.fn(),
-    denyDeviceAuthRequest: jest.fn(),
-    consumeDeviceAuthByDeviceCode: jest.fn(),
-    approveDeviceAuthRequest: jest.fn(),
   };
 });
 
@@ -29,11 +25,6 @@ jest.mock('@/lib/auth/pending-link', () => ({
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
-  getUserFromSessionForCredentialIssuance: jest.fn(),
-}));
-
-jest.mock('@/lib/device-auth/device-auth-viewer-token', () => ({
-  verifyDeviceAuthViewerToken: jest.fn(),
 }));
 
 jest.mock('@vercel/firewall', () => ({
@@ -45,22 +36,9 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
 
-import {
-  approveDeviceAuthRequest,
-  createDeviceAuthRequest,
-  DEVICE_AUTH_REFUSAL_CODES,
-  DeviceAuthRefusalError,
-  pollDeviceAuthRequest,
-} from '@/lib/device-auth/device-auth';
-import {
-  getUserFromAuth,
-  getUserFromSessionForCredentialIssuance,
-} from '@kilocode/web-shared/lib/user/server';
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { createDeviceAuthRequest } from '@/lib/device-auth/device-auth';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import * as codesRoute from '@/app/api/device-auth/codes/route';
-import * as codesCodeRoute from '@/app/api/device-auth/codes/[code]/route';
-import * as tokenRoute from '@/app/api/device-auth/token/route';
-import * as tokensRoute from '@/app/api/device-auth/tokens/route';
 import * as streamTicketRoute from '@/app/api/cloud-agent-next/sessions/stream-ticket/route';
 
 const MOBILE_HEADERS = {
@@ -71,10 +49,7 @@ const MOBILE_HEADERS = {
 };
 
 const mockCreateDeviceAuthRequest = jest.mocked(createDeviceAuthRequest);
-const mockPollDeviceAuthRequest = jest.mocked(pollDeviceAuthRequest);
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
-const mockApproveDeviceAuthRequest = jest.mocked(approveDeviceAuthRequest);
-const mockGetUserFromSession = jest.mocked(getUserFromSessionForCredentialIssuance);
 
 let logSpy: jest.SpiedFunction<typeof console.log>;
 
@@ -152,70 +127,6 @@ describe('REST data routes emit one api_timing line', () => {
     ).rejects.toThrow('unexpected');
 
     expectSingleTimingLine('/api/device-auth/codes', 'POST', false);
-  });
-
-  test('GET /api/device-auth/codes/[code]', async () => {
-    mockPollDeviceAuthRequest.mockResolvedValue({ status: 'pending' });
-
-    const response = await codesCodeRoute.GET(
-      makeRequest('https://app.kilo.ai/api/device-auth/codes/ABCD-EFGH', 'GET'),
-      { params: Promise.resolve({ code: 'ABCD-EFGH' }) }
-    );
-
-    expect(response.status).toBe(202);
-    expectSingleTimingLine('/api/device-auth/codes/[code]', 'GET');
-  });
-
-  test('DELETE /api/device-auth/codes/[code]', async () => {
-    const response = await codesCodeRoute.DELETE(
-      makeRequest('https://app.kilo.ai/api/device-auth/codes/ABCD-EFGH', 'DELETE'),
-      { params: Promise.resolve({ code: '' }) }
-    );
-
-    expect(response.status).toBe(400);
-    expectSingleTimingLine('/api/device-auth/codes/[code]', 'DELETE');
-  });
-
-  test('POST /api/device-auth/token', async () => {
-    const response = await tokenRoute.POST(
-      makeRequest('https://app.kilo.ai/api/device-auth/token', 'POST', '{')
-    );
-
-    expect(response.status).toBe(400);
-    expectSingleTimingLine('/api/device-auth/token', 'POST');
-  });
-
-  test('POST /api/device-auth/tokens', async () => {
-    const response = await tokensRoute.POST(
-      makeRequest('https://app.kilo.ai/api/device-auth/tokens', 'POST', '{}')
-    );
-
-    expect(response.status).toBe(403);
-    expectSingleTimingLine('/api/device-auth/tokens', 'POST');
-  });
-
-  test('POST /api/device-auth/tokens answers a typed refusal by its code', async () => {
-    mockGetUserFromSession.mockResolvedValue({
-      user: { id: 'user-1' },
-      authFailedResponse: null,
-    } as never);
-    mockApproveDeviceAuthRequest.mockRejectedValueOnce(
-      new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotPending)
-    );
-
-    const response = await tokensRoute.POST(
-      new Request('https://app.kilo.ai/api/device-auth/tokens', {
-        method: 'POST',
-        headers: { ...MOBILE_HEADERS, 'Content-Type': 'application/json', Origin: APP_URL },
-        body: '{"code":"ABCD-EFGH"}',
-      })
-    );
-
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({
-      error: DEVICE_AUTH_REFUSAL_CODES.requestNotPending,
-    });
-    expectSingleTimingLine('/api/device-auth/tokens', 'POST');
   });
 
   test('POST /api/cloud-agent-next/sessions/stream-ticket', async () => {

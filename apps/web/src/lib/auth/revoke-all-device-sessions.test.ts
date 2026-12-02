@@ -2,13 +2,11 @@ import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions, kilocode_users } from '@kilocode/db/schema';
-import type { User } from '@kilocode/db/schema';
 import { asc, inArray } from 'drizzle-orm';
 import {
   isDeviceSessionActive,
   resetDeviceSessionCacheForTest,
 } from '@kilocode/web-shared/lib/auth/device-session-cache';
-import { issueSessionCredentials, rotateRefreshToken } from './device-sessions';
 import {
   SECRET_ROTATION_REVOKED_REASON,
   countLiveDeviceSessions,
@@ -155,19 +153,6 @@ describe('revokeAllLiveDeviceSessions', () => {
 
     expect(rerun).toEqual({ revoked: 0, batches: 0 });
     expect(await readSessions()).toEqual(afterFirstRun);
-  });
-
-  test('refresh after the revocation returns SESSION_REVOKED', async () => {
-    const [sessionId] = fixture.liveApp;
-    const user = await db.query.kilocode_users.findFirst({
-      where: (users, { eq }) => eq(users.id, userIds[0]),
-    });
-    const { refreshToken } = await issueSessionCredentials(user as User, sessionId);
-
-    await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
-
-    const result = await rotateRefreshToken(refreshToken);
-    expect(result).toEqual({ ok: false, error: 'SESSION_REVOKED' });
   });
 
   test('drops the cached active answer in the revoking process', async () => {

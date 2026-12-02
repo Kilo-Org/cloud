@@ -120,35 +120,6 @@ export function toRequestingClient(payload: RequestingClientPayload): Requesting
   };
 }
 
-/**
- * The requesting client of a stored row, or null when the row carries none
- * (a caller that names no client, and every row written before this flow).
- *
- * The values are the stored ones: the approval posts `clientId` back to confirm
- * the client it approved, and the server compares it with the stored value, so
- * this type must not transform it. The approval page renders each value through
- * `displaySafeText`, which is where display text belongs.
- */
-export function requestingClientOfRow(row: {
-  requesting_client_id: string | null;
-  requesting_client_name: string | null;
-  requesting_redirect_origin: string | null;
-}): RequestingClient | null {
-  const { requesting_client_id, requesting_client_name, requesting_redirect_origin } = row;
-  if (
-    requesting_client_id === null ||
-    requesting_client_name === null ||
-    requesting_redirect_origin === null
-  ) {
-    return null;
-  }
-  return {
-    clientId: requesting_client_id,
-    clientName: requesting_client_name,
-    redirectOrigin: requesting_redirect_origin,
-  };
-}
-
 /** The stored columns for a requesting client, all null when there is none. */
 export function requestingClientColumns(client: RequestingClient | null): {
   requesting_client_id: string | null;

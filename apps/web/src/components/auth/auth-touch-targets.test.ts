@@ -15,7 +15,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DeviceAuthClient as DeviceAuthClientType } from '@/app/device-auth/DeviceAuthClient';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { ProdNonSSOAuthProviders as ProdNonSSOAuthProvidersType } from '@/lib/auth/provider-metadata';
 import type { AuthErrorNotification as AuthErrorNotificationType } from './AuthErrorNotification';
@@ -117,9 +116,6 @@ const { MagicLinkSentConfirmation } = require('./MagicLinkSentConfirmation') as 
 const { SignInForm } = require('./SignInForm') as { SignInForm: typeof SignInFormType };
 const { SsoAccountMismatchNotice } = require('./SsoAccountMismatchNotice') as {
   SsoAccountMismatchNotice: typeof SsoAccountMismatchNoticeType;
-};
-const { DeviceAuthClient } = require('@/app/device-auth/DeviceAuthClient') as {
-  DeviceAuthClient: typeof DeviceAuthClientType;
 };
 const { ProdNonSSOAuthProviders } = require('@/lib/auth/provider-metadata') as {
   ProdNonSSOAuthProviders: typeof ProdNonSSOAuthProvidersType;
@@ -352,22 +348,6 @@ describe('sign-in touch targets', () => {
     expect(inlineTouchPaddingPx(terms) * 2 + INLINE_TEXT_SIZE_PX).toBeGreaterThanOrEqual(
       HIT_REGION_MIN_PX
     );
-  });
-
-  it('leaves no control under the touch target on the device-code page', () => {
-    const html = render(
-      createElement(DeviceAuthClient, {
-        code: 'ABCD-1234',
-        viewerToken: 'viewer-token',
-        isAppMode: true,
-        requestingClient: null,
-        pendingLink: null,
-        user: { name: 'Ada Lovelace', email: 'ada@kilo.ai', imageUrl: '' },
-      })
-    );
-
-    expect(html).toContain('Authorize');
-    expect(controlsWithoutTouchTarget(html)).toHaveLength(0);
   });
 
   it('leaves no control under the touch target on the magic-link confirmation', () => {

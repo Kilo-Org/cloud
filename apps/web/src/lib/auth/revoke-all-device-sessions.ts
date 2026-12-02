@@ -56,13 +56,7 @@ export async function countLiveDeviceSessions(
  *
  * Idempotent: only rows with `revoked_at IS NULL` are touched, so a rerun
  * revokes nothing that an earlier run revoked, and an already-revoked
- * session keeps its original `revoked_at` and `revoked_reason`. Refresh
- * tokens are not deleted: `rotateRefreshToken` refuses every token of a
- * revoked session with `SESSION_REVOKED`.
- *
- * A concurrent rotation holds the session row lock until it commits; the
- * batch waits for it and then revokes the session, so the pair that rotation
- * issued is refused at its next refresh.
+ * session keeps its original `revoked_at` and `revoked_reason`.
  *
  * The cached active answer is dropped for each revoked session in this
  * process only. Other processes (web and AI gateway instances) see the

@@ -15,6 +15,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
+import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
@@ -45,6 +46,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
   const disabledGroup = { id: randomUUID(), name: 'Control Engineering' };
   const organizationIds = [managed.id, disabled.id];
   const users = [owner, admin, billingManager, member, ungroupedMember];
+  const memberPepper = randomUUID();
   const features = sql`coalesce(${ai_gateway_config.config}->'organization_features', '{}'::jsonb)`;
   const allowlist = sql`coalesce(${features}->'org_permission_policy', '[]'::jsonb)`;
   const model = { slug: 'trial/model', name: 'Trial model' };
@@ -62,6 +64,18 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
     neutralGroup,
     disabledGroup,
     model,
+    async mintMemberAccountBearer() {
+      const secret = process.env.NEXTAUTH_SECRET;
+      if (!secret) throw new Error('Permission policy E2E requires a local signing secret');
+      const { token } = await signKiloToken({
+        userId: member.id,
+        pepper: memberPepper,
+        secret,
+        expiresInSeconds: 600,
+        env: 'development',
+      });
+      return token;
+    },
     async seed() {
       await db.transaction(async tx => {
         const [catalog] = await tx
@@ -111,6 +125,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
             completed_welcome_form: true,
             customer_source: 'Playwright',
             has_validation_stytch: true,
+            ...(user.id === member.id && { api_token_pepper: memberPepper }),
           }))
         );
         await tx.insert(organizations).values(

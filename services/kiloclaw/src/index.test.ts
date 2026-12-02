@@ -799,6 +799,8 @@ describe('proxy routing target usage', () => {
       if (source === 'unavailable') {
         return { status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 };
       }
+      const secrets: Record<string, { value: string; version: number }> = {};
+      if (source !== 'missing') secrets.GATEWAY_TOKEN_SECRET = { value: brokerKey, version: 1 };
       return {
         status: 'ok',
         workload: 'kiloclaw',
@@ -806,8 +808,7 @@ describe('proxy routing target usage', () => {
         etag: '"0123456789abcdef"',
         stale: false,
         fetchedAt: '2026-01-01T00:00:00.000Z',
-        secrets:
-          source === 'missing' ? {} : { GATEWAY_TOKEN_SECRET: { value: brokerKey, version: 1 } },
+        secrets,
         missing: source === 'missing' ? ['GATEWAY_TOKEN_SECRET'] : [],
       };
     });

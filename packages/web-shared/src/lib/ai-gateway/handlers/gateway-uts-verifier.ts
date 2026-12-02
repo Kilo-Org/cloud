@@ -77,9 +77,6 @@ export async function verifyGatewayUtsBearer(authorization: string, clientAddres
       retryAfter: result.headers['retry-after'],
     } as const;
   }
-  if (result.caller.kind === 'service') {
-    return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
-  }
   // A PAT is a long-lived credential the user manages: it carries no actor, no session and no
   // lifetime claim, so the client allow-list and lifetime bound below describe only a signed grant.
   // The same rule holds for it: this scope adds no organization, and the account check that follows
@@ -94,6 +91,10 @@ export async function verifyGatewayUtsBearer(authorization: string, clientAddres
       } as const;
     }
     return { kind: 'uts', subject: result.caller.subject } as const;
+  }
+  // Only a user grant reaches the scope policy: the scope names user inference alone.
+  if (result.caller.kind !== 'user') {
+    return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
   }
   const { actor, clientId, org, subject } = result.caller;
   const reason =

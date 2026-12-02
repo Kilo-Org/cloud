@@ -5,6 +5,7 @@ import {
   hasBestEffortGuessDataCollectionRequirement,
   isDeniedByProviderPrivacy,
   isFreeModel,
+  isFreeModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   customLlmDefinition,
@@ -70,13 +71,16 @@ describe('isFreeModel', () => {
   describe('configured free models', () => {
     beforeEach(() => {
       mockGetCustomPricingConfig.mockResolvedValue({
-        free_models: ['acme/promo-model', 'Acme/Mixed-Case'],
+        free_models: ['acme/promo-model'],
       });
     });
 
     test('treats an exact id listed in free_models as free', async () => {
       await expect(isFreeModel('acme/promo-model')).resolves.toBe(true);
-      await expect(isFreeModel('Acme/Mixed-Case')).resolves.toBe(true);
+    });
+
+    test('matches a mixed-case id, such as a legacy custom LLM public id, ignoring case', async () => {
+      await expect(isFreeModel('Acme/Promo-Model')).resolves.toBe(true);
     });
 
     test('does not treat an id missing from free_models as free', async () => {
@@ -90,10 +94,13 @@ describe('isFreeModel', () => {
       'acme/promo-model/extra',
       'acme/promo-model ',
       ' acme/promo-model',
-      'ACME/PROMO-MODEL',
-      'acme/mixed-case',
-    ])('matches ids exactly, so %s is not free', async model => {
+    ])('matches whole ids, so %s is not free', async model => {
       await expect(isFreeModel(model)).resolves.toBe(false);
+    });
+
+    test('isFreeModelId ignores the configured free models', () => {
+      expect(isFreeModelId('acme/promo-model')).toBe(false);
+      expect(isFreeModelId('acme/x:free')).toBe(true);
     });
 
     test('still applies the built-in id rules', async () => {

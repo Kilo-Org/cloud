@@ -3,7 +3,7 @@ import {
   type VercelModelIdOverride,
 } from '@kilocode/db/schema-types';
 import { mapResolvedModelIdToVercelWithoutOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isFreeModelId } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { LEGACY_OPENROUTER_MODEL_ID_OVERRIDES } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import {
   ModelsDevProviderSchema,
@@ -29,52 +29,46 @@ function compareByOpenRouterModelId(a: VercelModelIdOverride, b: VercelModelIdOv
       : 0;
 }
 
-/** Free and paid models share a canonical ID, so they are indexed apart and never paired. */
-async function canonicalIndexKey(canonicalId: string, modelId: string) {
-  return `${(await isFreeModel(modelId)) ? 'free' : 'paid'}:${canonicalId}`;
+/**
+ * Free and paid models share a canonical ID, so they are indexed apart and never paired. Only the
+ * id rules count: a configured free model is the same upstream model as its paid Vercel id.
+ */
+function canonicalIndexKey(canonicalId: string, modelId: string) {
+  return `${isFreeModelId(modelId) ? 'free' : 'paid'}:${canonicalId}`;
 }
 
-async function indexIdsByCanonicalId(
+function indexIdsByCanonicalId(
   entry: unknown,
   providerId: string,
   availableModelIds: ReadonlySet<string>
-): Promise<ReadonlyMap<string, string>> {
+): ReadonlyMap<string, string> {
   const index = new Map<string, string>();
   const provider = ModelsDevProviderSchema.safeParse(entry);
   if (!provider.success) {
     throw new Error(`models.dev catalog is missing a valid ${providerId} provider entry`);
   }
 
-  const keyedIds = await Promise.all(
-    Object.values(provider.data.models).flatMap(model =>
-      model.canonical_model_id && availableModelIds.has(model.id)
-        ? [
-            canonicalIndexKey(model.canonical_model_id, model.id).then(key => ({
-              key,
-              id: model.id,
-            })),
-          ]
-        : []
-    )
-  );
-  for (const { key, id } of keyedIds) {
-    index.set(key, preferredModelId(index.get(key), id));
+  for (const model of Object.values(provider.data.models)) {
+    if (!model.canonical_model_id) continue;
+    if (!availableModelIds.has(model.id)) continue;
+    const key = canonicalIndexKey(model.canonical_model_id, model.id);
+    index.set(key, preferredModelId(index.get(key), model.id));
   }
   return index;
 }
 
-export async function buildVercelModelIdOverrides(params: {
+export function buildVercelModelIdOverrides(params: {
   modelsDevCatalog: ModelsDevCatalog;
   openrouterModelIds: ReadonlySet<string>;
   vercelModelIds: ReadonlySet<string>;
-}): Promise<VercelModelIdOverride[]> {
+}): VercelModelIdOverride[] {
   const { modelsDevCatalog, openrouterModelIds, vercelModelIds } = params;
-  const openrouterByCanonicalId = await indexIdsByCanonicalId(
+  const openrouterByCanonicalId = indexIdsByCanonicalId(
     modelsDevCatalog[MODELS_DEV_OPENROUTER_PROVIDER],
     MODELS_DEV_OPENROUTER_PROVIDER,
     openrouterModelIds
   );
-  const vercelByCanonicalId = await indexIdsByCanonicalId(
+  const vercelByCanonicalId = indexIdsByCanonicalId(
     modelsDevCatalog[MODELS_DEV_VERCEL_PROVIDER],
     MODELS_DEV_VERCEL_PROVIDER,
     vercelModelIds

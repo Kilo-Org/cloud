@@ -8,7 +8,12 @@ import { findCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/cu
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
-function matchesFreeModelIdRules(model: string): boolean {
+/**
+ * Whether the model id alone makes the model free, without the configured `free_models`. Use it
+ * where the answer must describe the upstream model rather than what Kilo bills, or must not change
+ * when an admin edits `free_models`.
+ */
+export function isFreeModelId(model: string): boolean {
   return (
     ((isLocalFakeDeterministicModel(model) || isLocalFakeTranscriptionModel(model)) &&
       isLocalFakeLlmEnabled()) ||
@@ -28,9 +33,10 @@ function matchesFreeModelIdRules(model: string): boolean {
  * rejects pricing on a custom LLM whose id matches it.
  */
 export async function isFreeModel(model: string): Promise<boolean> {
-  if (matchesFreeModelIdRules(model)) return true;
+  if (isFreeModelId(model)) return true;
   const { free_models } = await getCustomPricingConfig();
-  return free_models.includes(model);
+  // Configured ids are lowercase; some callers pass a legacy mixed-case custom LLM id.
+  return free_models.includes(model.toLowerCase());
 }
 
 /**

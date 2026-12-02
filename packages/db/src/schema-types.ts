@@ -4236,6 +4236,14 @@ export const CustomPricingConfigSchema = z.object({
         if (seen.has(model)) {
           ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
+        // The gateway decides whether a latest alias is free by the model it resolves to.
+        if (model.startsWith('~')) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `"${model}" is a latest alias. Aliases are free when their target model is, so add the target model instead.`,
+            path: [index],
+          });
+        }
         seen.add(model);
       }
     })

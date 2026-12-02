@@ -47,6 +47,7 @@ describe('CustomPricingConfigSchema', () => {
   test.each([
     ['duplicate models', { free_models: ['a/b', 'a/b'] }],
     ['an uppercase model ID', { free_models: ['A/B'] }],
+    ['a latest alias', { free_models: ['~vendor/model-latest'] }],
   ])('rejects %s', (_label, value) => {
     expect(CustomPricingConfigSchema.safeParse(value).success).toBe(false);
   });

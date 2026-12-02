@@ -72,7 +72,8 @@ beforeEach(() => {
 });
 
 it('mints the exact scope with the organization and returns its expiry', async () => {
-  const token = tokenWith(claims({ org: 'org-1' }));
+  const mintedClaims = claims({ org: 'org-1' });
+  const token = tokenWith(mintedClaims);
   const mint = jest.fn(async () => ({ kind: 'ok', value: token }));
   mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
 
@@ -86,7 +87,7 @@ it('mints the exact scope with the organization and returns its expiry', async (
   expect(result).toEqual({
     kind: 'issued',
     token,
-    expiresAt: new Date(claims({ org: 'org-1' }).exp * 1000).toISOString(),
+    expiresAt: new Date(mintedClaims.exp * 1000).toISOString(),
   });
   expect(mint).toHaveBeenCalledWith(HANDLE, { scope: GATEWAY_SCOPE, org: 'org-1' });
   expect(mockReadBrowserAuthority).toHaveBeenCalledWith('cookie', true);

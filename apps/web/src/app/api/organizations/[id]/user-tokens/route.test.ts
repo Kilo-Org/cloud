@@ -205,11 +205,9 @@ describe('UTS issuer', () => {
   it.each(['billing_manager', 'attribution-admin'])(
     'refuses the %s role before the mint',
     async kind => {
-      jest
-        .mocked(getAuthorizedOrgContext)
-        .mockResolvedValue(
-          orgContext({ role: kind === 'billing_manager' ? 'billing_manager' : 'admin' })
-        );
+      mockGetAuthorizedOrgContext.mockResolvedValue(
+        orgContext({ role: kind === 'billing_manager' ? 'billing_manager' : 'admin' })
+      );
       const scope =
         kind === 'billing_manager' ? 'kilo-gateway:inference' : 'ai-attribution:identity.read';
       const response = await post(JSON.stringify({ scope }));

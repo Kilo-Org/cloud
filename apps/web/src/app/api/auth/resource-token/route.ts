@@ -26,15 +26,19 @@ const UtsPersonalResourceTokenBodySchema = z.strictObject({
  * included, keeps the legacy HS256 delegated mint byte-identical.
  */
 export async function POST(request: NextRequest) {
-  let body: unknown;
+  let body: unknown = undefined;
+  let parsedBody = true;
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    parsedBody = false;
   }
 
   if (process.env.PERSONAL_RESOURCE_TOKEN_ISSUER === 'uts') {
     return issueUtsPersonalResourceToken(request, body);
+  }
+  if (!parsedBody) {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
   const resource =

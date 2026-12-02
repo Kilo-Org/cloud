@@ -26,10 +26,7 @@ const KMS_TOTAL_BUDGET_MS = 8000;
  * only abort and would replace the specific error of the attempt before it with a timeout. */
 const KMS_MIN_ATTEMPT_BUDGET_MS = 500;
 
-type ByokKmsClientConfig = { url: string } & (
-  | { auth: 'sts' }
-  | { auth: 'legacy'; token: string }
-);
+type ByokKmsClientConfig = { url: string } & ({ auth: 'sts' } | { auth: 'legacy'; token: string });
 
 const CreatedDataKeySchema = z.object({
   data_key: z.string().min(1),

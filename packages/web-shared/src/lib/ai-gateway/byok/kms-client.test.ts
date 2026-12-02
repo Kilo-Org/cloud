@@ -189,7 +189,9 @@ describe('BYOK KMS STS sender', () => {
       if (failure === 'preview') process.env.VERCEL_TARGET_ENV = 'preview';
       mint.mockRejectedValue(new Error('fixture denial'));
 
-      await expect(createByokDataKey({ context, actorUserId })).rejects.toThrow(/BYOK_KMS|BYOK KMS/);
+      await expect(createByokDataKey({ context, actorUserId })).rejects.toThrow(
+        /BYOK_KMS|BYOK KMS/
+      );
       expect(mint).toHaveBeenCalledTimes(failure === 'denied mint' ? 1 : 0);
       expect(fakeFetch).not.toHaveBeenCalled();
       expect(readLegacy).not.toHaveBeenCalled();

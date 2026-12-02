@@ -5,8 +5,7 @@ import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
-import { rememberActivityRecovery } from '@/lib/glanceable/reconnect-activity-retirement';
-import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
+import { _setScopeStoreForTests, readOrganizationForReconnect } from '@/lib/glanceable/scope';
 import {
   type OrganizationContextValue,
   OrganizationProvider,
@@ -42,11 +41,6 @@ vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth }));
 vi.mock('@/lib/auth/token-issuer', () => ({
   get MOBILE_USES_UTS() {
     return issuer.uts;
-  },
-}));
-vi.mock('@/glanceable-ios/session-follow-restore', () => ({
-  restoreFollowedSessionCards: async (readScope: () => Promise<unknown>) => {
-    await readScope();
   },
 }));
 vi.mock('@/lib/auth/logout-cleanup', () => ({ unregisterActivityTokensAndTombstone: vi.fn() }));
@@ -392,21 +386,10 @@ describe('OrganizationProvider restoration fencing', () => {
       await waitFor(() => scope().organizationId === 'org-b');
       storage.read.mockRejectedValue(new Error('Storage unavailable'));
       _setScopeStoreForTests({ getItemAsync: storage.read });
-      const registered = vi.fn<(organizationId: string | null, userId: string) => void>();
-      const recovery = Promise.withResolvers<(assertOwner: () => void) => Promise<void>>();
-      rememberActivityRecovery(
-        {
-          userId: 'user-a',
-          signal: new AbortController().signal,
-          assertCurrent: () => undefined,
-          deleteTokens: vi.fn(),
-          restoreUsing: recovery.resolve,
-        },
-        registered
-      );
-      const restore = await recovery.promise;
-      await restore(() => undefined);
-      expect(registered).toHaveBeenCalledExactlyOnceWith('org-b', 'user-a');
+      await expect(readOrganizationForReconnect()).resolves.toMatchObject({
+        status: 'value',
+        value: 'org-b',
+      });
     } finally {
       _setScopeStoreForTests(null);
       issuer.uts = false;

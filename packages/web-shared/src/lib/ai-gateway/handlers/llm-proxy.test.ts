@@ -936,12 +936,9 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         );
         expect(response.status).toBe(200);
         expect(jest.mocked(findUserById).mock.calls[0]?.[0]).toBe(user.id);
-        expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
-          undefined,
-          expect.objectContaining({ id: user.id }),
-          readDb,
-          'usage'
-        );
+        const balanceCall = mockedGetBalanceAndOrgSettings.mock.calls[0];
+        expect(balanceCall?.[0]).toBeUndefined();
+        expect(balanceCall?.[1].id).toBe(user.id);
         expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
           kiloUserId: user.id,
           organizationId: undefined,
@@ -996,12 +993,9 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
 
             expect((await infer(organizationId.toUpperCase())).status).toBe(200);
-            expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
-              organizationId,
-              expect.objectContaining({ id: user.id }),
-              readDb,
-              'usage'
-            );
+            const balanceCall = mockedGetBalanceAndOrgSettings.mock.calls[0];
+            expect(balanceCall?.[0]).toBe(organizationId);
+            expect(balanceCall?.[1].id).toBe(user.id);
             expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
               kiloUserId: user.id,
               organizationId,

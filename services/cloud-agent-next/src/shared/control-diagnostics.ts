@@ -208,6 +208,9 @@ export const controlDiagnosticFieldsSchema = z
     sessionResolution: z.enum(['existing', 'restored', 'created']).optional(),
     kind: z.enum(['preparation', 'execution', 'finalizing']).optional(),
     status: z.enum(['completed', 'failed', 'cancelled']).optional(),
+    boardRead: z
+      .enum(['startup_retry', 'recovered', 'unsupported', 'readiness_failed', 'retry_failed'])
+      .optional(),
     nativeStatus: z.enum(['missing', ...syncStatusSchema.options]).optional(),
     syncStatus: syncStatusSchema.optional(),
     category: z
@@ -582,6 +585,10 @@ export function isUnreapedOwnedProcessDiagnostic(record: ControlDiagnosticRecord
     record.fields.phase === 'failed' &&
     record.fields.ok === false
   );
+}
+
+export function isAgentBoardStartupDiagnostic(record: ControlDiagnosticRecord): boolean {
+  return record.event === 'control.request' && record.fields.boardRead !== undefined;
 }
 
 export function emitControlDiagnostic(

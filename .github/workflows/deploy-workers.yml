@@ -1579,9 +1579,7 @@ jobs:
           done
           exit 1
 
-      # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting the environment's
-      # DEPLOY_TOKEN_SOURCE_* variable to `secret`.
+      # The masked token is a step output. An STS refusal fails the ordered deploy.
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -1945,9 +1943,7 @@ jobs:
           done
           exit 1
 
-      # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting the environment's
-      # DEPLOY_TOKEN_SOURCE_* variable to `secret`.
+      # The masked token is a step output. An STS refusal fails the ordered deploy.
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -2075,9 +2071,7 @@ jobs:
           done
           exit 1
 
-      # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting the environment's
-      # DEPLOY_TOKEN_SOURCE_* variable to `secret`.
+      # The masked token is a step output. An STS refusal fails the ordered deploy.
       - name: Get a deploy token from STS
         id: sts
         env:

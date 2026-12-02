@@ -1833,14 +1833,16 @@ window-checked. The caller's own run attempt never counts against `maxActive` or
 Decided by Igor 2026-11-27 (W5): this reads the design's §3 limits per run for these policies.
 
 **Kilo-Org/cloud's own deploys** (repository id `1145038391`, owner id `201822503`, each workflow
-pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE_STAGING` decides the
-`deploy-workers.yml` jobs whose target environment is `staging`, and
-`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones. Each falls back to the repo-wide
-`DEPLOY_TOKEN_SOURCE` while unset. The Cloud Agent runtime publisher and the catalog index select
-independently through `DEPLOY_TOKEN_SOURCE_RUNTIME` and `DEPLOY_TOKEN_SOURCE_CATALOG`, with no
-repo-wide fallback.
-`sts` runs each deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or
-`secret` keeps the stored-secret jobs as the rollback.
+pinned to `@refs/heads/main`). For manual and matrix Worker deploys,
+`DEPLOY_TOKEN_SOURCE_STAGING` and `DEPLOY_TOKEN_SOURCE_PRODUCTION` select the credential for
+their respective environments, falling back to `DEPLOY_TOKEN_SOURCE` if unset. `sts` selects
+the STS job; unset or `secret` selects the stored-secret job. The Cloud Agent runtime publisher
+and catalog index still select independently through `DEPLOY_TOKEN_SOURCE_RUNTIME` and
+`DEPLOY_TOKEN_SOURCE_CATALOG`, with no repo-wide fallback.
+
+The ordered Session Ingest → Cloud Agent and UTS → UTS Feed jobs always use STS. They fail
+closed if STS cannot supply a deploy token. Rolling back those jobs requires reverting the
+workflow; changing a credential selector does not affect them.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|

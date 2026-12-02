@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
+import { KILO_WEB_CLIENT_ID } from './clients';
+import { UTS_ACCOUNT_AUDIENCE, UTS_CREDENTIAL_SCOPES, type UtsScopeEntry } from './scopes';
 
 /**
  * Durable workflow grants (design 5.3): the authority behind an automation that runs after its
@@ -35,6 +37,18 @@ export const UTS_WORKFLOW_TOKEN_MINT_SCOPE = 'uts:workflow-token.mint';
 
 /** A workflow access token lives at most 5 minutes; the workload mints again. */
 export const UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS = 300;
+
+/** Whether a scope can be held by a durable grant, independent of its org binding. */
+export function workflowScopeEligible(scope: string, entry: UtsScopeEntry): boolean {
+  return (
+    !UTS_CREDENTIAL_SCOPES.includes(scope) &&
+    !entry.stepUp &&
+    !entry.privileged &&
+    entry.subjects.kind !== 'staff' &&
+    entry.audience !== UTS_ACCOUNT_AUDIENCE &&
+    (entry.delegable || (entry.issuance === 'grant' && entry.allowedClients.includes(KILO_WEB_CLIENT_ID)))
+  );
+}
 
 /** The most scopes one grant names. */
 export const UTS_WORKFLOW_GRANT_MAX_SCOPES = 8;

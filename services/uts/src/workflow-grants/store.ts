@@ -4,7 +4,7 @@ import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/cli
 import type { JtiUse } from '../bff/client-auth';
 
 /**
- * The durable workflow grant statements (migration `0038_workflow_grants.sql`): one SECURITY
+ * The durable workflow grant statements (migration `0043_workflow_grants.sql`): one SECURITY
  * DEFINER function each for the consent (`uts.create_workflow_grant`) and the mint
  * (`uts.mint_workflow_token`), which also records the audit row. Results arrive as one row whose
  * `outcome` column picks the shape.
@@ -36,7 +36,7 @@ export type MintWorkflowTokenInput = {
 };
 
 export type MintWorkflowTokenResult =
-  | { outcome: 'issued'; tokenId: string; subjectId: string; orgId: string | null; purpose: string }
+  | { outcome: 'issued'; tokenId: string; subjectId: string; orgId: string | null; purpose: string; grantId: string }
   | {
       outcome:
         | 'grant_inactive'
@@ -80,6 +80,7 @@ const MintRowSchema = z.object({
   subject_id: z.string().min(1).nullable(),
   org_id: z.uuid().nullable(),
   purpose: z.string().min(1).nullable(),
+  grant_id: z.uuid().nullable(),
 });
 
 /** The denial outcomes of `uts.mint_workflow_token`, shared with the route. */
@@ -133,8 +134,8 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
         MintRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome };
-      if (row.token_id === null || row.subject_id === null || row.purpose === null) {
-        throw new Error('an issued workflow token returned no token, subject or purpose');
+      if (row.token_id === null || row.subject_id === null || row.purpose === null || row.grant_id === null) {
+        throw new Error('an issued workflow token returned no token, subject, purpose or grant');
       }
       return {
         outcome: 'issued',
@@ -142,6 +143,7 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
         subjectId: row.subject_id,
         orgId: row.org_id,
         purpose: row.purpose,
+        grantId: row.grant_id,
       };
     },
   };

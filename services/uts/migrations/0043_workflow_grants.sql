@@ -37,8 +37,56 @@ CREATE TABLE uts.workflow_grants (
     OR (status = 'revoked' AND revoked_at IS NOT NULL)
   )
 );
-CREATE INDEX workflow_grants_account_idx ON uts.workflow_grants (account_id)
-  WHERE status = 'active';
+CREATE INDEX workflow_grants_account_idx ON uts.workflow_grants (account_id);
+
+CREATE FUNCTION uts.end_workflow_grants_of(p_account_id text, p_org_id uuid) RETURNS void
+LANGUAGE sql
+SET search_path = pg_catalog, pg_temp
+AS $$
+  WITH ended AS (
+    UPDATE uts.workflow_grants AS workflow
+    SET status = 'revoked', revoked_at = now()
+    WHERE workflow.account_id = p_account_id AND workflow.status = 'active'
+      AND (p_org_id IS NULL OR workflow.org_id = p_org_id)
+    RETURNING workflow.id
+  )
+  INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+  SELECT 'workflow_grant', ended.id::text, now() + interval '20 minutes' FROM ended
+  ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING;
+$$;
+
+CREATE FUNCTION uts.end_subject_workflow_grants() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  PERFORM uts.end_workflow_grants_of(NEW.id, NULL);
+  RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER end_subject_workflow_grants
+  AFTER UPDATE OF revoked_before ON uts.accounts
+  FOR EACH ROW WHEN (NEW.revoked_before IS NOT NULL AND OLD.revoked_before IS DISTINCT FROM NEW.revoked_before)
+  EXECUTE FUNCTION uts.end_subject_workflow_grants();
+
+CREATE FUNCTION uts.end_removed_member_workflow_grants() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  PERFORM uts.end_workflow_grants_of(NEW.account_id, NEW.org_id);
+  RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER end_removed_member_workflow_grants
+  AFTER UPDATE OF status ON uts.org_memberships
+  FOR EACH ROW WHEN (OLD.status = 'active' AND NEW.status = 'removed')
+  EXECUTE FUNCTION uts.end_removed_member_workflow_grants();
+
+REVOKE EXECUTE ON FUNCTION uts.end_workflow_grants_of(text, uuid),
+  uts.end_subject_workflow_grants(), uts.end_removed_member_workflow_grants() FROM PUBLIC;
 
 CREATE TRIGGER workflow_grants_stay_revoked
   BEFORE UPDATE ON uts.workflow_grants
@@ -95,6 +143,13 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
+  PERFORM uts.lock_subject(live.account_id);
+  SELECT * INTO live FROM uts.live_web_session(p_handle_hash);
+  IF NOT FOUND THEN
+    outcome := 'invalid_session';
+    RETURN NEXT;
+    RETURN;
+  END IF;
   IF p_org_id IS NOT NULL THEN
     SELECT membership.status, membership.role, policy.enforcement
     INTO membership_state, member_role, enforcement
@@ -104,6 +159,12 @@ BEGIN
   END IF;
   IF uts.org_requirement_met(p_org_id, membership_state, enforcement, live.handle_amr) IS NOT TRUE
     OR NOT uts.role_allows_scopes(p_scopes, member_role)
+    OR (enforcement = 'required' AND NOT EXISTS (
+      SELECT 1 FROM uts.sso_connections AS connection
+      WHERE connection.org_id = p_org_id AND connection.status = 'active'
+        AND connection.workos_connection_id = live.sso_connection_id
+        AND connection.workos_organization_id = live.sso_organization_id
+    ))
   THEN
     outcome := 'org_denied';
     RETURN NEXT;
@@ -146,7 +207,7 @@ CREATE FUNCTION uts.mint_workflow_token(
   p_scope text,
   p_purposes text[],
   p_lifetime_seconds integer
-) RETURNS TABLE (outcome text, token_id uuid, subject_id text, org_id uuid, purpose text)
+) RETURNS TABLE (outcome text, token_id uuid, subject_id text, org_id uuid, purpose text, grant_id uuid)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -218,6 +279,7 @@ BEGIN
     subject_id := grant_row.account_id;
     org_id := grant_row.org_id;
     purpose := grant_row.purpose;
+    grant_id := grant_row.id;
     audit_type := 'ai.kilo.uts.workflow_token.issued';
     attributes := attributes || jsonb_build_object(
       'tokenRefs', to_jsonb(ARRAY[token_id::text]),
@@ -317,13 +379,6 @@ BEGIN
       )
     );
   END IF;
-  workflow_ids := ARRAY(
-    SELECT workflow.id FROM uts.workflow_grants AS workflow
-    WHERE workflow.account_id = caller.account_id
-      AND workflow.id = p_sid
-      AND workflow.status = 'active'
-    ORDER BY workflow.id
-  );
   -- The `sid`'s workflow grant whether this statement revoked it now or an earlier one did, so a
   -- repeat returns the entry still in the feed.
   named_workflow := ARRAY(
@@ -331,10 +386,15 @@ BEGIN
     WHERE workflow.account_id = caller.account_id AND workflow.id = p_sid
     ORDER BY workflow.id
   );
-  IF cardinality(workflow_ids) > 0 THEN
+  WITH ended AS (
     UPDATE uts.workflow_grants AS workflow
     SET status = 'revoked', revoked_at = now()
-    WHERE workflow.id = ANY (workflow_ids) AND workflow.status = 'active';
+    WHERE workflow.account_id = caller.account_id AND workflow.id = p_sid
+      AND workflow.status = 'active'
+    RETURNING workflow.id
+  )
+  SELECT ARRAY(SELECT ended.id FROM ended) INTO workflow_ids;
+  IF cardinality(workflow_ids) > 0 THEN
     INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
     SELECT 'workflow_grant', workflow.id::text, now() + interval '20 minutes'
     FROM unnest(workflow_ids) AS workflow (id)

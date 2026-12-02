@@ -40,7 +40,7 @@ async function setup(mode = 'legacy-and-uts') {
       },
     },
     scopeRegistry: fixtureScopeRegistry({
-      [READ]: { allowedClients: [FIXTURE_CLIENT] },
+      [READ]: { allowedClients: [FIXTURE_CLIENT], delegable: true },
       [WRITE]: { allowedClients: [FIXTURE_CLIENT] },
       [ORG]: { allowedClients: [FIXTURE_CLIENT], orgMember: true },
     }),
@@ -279,16 +279,22 @@ describe('a UTS user token', () => {
     );
   });
 
-  it('admits one delegation hop only on a route that names the actor workload', async () => {
+  it('admits a delegable workflow scope only on the opted-in route and preserves direct client checks', async () => {
     const { fixture, decide } = await setup();
-    const admitted = await decide(await read(fixture, { act: { sub: 'web' } }), 'workflow');
+    const now = Math.floor(Date.now() / 1000);
+    const workflow = { workflow_grant: true, client_id: 'kilo-web', iat: now, exp: now + 300 } as const;
+    const token = await read(fixture, { ...workflow, act: { sub: 'web' }, req: 'web' });
+    const admitted = await decide(token, 'workflow');
     expect(admitted.kind).toBe('uts');
+    expect((await refusal(decide(token, 'read'))).reason).toBe('delegation');
+    expect((await refusal(decide(await read(fixture, { client_id: 'kilo-web' }), 'workflow'))).reason).toBe('client_not_allowed');
+    expect((await refusal(decide(await read(fixture, { act: { sub: 'web' }, req: 'web' }), 'workflow'))).reason).toBe('delegation');
     const otherWorkload = await refusal(
-      decide(await read(fixture, { act: { sub: 'kilo-bot' } }), 'workflow')
+      decide(await read(fixture, { ...workflow, act: { sub: 'kilo-bot' }, req: 'kilo-bot' }), 'workflow')
     );
     expect([otherWorkload.status, otherWorkload.reason]).toEqual([403, 'delegation']);
     const twoHops = await refusal(
-      decide(await read(fixture, { act: { sub: 'web', act: { sub: 'other' } } }), 'workflow')
+      decide(await read(fixture, { ...workflow, act: { sub: 'web', act: { sub: 'other' } }, req: 'web' }), 'workflow')
     );
     expect([twoHops.status, twoHops.reason]).toEqual([403, 'delegation']);
   });

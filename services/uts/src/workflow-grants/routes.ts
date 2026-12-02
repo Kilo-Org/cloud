@@ -18,7 +18,7 @@ import { type Params, readForm } from '../oauth/params';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import { type WebClientKeys, authenticateWebClient } from '../bff/client-auth';
-import { invalidClient, invalidSession, orgDenied, slowDown } from '../bff/responses';
+import { invalidClient, invalidSession, orgDenied, slowDown, webClientUnavailable } from '../bff/responses';
 import { handleRetryAfter, type HandleWindows } from '../bff/limits';
 import { workflowGrantScopeRefusal, type ScopeRegistry } from '../scopes/policy';
 import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
@@ -153,11 +153,11 @@ export async function handleWorkflowGrantRequest(
   pathname: string,
   deps: WorkflowGrantDeps
 ): Promise<Response> {
+  const off = policiesOff(deps.policies);
+  if (off !== null) return off;
   if (request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
   }
-  const off = policiesOff(deps.policies);
-  if (off !== null) return off;
   try {
     const form = await readForm(request);
     if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
@@ -169,7 +169,7 @@ export async function handleWorkflowGrantRequest(
       `${deps.config.endpoints.issuer}${pathname}`,
       Math.floor(nowMs / 1000)
     );
-    if (auth.status === 'unavailable') return invalidClient();
+    if (auth.status === 'unavailable') return webClientUnavailable();
     if (auth.status !== 'authenticated') return invalidClient();
     const handleParam = form.params.one('session_handle');
     const handle =
@@ -255,6 +255,7 @@ export async function handleWorkflowTokenRequest(
     return oauthError('invalid_scope', 400, 'the policy does not grant this scope');
   }
   const lifetimeSeconds = workflowTokenLifetimeSeconds(entry);
+  const nowSeconds = deps.nowSeconds();
   let stored;
   try {
     stored = await deps.grants(store =>
@@ -279,7 +280,6 @@ export async function handleWorkflowTokenRequest(
     }
     return oauthError('access_denied', 403, stored.outcome);
   }
-  const nowSeconds = deps.nowSeconds();
   const audience = audienceOfScope(scope);
   const claims = UtsAccessTokenClaimsSchema.parse({
     iss: deps.config.endpoints.issuer,
@@ -293,8 +293,9 @@ export async function handleWorkflowTokenRequest(
     org: stored.orgId ?? undefined,
     act: { sub: workload },
     req: workload,
-    sid: grantId,
+    sid: stored.grantId,
     env: deps.config.environment,
+    workflow_grant: true,
   });
   const signed = await deps.sign(stored.tokenId, [claims]);
   if (signed.status === 'unavailable') return temporarilyUnavailable();

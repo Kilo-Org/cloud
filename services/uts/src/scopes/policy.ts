@@ -1,11 +1,9 @@
 import {
-  KILO_WEB_CLIENT_ID,
   THIRD_PARTY_CLIENTS,
-  UTS_ACCOUNT_AUDIENCE,
-  UTS_CREDENTIAL_SCOPES,
   type UtsOrgRole,
   type UtsScopeEntry,
   utsScopeEntry,
+  workflowScopeEligible,
 } from '@kilocode/uts-contracts';
 
 /**
@@ -127,17 +125,9 @@ export function workflowGrantScopeRefusal(
     const entry = registry(scope);
     if (
       entry === null ||
-      UTS_CREDENTIAL_SCOPES.includes(scope) ||
-      entry.stepUp ||
-      entry.privileged ||
-      entry.subjects.kind === 'staff' ||
-      entry.audience === UTS_ACCOUNT_AUDIENCE ||
+      !workflowScopeEligible(scope, entry) ||
       (entry.requiresOrgClaim && orgId === null)
     ) {
-      return scope;
-    }
-    if (entry.delegable) continue;
-    if (entry.issuance !== 'grant' || !entry.allowedClients.includes(KILO_WEB_CLIENT_ID)) {
       return scope;
     }
   }

@@ -1,11 +1,9 @@
 import {
-  KILO_WEB_CLIENT_ID,
-  UTS_ACCOUNT_AUDIENCE,
-  UTS_CREDENTIAL_SCOPES,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsScopeSchema,
   UtsWorkflowPurposeSchema,
+  workflowScopeEligible,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env } from '../env';
@@ -40,23 +38,6 @@ export type WorkflowTokenPolicy = z.infer<typeof WorkflowTokenPolicySchema>;
 
 const WorkflowTokenPoliciesSchema = z.array(WorkflowTokenPolicySchema).max(64);
 
-/** Whether a scope can be held through a workflow grant; mirrors `workflowGrantScopeRefusal`. */
-function scopeHoldable(scope: string, scopes: ScopeRegistry): boolean {
-  const entry = scopes(scope);
-  if (entry === null) return false;
-  if (
-    UTS_CREDENTIAL_SCOPES.includes(scope) ||
-    entry.stepUp ||
-    entry.privileged ||
-    entry.subjects.kind === 'staff' ||
-    entry.audience === UTS_ACCOUNT_AUDIENCE
-  ) {
-    return false;
-  }
-  if (entry.delegable) return true;
-  return entry.issuance === 'grant' && entry.allowedClients.includes(KILO_WEB_CLIENT_ID);
-}
-
 /** The problems of a whole policy list, each as a message that names no value. */
 function policyProblems(policies: readonly WorkflowTokenPolicy[], scopes: ScopeRegistry): string[] {
   const problems: string[] = [];
@@ -69,8 +50,9 @@ function policyProblems(policies: readonly WorkflowTokenPolicy[], scopes: ScopeR
       problems.push(`${at}: scopes contains a duplicate`);
     }
     for (const scope of policy.scopes) {
-      if (scopes(scope) === null) problems.push(`${at}: a scope is not registered`);
-      else if (!scopeHoldable(scope, scopes)) {
+      const entry = scopes(scope);
+      if (entry === null) problems.push(`${at}: a scope is not registered`);
+      else if (!workflowScopeEligible(scope, entry)) {
         problems.push(`${at}: a scope cannot be held through a workflow grant`);
       }
     }

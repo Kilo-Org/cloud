@@ -1,9 +1,12 @@
 import {
+  KILO_WEB_CLIENT_ID,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
+  workflowScopeEligible,
   type FeedReaderBinding,
   type UtsEnvironment,
   type UtsScopeEntry as UtsRegistryEntry,
@@ -317,6 +320,8 @@ export function createUtsUserGate<Route extends string>(
     if (caller.actor !== null) {
       const actor = caller.actor;
       if (
+        !result.claims.workflow_grant ||
+        result.claims.req !== actor.sub ||
         route.actorWorkloads === undefined ||
         actor.act !== undefined ||
         !route.actorWorkloads.includes(actor.sub)
@@ -339,10 +344,18 @@ export function createUtsUserGate<Route extends string>(
     // The registry names the clients that may hold the scope and caps its token lifetime; UTS
     // enforces both at mint, and the route repeats them so a registry change reaches both sides.
     const entry = registry(route.scope);
-    if (entry === null || !entry.allowedClients.includes(caller.clientId)) {
+    if (
+      entry === null ||
+      (caller.actor === null
+        ? !entry.allowedClients.includes(caller.clientId)
+        : caller.clientId !== KILO_WEB_CLIENT_ID || !workflowScopeEligible(route.scope, entry))
+    ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }
-    if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
+    const lifetimeLimit = caller.actor === null
+      ? entry.maxLifetimeSeconds
+      : Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
+    if (result.claims.exp - result.claims.iat > lifetimeLimit) {
       return challenged('lifetime', metadataUrl);
     }
     return {

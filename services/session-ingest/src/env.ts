@@ -31,6 +31,8 @@ export type Env = Omit<
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
   /** The STS environment for the service credential; read only in an STS mode. */
   STS_ENVIRONMENT?: string;
+  SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT?: string;
+  STS_RESOURCE_ORIGIN?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;
 };

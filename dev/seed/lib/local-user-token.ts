@@ -165,14 +165,13 @@ export async function localUtsAccessToken(
     return cached;
   }
 
-  const entrypointKey = readEntrypointKey(options.tokenFile);
   const grantPath = grantFilePath(account, scope, issuer, options.grantDir);
   const stored = readGrant(grantPath, account, scope, issuer);
 
-  let token = stored === null ? null : await refreshGrant(stored, issuer).catch(() => null);
+  let token = stored === null ? null : await refreshGrant(stored, issuer);
   if (token === null) {
     await ensureUtsAccount(account, issuer, localSts, options.identityFile);
-    const authorized = await authorizeAccount(account, scope, issuer, entrypointKey);
+    const authorized = await authorizeAccount(account, scope, issuer, readEntrypointKey(options.tokenFile));
     writeGrant(grantPath, authorized.grant);
     token = authorized.token;
   }
@@ -355,6 +354,7 @@ async function ensureUtsAccount(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
+      redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const answer = await readJson(response);
@@ -397,6 +397,7 @@ async function mintUtsImportToken(sts: string, identity: string): Promise<string
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(request),
+      redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const answer = await readJson(response);
@@ -461,6 +462,10 @@ async function authorizeAccount(
     );
   }
   const back = new URL(location, issuer);
+  const callback = new URL(redirectUri);
+  if (back.origin !== callback.origin || back.pathname !== callback.pathname) {
+    throw new Error('UTS authorization returned another callback; refusing the code');
+  }
   const error = back.searchParams.get('error');
   if (error !== null) {
     throw new Error(
@@ -486,6 +491,7 @@ async function authorizeAccount(
       client_id: LOCAL_UTS_CLIENT_ID,
       code_verifier: verifier,
     }),
+    redirect: 'error',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   const body = await tokenResponse(exchange);
@@ -504,7 +510,7 @@ async function authorizeAccount(
   };
 }
 
-async function refreshGrant(grant: StoredGrant, issuer: string): Promise<LocalUtsAccessToken> {
+async function refreshGrant(grant: StoredGrant, issuer: string): Promise<LocalUtsAccessToken | null> {
   const dpop = importDpopKey(grant.dpop);
   const response = await fetch(new URL('/token', issuer), {
     method: 'POST',
@@ -518,10 +524,15 @@ async function refreshGrant(grant: StoredGrant, issuer: string): Promise<LocalUt
       client_id: LOCAL_UTS_CLIENT_ID,
       scope: grant.scope,
     }),
+    redirect: 'error',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`UTS refresh answered ${response.status}`);
+    const answer = await readJson(response);
+    if (response.status === 400 && answer.kind === 'json' && answer.value.error === 'invalid_grant') {
+      return null;
+    }
+    throw new Error(`UTS refresh answered ${response.status}${describeAnswer(answer)}`);
   }
   return accessTokenFrom(await tokenResponse(response), grant.scope);
 }

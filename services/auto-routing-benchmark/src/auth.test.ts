@@ -88,19 +88,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** An env whose legacy secret read is counted, plus the switch settings under test. */
+/** An env whose bundle fetch is counted, plus the switch settings under test. */
 function makeEnv(
   vars: Record<string, string | undefined> = {},
   secret = LEGACY_SECRET,
-  readFailure?: Error
+  refuseRead = false
 ) {
   let secretReads = 0;
   const env = {
-    INTERNAL_API_SECRET_PROD: {
-      async get() {
+    STS: {
+      async getBundle() {
         secretReads += 1;
-        if (readFailure !== undefined) throw readFailure;
-        return secret;
+        // A denial fails the read at once, unlike an unanswered call, which waits out the
+        // client's first-load window.
+        if (refuseRead) return { status: 'denied', reason: 'environment_mismatch' };
+        return {
+          status: 'ok',
+          workload: 'auto-routing-benchmark',
+          environment: 'production',
+          etag: '"auto-routing-benchmark-fixture"',
+          stale: false,
+          fetchedAt: '2026-12-02T00:00:00.000Z',
+          secrets: { INTERNAL_API_SECRET: { value: secret, version: 1 } },
+          missing: [],
+        };
       },
     },
     ...vars,
@@ -231,8 +242,8 @@ describe('POST /internal/case-admit', () => {
     expect(fetches).toEqual([]);
   });
 
-  it('verifies a compact STS bearer when the shared-secret read fails', async () => {
-    const { env } = makeEnv(CASE_DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+  it('verifies a compact STS bearer when STS refuses the shared-secret read', async () => {
+    const { env } = makeEnv(CASE_DUAL, LEGACY_SECRET, true);
     const response = await call(testApp(), 'caseAdmit', env, bearer(await token('caseAdmit')));
     expect(response.status).toBe(200);
     expect(counterLines()).toContainEqual(
@@ -240,8 +251,8 @@ describe('POST /internal/case-admit', () => {
     );
   });
 
-  it('keeps the shared-secret read failure for a legacy-shaped case-admit bearer', async () => {
-    const { env } = makeEnv(CASE_DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+  it('keeps the shared-secret read refusal for a legacy-shaped case-admit bearer', async () => {
+    const { env } = makeEnv(CASE_DUAL, LEGACY_SECRET, true);
     const response = await call(testApp(), 'caseAdmit', env, bearer('not-a-jws'));
     expect(response.status).toBe(500);
     expect(counterLines()).toEqual([]);
@@ -287,8 +298,8 @@ describe('POST /internal/case-admit', () => {
       for (const value of pair) headers.append('authorization', `Bearer ${value}`);
       expect((await call(testApp(), 'caseAdmit', env, headers)).status).toBe(400);
     }
-    // One exact secret comparison per request, before the two-credential refusal.
-    expect(secretReads()).toBe(2);
+    // One cached bundle serves every comparison in the isolate, before the two-credential refusal.
+    expect(secretReads()).toBe(1);
     expect(fetches).toEqual([]);
   });
 
@@ -347,7 +358,7 @@ describe('client eval', () => {
     // The shared secret is compared first; the token never matches it.
     expect(secretReads()).toBe(1);
     expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(200);
-    expect(secretReads()).toBe(2);
+    expect(secretReads()).toBe(1);
   });
 
   it('requires the exact scope and workload without trying the legacy reader', async () => {
@@ -357,17 +368,17 @@ describe('client eval', () => {
       expect((await call(hono, 'clientEval', env, bearer(signed))).status).toBe(403);
     }
     // One exact secret comparison per request, before the STS refusal.
-    expect(secretReads()).toBe(2);
+    expect(secretReads()).toBe(1);
   });
 
-  it('verifies a compact STS bearer when the shared-secret read fails', async () => {
-    const { env } = makeEnv(EVAL_DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+  it('verifies a compact STS bearer when STS refuses the shared-secret read', async () => {
+    const { env } = makeEnv(EVAL_DUAL, LEGACY_SECRET, true);
     const response = await call(testApp(), 'clientEval', env, bearer(await token('clientEval')));
     expect(response.status).toBe(200);
   });
 
-  it('keeps the shared-secret read failure for a legacy-shaped bearer', async () => {
-    const { env } = makeEnv(EVAL_DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+  it('keeps the shared-secret read refusal for a legacy-shaped bearer', async () => {
+    const { env } = makeEnv(EVAL_DUAL, LEGACY_SECRET, true);
     const response = await call(testApp(), 'clientEval', env, bearer('not-a-jws'));
     expect(response.status).toBe(500);
     expect(counterLines()).toEqual([]);
@@ -519,8 +530,8 @@ describe('legacy-and-sts', () => {
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({ error: 'invalid_request' });
     }
-    // One exact secret comparison per request, before the two-credential refusal.
-    expect(secretReads()).toBe(2);
+    // One cached bundle serves every comparison in the isolate, before the two-credential refusal.
+    expect(secretReads()).toBe(1);
     expect(fetches).toEqual([]);
   });
 
@@ -551,14 +562,14 @@ describe('legacy-and-sts', () => {
     await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
   });
 
-  it('verifies a compact STS bearer when the shared-secret read fails', async () => {
-    const { env } = makeEnv(DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+  it('verifies a compact STS bearer when STS refuses the shared-secret read', async () => {
+    const { env } = makeEnv(DUAL, LEGACY_SECRET, true);
     const response = await call(testApp(), 'adminWrite', env, bearer(await token('adminWrite')));
     expect(response.status).toBe(200);
   });
 
-  it('keeps the shared-secret read failure for a legacy-shaped bearer', async () => {
-    const { env } = makeEnv(DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+  it('keeps the shared-secret read refusal for a legacy-shaped bearer', async () => {
+    const { env } = makeEnv(DUAL, LEGACY_SECRET, true);
     const response = await call(testApp(), 'adminRead', env, bearer('not-a-jws'));
     expect(response.status).toBe(500);
     expect(counterLines()).toEqual([]);

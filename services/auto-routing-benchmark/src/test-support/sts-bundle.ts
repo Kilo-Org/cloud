@@ -1,13 +1,17 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
 
 /**
- * A deterministic STS bundle binding for unit tests that exercise a secret read. Values that are
- * `undefined` are reported missing, which the client turns into `SecretUnavailableError`.
+ * A deterministic STS binding for unit tests that exercise a secret read. Values that are
+ * `undefined` are reported missing, which the client turns into `SecretUnavailableError`. The
+ * ETag must satisfy `BundleEtagSchema` (16-96 base64url characters) or the client treats the
+ * answer as a transport error. Minting is not part of the reader's contract, so the tests that
+ * only read fail loudly when one mints.
  */
 export function stsBinding(
   secrets: Record<string, string | undefined>,
   workload = 'auto-routing-benchmark'
-): BundleBinding {
+): BundleBinding & MintBinding {
   return {
     getBundle: async () => {
       const present = Object.entries(secrets).filter(
@@ -20,7 +24,7 @@ export function stsBinding(
         status: 'ok',
         workload,
         environment: 'production',
-        etag: '"test-bundle"',
+        etag: '"auto-routing-benchmark-fixture"',
         stale: false,
         fetchedAt: '2026-12-02T00:00:00.000Z',
         secrets: Object.fromEntries(
@@ -29,5 +33,8 @@ export function stsBinding(
         missing,
       };
     },
-  } as BundleBinding;
+    mintTokens: async () => {
+      throw new Error('unexpected service token mint');
+    },
+  } as BundleBinding & MintBinding;
 }

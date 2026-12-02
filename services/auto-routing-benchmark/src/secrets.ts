@@ -11,13 +11,18 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix). All three resolve from `/shared`;
- * services/sts/policy/auto-routing-benchmark.yaml grants them.
+ * environment suffix) mapped to the Secrets Store binding the production manifest still holds.
+ * All three resolve from `/shared`; services/sts/policy/auto-routing-benchmark.yaml grants them.
+ * Nothing reads the bindings below: they are the rollback copy the copier table and the
+ * policy/reader name check still track.
  */
-export type AutoRoutingBenchmarkSecretName =
-  | 'INTERNAL_API_SECRET'
-  | 'BOT_TOKEN_MINT_SECRET'
-  | 'OPENROUTER_API_KEY';
+export const BINDINGS = {
+  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
+  BOT_TOKEN_MINT_SECRET: 'BOT_TOKEN_MINT_SECRET',
+  OPENROUTER_API_KEY: 'OPENROUTER_API_KEY',
+} as const;
+
+export type AutoRoutingBenchmarkSecretName = keyof typeof BINDINGS;
 
 export type AutoRoutingBenchmarkSecretsEnv = {
   /**

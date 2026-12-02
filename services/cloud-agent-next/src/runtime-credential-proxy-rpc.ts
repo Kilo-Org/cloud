@@ -36,7 +36,10 @@ export type RuntimeProxyAuthorizationDenial = {
 
 export type RuntimeProxyGrantIssuance = string | RuntimeProxyAuthorizationDenial | null;
 
-export type RuntimeProxyBacking = Pick<RuntimeAuthorization, 'id' | 'userId' | 'resourceId' | 'state' | 'delegationExpiresAt'>;
+export type RuntimeProxyBacking = Pick<
+  RuntimeAuthorization,
+  'id' | 'userId' | 'resourceId' | 'state' | 'delegationExpiresAt'
+>;
 
 export type RuntimeProxyCredential = {
   token: string;

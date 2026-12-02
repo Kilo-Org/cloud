@@ -305,11 +305,14 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
-      if (ctx.botWorkGrant && (
-        input.autoInitiate === true ||
-        (input.kilocodeOrganizationId ?? null) !== ctx.botWorkGrant.binding.organizationId ||
-        (input.createdOnPlatform !== undefined && input.createdOnPlatform !== ctx.botWorkGrant.platform)
-      )) throw botGrantDenied();
+      if (
+        ctx.botWorkGrant &&
+        (input.autoInitiate === true ||
+          (input.kilocodeOrganizationId ?? null) !== ctx.botWorkGrant.binding.organizationId ||
+          (input.createdOnPlatform !== undefined &&
+            input.createdOnPlatform !== ctx.botWorkGrant.platform))
+      )
+        throw botGrantDenied();
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
       const request = prepareInputToSessionCreateRequest({
         ...input,

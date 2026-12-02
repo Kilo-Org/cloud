@@ -129,9 +129,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
     const { pathname } = url;
     const procedureName = extractProcedureName(pathname);
     const botOperation =
-      pathname === '/trpc/sendMessageV2' ? 'session.continue' :
-      pathname === '/trpc/prepareSession' || pathname === '/trpc/initiateFromKilocodeSessionV2' ? 'session.launch' : null;
-    if (c.env.UTS_BOT_WORK_GRANT_ACCEPT === 'true' && c.req.method === 'POST' && url.search === '' && botOperation) {
+      pathname === '/trpc/sendMessageV2'
+        ? 'session.continue'
+        : pathname === '/trpc/prepareSession' || pathname === '/trpc/initiateFromKilocodeSessionV2'
+          ? 'session.launch'
+          : null;
+    if (
+      c.env.UTS_BOT_WORK_GRANT_ACCEPT === 'true' &&
+      c.req.method === 'POST' &&
+      url.search === '' &&
+      botOperation
+    ) {
       const bearer = extractBearerToken(authHeader ?? null);
       if (bearer && userBearerFamily(bearer) === 'uts') {
         let grant: BotWorkGrant;
@@ -139,7 +147,11 @@ export const authMiddleware = createMiddleware<HonoContext>(
           grant = await verifyBotWorkGrant(c.env, bearer, botOperation, executionCtx);
         } catch (error) {
           const denied = error instanceof TRPCError && error.code === 'FORBIDDEN';
-          return buildTrpcErrorResponse(denied ? 403 : 503, denied ? 'Bot work grant denied' : 'Bot authorization unavailable', procedureName ?? undefined);
+          return buildTrpcErrorResponse(
+            denied ? 403 : 503,
+            denied ? 'Bot work grant denied' : 'Bot authorization unavailable',
+            procedureName ?? undefined
+          );
         }
         c.set('userId', grant.binding.subject);
         c.set('botWorkGrant', grant);

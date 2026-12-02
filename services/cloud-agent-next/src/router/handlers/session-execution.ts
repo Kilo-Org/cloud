@@ -36,7 +36,11 @@ import type {
 import type { QueueAckResponse } from '../schemas.js';
 import { preflightPreparedInitialPromptModel } from '../../session/model-preflight.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
-import { authorizeBotSession, botDependencyUnavailable, botGrantDenied } from '../../bot-work-grant.js';
+import {
+  authorizeBotSession,
+  botDependencyUnavailable,
+  botGrantDenied,
+} from '../../bot-work-grant.js';
 import { fetchSessionMetadata } from '../../session/metadata.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { withDORetry } from '../../utils/do-retry.js';
@@ -56,13 +60,24 @@ async function authorizeBotExecution(
     () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
     stub => stub.hasLiveBotRuntime(grant.binding),
     'hasLiveBotRuntime'
-  ).catch(() => { throw botDependencyUnavailable(); });
+  ).catch(() => {
+    throw botDependencyUnavailable();
+  });
   if (!live) throw botGrantDenied();
   const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
   if (!metadata) throw botGrantDenied();
-  const modelId = command ? undefined : dispatchedKilocodeModelId(agent?.model ?? metadata.agent?.model);
+  const modelId = command
+    ? undefined
+    : dispatchedKilocodeModelId(agent?.model ?? metadata.agent?.model);
   if (!command && !modelId) throw botGrantDenied();
-  await authorizeBotSession({ env: ctx.env, ctx: ctx.executionCtx, binding: grant.binding, sessionId, phase, modelId });
+  await authorizeBotSession({
+    env: ctx.env,
+    ctx: ctx.executionCtx,
+    binding: grant.binding,
+    sessionId,
+    phase,
+    modelId,
+  });
 }
 
 function withLegacyExecutionId(ack: QueueAckResponse): LegacyExecutionResponse {

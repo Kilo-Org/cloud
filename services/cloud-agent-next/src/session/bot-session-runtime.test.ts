@@ -27,18 +27,34 @@ const session = vi.hoisted(() => ({
 vi.mock(import('../internal-service-auth.js'), async importOriginal => ({
   ...(await importOriginal()),
   verifyServiceToken: async (_env, credential) =>
-    credential === 'Bearer web-fixture' ? { ok: true, workload: 'web' } : { ok: false, status: 401, reason: 'invalid', response: new Response(null, { status: 401 }) },
+    credential === 'Bearer web-fixture'
+      ? { ok: true, workload: 'web' }
+      : {
+          ok: false,
+          status: 401,
+          reason: 'invalid',
+          response: new Response(null, { status: 401 }),
+        },
 }));
 vi.mock(import('@kilocode/worker-utils/sts-sender'), async importOriginal => ({
   ...(await importOriginal()),
-  readStsToken: async (_binding: unknown, request: { scope: string }) => ({ kind: 'token', token: `fixture-${request.scope}` }),
+  readStsToken: async (_binding: unknown, request: { scope: string }) => ({
+    kind: 'token',
+    token: `fixture-${request.scope}`,
+  }),
 }));
 vi.mock('../router/handlers/session-creation-preflight.js', () => ({
   preflightSessionCreation: async (input: unknown) => input,
 }));
 vi.mock('../session-access.js', () => ({
-  requireCurrentSessionAccess: async (input: { kiloUserId: string; expectedOrganizationId: string | null }) => {
-    if (input.kiloUserId !== session.metadata?.identity.userId || input.expectedOrganizationId !== (session.metadata?.identity.orgId ?? null)) {
+  requireCurrentSessionAccess: async (input: {
+    kiloUserId: string;
+    expectedOrganizationId: string | null;
+  }) => {
+    if (
+      input.kiloUserId !== session.metadata?.identity.userId ||
+      input.expectedOrganizationId !== (session.metadata?.identity.orgId ?? null)
+    ) {
       throw new TRPCError({ code: 'FORBIDDEN' });
     }
     return { organizationId: input.expectedOrganizationId };
@@ -63,7 +79,11 @@ vi.mock(import('../session-identity.js'), async importOriginal => ({
 }));
 vi.mock(import('../sandbox-placement.js'), async importOriginal => ({
   ...(await importOriginal()),
-  selectControlPlaneSandbox: async () => ({ sandboxId: `sbx-${'a'.repeat(48)}`, provider: 'cloudflare-containers', sandboxKind: 'isolated' }),
+  selectControlPlaneSandbox: async () => ({
+    sandboxId: `sbx-${'a'.repeat(48)}`,
+    provider: 'cloudflare-containers',
+    sandboxKind: 'isolated',
+  }),
 }));
 vi.mock('../telemetry/session-reports.js', () => ({
   createCloudAgentSessionReport: async () => undefined,
@@ -92,48 +112,75 @@ const env = {
 const app = new Hono<HonoContext>();
 app.use('/trpc/*', authMiddleware);
 app.use('/trpc/*', balanceMiddleware);
-app.use('/trpc/*', trpcServer({
-  router: router({
-    ...createSessionPrepareHandlers(),
-    ...createSessionExecutionV2Handlers(),
-  }),
-  endpoint: '/trpc',
-  createContext: (_opts: unknown, c) => ({
-    env: c.env,
-    request: c.req.raw,
-    userId: c.get('userId'),
-    authToken: c.get('authToken'),
-    botWorkGrant: c.get('botWorkGrant'),
-  }),
-}));
+app.use(
+  '/trpc/*',
+  trpcServer({
+    router: router({
+      ...createSessionPrepareHandlers(),
+      ...createSessionExecutionV2Handlers(),
+    }),
+    endpoint: '/trpc',
+    createContext: (_opts: unknown, c) => ({
+      env: c.env,
+      request: c.req.raw,
+      userId: c.get('userId'),
+      authToken: c.get('authToken'),
+      botWorkGrant: c.get('botWorkGrant'),
+    }),
+  })
+);
 
 function launchToken(overrides: Record<string, unknown> = {}) {
   const claims = {
-    aud: 'cloud-agent-next', scope: 'cloud-agent-next:slack.session.launch',
-    sub: subject, org, target: installation, sid: grantId,
-    act: { sub: 'web' }, req: 'web', client_id: 'kilo-web', workflow_grant: true,
+    aud: 'cloud-agent-next',
+    scope: 'cloud-agent-next:slack.session.launch',
+    sub: subject,
+    org,
+    target: installation,
+    sid: grantId,
+    act: { sub: 'web' },
+    req: 'web',
+    client_id: 'kilo-web',
+    workflow_grant: true,
     ...overrides,
   };
   return fixture.mint(claims);
 }
 
 function request(path: string, token: string, body: object, bindings: Env = env) {
-  return app.fetch(new Request(`https://worker.test/trpc/${path}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'x-kilo-service-authorization': 'Bearer web-fixture', 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  }), bindings);
+  return app.fetch(
+    new Request(`https://worker.test/trpc/${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-kilo-service-authorization': 'Bearer web-fixture',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    }),
+    bindings
+  );
 }
 
-const prepareBody = { prompt: 'Review a change', githubRepo: 'acme/repo', model: 'kilo/test/model', mode: 'code', kilocodeOrganizationId: org };
+const prepareBody = {
+  prompt: 'Review a change',
+  githubRepo: 'acme/repo',
+  model: 'kilo/test/model',
+  mode: 'code',
+  kilocodeOrganizationId: org,
+};
 const active = { current: true, wrongRuntimeTarget: false, renewals: 0 };
 const stored = new Map<string, unknown>();
 const doCtx = {
   id: { name: sessionDoName(subject, sessionId) },
   waitUntil() {},
   storage: {
-    async get(key: string) { return stored.get(key); },
-    async put(key: string, value: unknown) { stored.set(key, value); },
+    async get(key: string) {
+      return stored.get(key);
+    },
+    async put(key: string, value: unknown) {
+      stored.set(key, value);
+    },
   },
 } as unknown as DurableObjectState;
 
@@ -146,9 +193,13 @@ function resetRuntime() {
   active.wrongRuntimeTarget = false;
   active.renewals = 0;
   const runtime = createBotSessionRuntime(doCtx, env, sessionId);
-  session.reserve.mockImplementation((reservation, token: string) => runtime.reserve(reservation, token, session.metadata !== null));
-  session.live.mockImplementation(async (binding: BotGrantBinding) =>
-    await runtime.matches(binding) && typeof (await runtime.getToken()) === 'string');
+  session.reserve.mockImplementation((reservation, token: string) =>
+    runtime.reserve(reservation, token, session.metadata !== null)
+  );
+  session.live.mockImplementation(
+    async (binding: BotGrantBinding) =>
+      (await runtime.matches(binding)) && typeof (await runtime.getToken()) === 'string'
+  );
   return runtime;
 }
 
@@ -156,9 +207,20 @@ beforeAll(() => {
   vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
     const authorization = new Headers(init.headers).get('authorization');
     const body: unknown = JSON.parse(z.string().parse(init.body));
-    if (url.origin === 'http://127.0.0.1:8811' && url.pathname === '/api/internal/work-grants/authorize-cloud-agent-bot') {
+    if (
+      url.origin === 'http://127.0.0.1:8811' &&
+      url.pathname === '/api/internal/work-grants/authorize-cloud-agent-bot'
+    ) {
       expect(authorization).toBe('Bearer fixture-web:cloud-agent-bot.authorize');
-      expect(body).toMatchObject({ cloudAgentSessionId: sessionId, grantId, subject, target: installation, organizationId: org, purpose: 'slack-bot', modelId: 'test/model' });
+      expect(body).toMatchObject({
+        cloudAgentSessionId: sessionId,
+        grantId,
+        subject,
+        target: installation,
+        organizationId: org,
+        purpose: 'slack-bot',
+        modelId: 'test/model',
+      });
       return new Response(null, { status: active.current ? 204 : 403 });
     }
     if (url.origin !== fixture.issuer) throw new Error('Unexpected destination');
@@ -175,22 +237,41 @@ beforeAll(() => {
       if (!active.current) return Response.json({ error: 'invalid_grant' }, { status: 400 });
     }
     const claims = {
-      aud: 'kilo-gateway', scope: 'kilo-gateway:inference', org, sub: subject,
-      act: { sub: 'cloud-agent-next' }, req: 'cloud-agent-next', client_id: 'kilo-web',
-      sid: delegationId, workflow_root: grantId, workflow_grant: true,
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      org,
+      sub: subject,
+      act: { sub: 'cloud-agent-next' },
+      req: 'cloud-agent-next',
+      client_id: 'kilo-web',
+      sid: delegationId,
+      workflow_root: grantId,
+      workflow_grant: true,
       target: active.wrongRuntimeTarget ? otherSessionId : sessionId,
       exp: Math.floor(Date.now() / 1000) + (issue ? 30 : 270),
     };
-    return Response.json({ access_token: await fixture.mint(claims), issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN, token_type: 'Bearer', expires_in: issue ? 30 : 270, scope: claims.scope, ...(issue ? { delegation_id: delegationId } : {}) });
+    return Response.json({
+      access_token: await fixture.mint(claims),
+      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      token_type: 'Bearer',
+      expires_in: issue ? 30 : 270,
+      scope: claims.scope,
+      ...(issue ? { delegation_id: delegationId } : {}),
+    });
   });
 });
 
-afterAll(() => { vi.unstubAllGlobals(); });
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('installation grants at the Cloud Agent Worker boundary', () => {
   it('does not reserve a runtime while the receiver is off', async () => {
     resetRuntime();
-    const response = await request('prepareSession', await launchToken(), prepareBody, { ...env, UTS_BOT_WORK_GRANT_ACCEPT: undefined });
+    const response = await request('prepareSession', await launchToken(), prepareBody, {
+      ...env,
+      UTS_BOT_WORK_GRANT_ACCEPT: undefined,
+    });
     expect(response.status).not.toBe(200);
     expect(stored.size).toBe(0);
   });
@@ -201,9 +282,13 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     const prepared = await request('prepareSession', token, prepareBody);
     expect(prepared.status).toBe(200);
     expect(JSON.stringify([session.metadata, ...stored.values()]).includes(token)).toBe(false);
-    const started = await request('initiateFromKilocodeSessionV2', token, { cloudAgentSessionId: sessionId });
+    const started = await request('initiateFromKilocodeSessionV2', token, {
+      cloudAgentSessionId: sessionId,
+    });
     expect(started.status).toBe(200);
-    await expect(started.json()).resolves.toMatchObject({ result: { data: { streamUrl: `/stream?cloudAgentSessionId=${sessionId}` } } });
+    await expect(started.json()).resolves.toMatchObject({
+      result: { data: { streamUrl: `/stream?cloudAgentSessionId=${sessionId}` } },
+    });
     expect(active.renewals).toBe(1);
   });
 
@@ -216,7 +301,9 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
   ])('refuses a different or revoked grant on initiate (%o)', async overrides => {
     resetRuntime();
     expect((await request('prepareSession', await launchToken(), prepareBody)).status).toBe(200);
-    const response = await request('initiateFromKilocodeSessionV2', await launchToken(overrides), { cloudAgentSessionId: sessionId });
+    const response = await request('initiateFromKilocodeSessionV2', await launchToken(overrides), {
+      cloudAgentSessionId: sessionId,
+    });
     expect(response.status).toBe(403);
     expect(session.send).not.toHaveBeenCalled();
   });
@@ -225,7 +312,12 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     resetRuntime();
     expect((await request('prepareSession', await launchToken(), prepareBody)).status).toBe(200);
     const scope = 'cloud-agent-next:slack.session.continue';
-    const input = { cloudAgentSessionId: sessionId, prompt: 'Continue the review' };
+    const input = {
+      cloudAgentSessionId: sessionId,
+      prompt: 'Continue the review',
+      model: prepareBody.model,
+      mode: prepareBody.mode,
+    };
     const reenrolled = await launchToken({ scope, sid: 'b017737e-487c-4ea7-87dc-740fc87cd982' });
     expect((await request('sendMessageV2', reenrolled, input)).status).toBe(403);
     const sameGrant = await launchToken({ scope });

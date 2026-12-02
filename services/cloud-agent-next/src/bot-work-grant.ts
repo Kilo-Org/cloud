@@ -23,7 +23,8 @@ const platformScopes = {
   'github-bot': { platform: 'github', purpose: 'github-bot' },
   discord: { platform: 'discord', purpose: 'discord-bot' },
 } as const;
-const scopePattern = /^cloud-agent-next:(slack|github-bot|discord)\.(session\.launch|session\.continue)$/;
+const scopePattern =
+  /^cloud-agent-next:(slack|github-bot|discord)\.(session\.launch|session\.continue)$/;
 const platformScope = z.enum(['slack', 'github-bot', 'discord']);
 const grantClaims = z.object({
   workflow_grant: z.literal(true),
@@ -140,7 +141,11 @@ export async function verifyBotWorkGrant(
   if (!parsed.success) throw botGrantDenied();
   const { sub, sid, org, target } = parsed.data;
   const { platform, purpose } = platformScopes[platformClaim.data];
-  return { binding: { grantId: sid, subject: sub, target, organizationId: org ?? null, purpose }, platform, token };
+  return {
+    binding: { grantId: sid, subject: sub, target, organizationId: org ?? null, purpose },
+    platform,
+    token,
+  };
 }
 
 export function sameBotGrant(left: BotGrantBinding, right: BotGrantBinding): boolean {
@@ -183,10 +188,16 @@ export async function authorizeBotSession(input: {
   modelId?: string;
 }): Promise<void> {
   const { env } = input;
-  const url = new URL('/api/internal/work-grants/authorize-cloud-agent-bot', env.KILOCODE_BACKEND_BASE_URL ?? DEFAULT_BACKEND_URL);
-  const development = env.ENVIRONMENT === 'development' &&
-    url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  const production = env.ENVIRONMENT === 'production' && WEB_PRODUCTION_ORIGINS.includes(url.origin);
+  const url = new URL(
+    '/api/internal/work-grants/authorize-cloud-agent-bot',
+    env.KILOCODE_BACKEND_BASE_URL ?? DEFAULT_BACKEND_URL
+  );
+  const development =
+    env.ENVIRONMENT === 'development' &&
+    url.protocol === 'http:' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  const production =
+    env.ENVIRONMENT === 'production' && WEB_PRODUCTION_ORIGINS.includes(url.origin);
   if ((!development && !production) || url.username || url.password) {
     throw botDependencyUnavailable();
   }
@@ -234,15 +245,24 @@ export async function requestBotRuntime(input: {
   const response = await post(
     env,
     ctx,
-    new URL(issue ? '/internal/work-grants/runtime' : '/internal/delegations/renew', UTS_ENDPOINTS[environment].issuer),
+    new URL(
+      issue ? '/internal/work-grants/runtime' : '/internal/delegations/renew',
+      UTS_ENDPOINTS[environment].issuer
+    ),
     'uts',
     issue ? 'uts:work-grant.runtime' : 'uts:delegation-renew',
     issue
-      ? { launch_token: request.launchToken, session_id: reservation.sessionId, session_deadline: reservation.deadline }
+      ? {
+          launch_token: request.launchToken,
+          session_id: reservation.sessionId,
+          session_deadline: reservation.deadline,
+        }
       : { delegation_id: request.delegationId }
   );
   if (response.status === 400) {
-    const error = z.object({ error: z.literal('invalid_grant') }).safeParse(await response.json().catch(() => null));
+    const error = z
+      .object({ error: z.literal('invalid_grant') })
+      .safeParse(await response.json().catch(() => null));
     if (error.success) throw botGrantDenied();
   }
   if (response.status !== 200) throw botDependencyUnavailable();
@@ -268,6 +288,12 @@ export async function requestBotRuntime(input: {
     (parsed.data.org ?? null) !== reservation.binding.organizationId ||
     parsed.data.exp <= Math.floor(Date.now() / 1000) ||
     parsed.data.exp > reservation.deadline
-  ) throw botDependencyUnavailable();
-  return { delegationId, token: envelope.data.access_token, expiresAt: parsed.data.exp, state: 'active' };
+  )
+    throw botDependencyUnavailable();
+  return {
+    delegationId,
+    token: envelope.data.access_token,
+    expiresAt: parsed.data.exp,
+    state: 'active',
+  };
 }

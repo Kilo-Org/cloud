@@ -1,5 +1,8 @@
 import { TRPCError } from '@trpc/server';
-import { RuntimeAuthorizationExpiredError, RuntimeAuthorizationRevokedError } from '@kilocode/worker-utils/runtime-authorization';
+import {
+  RuntimeAuthorizationExpiredError,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
 import {
   botLeaseSchema,
   botReservationSchema,
@@ -24,29 +27,41 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     ]);
     const binding = botReservationSchema.safeParse(reservation);
     const delegation = botLeaseSchema.safeParse(lease);
-    if (!binding.success || binding.data.sessionId !== sessionId || !delegation.success) return null;
+    if (!binding.success || binding.data.sessionId !== sessionId || !delegation.success)
+      return null;
     return { reservation: binding.data, lease: delegation.data };
   }
 
-  async function reserve(value: BotReservation, launchToken: string, alreadyRegistered: boolean): Promise<
-    { kind: 'issued'; token: string } | { kind: 'denied' } | { kind: 'unavailable' }
-  > {
+  async function reserve(
+    value: BotReservation,
+    launchToken: string,
+    alreadyRegistered: boolean
+  ): Promise<{ kind: 'issued'; token: string } | { kind: 'denied' } | { kind: 'unavailable' }> {
     const parsed = botReservationSchema.safeParse(value);
     if (!parsed.success) return { kind: 'denied' };
     const reservation = parsed.data;
     const now = Math.floor(Date.now() / 1000);
-    if (env.UTS_BOT_WORK_GRANT_ACCEPT !== 'true' || reservation.deadline <= now ||
+    if (
+      env.UTS_BOT_WORK_GRANT_ACCEPT !== 'true' ||
+      reservation.deadline <= now ||
       reservation.sessionId !== sessionId ||
       ctx.id.name !== sessionDoName(reservation.binding.subject, reservation.sessionId)
-    ) return { kind: 'denied' };
+    )
+      return { kind: 'denied' };
     const saved = await ctx.storage.get<unknown>(RESERVATION);
     if (saved !== undefined) {
       const current = botReservationSchema.safeParse(saved);
-      if (!current.success || current.data.deadline !== reservation.deadline ||
-        !sameBotGrant(current.data.binding, reservation.binding)) return { kind: 'denied' };
+      if (
+        !current.success ||
+        current.data.deadline !== reservation.deadline ||
+        !sameBotGrant(current.data.binding, reservation.binding)
+      )
+        return { kind: 'denied' };
       const lease = botLeaseSchema.safeParse(await ctx.storage.get(LEASE));
-      if (lease.success) return lease.data.state === 'active' && lease.data.expiresAt > now
-        ? { kind: 'issued', token: lease.data.token } : { kind: 'denied' };
+      if (lease.success)
+        return lease.data.state === 'active' && lease.data.expiresAt > now
+          ? { kind: 'issued', token: lease.data.token }
+          : { kind: 'denied' };
     } else {
       if (alreadyRegistered) return { kind: 'denied' };
       await ctx.storage.put(RESERVATION, reservation);
@@ -56,7 +71,9 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
       await ctx.storage.put(LEASE, lease);
       return { kind: 'issued', token: lease.token };
     } catch (error) {
-      return { kind: error instanceof TRPCError && error.code === 'FORBIDDEN' ? 'denied' : 'unavailable' };
+      return {
+        kind: error instanceof TRPCError && error.code === 'FORBIDDEN' ? 'denied' : 'unavailable',
+      };
     }
   }
 
@@ -66,15 +83,26 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     const { reservation, lease } = state;
     const now = Math.floor(Date.now() / 1000);
     if (reservation.deadline <= now) throw new RuntimeAuthorizationExpiredError();
-    if (lease.expiresAt - now > RENEWAL_WINDOW_SECONDS ||
-      (lease.expiresAt === reservation.deadline && lease.expiresAt > now)) return lease.token;
+    if (
+      lease.expiresAt - now > RENEWAL_WINDOW_SECONDS ||
+      (lease.expiresAt === reservation.deadline && lease.expiresAt > now)
+    )
+      return lease.token;
     if (beforeRenew && !(await beforeRenew())) return null;
     if (pendingRenewal) return pendingRenewal;
     pendingRenewal = (async () => {
       try {
-        const renewed = await requestBotRuntime({ env, ctx, reservation, request: { delegationId: lease.delegationId } });
+        const renewed = await requestBotRuntime({
+          env,
+          ctx,
+          reservation,
+          request: { delegationId: lease.delegationId },
+        });
         const current = await read();
-        if (current?.lease.delegationId !== lease.delegationId || current.lease.state !== 'active') {
+        if (
+          current?.lease.delegationId !== lease.delegationId ||
+          current.lease.state !== 'active'
+        ) {
           throw new RuntimeAuthorizationRevokedError();
         }
         await ctx.storage.put(LEASE, renewed);
@@ -97,8 +125,11 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
 
   async function matches(binding: BotGrantBinding): Promise<boolean> {
     const current = await read();
-    return current?.lease.state === 'active' && current.reservation.deadline > Date.now() / 1000 &&
-      sameBotGrant(current.reservation.binding, binding);
+    return (
+      current?.lease.state === 'active' &&
+      current.reservation.deadline > Date.now() / 1000 &&
+      sameBotGrant(current.reservation.binding, binding)
+    );
   }
 
   return { read, reserve, getToken, matches };

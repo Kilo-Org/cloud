@@ -85,7 +85,6 @@ import type { ScopeHandleResolution } from '../sandbox/accepted-handles.js';
 import type { AllocationView } from '../sandbox/allocation.js';
 import {
   getRuntimeAuthorizationRecoveryState as readRuntimeAuthorizationRecoveryState,
-  hasBotRuntimeAuthorization,
   issuedRuntimeTokenAuth,
   RUNTIME_AUTHORIZATION_KEY,
   renewStoredRuntimeAuthorization,
@@ -1456,32 +1455,47 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async reserveBotRuntime(reservation: BotReservation, launchToken: string) {
     await this.initialized;
-    return this.enqueue(() => this.botRuntime.reserve(reservation, launchToken, this.metadata !== null));
+    return this.enqueue(() =>
+      this.botRuntime.reserve(reservation, launchToken, this.metadata !== null)
+    );
   }
 
   async hasLiveBotRuntime(binding: BotGrantBinding): Promise<boolean> {
     await this.initialized;
-    if (!this.metadata || !hasBotRuntimeAuthorization(this.metadata) || !(await this.botRuntime.matches(binding))) return false;
+    if (
+      !this.metadata ||
+      !this.metadata.auth.botRuntime ||
+      !(await this.botRuntime.matches(binding))
+    )
+      return false;
     try {
       return typeof (await this.botRuntime.getToken()) === 'string';
     } catch (error) {
-      if (error instanceof RuntimeAuthorizationExpiredError || error instanceof RuntimeAuthorizationRevokedError) return false;
+      if (
+        error instanceof RuntimeAuthorizationExpiredError ||
+        error instanceof RuntimeAuthorizationRevokedError
+      )
+        return false;
       throw error;
     }
   }
 
   private async runtimeProxyBacking(): Promise<RuntimeProxyBacking | null> {
-    if (this.metadata && hasBotRuntimeAuthorization(this.metadata)) {
+    if (this.metadata?.auth.botRuntime) {
       const bot = await this.botRuntime.read();
-      return bot && {
-        id: bot.lease.delegationId,
-        resourceId: this.sessionId,
-        userId: bot.reservation.binding.subject,
-        state: bot.lease.state,
-        delegationExpiresAt: new Date(bot.reservation.deadline * 1000).toISOString(),
-      };
+      return (
+        bot && {
+          id: bot.lease.delegationId,
+          resourceId: this.sessionId,
+          userId: bot.reservation.binding.subject,
+          state: bot.lease.state,
+          delegationExpiresAt: new Date(bot.reservation.deadline * 1000).toISOString(),
+        }
+      );
     }
-    const parsed = RuntimeAuthorizationSchema.safeParse(await this.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY));
+    const parsed = RuntimeAuthorizationSchema.safeParse(
+      await this.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY)
+    );
     return parsed.success ? parsed.data : null;
   }
 
@@ -1544,13 +1558,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sealed.type === 'failure') {
       return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
     }
-    if (hasBotRuntimeAuthorization(metadata)) {
+    if (metadata.auth.botRuntime) {
       const bot = await this.botRuntime.read();
-      if (!bot || metadata.identity.sessionId !== this.sessionId || bot.reservation.binding.subject !== metadata.identity.userId ||
+      if (
+        !bot ||
+        metadata.identity.sessionId !== this.sessionId ||
+        bot.reservation.binding.subject !== metadata.identity.userId ||
         bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
-        bot.lease.state !== 'active' || bot.lease.token !== metadata.auth.kilocodeToken ||
-        runtimeAuthorizationSeal !== undefined) {
-        return { ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'), rejectionReason: 'invalid_input' };
+        bot.lease.state !== 'active' ||
+        bot.lease.token !== metadata.auth.kilocodeToken ||
+        runtimeAuthorizationSeal !== undefined
+      ) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'),
+          rejectionReason: 'invalid_input',
+        };
       }
     }
     await this.enqueue(async () => {
@@ -1643,7 +1665,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // reflect the latest state at issuance time (parity with the legacy
     // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
     // and every destination's token shares it.
-    const destination = this.metadata && hasBotRuntimeAuthorization(this.metadata) ? 'kilo-gateway' : 'kilo-api';
+    const destination = this.metadata?.auth.botRuntime ? 'kilo-gateway' : 'kilo-api';
     const token = await this.getRuntimeToken(destination).catch((error: unknown) => {
       const denial = runtimeProxyAuthorizationDenial(error);
       if (denial) return denial;
@@ -1675,10 +1697,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination?: RuntimeTokenDestination | 'ingest-binding'
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
-    const botRuntime = this.metadata !== null && hasBotRuntimeAuthorization(this.metadata);
-    const target = destination === 'ingest-binding'
-      ? botRuntime ? 'kilo-gateway' : 'session-ingest'
-      : RuntimeTokenDestinationSchema.optional().parse(destination);
+    const botRuntime = this.metadata?.auth.botRuntime === true;
+    const target =
+      destination === 'ingest-binding'
+        ? botRuntime
+          ? 'kilo-gateway'
+          : 'session-ingest'
+        : RuntimeTokenDestinationSchema.optional().parse(destination);
     let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
     let localDenial: RuntimeProxyAuthorizationDenial | null = null;
@@ -1730,7 +1755,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     if (local) {
       if (!botRuntime && localScopeView === undefined) return local;
-      return { ...local, ...(botRuntime ? { botRuntime: true } : {}), ...(localScopeView === undefined ? {} : { scopeView: localScopeView }) };
+      return {
+        ...local,
+        ...(botRuntime ? { botRuntime: true } : {}),
+        ...(localScopeView === undefined ? {} : { scopeView: localScopeView }),
+      };
     }
     if (this.hasSharedScope()) {
       // A caller without a destination cannot be served under a split issuer
@@ -1876,7 +1905,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     beforeRenew?: () => Promise<boolean>
   ) {
     const metadata = await this.getMetadata();
-    if (metadata && hasBotRuntimeAuthorization(metadata)) {
+    if (metadata?.auth.botRuntime) {
       return destination === 'kilo-gateway' ? this.botRuntime.getToken(beforeRenew) : null;
     }
     return renewStoredRuntimeAuthorization({
@@ -3504,9 +3533,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     workspaceSessionId?: string;
   }> {
     await this.initialized;
-    if (this.metadata && hasBotRuntimeAuthorization(this.metadata)) {
+    if (this.metadata?.auth.botRuntime) {
       const bot = await this.botRuntime.read();
-      return { state: bot?.lease.state === 'active' && bot.reservation.deadline > Date.now() / 1000 ? 'active' : 'revoked' };
+      return {
+        state:
+          bot?.lease.state === 'active' && bot.reservation.deadline > Date.now() / 1000
+            ? 'active'
+            : 'revoked',
+      };
     }
     const status = await readRuntimeAuthorizationRecoveryState({
       metadata: this.metadata,

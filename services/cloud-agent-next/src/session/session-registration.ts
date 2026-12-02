@@ -70,7 +70,10 @@ import {
   RuntimeAuthorizationRevokedError,
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
-import { resolveRuntimeEnvironment, runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
+import {
+  resolveRuntimeEnvironment,
+  runtimeAuthorizationMaximumLifetimeMs,
+} from '@kilocode/worker-utils/runtime-authorization-contract';
 
 import { agentSandboxProviderSchema, type Env, type SandboxId } from '../types.js';
 import {
@@ -122,7 +125,13 @@ import { generateKiloSessionId } from '../utils/kilo-session-id.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import { modelValidationAudience } from '../model-validation-audience.js';
-import { BOT_SESSION_ID, authorizeBotSession, botDependencyUnavailable, botGrantDenied, type BotWorkGrant } from '../bot-work-grant.js';
+import {
+  BOT_SESSION_ID,
+  authorizeBotSession,
+  botDependencyUnavailable,
+  botGrantDenied,
+  type BotWorkGrant,
+} from '../bot-work-grant.js';
 import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
 import { initialAdmissionFailure } from './admission-failure.js';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
@@ -1053,20 +1062,29 @@ async function filterUnavailableBuiltinAgentModels(
       let validation = availability.get(model);
       if (!validation) {
         const grant = ctx.botWorkGrant;
-        const check = grant ? authorizeBotSession({ env: ctx.env, ctx: ctx.executionCtx, binding: grant.binding, sessionId, phase: 'prepare', modelId: dispatchedKilocodeModelId(model) ?? model }) : assertKiloModelAvailable({
-          env: ctx.env,
-          ctx: ctx.executionCtx,
-          submittedModel: model,
-          originalToken: runtimeAuthorization
-            ? issuedRuntimeToken(
-                runtimeAuthorization,
-                modelValidationAudience(ctx.env, organizationId)
-              )
-            : ctx.authToken,
-          originalOrganizationId: organizationId,
-          createdOnPlatform: input.options?.createdOnPlatform,
-          procedure: 'builtin_agent_model_validation',
-        });
+        const check = grant
+          ? authorizeBotSession({
+              env: ctx.env,
+              ctx: ctx.executionCtx,
+              binding: grant.binding,
+              sessionId,
+              phase: 'prepare',
+              modelId: dispatchedKilocodeModelId(model) ?? model,
+            })
+          : assertKiloModelAvailable({
+              env: ctx.env,
+              ctx: ctx.executionCtx,
+              submittedModel: model,
+              originalToken: runtimeAuthorization
+                ? issuedRuntimeToken(
+                    runtimeAuthorization,
+                    modelValidationAudience(ctx.env, organizationId)
+                  )
+                : ctx.authToken,
+              originalOrganizationId: organizationId,
+              createdOnPlatform: input.options?.createdOnPlatform,
+              procedure: 'builtin_agent_model_validation',
+            });
         validation = check.then(
           () => true,
           (error: unknown) => {
@@ -1153,9 +1171,22 @@ async function allocateNewSession(
     const modelId = dispatchedKilocodeModelId(input.agent.model);
     if (initialTurn?.type !== 'prompt' || !modelId) throw botGrantDenied();
     const grant = ctx.botWorkGrant;
-    await authorizeBotSession({ env: ctx.env, ctx: ctx.executionCtx, binding: grant.binding, sessionId, phase: 'prepare', modelId });
-    const lifetime = runtimeAuthorizationLifetime(ctx.env).lifetimeMs ?? runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next');
-    const reservation = { binding: grant.binding, sessionId, deadline: Math.floor((Date.now() + lifetime) / 1000) };
+    await authorizeBotSession({
+      env: ctx.env,
+      ctx: ctx.executionCtx,
+      binding: grant.binding,
+      sessionId,
+      phase: 'prepare',
+      modelId,
+    });
+    const lifetime =
+      runtimeAuthorizationLifetime(ctx.env).lifetimeMs ??
+      runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next');
+    const reservation = {
+      binding: grant.binding,
+      sessionId,
+      deadline: Math.floor((Date.now() + lifetime) / 1000),
+    };
     const result = await withDORetry(
       () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
       async stub => await stub.reserveBotRuntime(reservation, grant.token),
@@ -1190,9 +1221,9 @@ async function allocateNewSession(
     ? cloudAgentWorktreeIdSchema.parse(`worktree_${cloudAgentSessionId.slice('workspace_'.length)}`)
     : undefined;
   const generatedBranch = `kilo/${await generateBranchSlugFromSeed(worktreeId ?? cloudAgentSessionId)}`;
-  const runtimeAuthorization = ctx.botWorkGrant ? undefined : await issueSessionRuntimeAuthorization(
-    input, ctx, cloudAgentSessionId, initialTurn
-  );
+  const runtimeAuthorization = ctx.botWorkGrant
+    ? undefined
+    : await issueSessionRuntimeAuthorization(input, ctx, cloudAgentSessionId, initialTurn);
   const builtinAgents = await filterUnavailableBuiltinAgentModels(
     input.profile?.resolved?.builtinAgents,
     input,
@@ -1644,7 +1675,10 @@ function buildSessionRegistrationCommand(
 ) {
   return {
     generatedBranch: allocation.generatedBranch,
-    allowSubagentSessions: ctx.botWorkGrant === undefined && ctx.botId === undefined && isPolicyBearingAuthToken(ctx.authToken),
+    allowSubagentSessions:
+      ctx.botWorkGrant === undefined &&
+      ctx.botId === undefined &&
+      isPolicyBearingAuthToken(ctx.authToken),
     parentCloudAgentSessionId: input.parentCloudAgentSessionId,
     ...(input.parentWorktreeId === undefined ? {} : { parentWorktreeId: input.parentWorktreeId }),
     identity: {
@@ -1659,7 +1693,9 @@ function buildSessionRegistrationCommand(
       kiloSessionId: allocation.kiloSessionId,
       ...(allocation.runtimeAuthorization
         ? issuedRuntimeTokenAuth(allocation.runtimeAuthorization)
-        : { kilocodeToken: allocation.botRuntimeToken ?? ctx.authToken }),
+        : allocation.botRuntimeToken === undefined
+          ? { kilocodeToken: ctx.authToken }
+          : { kilocodeToken: allocation.botRuntimeToken, botRuntime: true as const }),
     },
     ...(allocation.runtimeAuthorization
       ? { runtimeAuthorizationSeal: allocation.runtimeAuthorization.seal }

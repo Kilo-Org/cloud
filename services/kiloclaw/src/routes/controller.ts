@@ -167,18 +167,12 @@ function backendApiOrigin(backendApiUrl: string | undefined): string {
  */
 async function notifyInstanceReady(
   backendOrigin: string,
-  env: AppEnv['Bindings'],
+  credential: { header: string; value: string },
   userId: string,
   sandboxId: string,
   instanceId?: string,
   shouldNotify?: boolean
 ): Promise<void> {
-  const credential = await webInternalCredential(
-    { WEB_INTERNAL_AUTH: env.WEB_CALLBACK_AUTH, STS: env.STS },
-    STS_WEB_KILOCLAW_INSTANCE_READY,
-    { header: 'X-Internal-Secret', secret: async () => env.INTERNAL_API_SECRET }
-  );
-  if (credential.kind !== 'ready') return;
   const res = await fetch(`${backendOrigin}/api/internal/kiloclaw/instance-ready`, {
     method: 'POST',
     headers: {
@@ -454,28 +448,34 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
   const readyCheckin = isReadyCheckin(data, c.env.WORKER_ENV);
 
   if (readyCheckin) {
-    try {
-      const apiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
-      const { shouldNotify } = await stub.tryMarkInstanceReady();
+    waitUntil(
+      (async () => {
+        const apiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
+        const credential =
+          c.env.WEB_CALLBACK_AUTH || c.env.INTERNAL_API_SECRET
+            ? await webInternalCredential(
+                { WEB_INTERNAL_AUTH: c.env.WEB_CALLBACK_AUTH, STS: c.env.STS },
+                STS_WEB_KILOCLAW_INSTANCE_READY,
+                { header: 'X-Internal-Secret', secret: async () => c.env.INTERNAL_API_SECRET }
+              )
+            : null;
+        if (credential?.kind === 'unavailable') return;
 
-      if (c.env.WEB_CALLBACK_AUTH || c.env.INTERNAL_API_SECRET) {
-        waitUntil(
-          notifyInstanceReady(
+        const { shouldNotify } = await stub.tryMarkInstanceReady();
+        if (credential !== null) {
+          await notifyInstanceReady(
             apiOrigin,
-            c.env,
+            credential,
             userId,
             data.sandboxId,
             isInstanceKeyedSandboxId(data.sandboxId) ? doKey : undefined,
             shouldNotify
-          ).catch(err => {
-            console.error('[controller] instance-ready notification error:', err);
-          })
-        );
-      }
-    } catch (err) {
-      // Best-effort: never fail checkin on readiness notification errors
-      console.error('[controller] instance-ready: tryMarkInstanceReady failed:', err);
-    }
+          );
+        }
+      })().catch(err => {
+        console.error('[controller] instance-ready notification error:', err);
+      })
+    );
   }
 
   return c.body(null, 204);

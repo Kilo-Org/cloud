@@ -9,8 +9,10 @@ type AnalyticsEngineDataPoint = {
   indexes: string[];
 };
 
+const mockWaitUntil = vi.hoisted(() => vi.fn<(work: Promise<unknown>) => void>());
+
 vi.mock('cloudflare:workers', () => ({
-  waitUntil: (p: Promise<unknown>) => p,
+  waitUntil: mockWaitUntil,
 }));
 
 const {
@@ -191,13 +193,15 @@ function firstAnalyticsEvent(writeDataPoint: Mock): AnalyticsEngineDataPoint {
 
 describe('POST /checkin', () => {
   beforeEach(() => {
+    mockWaitUntil.mockClear();
     mockFindEmailByUserId.mockReset().mockResolvedValue('user@example.com');
     mockGetInstanceBySandboxId.mockReset();
     mockGetGoogleOAuthConnectionByInstanceId.mockReset();
     mockUpdateGoogleOAuthConnectionTokenData.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(mockWaitUntil.mock.calls.map(([work]) => work));
     vi.restoreAllMocks();
   });
 
@@ -601,6 +605,7 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(204);
+    await Promise.all(mockWaitUntil.mock.calls.map(([work]) => work));
     expect(fetchSpy).toHaveBeenCalledWith(
       'https://kilo.test/api/internal/kiloclaw/instance-ready',
       {
@@ -638,6 +643,7 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(204);
+    await Promise.all(mockWaitUntil.mock.calls.map(([work]) => work));
     expect(fetchSpy).toHaveBeenCalledWith(
       'https://kilo.test/api/internal/kiloclaw/instance-ready',
       {
@@ -653,6 +659,28 @@ describe('POST /checkin', () => {
         }),
       }
     );
+  });
+
+  it('does not consume the one-time ready notification when STS cannot mint', async () => {
+    const tryMarkInstanceReady = vi.fn();
+    const env = Object.assign(makeEnv({ tryMarkInstanceReady, internalApiSecret: 'legacy' }), {
+      WEB_CALLBACK_AUTH: 'sts',
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null));
+    const response = await controller.request(
+      '/checkin',
+      {
+        method: 'POST',
+        headers: await makeAuthHeaders(),
+        body: JSON.stringify(makeBody({ loadAvg5m: 0.05 })),
+      },
+      env
+    );
+
+    expect(response.status).toBe(204);
+    await Promise.all(mockWaitUntil.mock.calls.map(([work]) => work));
+    expect(tryMarkInstanceReady).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

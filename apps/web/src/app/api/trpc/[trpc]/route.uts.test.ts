@@ -142,9 +142,12 @@ afterEach(() => {
 function trpcBatch(
   paths: string[],
   token: string | null,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  inputs: Record<number, unknown> = {}
 ): Promise<Response> {
-  const input = Object.fromEntries(paths.map((_path, index) => [String(index), null]));
+  const input = Object.fromEntries(
+    paths.map((_path, index) => [String(index), inputs[index] ?? null])
+  );
   const url = new URL(`http://localhost:3000/api/trpc/${paths.join(',')}`);
   url.searchParams.set('batch', '1');
   url.searchParams.set('input', JSON.stringify(input));
@@ -358,13 +361,16 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     });
   });
 
-  test('refuses a batch mixing a model preference read with a write', async () => {
+  test('refuses a batch that mixes the model preference read with another scope', async () => {
     const user = await insertTestUser();
 
-    const response = await trpcPostBatch(
-      ['modelPreferences.get', 'modelPreferences.addFavorite'],
-      [undefined, { model: MODEL }],
-      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
+    // A read and a write cannot share one HTTP batch, so the read/write pairing is covered by
+    // `kiloApiUtsProcedurePolicy`; this proves the route refuses two real scopes in one batch.
+    const response = await trpcBatch(
+      ['modelPreferences.get', 'user.getMe'],
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead }),
+      {},
+      { 0: {} }
     );
 
     expect(response.status).toBe(403);

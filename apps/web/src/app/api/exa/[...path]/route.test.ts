@@ -181,10 +181,9 @@ describe('POST /api/exa/[...path]', () => {
     });
 
     it('returns the UTS refusal when the bearer lacks kilo-api:exa.search', async () => {
-      const authFailedResponse = NextResponse.json(
-        { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.exaSearch },
-        { status: 403 }
-      );
+      const authFailedResponse = NextResponse.json(failureResult('insufficient_scope'), {
+        status: 403,
+      });
       mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse });
 
       const response = await postExaRequest(

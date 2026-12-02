@@ -475,3 +475,29 @@ export function utsScopeEntry(scope: string): UtsScopeEntry | null {
   const entry = Object.hasOwn(UTS_SCOPE_REGISTRY, scope) ? UTS_SCOPE_REGISTRY[scope] : undefined;
   return entry !== undefined && entry.audience === audienceOfScope(scope) ? entry : null;
 }
+
+/**
+ * Extra first-party clients a development stack admits for one registered scope, for the local
+ * seed fixtures. A deployed entry never reads this table: the development overlay is passed only
+ * by `wrangler.dev.jsonc`'s entry and by a Worker running with `WORKER_ENV=development`.
+ */
+export const DEVELOPMENT_SCOPE_CLIENT_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
+  // The seed's shared-transcript fixture mints the share capability as the CLI after the local
+  // handoff signs in its synthetic account. Deployed sharing stays web-BFF-only.
+  'session-ingest:sessions.share': ['kilo-cli'],
+};
+
+/** `utsScopeEntry` plus the development-only client additions; development entries only. */
+export function developmentScopeEntry(scope: string): UtsScopeEntry | null {
+  const entry = utsScopeEntry(scope);
+  if (entry === null) return null;
+  const additions = DEVELOPMENT_SCOPE_CLIENT_ADDITIONS[scope];
+  if (additions === undefined) return entry;
+  return {
+    ...entry,
+    allowedClients: [
+      ...entry.allowedClients,
+      ...additions.filter(client => !entry.allowedClients.includes(client)),
+    ],
+  };
+}

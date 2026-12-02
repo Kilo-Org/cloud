@@ -147,6 +147,7 @@ app.get(webRouteCredentialMetadataPath, async (c, next) => {
 
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
+app.on('GET', '/api/user/cli', selectUtsUserRoute('live'));
 app.on(
   'GET',
   [

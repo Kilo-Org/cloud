@@ -212,6 +212,45 @@ function mint(caller: string, request: unknown): Promise<MintResult> {
   return serveWorkerMint(env, config, caller, request, waitUntil, authority);
 }
 
+it('issues a workflow-mint token only under an explicit STS workload policy', async () => {
+  const entry = { audience: 'uts', scope: 'uts:workflow-token.mint' };
+  const workflowAuthority: MintAuthority = {
+    scopes: defaultMintAuthority.scopes,
+    policies: loadPolicies({
+      'workflow-fixture.yaml': `
+workload: workflow-fixture
+environments: [staging]
+identity:
+  kind: worker-binding
+secrets: []
+audiences: [uts]
+scopes: ['uts:workflow-token.mint']
+`,
+    }),
+  };
+  const request = { tokens: [entry] };
+  const minted = await serveWorkerMint(
+    env,
+    config,
+    'workflow-fixture',
+    request,
+    waitUntil,
+    workflowAuthority
+  );
+  if (minted.status !== 'ok' || minted.tokens[0].status !== 'issued') {
+    throw new Error(`expected an issued workflow mint credential: ${minted.status}`);
+  }
+  expect(decodeJwt(minted.tokens[0].token)).toMatchObject({
+    aud: entry.audience,
+    scope: entry.scope,
+    sub: 'service:workflow-fixture',
+  });
+  expect(await mintAsShipped('production', 'web', entry)).toMatchObject({
+    status: 'ok',
+    tokens: [{ ...entry, status: 'denied', reason: 'scope_not_allowed' }],
+  });
+});
+
 beforeEach(async () => {
   pending = [];
   clearDenialBuffers();

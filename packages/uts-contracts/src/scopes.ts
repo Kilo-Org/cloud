@@ -176,6 +176,7 @@ export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
   UTS_BOT_KEYS_MANAGE_SCOPE,
+  'git-token-service:github-user-authorizations.disconnect',
 ];
 
 /**

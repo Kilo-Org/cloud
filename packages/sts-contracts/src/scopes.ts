@@ -838,6 +838,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:token-exchange',
       'uts:delegation-renew',
       'uts:bot-token.mint',
+      'uts:workflow-token.mint',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
       STS_UTS_ACCOUNTS_GUIDED_START.scope,

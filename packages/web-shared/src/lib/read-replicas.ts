@@ -98,7 +98,7 @@ export async function readReplicaUrlFromSecrets(slot: ReadReplicaSlot): Promise<
   // an ordering bug; failing closed keeps an enrolled replica URL from being taken from the
   // environment by accident.
   if (
-    process.env.VERCEL_ENV !== undefined &&
+    process.env.VERCEL === '1' &&
     process.env.NEXT_PHASE !== 'phase-production-build' &&
     !serverSecretReadInstalled()
   ) {

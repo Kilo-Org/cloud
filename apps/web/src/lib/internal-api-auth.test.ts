@@ -80,12 +80,12 @@ describe('authorizeInternalApiRequest', () => {
 describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
   it('writes one line for an accepted shared-secret request and never the secret', async () => {
     expect(
-      await statusOf({ 'x-internal-api-key': 'env-only-secret', 'x-kilo-caller': 'usage-ingest' })
+      await statusOf({ 'x-internal-api-key': DELIVERED, 'x-kilo-caller': 'usage-ingest' })
     ).toBeNull();
 
     expect(observed).toHaveBeenCalledTimes(1);
     const line = String(observed.mock.calls[0][0]);
-    expect(line).not.toContain('env-only-secret');
+    expect(line).not.toContain(DELIVERED);
     expect(JSON.parse(line)).toMatchObject({
       event: 'kilo_internal_auth',
       v: 1,
@@ -98,7 +98,7 @@ describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
   });
 
   it('labels a caller outside the allowlist unknown', async () => {
-    await statusOf({ 'x-internal-api-key': 'env-only-secret', 'x-kilo-caller': 'anyone' });
+    await statusOf({ 'x-internal-api-key': DELIVERED, 'x-kilo-caller': 'anyone' });
 
     expect(JSON.parse(String(observed.mock.calls[0][0])).caller).toBe('unknown');
   });
@@ -112,7 +112,7 @@ describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
   it('writes nothing when the observation flag is exactly false', async () => {
     process.env.INTERNAL_AUTH_OBSERVATION_ENABLED = 'false';
 
-    expect(await statusOf({ 'x-internal-api-key': 'env-only-secret' })).toBeNull();
+    expect(await statusOf({ 'x-internal-api-key': DELIVERED })).toBeNull();
     expect(observed).not.toHaveBeenCalled();
   });
 });

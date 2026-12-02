@@ -29,11 +29,11 @@ function restoreEnv(key: string, value: string | undefined): void {
   }
 }
 
-const originalVercelEnv = process.env.VERCEL_ENV;
+const originalVercel = process.env.VERCEL;
 const originalExportUrl = process.env.DATA_EXPORT_POSTGRES_URL;
 
 afterEach(() => {
-  restoreEnv('VERCEL_ENV', originalVercelEnv);
+  restoreEnv('VERCEL', originalVercel);
   restoreEnv('DATA_EXPORT_POSTGRES_URL', originalExportUrl);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -138,7 +138,7 @@ describe('pool sizing', () => {
 
 describe('when the app reads secrets from STS', () => {
   async function loadWithSts(read: ServerSecretRead): Promise<DataExportModule> {
-    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL = '1';
     installServerSecretRead(read);
     return loadDataExportModule();
   }
@@ -173,7 +173,7 @@ describe('when the app reads secrets from STS', () => {
   });
 
   it('never guesses the source before request instrumentation installs the reader', async () => {
-    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL = '1';
     process.env.DATA_EXPORT_POSTGRES_URL = VALID_EXPORT_URL;
     const db = await loadDataExportModule();
 
@@ -238,7 +238,7 @@ describe('when the app reads secrets from STS', () => {
 
   it('waits for an in-flight initialization and closes its pool', async () => {
     const credential = Promise.withResolvers<string>();
-    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL = '1';
     installServerSecretRead(() => credential.promise);
 
     // The isolated module must capture the deployment label afresh and use the pool prototype we
@@ -269,7 +269,7 @@ describe('when the app reads secrets from STS', () => {
 
 describe('when the process reads its environment', () => {
   async function loadFromEnvironment(): Promise<DataExportModule> {
-    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL;
     globalThis.__kilocodeServerSecretRead = undefined;
     return loadDataExportModule();
   }

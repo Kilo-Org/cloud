@@ -256,6 +256,7 @@ describe('drizzle', () => {
     function stsEnv(overrides: Record<string, string> = {}): void {
       jest.replaceProperty(process, 'env', {
         ...process.env,
+        VERCEL: '1',
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
         NEXT_PHASE: '',

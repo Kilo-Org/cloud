@@ -99,7 +99,7 @@ function reportInvalidUrl(): void {
   );
 }
 
-const deployedRuntime = process.env.VERCEL_ENV !== undefined;
+const deployedRuntime = process.env.VERCEL === '1';
 let urlResult =
   !deployedRuntime || process.env.IS_SCRIPT === 'true'
     ? parseDataExportDatabaseUrl(getEnvVariable('DATA_EXPORT_POSTGRES_URL'))

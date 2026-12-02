@@ -2,7 +2,7 @@ import { ttlCached } from '@kilocode/worker-utils';
 import type { SystemOneClient } from '@kilocode/auto-routing-contracts/classifier';
 import { readAutoRoutingSecret } from './secrets';
 
-type OpenRouterEnv = Pick<Env, 'OPENROUTER_API_KEY'>;
+type OpenRouterEnv = Pick<Env, 'OPENROUTER_API_KEY' | 'STS'>;
 
 export const OPENROUTER_HTTP_REFERER = 'https://kilocode.ai';
 export const OPENROUTER_APP_TITLE = 'Kilo Code';

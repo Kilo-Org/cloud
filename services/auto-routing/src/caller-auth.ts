@@ -82,7 +82,7 @@ export type Caller = {
   db: WorkerDb;
 };
 
-type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'NEXTAUTH_SECRET'> & AutoRoutingUtsEnv;
+type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'NEXTAUTH_SECRET' | 'STS'> & AutoRoutingUtsEnv;
 
 const OrganizationIdSchema = z.uuid();
 

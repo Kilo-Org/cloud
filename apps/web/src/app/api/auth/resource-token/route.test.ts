@@ -245,6 +245,25 @@ describe('UTS issuer', () => {
     expect(await response.json()).toEqual({ error: 'uts_session_stale' });
   });
 
+  it.each([
+    [undefined, '5'],
+    ['25', '25'],
+  ])(
+    'keeps the auth-time 503 body and supplies Retry-After when absent (%s)',
+    async (delay, expected) => {
+      mockGetUserFromAuth.mockResolvedValue({
+        authFailedResponse: NextResponse.json(
+          { error: 'Auth unavailable' },
+          { status: 503, headers: delay === undefined ? {} : { 'Retry-After': delay } }
+        ),
+      });
+      const response = await POST(request(JSON.stringify({ scope: 'kilo-gateway:inference' })));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe(expected);
+      expect(await response.json()).toEqual({ error: 'Auth unavailable' });
+    }
+  );
+
   it('adds a default Retry-After to an unavailable mint', async () => {
     jest.mocked(mintBrowserResourceToken).mockResolvedValue({
       kind: 'refused',

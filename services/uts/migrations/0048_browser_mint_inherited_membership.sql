@@ -53,7 +53,7 @@ BEGIN
     RETURN;
   END IF;
   IF p_inherited_role IS NOT NULL THEN
-    IF p_org_id IS NULL THEN
+    IF p_org_id IS NULL OR p_inherited_role NOT IN ('owner', 'admin') THEN
       outcome := 'org_denied';
       RETURN NEXT;
       RETURN;

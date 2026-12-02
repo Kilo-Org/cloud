@@ -1,5 +1,6 @@
 const mockHeaders = jest.fn<Promise<Headers>, []>();
 const mockNextAuthHttpHandler = jest.fn<Promise<Response>, [NextRequest, unknown]>();
+const mockBeforeOrganizationSsoRead = jest.fn<Promise<void>, [string]>();
 
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
@@ -10,6 +11,21 @@ jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<typeof organizationSsoPolicy>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    async resolveEffectiveOrganizationSsoPolicy(
+      ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicy>
+    ) {
+      await mockBeforeOrganizationSsoRead(args[0]);
+      return actual.resolveEffectiveOrganizationSsoPolicy(...args);
+    },
+  };
+});
+
 import { createHash } from 'node:crypto';
 import {
   kilocode_users,
@@ -19,6 +35,7 @@ import {
 } from '@kilocode/db/schema';
 import { UTS_BROWSER_SESSION_TOKEN_PATH } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type * as organizationSsoPolicy from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { cookies } from 'next/headers';
@@ -814,17 +831,30 @@ describe('organization resource mint with inherited membership', () => {
     else process.env.ORG_RESOURCE_TOKEN_ISSUER = originalIssuer;
   });
 
-  async function fixture(amr: string[], accountDomainMatchesParent = false) {
+  async function fixture(
+    options: {
+      signIn?: 'matching' | 'different' | 'missing' | 'email';
+      accountDomainMatchesParent?: boolean;
+    } = {}
+  ) {
     const domain = `org-${crypto.randomUUID()}.example.test`;
     const user = await insertTestUser(
-      accountDomainMatchesParent ? { google_user_email: `account@${domain}` } : {}
+      options.accountDomainMatchesParent ? { google_user_email: `account@${domain}` } : {}
     );
-    const { cookie } = await signIn(user.id, { amr });
+    const workosOrganizationId = `org_${crypto.randomUUID()}`;
+    const signInMethod = options.signIn ?? 'matching';
+    const { cookie } = await signIn(user.id, {
+      amr: [signInMethod === 'email' ? 'email' : 'sso'],
+      ...(signInMethod === 'matching' || signInMethod === 'different'
+        ? { sso_organization: signInMethod === 'matching' ? workosOrganizationId : 'org_other' }
+        : {}),
+    });
     const [parent] = await db
       .insert(organizations)
       .values({
         name: 'Parent',
         sso_domain: domain,
+        external_org_id: workosOrganizationId,
         require_seats: false,
       })
       .returning();
@@ -894,7 +924,7 @@ describe('organization resource mint with inherited membership', () => {
   }
 
   test('mints for the child after SSO and refuses the next request after parent removal', async () => {
-    const { child, parent, post, enableMint, mintCalls, audit } = await fixture(['sso']);
+    const { child, parent, post, enableMint, mintCalls, audit } = await fixture();
     const token = enableMint();
     const issued = await post();
     expect(issued.status).toBe(200);
@@ -923,7 +953,10 @@ describe('organization resource mint with inherited membership', () => {
   test.each([false, true])(
     'refuses a non-SSO session under the parent policy (matching account domain: %s)',
     async accountDomainMatchesParent => {
-      const { post, mintCalls, audit } = await fixture(['email'], accountDomainMatchesParent);
+      const { post, mintCalls, audit } = await fixture({
+        signIn: 'email',
+        accountDomainMatchesParent,
+      });
       const denied = await post();
       expect(denied.status).toBe(403);
       expect(await denied.json()).toEqual({ error: 'sso_required' });
@@ -932,8 +965,55 @@ describe('organization resource mint with inherited membership', () => {
     }
   );
 
+  test.each(['different', 'missing'] as const)(
+    'refuses SSO with %s organization provenance under the parent policy',
+    async signIn => {
+      const { post, mintCalls, audit } = await fixture({ signIn });
+      const denied = await post();
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: 'sso_required' });
+      expect(mintCalls()).toEqual([]);
+      expect(await audit()).toEqual([]);
+    }
+  );
+
+  test('does not pair membership from the old parent with the new parent’s SSO policy', async () => {
+    const { child, post, mintCalls } = await fixture({ signIn: 'email' });
+    const [newParent] = await db.insert(organizations).values({ name: 'New parent' }).returning();
+    mockBeforeOrganizationSsoRead.mockImplementationOnce(async () => {
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: newParent.id })
+        .where(eq(organizations.id, child.id));
+    });
+    const before = await post();
+    expect(await before.json()).toEqual({ error: 'sso_required' });
+    expect((await post()).status).toBe(404);
+    expect(mintCalls()).toEqual([]);
+  });
+
+  test.each([
+    ['admin', { source: 'inherited', role: 'owner' }],
+    ['owner', null],
+  ] as const)(
+    'uses the parent owner role, preferring the direct row on a tie (%s)',
+    async (role, assertion) => {
+      const { child, user, post, enableMint, mintCalls } = await fixture();
+      await db.insert(organization_memberships).values({
+        organization_id: child.id,
+        kilo_user_id: user.id,
+        role,
+      });
+      enableMint();
+      expect((await post()).status).toBe(200);
+      const [[, init]] = mintCalls();
+      if (!(init?.body instanceof URLSearchParams)) throw new Error('expected a form body');
+      expect(JSON.parse(init.body.get('inherited_membership') ?? 'null')).toEqual(assertion);
+    }
+  );
+
   test('refuses a browser session whose account pepper rotated before the mint', async () => {
-    const { user, post, mintCalls, audit } = await fixture(['sso']);
+    const { user, post, mintCalls, audit } = await fixture();
     await db
       .update(kilocode_users)
       .set({ web_session_pepper: crypto.randomUUID() })
@@ -946,7 +1026,7 @@ describe('organization resource mint with inherited membership', () => {
   });
 
   test('a PAT cannot enter the browser mint even beside an eligible SSO session', async () => {
-    const { child, post, enableMint, mintCalls, audit } = await fixture(['sso']);
+    const { child, post, enableMint, mintCalls, audit } = await fixture();
     const denied = await post(`Bearer kilo_pat_${'A'.repeat(49)}`);
     expect(denied.status).toBe(403);
     expect(await denied.json()).toEqual({ error: 'bearer_not_supported' });

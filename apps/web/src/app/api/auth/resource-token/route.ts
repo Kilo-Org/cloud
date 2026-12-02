@@ -10,6 +10,10 @@ import {
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
+import {
+  resourceTokenRefusal as refusal,
+  withResourceTokenRetryAfter,
+} from '@/lib/auth/browser-resource-token-response';
 
 function isSameOriginRequest(request: NextRequest): boolean {
   const origin = request.headers.get('origin');
@@ -19,24 +23,6 @@ function isSameOriginRequest(request: NextRequest): boolean {
 const UtsPersonalResourceTokenBodySchema = z.strictObject({
   scope: z.string().min(1).max(128),
 });
-
-const DEFAULT_RETRY_AFTER_SECONDS = 5;
-
-function refusal(
-  error: string,
-  status: 400 | 401 | 403 | 503,
-  retryAfterSeconds: number | null = null
-) {
-  return NextResponse.json(
-    { error },
-    {
-      status,
-      ...(status === 503
-        ? { headers: { 'Retry-After': String(retryAfterSeconds ?? DEFAULT_RETRY_AFTER_SECONDS) } }
-        : {}),
-    }
-  );
-}
 
 /**
  * `PERSONAL_RESOURCE_TOKEN_ISSUER=uts` replaces the resource name with one exact personal UTS
@@ -139,7 +125,7 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
   });
   if (authFailedResponse) {
     if (authFailedResponse.status === 401) return refusal('uts_session_stale', 401);
-    return authFailedResponse;
+    return withResourceTokenRetryAfter(authFailedResponse);
   }
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   if (organizationId) {

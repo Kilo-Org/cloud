@@ -6,7 +6,6 @@ import { createDelegatedResourceToken, ORG_RESOURCE_SCOPES } from '@/lib/auth/re
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -45,9 +44,6 @@ jest.mock('@/lib/auth/resource-delegation', () => {
 jest.mock('@/lib/auth/browser-resource-token', () => ({
   mintBrowserResourceToken: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
-  resolveEffectiveOrganizationSsoPolicy: jest.fn(),
-}));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateOrganizationApiToken: jest.fn(async () => ({ token: 'legacy', expiresAt: 'expiry' })),
 }));
@@ -66,7 +62,8 @@ function orgContext(overrides: { role?: string } = {}) {
       user: { ...defaultUser, ...overrides },
       organization: { id: 'org', name: 'Test' },
       webSessionId: 'session-1',
-      browserSessionAmr: ['email'],
+      browserSessionFamily: 'uts',
+      membershipSso: { status: 'not_required' },
       access: { kind: 'member', role: overrides.role ?? 'member' },
     },
   };
@@ -88,10 +85,6 @@ beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.ORG_RESOURCE_TOKEN_ISSUER;
   delete process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY;
-  jest.mocked(resolveEffectiveOrganizationSsoPolicy).mockResolvedValue({
-    status: 'not_required',
-    organizationId: 'org',
-  });
   jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(false);
   mockGetAuthorizedOrgContext.mockResolvedValue(orgContext());
 });
@@ -330,6 +323,26 @@ describe('UTS issuer', () => {
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'uts_session_stale' });
   });
+
+  it.each([
+    [undefined, '5'],
+    ['25', '25'],
+  ])(
+    'keeps the auth-time 503 body and supplies Retry-After when absent (%s)',
+    async (delay, expected) => {
+      mockGetAuthorizedOrgContext.mockResolvedValue({
+        success: false,
+        nextResponse: NextResponse.json(
+          { error: 'Auth unavailable' },
+          { status: 503, headers: delay === undefined ? {} : { 'Retry-After': delay } }
+        ),
+      });
+      const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe(expected);
+      expect(await response.json()).toEqual({ error: 'Auth unavailable' });
+    }
+  );
 
   it('adds a default Retry-After to an unavailable mint', async () => {
     jest.mocked(mintBrowserResourceToken).mockResolvedValue({

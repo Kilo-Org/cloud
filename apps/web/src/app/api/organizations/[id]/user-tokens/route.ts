@@ -1,8 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import type { User } from '@kilocode/db/schema';
+import type { BrowserInheritedMembership } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -16,35 +15,19 @@ import {
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resourceTokenRefusal as refusal,
+  withResourceTokenRetryAfter,
+} from '@/lib/auth/browser-resource-token-response';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 
 const UtsOrgResourceTokenBodySchema = z.strictObject({
   scope: z.string().min(1).max(128),
 });
 
-const DEFAULT_RETRY_AFTER_SECONDS = 5;
-
-/** The personal route's guard: a cookie-authenticated mint is same-origin only. */
 function isSameOriginRequest(request: NextRequest): boolean {
   const origin = request.headers.get('origin');
   return origin !== null && origin === request.nextUrl.origin;
-}
-
-function refusal(
-  error: string,
-  status: 400 | 401 | 403 | 503,
-  retryAfterSeconds: number | null = null
-) {
-  return NextResponse.json(
-    { error },
-    {
-      status,
-      ...(status === 503
-        ? { headers: { 'Retry-After': String(retryAfterSeconds ?? DEFAULT_RETRY_AFTER_SECONDS) } }
-        : {}),
-    }
-  );
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -63,7 +46,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // inherited) membership may issue one. Any member role is sufficient here.
   const result = await getAuthorizedOrgContext(organizationId, undefined, {
     requestMethod: request.method,
-    ...(utsIssuer ? { requestHeaders: request.headers } : {}),
+    ...(utsIssuer ? { requestHeaders: request.headers, includeMembershipSso: true } : {}),
     membershipOnly: true,
   });
 
@@ -73,7 +56,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (utsIssuer && result.nextResponse.status === 401) {
       return refusal('uts_session_stale', 401);
     }
-    return result.nextResponse;
+    return utsIssuer ? withResourceTokenRetryAfter(result.nextResponse) : result.nextResponse;
   }
 
   const { user, organization } = result.data;
@@ -177,13 +160,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 async function issueUtsOrganizationResourceToken(
   request: NextRequest,
   body: unknown,
-  context: {
-    user: User & { role: OrganizationRole };
-    organization: { id: string; name: string };
-    webSessionId?: string;
-    browserSessionAmr?: readonly string[];
-    membershipSource?: 'direct' | 'inherited';
-  }
+  context: NonNullable<Awaited<ReturnType<typeof getAuthorizedOrgContext>>['data']>
 ) {
   const parsed = UtsOrgResourceTokenBodySchema.safeParse(body);
   if (!parsed.success) {
@@ -199,10 +176,15 @@ async function issueUtsOrganizationResourceToken(
       { status: 400 }
     );
   }
-  const { user, organization, webSessionId } = context;
+  const { user, organization, webSessionId, membershipSso } = context;
+  const role = user.role;
+  const inherited = context.membershipSource === 'inherited';
+  const inheritedMembership: BrowserInheritedMembership | undefined =
+    inherited && (role === 'owner' || role === 'admin') ? { source: 'inherited', role } : undefined;
   if (
-    user.role === 'billing_manager' ||
-    (scope.startsWith('ai-attribution:') && user.role === 'admin')
+    (inherited && inheritedMembership === undefined) ||
+    role === 'billing_manager' ||
+    (scope.startsWith('ai-attribution:') && role === 'admin')
   ) {
     return NextResponse.json(
       { error: 'Organization role cannot issue this resource token' },
@@ -210,13 +192,16 @@ async function issueUtsOrganizationResourceToken(
     );
   }
 
-  const { browserSessionAmr, membershipSource } = context;
-  if (webSessionId === undefined || browserSessionAmr === undefined) {
+  if (webSessionId === undefined || context.browserSessionFamily !== 'uts') {
     return refusal('uts_session_stale', 401);
   }
-  const policy = await resolveEffectiveOrganizationSsoPolicy(organization.id);
-  if (policy.status === 'misconfigured') return refusal('sso_policy_unavailable', 503);
-  if (policy.status === 'required' && !browserSessionAmr.includes('sso')) {
+  if (membershipSso === undefined || membershipSso.status === 'misconfigured') {
+    return refusal('sso_policy_unavailable', 503);
+  }
+  if (
+    membershipSso.status === 'required' &&
+    context.browserSessionSsoOrganization !== membershipSso.workosOrganizationId
+  ) {
     return refusal('sso_required', 403);
   }
 
@@ -226,9 +211,7 @@ async function issueUtsOrganizationResourceToken(
     scope,
     org: organization.id,
     cookieHeader: request.headers.get('cookie'),
-    ...(membershipSource === 'inherited'
-      ? { inheritedMembership: { source: 'inherited', role: user.role } }
-      : {}),
+    ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
   });
   if (minted.kind === 'refused') {
     if (minted.reason === 'no_session') return refusal('uts_session_stale', 401);

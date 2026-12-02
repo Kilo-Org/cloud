@@ -1,6 +1,6 @@
 import type { Organization } from '@kilocode/db/schema';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { and, eq, isNull, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn, SelectedFields } from 'drizzle-orm/pg-core';
@@ -57,19 +57,19 @@ export async function selectCallerRoleRows(
   kiloUserId: string,
   organizationFilter: OrganizationIdFilter,
   fields: typeof callerRoleWithOrganizationFields,
-  fromDb?: typeof db
+  fromDb?: DrizzleConnection
 ): Promise<CallerRoleRowWithOrganization[]>;
 export async function selectCallerRoleRows(
   kiloUserId: string,
   organizationFilter: OrganizationIdFilter,
   fields: typeof callerRoleFields,
-  fromDb?: typeof db
+  fromDb?: DrizzleConnection
 ): Promise<CallerRoleRow[]>;
 export async function selectCallerRoleRows(
   kiloUserId: string,
   organizationFilter: OrganizationIdFilter,
   fields: SelectedFields,
-  fromDb: typeof db = db
+  fromDb: DrizzleConnection = db
 ): Promise<unknown[]> {
   const [directRows, inheritedRows] = await Promise.all([
     fromDb
@@ -114,11 +114,13 @@ export async function loadEffectiveMembershipRows(
 
 export async function loadEffectiveMembershipRowsWithOrganization(
   userId: string,
-  organizationId: Organization['id']
+  organizationId: Organization['id'],
+  fromDb: DrizzleConnection = db
 ): Promise<CallerRoleRowWithOrganization[]> {
   return selectCallerRoleRows(
     userId,
     column => eq(column, organizationId),
-    callerRoleWithOrganizationFields
+    callerRoleWithOrganizationFields,
+    fromDb
   );
 }

@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
 import { IssuedTokenSchema } from './oauth';
-import { OrgRoleSchema } from './subjects';
 
 /**
  * The web BFF's browser-session API (design 5.1, 5.3 and 5.5). The BFF is the confidential
@@ -35,7 +34,7 @@ export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
 export const BrowserInheritedMembershipSchema = z.strictObject({
   source: z.literal('inherited'),
-  role: OrgRoleSchema,
+  role: z.enum(['owner', 'admin']),
 });
 export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
 

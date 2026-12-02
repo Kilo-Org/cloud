@@ -354,7 +354,9 @@ async function resolveUtsBrowserSession(
         authorizationRefused: true,
       });
       return refused(
-        sso.reason === 'sso_required' ? { ...auth, browserSessionSsoRequired: true } : auth
+        sso.reason === 'sso_required' || sso.reason === 'sso_organization_mismatch'
+          ? { ...auth, browserSessionSsoRequired: true }
+          : auth
       );
     }
     const auth = await validateUserAuthorization({
@@ -381,7 +383,13 @@ async function resolveUtsBrowserSession(
       return ended('pending');
     }
     return {
-      auth: { ...auth, browserSessionFamily: 'uts', browserSessionAmr: session.amr },
+      auth: {
+        ...auth,
+        browserSessionFamily: 'uts',
+        ...(session.sso_organization === undefined
+          ? {}
+          : { browserSessionSsoOrganization: session.sso_organization }),
+      },
       expires: new Date(session.expires_at * 1000).toISOString(),
       ended: null,
     };
@@ -740,7 +748,7 @@ type GetAuthResponse =
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
-      browserSessionAmr?: undefined;
+      browserSessionSsoOrganization?: undefined;
       browserSessionSsoRequired?: true;
       scopedUtsBrowserSession?: undefined;
       /**
@@ -797,8 +805,8 @@ type GetAuthResponse =
       sessionCheckUnavailable?: undefined;
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
-      /** The authentication methods checked on that same UTS browser session. Server-only. */
-      browserSessionAmr?: readonly string[];
+      /** The WorkOS organization attested by the live UTS session, independent of email domain. */
+      browserSessionSsoOrganization?: string;
       browserSessionSsoRequired?: undefined;
       /** Set only when the current scoped authority supplied the authenticated UTS credential. */
       scopedUtsBrowserSession?: true;

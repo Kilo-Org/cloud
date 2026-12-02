@@ -19509,6 +19509,17 @@
     ],
     "searchBlob": "linear.updateModel Change which AI model the Linear integration uses for a user or organization. linear updatemodel organizationid modelslug organizationId modelSlug"
   },
+  "maintenance.active": {
+    "path": "maintenance.active",
+    "kind": "query",
+    "summary": "List scheduled maintenance windows that are currently announced or in progress for the current user, with title, message, affected services, and start and end times.",
+    "inputSchema": {},
+    "tags": [
+      "maintenance",
+      "active"
+    ],
+    "searchBlob": "maintenance.active List scheduled maintenance windows that are currently announced or in progress for the current user, with title, message, affected services, and start and end times. maintenance active"
+  },
   "modelPreferences.addFavorite": {
     "path": "modelPreferences.addFavorite",
     "kind": "mutation",

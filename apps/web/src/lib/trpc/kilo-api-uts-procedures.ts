@@ -40,11 +40,7 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'cliSessionsV2.getSessionMessages': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'organizations.cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'organizations.cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
 
   'activeSessions.createWebTicket': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
@@ -54,10 +50,6 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  // A refresh captures a new snapshot and replaces the stored one: it is a write, not a read.
-  'cloudAgentNext.refreshWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.refreshWorktreeChanges':
-    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.initiateFromPreparedSession':
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,

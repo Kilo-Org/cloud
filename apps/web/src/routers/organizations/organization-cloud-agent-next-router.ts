@@ -16,6 +16,7 @@ import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import type { User } from '@kilocode/db/schema';
 import {
   ensureOrganizationAccess,
+  OrganizationIdInputSchema,
   organizationMemberProcedure,
   organizationMemberMutationProcedure,
   organizationMemberOnlyMutationProcedure,
@@ -231,15 +232,15 @@ const CreateWorktreeChatInput = baseCreateWorktreeChatNextSchema.extend({
 });
 
 const InitiateFromPreparedSessionInput = baseInitiateFromPreparedSessionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const SendMessageInput = baseSendMessageNextSchema.safeExtend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const InterruptSessionInput = baseInterruptSessionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const CancelQueuedMessageInput = baseCancelQueuedMessageNextSchema.extend({
@@ -255,7 +256,7 @@ const ReleasePendingUploadsInput = cloudAgentReleasePendingUploadsSchema.extend(
 });
 
 const GetSessionInput = baseGetSessionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const GetEgressAuditInput = baseGetEgressAuditNextSchema.extend({
@@ -341,15 +342,15 @@ const CloseTerminalInput = baseCloseTerminalNextSchema.extend({
 });
 
 const AnswerQuestionInput = baseAnswerQuestionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const RejectQuestionInput = baseRejectQuestionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const AnswerPermissionInput = baseAnswerPermissionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const ListGitHubRepositoriesInput = z.object({
@@ -729,7 +730,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       if (modelId === undefined) {
         try {
           modelId = (
-            await createCloudAgentNextClient(authToken).getSession(input.cloudAgentSessionId)
+            await createCloudAgentNextClient(authToken).getSession(
+              input.cloudAgentSessionId,
+              input.organizationId
+            )
           ).model;
         } catch {
           // A failed fallback read must not bypass balance checks.
@@ -1568,14 +1572,12 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      const workerOrganizationId =
-        ctx.cloudAgentAuthority === undefined ? undefined : input.organizationId;
 
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
           message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-          read: () => client.getSession(input.cloudAgentSessionId, workerOrganizationId),
+          read: () => client.getSession(input.cloudAgentSessionId, input.organizationId),
         });
       } catch (error) {
         throw (

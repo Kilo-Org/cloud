@@ -340,14 +340,16 @@ jest.mock('@/lib/cloud-agent-next/release-refused-send', () => ({
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   const trpcInit = jest.requireActual<typeof TrpcInitModule>('@kilocode/web-shared/lib/trpc/init');
   const zod = jest.requireActual<typeof ZodModule>('zod');
+  const OrganizationIdInputSchema = zod.object({ organizationId: zod.uuid().toLowerCase() });
   const organizationProcedure = trpcInit.baseProcedure
-    .input(zod.object({ organizationId: zod.uuid() }))
+    .input(OrganizationIdInputSchema)
     .use(async ({ ctx, input, next }) => {
       await mockEnsureOrganizationAccess(ctx, input.organizationId);
       return next();
     });
 
   return {
+    OrganizationIdInputSchema,
     ensureOrganizationAccess: mockEnsureOrganizationAccess,
     organizationMemberProcedure: organizationProcedure,
     organizationMemberMutationProcedure: organizationProcedure.use(({ next }) => {
@@ -1475,13 +1477,13 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
     const caller = createCaller({ user: { id: 'user-free', is_admin: false } as User });
 
     await caller.sendMessage({
-      organizationId: ORGANIZATION_ID,
+      organizationId: ORGANIZATION_ID.toUpperCase(),
       cloudAgentSessionId: 'agent_123',
       messageId: SEND_MESSAGE_ID,
       payload: { type: 'command', command: 'review', arguments: '' },
     });
 
-    expect(mockGetSession).toHaveBeenCalledWith('agent_123');
+    expect(mockGetSession).toHaveBeenCalledWith('agent_123', ORGANIZATION_ID);
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
       expect.objectContaining({
         modelId: 'kilo/free-model',
@@ -1505,7 +1507,7 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
       payload: { type: 'command', command: 'review', arguments: '' },
     });
 
-    expect(mockGetSession).toHaveBeenCalledWith('agent_123');
+    expect(mockGetSession).toHaveBeenCalledWith('agent_123', ORGANIZATION_ID);
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
       expect.objectContaining({
         modelId: 'kilo/paid-model',
@@ -1529,7 +1531,7 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
       payload: { type: 'command', command: 'review', arguments: '' },
     });
 
-    expect(mockGetSession).toHaveBeenCalledWith('agent_123');
+    expect(mockGetSession).toHaveBeenCalledWith('agent_123', ORGANIZATION_ID);
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).not.toHaveBeenCalled();
     expect(mockCreateCloudAgentNextClientForModel).toHaveBeenCalledWith('cloud-agent-token', {
       isFree: false,
@@ -1548,7 +1550,7 @@ describe('organizationCloudAgentNextRouter attachment forwarding', () => {
       payload: { type: 'command', command: 'review', arguments: '' },
     });
 
-    expect(mockGetSession).toHaveBeenCalledWith('agent_123');
+    expect(mockGetSession).toHaveBeenCalledWith('agent_123', ORGANIZATION_ID);
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).not.toHaveBeenCalled();
     expect(mockCreateCloudAgentNextClientForModel).toHaveBeenCalledWith('cloud-agent-token', {
       isFree: false,

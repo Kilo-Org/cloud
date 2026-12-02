@@ -71,11 +71,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cliSessionsV2.getSessionMessages',
     'cliSessionsV2.getSessionMessagesPage',
     'cloudAgentNext.getSession',
-    'cloudAgentNext.getSessionMessagesPage',
-    'cloudAgentNext.getWorktreeChanges',
     'organizations.cloudAgentNext.getSession',
-    'organizations.cloudAgentNext.getSessionMessagesPage',
-    'organizations.cloudAgentNext.getWorktreeChanges',
   ])('%s takes the Cloud Agent read scope', path => {
     expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -91,8 +87,6 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cloudAgentNext.answerPermission',
     'cloudAgentNext.interruptSession',
     'cloudAgentNext.rejectQuestion',
-    'cloudAgentNext.refreshWorktreeChanges',
-    'organizations.cloudAgentNext.refreshWorktreeChanges',
     'organizations.cloudAgentNext.prepareSession',
     'organizations.cloudAgentNext.initiateFromPreparedSession',
     'organizations.cloudAgentNext.sendMessage',
@@ -106,11 +100,24 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
+    '%s does not admit UTS for procedures without a matching receiver',
+    prefix => {
+      expect(
+        kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))
+      ).toBeUndefined();
+      expect(
+        kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getWorktreeChanges`))
+      ).toBeUndefined();
+      expect(
+        kiloApiUtsProcedurePolicy(calls('mutation', `${prefix}.refreshWorktreeChanges`))
+      ).toBeUndefined();
+    }
+  );
+
   test('two Cloud Agent reads share the read scope', () => {
     expect(
-      kiloApiUtsProcedurePolicy(
-        calls('query', 'activeSessions.list', 'cloudAgentNext.getWorktreeChanges')
-      )
+      kiloApiUtsProcedurePolicy(calls('query', 'activeSessions.list', 'cloudAgentNext.getSession'))
     ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
   });
 

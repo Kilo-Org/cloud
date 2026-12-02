@@ -1,0 +1,65 @@
+import { TRPCError } from '@trpc/server';
+import { z } from 'zod';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { utsSignedOrganizationId } from '@/lib/trpc/kilo-api-uts-procedures';
+
+const admissionInput = z.strictObject({
+  cloudAgentSessionId: z.string().min(1).max(256),
+  organizationId: z.uuid().toLowerCase().nullable(),
+  requiresBalance: z.boolean(),
+});
+
+export async function POST(request: Request): Promise<Response> {
+  const authorization = request.headers.get('authorization');
+  if (!authorization || authorization.length > MAX_AUTHORIZATION_LENGTH) {
+    return new Response(null, { status: 401 });
+  }
+  const organizationId = await utsSignedOrganizationId(authorization);
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    requestHeaders: request.headers,
+    uts: { scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId },
+  });
+  if (auth.authFailedResponse) return auth.authFailedResponse;
+  if (auth.userBearerFamily !== 'uts') return new Response(null, { status: 401 });
+
+  const parsed = admissionInput.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return new Response(null, { status: 400 });
+  const input = parsed.data;
+  if (organizationId !== undefined && input.organizationId !== organizationId) {
+    return new Response(null, { status: 403 });
+  }
+  const access = await queryAccessibleCloudAgentSession(db, {
+    kiloUserId: auth.user.id,
+    cloudAgentSessionId: input.cloudAgentSessionId,
+  });
+  if (!access || access.organizationId !== input.organizationId) {
+    return new Response(null, { status: 403 });
+  }
+
+  try {
+    if (access.organizationId !== null) {
+      await requireActiveSubscriptionOrTrial(access.organizationId);
+    }
+  } catch (error) {
+    if (error instanceof TRPCError && (error.code === 'NOT_FOUND' || error.code === 'FORBIDDEN')) {
+      return new Response(null, { status: 403 });
+    }
+    throw error;
+  }
+  if (input.requiresBalance) {
+    const { balance, payer } = await getBalanceAndOrgSettings(
+      access.organizationId ?? undefined,
+      auth.user
+    );
+    if (!payer) return new Response(null, { status: 403 });
+    if (balance < 1) return new Response(null, { status: 402 });
+  }
+  return new Response(null, { status: 204 });
+}

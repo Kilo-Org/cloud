@@ -689,7 +689,10 @@ type CloudAgentNextTRPCClient = {
     ) => Promise<{ dropped: boolean }>;
   };
   getSession: {
-    query: (input: GetSessionInput & { stackOnWorktreeId?: string }) => Promise<GetSessionOutput>;
+    query: (
+      input: GetSessionInput & { stackOnWorktreeId?: string },
+      options?: { context: { organizationId: string } }
+    ) => Promise<GetSessionOutput>;
   };
   getSessionMessagesPage: {
     query: (input: GetSessionMessagesPageInput & { organizationId?: string }) => Promise<unknown>;
@@ -844,6 +847,9 @@ export class CloudAgentNextClient {
           url: `${CLOUD_AGENT_NEXT_API_URL}/trpc`,
           headers: async ({ op }) => ({
             Authorization: `Bearer ${authToken}`,
+            ...(typeof op.context?.organizationId === 'string'
+              ? { 'x-kilocode-organizationid': op.context.organizationId }
+              : {}),
             ...(await cloudAgentTrpcHeaders(
               CLOUD_AGENT_NEXT_API_URL,
               op.path,
@@ -1037,11 +1043,14 @@ export class CloudAgentNextClient {
     return this.request(
       'getSession',
       () =>
-        this.client.getSession.query({
-          cloudAgentSessionId,
-          ...(organizationId === undefined ? {} : { organizationId }),
-          ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
-        }),
+        this.client.getSession.query(
+          {
+            cloudAgentSessionId,
+            ...(organizationId === undefined ? {} : { organizationId }),
+            ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
+          },
+          organizationId === undefined ? undefined : { context: { organizationId } }
+        ),
       { cloudAgentSessionId }
     );
   }

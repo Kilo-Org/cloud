@@ -26,7 +26,9 @@ const mockHttpLink =
   jest.fn<
     (options: {
       url: string;
-      headers: (input: { op: { path: string } }) => Promise<Record<string, string>>;
+      headers: (input: {
+        op: { path: string; context?: { organizationId: string } };
+      }) => Promise<Record<string, string>>;
       fetch: typeof fetch;
     }) => undefined
   >();
@@ -801,10 +803,35 @@ describe('createSkippedBalanceCheckCloudAgentNextClient', () => {
       'x-internal-api-key': 'test-secret',
     });
     expect(prepareSession).toHaveBeenCalledTimes(1);
-    expect(getSession).toHaveBeenCalledWith({ cloudAgentSessionId });
+    expect(getSession).toHaveBeenCalledWith({ cloudAgentSessionId }, undefined);
     expect(interruptSession).toHaveBeenCalledWith({ sessionId: cloudAgentSessionId });
     expect(initiateFromKilocodeSessionV2).toHaveBeenCalledWith({ cloudAgentSessionId });
     expect(sendMessageV2).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('places the validated organization on the Worker session-read request', async () => {
+  const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const cloudAgentSessionId = `workspace_${organizationId}`;
+  const getSession = jest.fn(async () => ({}));
+  mockCreateTRPCClient.mockReturnValueOnce({ getSession: { query: getSession } });
+  const { CloudAgentNextClient } =
+    jest.requireActual<typeof CloudAgentClientModule>('./cloud-agent-client');
+  const client = new CloudAgentNextClient('synthetic-token');
+
+  await client.getSession(cloudAgentSessionId, organizationId);
+
+  expect(getSession).toHaveBeenCalledWith(
+    { cloudAgentSessionId, organizationId },
+    { context: { organizationId } }
+  );
+  await expect(
+    mockHttpLink.mock.lastCall?.[0].headers({
+      op: { path: 'getSession', context: { organizationId } },
+    })
+  ).resolves.toEqual({
+    Authorization: 'Bearer synthetic-token',
+    'x-kilocode-organizationid': organizationId,
   });
 });
 

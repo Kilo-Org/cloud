@@ -65,7 +65,7 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
 export const OrganizationIdInputSchema = z.object({
-  organizationId: z.uuid(),
+  organizationId: z.uuid().toLowerCase(),
 });
 
 /** The allowed-roles default: an absent or empty filter means the full priority order. */
@@ -898,7 +898,7 @@ function assertSignedOrganizationTarget(
   organizationId: string
 ): void {
   const signed = ctx.utsSignedOrganizationId;
-  if (signed !== undefined && signed !== organizationId.toLowerCase()) {
+  if (signed !== undefined && signed !== organizationId) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Organization does not match the credential',

@@ -3898,3 +3898,25 @@ it('permits fresh sign-in after a same-module remount finds a revoked UTS grant'
   expect(records.get(utsStorageKey)).toContain(replacement.refreshToken);
   remounted.unmount();
 });
+
+it('ends the restored session when its grant cannot mint the scope the restore asks for', async () => {
+  mockUtsCredentialStore();
+  mockUtsAuthorization('scope-refused-fixture');
+  const mod = await loadAuthModule();
+  const first = await mountAndGetContext(mod);
+  await act(async () => {
+    await first.ctx.signInWithUts(new AbortController().signal);
+  });
+  first.unmount();
+
+  const { MobileUtsError } = await import('./uts-error');
+  uts.renew.mockRejectedValueOnce(new MobileUtsError('invalid_scope'));
+  const remounted = await mountAndGetContext(mod);
+  expect(remounted.getCtx()).toMatchObject({
+    isLoading: false,
+    restoreFailed: false,
+    sessionEnded: true,
+    utsUserId: undefined,
+  });
+  remounted.unmount();
+});

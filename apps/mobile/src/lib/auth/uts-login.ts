@@ -9,7 +9,7 @@ import { Platform } from 'react-native';
 import { hasAttestationCapability } from './admission';
 import { addUtsAttestation } from './uts-attestation';
 import { openMobileUtsBrowser } from './uts-browser';
-import { MOBILE_SCOPES, MOBILE_UTS_REDIRECT, mobileUtsConfig } from './uts-config';
+import { MOBILE_UTS_REDIRECT, mobileUtsConfig } from './uts-config';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
 import {
@@ -26,7 +26,7 @@ function isSignInActive(signal: AbortSignal): boolean {
 }
 
 export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSession | null> {
-  const { issuer, unattestedLoopback } = mobileUtsConfig();
+  const { issuer, scopes, unattestedLoopback } = mobileUtsConfig();
   if (!unattestedLoopback && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
   }
@@ -39,7 +39,7 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
   if (!isSignInActive(signal)) {
     return null;
   }
-  const auth = tokenSelection(MOBILE_SCOPES);
+  const auth = tokenSelection(scopes);
   auth.set('client_id', KILO_MOBILE_CLIENT_ID);
   auth.set('redirect_uri', MOBILE_UTS_REDIRECT);
   auth.set('response_type', 'code');
@@ -58,7 +58,7 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
   if (result.kind !== 'code') {
     throw new MobileUtsError('authorization_refused');
   }
-  const form = tokenSelection(MOBILE_SCOPES);
+  const form = tokenSelection(scopes);
   form.set('grant_type', UTS_GRANT_TYPES.authorizationCode);
   form.set('redirect_uri', MOBILE_UTS_REDIRECT);
   form.set('code', result.code);
@@ -88,7 +88,7 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
   }
   const refreshToken = refreshGrantSchema.parse(response.refresh_token);
   try {
-    const { subject, tokens } = readScopedTokens(response, MOBILE_SCOPES);
+    const { subject, tokens } = readScopedTokens(response, scopes);
     return { key, refreshToken, subject, tokens };
   } catch (error) {
     await revokeMobileGrant(refreshToken).catch(() => undefined);

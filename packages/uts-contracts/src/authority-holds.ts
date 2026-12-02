@@ -67,6 +67,7 @@ export const AuthorityHoldStateSchema = z.strictObject({
 export const AuthorityHoldRefusalSchema = z.strictObject({
   outcome: z.literal('refused'),
   error: z.enum([
+    'heartbeat_stale',
     'intent_conflict',
     'version_conflict',
     'membership_not_ready',

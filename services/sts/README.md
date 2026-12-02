@@ -582,7 +582,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | custom staging, production |
 | `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | custom staging, production |
 | `web` | `uts-feed`: `uts-feed:revocation.read` | | custom staging only |
-| `web` | | `UTS_KILO_WEB_CLIENT_KEY` | custom staging only |
+| `web` | | `UTS_BROWSER_COHORT_KEY`, `UTS_KILO_WEB_CLIENT_KEY` | custom staging and production only |
 | `web` | | `INTERNAL_API_SECRET` | custom staging and production only |
 | `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | custom staging and production only |
 | `web` | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide` | | production only (`environmentGrants`) |

@@ -52,6 +52,12 @@ import {
   startBrowserSignIn,
   type BrowserCallbackOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  createBrowserBinding,
+  publishBrowserAuthority,
+  readBrowserAuthority,
+  reserveBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { contextAuthRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 import {
@@ -257,10 +263,63 @@ describe('one session family per browser', () => {
     expect(result.user?.id).toBe(user.id);
     expect(result.credential).toBe('uts_session');
     expect(result.browserSessionFamily).toBe('uts');
+    expect(result.scopedUtsBrowserSession).toBeUndefined();
     expect(result.webSessionId).toMatch(/^[0-9a-f-]{36}$/);
     expect(result.utsBrowserRefusal).toBeUndefined();
     expect(result.userBearerFamily).toBeUndefined();
     expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+
+  test('only a successful scoped authority supplies scoped session provenance to tRPC', async () => {
+    const user = await insertTestUser();
+    const fixedCookie = await signInThroughUts(user);
+    const credential = fixedCookie.slice(fixedCookie.indexOf('=') + 1);
+    const bindingCookie = (await createBrowserBinding(false)).split(';')[0];
+    const initial = await readBrowserAuthority(bindingCookie, false);
+    if (initial.kind !== 'initial') throw new Error('Expected an initial browser authority');
+    const operation = randomUUID();
+    expect(
+      await reserveBrowserAuthority(
+        initial.authority.binding_hash,
+        initial.authority.generation,
+        operation,
+        'issue'
+      )
+    ).toBe(true);
+    const published = await publishBrowserAuthority(
+      initial.authority,
+      operation,
+      {
+        generation: randomUUID(),
+        family: 'uts',
+        userId: user.id,
+        credential,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      false,
+      bindingCookie
+    );
+    if (published === null) throw new Error('Expected published browser authority');
+    const scopedCookie = published.map(value => value.split(';')[0]).join('; ');
+    requestWith(scopedCookie);
+    const scoped = await createTRPCContext({
+      req: new Request('http://localhost:3000/api/trpc/session', {
+        headers: { cookie: scopedCookie },
+      }),
+    });
+    expect(scoped.user.id).toBe(user.id);
+    expect(scoped.browserSessionFamily).toBe('uts');
+    expect(scoped.scopedUtsBrowserSession).toBe(true);
+
+    requestWith(fixedCookie);
+    const fixed = await createTRPCContext({
+      req: new Request('http://localhost:3000/api/trpc/session', {
+        headers: { cookie: fixedCookie },
+      }),
+    });
+    expect(fixed.user.id).toBe(user.id);
+    expect(fixed.browserSessionFamily).toBe('uts');
+    expect(fixed.scopedUtsBrowserSession).toBeUndefined();
   });
 
   test('the browser state exposes expiry and family without account or session identifiers', async () => {

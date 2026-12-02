@@ -196,6 +196,45 @@ environmentGrants:
     });
   });
 
+  it('requires exact local alias provenance from an older snapshot', async () => {
+    const index = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [staging]
+identity: { kind: worker-binding }
+secrets: [PLAIN, SHARED, WRONG_TARGET, EXACT]
+localOnlySecrets: [PLAIN, SHARED, WRONG_TARGET, EXACT]
+environmentGrants:
+  staging:
+    aliases: { PLAIN: CANONICAL, SHARED: CANONICAL, WRONG_TARGET: CANONICAL, EXACT: CANONICAL }
+`,
+    });
+    class StrictBundleDO extends BundleDO {
+      static override readonly policies = index;
+    }
+    const stub = getBundleStub(env, config, 'o11y');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new StrictBundleDO(state, env);
+      const bundle = await workloadBundle({});
+      const fixture = { value: 'fixture', version: 1, id: 'fixture' };
+      bundle.secrets = {
+        PLAIN: { ...fixture, source: 'own' },
+        SHARED: { ...fixture, source: 'shared' },
+        WRONG_TARGET: { ...fixture, source: 'own', sharedTarget: 'OTHER' },
+        EXACT: { ...fixture, source: 'own', sharedTarget: 'CANONICAL' },
+      };
+      const previous = legacyBundle(bundle);
+      expect(await object.putBundle(previous.bundle, previous.provenance)).toMatchObject({
+        status: 'stored',
+      });
+      expect(await object.getBundle('o11y', 'staging', {})).toMatchObject({
+        status: 'ok',
+        secrets: { EXACT: { value: 'fixture', version: 1 } },
+        missing: ['PLAIN', 'SHARED', 'WRONG_TARGET'],
+      });
+    });
+  });
+
   it('normalizes a deployed inline alias at the same ETag and never restores it onto a rollback row', async () => {
     const index = loadPolicies({
       'fixture-alias.yaml': `

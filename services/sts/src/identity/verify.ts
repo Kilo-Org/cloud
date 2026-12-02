@@ -302,6 +302,13 @@ function meetsGithubBindings(
   const events = identity.jobWorkflowEvents?.[jobWorkflowRef] ?? identity.events;
   if (!events.some(listed => listed === event)) return false;
   const subject = claim(payload, 'sub');
+  if (identity.repoContextRef !== undefined) {
+    return (
+      identity.environment !== undefined &&
+      claim(payload, 'repository') === identity.repository &&
+      subject === `${githubSubject(identity, ref)}:ref:${ref}`
+    );
+  }
   if (subject === githubSubject(identity, ref)) return true;
   // Kilo-Org/kilocode only (the loader refuses the flag elsewhere): its default subject, with the
   // repository and owner id claims already matched above. Why and how to upgrade:
@@ -517,11 +524,15 @@ export class IdentityVerifier {
       github:
         provider === 'github' && this.options.githubClaims ? attestedGithubRun(payload) : null,
     });
-    const rejected = (workload: string | null, reason: DeniedReason): VerifyOutcome => ({
-      status: 'denied',
-      reason,
-      subject: verifiedSubject(provider, payload, workload),
-    });
+    const rejected = (
+      workload: string | null,
+      reason: DeniedReason,
+      callerWorkflow?: 'missing' | 'mismatch'
+    ): VerifyOutcome => {
+      const subject = verifiedSubject(provider, payload, workload);
+      if (callerWorkflow !== undefined) subject.claims.caller_workflow = callerWorkflow;
+      return { status: 'denied', reason, subject };
+    };
     if (provider === 'vercel') {
       // A person's `vercel env pull` or `vercel dev` token carries `user_id`; a deployment's
       // function token does not. Refused in every environment, naming the person.
@@ -563,6 +574,16 @@ export class IdentityVerifier {
           }
           // From here the token names this policy's workflow: a failed binding is a rejection,
           // not an unknown workload.
+          if (identity.repoContextRef !== undefined) {
+            const callerWorkflowRef = claim(payload, 'workflow_ref');
+            if (callerWorkflowRef !== identity.repoContextRef.callerWorkflowRef) {
+              return rejected(
+                policy.workload,
+                'identity_rejected',
+                callerWorkflowRef === null ? 'missing' : 'mismatch'
+              );
+            }
+          }
           if (!meetsGithubBindings(payload, identity, jobWorkflowRef)) {
             return rejected(policy.workload, 'identity_rejected');
           }

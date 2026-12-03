@@ -32,7 +32,9 @@ function harness(mode?: string, bind = true, sts: 'present' | 'missing' = 'prese
   const bindingFetch = vi.fn(async (_request: Request) =>
     Response.json({ result: { data: output } })
   );
-  const urlFetch = vi.fn(async () => Response.json({ result: { data: output } }));
+  const urlFetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+    Response.json({ result: { data: output } })
+  );
   const secretRead = vi.fn(() => 'internal-key-fixture');
   const mint = vi.fn(async (request: MintRequest) => minted(request));
   vi.stubGlobal('fetch', urlFetch);
@@ -161,7 +163,7 @@ describe('Cloud Agent Next caller transport', () => {
 
   it('mints the update scope for updateSession and the bypass scope for the skip header', async () => {
     const { env, urlFetch, bindingFetch, mint } = harness('sts');
-    urlFetch.mockResolvedValue(
+    urlFetch.mockImplementation(async () =>
       Response.json({ result: { data: { ...output, executionId: 'execution-fixture' } } })
     );
     const { client, credential } = createCloudAgentNextCaller(env);
@@ -185,7 +187,7 @@ describe('Cloud Agent Next caller transport', () => {
         'cloud-agent-next:balance.bypass',
       ]
     );
-    const headers = urlFetch.mock.calls.map(([, init]) => (init as RequestInit).headers);
+    const headers = urlFetch.mock.calls.map(([, init]) => init?.headers);
     expect(headers[0]).toMatchObject({
       [PREPARE_HEADER]: 'Bearer token:cloud-agent-next:session.update',
     });

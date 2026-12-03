@@ -275,7 +275,8 @@ export class TriggerDO extends DurableObject<Env> {
       userId,
       orgId,
       executionUserId,
-      utsWorkGrantId: workGrantId === undefined ? (existing?.uts_work_grant_id ?? null) : workGrantId,
+      utsWorkGrantId:
+        workGrantId === undefined ? (existing?.uts_work_grant_id ?? null) : workGrantId,
       createdAt: new Date().toISOString(),
       isActive: true,
       targetType,

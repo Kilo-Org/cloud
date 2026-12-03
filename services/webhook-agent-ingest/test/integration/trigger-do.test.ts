@@ -56,9 +56,7 @@ describe('TriggerDO', () => {
 
   it('uses the replacement work grant only for deliveries captured after reconfiguration', async () => {
     const triggerId = 'replace-work-grant';
-    const stub = env.TRIGGER_DO.get(
-      env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
-    );
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`));
     const config = {
       githubRepo: 'owner/repo',
       mode: 'code',
@@ -85,12 +83,15 @@ describe('TriggerDO', () => {
       cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000003',
       startedAt: new Date().toISOString(),
     };
-    expect(await stub.claimDispatch(first.requestId, { ...claim, workGrantId: firstGrantId }))
-      .toMatchObject({ outcome: 'lost' });
-    expect(await stub.claimDispatch(first.requestId, { ...claim, workGrantId: replacementGrantId }))
-      .toMatchObject({ outcome: 'lost' });
-    expect(await stub.claimDispatch(second.requestId, { ...claim, workGrantId: replacementGrantId }))
-      .toEqual({ outcome: 'claimed' });
+    expect(
+      await stub.claimDispatch(first.requestId, { ...claim, workGrantId: firstGrantId })
+    ).toMatchObject({ outcome: 'lost' });
+    expect(
+      await stub.claimDispatch(first.requestId, { ...claim, workGrantId: replacementGrantId })
+    ).toMatchObject({ outcome: 'lost' });
+    expect(
+      await stub.claimDispatch(second.requestId, { ...claim, workGrantId: replacementGrantId })
+    ).toEqual({ outcome: 'claimed' });
   });
 
   it.each(['webhook', 'scheduled'] as const)(

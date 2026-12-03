@@ -1,4 +1,5 @@
 import {
+  isPersonalRuntimeControlScope,
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
   UtsEnvironmentSchema,
@@ -57,6 +58,7 @@ export const SignableClaimsSchema = z
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
     sid: z.string().min(1).optional(),
+    cloud_session: z.string().min(1).max(255).optional(),
     auth_time: NumericDateSchema.optional(),
     amr: z.array(z.string().min(1)).min(1).optional(),
     env: UtsEnvironmentSchema,
@@ -67,6 +69,10 @@ export const SignableClaimsSchema = z
     workflow_grant: z.literal(true).optional(),
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
+  .refine(
+    claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
+    'personal runtime controls must name a Cloud Agent session'
+  )
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
   .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
   .refine(

@@ -309,7 +309,13 @@ jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
   return { ...actual, mintTerminalTicket: mockMintTerminalTicket };
 });
 
-let createCaller: (ctx: { user: User; headersList?: Headers; controlPlaneStartedAt?: number }) => {
+let createCaller: (ctx: {
+  user: User;
+  headersList?: Headers;
+  controlPlaneStartedAt?: number;
+  credential?: 'human_bearer';
+  deviceSessionId?: string;
+}) => {
   interruptSession: (input: { sessionId: string }) => Promise<unknown>;
   getSession: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getSessionMessagesPage: CloudAgentNextClient['getSessionMessagesPage'];
@@ -407,6 +413,56 @@ describe('cloudAgentNextRouter.interruptSession', () => {
     await expect(
       caller.interruptSession({ sessionId: 'workspace_12345678-1234-4234-9234-123456789abc' })
     ).rejects.toMatchObject({ code: expectedCode, message, cause: error });
+  });
+
+  it('refuses a bearer caller on the scoped arm without calling the legacy Worker client', async () => {
+    const before = process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+    process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = 'uts';
+    mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    const count = mockInterruptSession.mock.calls.length;
+    try {
+      const caller = createCaller({
+        user: { id: 'user-1', is_admin: false } as User,
+        headersList: new Headers({ authorization: '' }),
+      });
+      await expect(
+        caller.interruptSession({
+          sessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+        })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(mockInterruptSession).toHaveBeenCalledTimes(count);
+    } finally {
+      if (before === undefined)
+        delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+      else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = before;
+    }
+  });
+
+  it('keeps authenticated native device calls on their current server arm with browser issuance on', async () => {
+    const before = process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+    process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = 'uts';
+    const sessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+    const reply = { success: true, message: 'Interrupted', processesFound: false };
+    mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    mockInterruptSession.mockResolvedValueOnce(reply);
+    try {
+      const caller = createCaller({
+        user: { id: 'user-1', is_admin: false } as User,
+        headersList: new Headers({ authorization: 'Bearer fixture-device' }),
+        credential: 'human_bearer',
+        deviceSessionId: 'fixture-device-session',
+      });
+      await expect(caller.interruptSession({ sessionId })).resolves.toEqual(reply);
+      expect(mockInterruptSession).toHaveBeenLastCalledWith(sessionId);
+    } finally {
+      if (before === undefined)
+        delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+      else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = before;
+    }
   });
 });
 

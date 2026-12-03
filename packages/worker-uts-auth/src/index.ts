@@ -20,9 +20,9 @@ import {
   type BrowserSessionRecord,
   type RecordCheckResult,
   type UtsScopeRegistry,
+  type UtsTokenRecord,
   type Verifier,
   type VerifySuccess,
-  type UtsTokenRecord,
   type WaitUntil,
 } from '@kilocode/verify';
 
@@ -191,6 +191,16 @@ export type UtsUserGate<Route extends string> = {
   ): Promise<UserBearerDecision>;
   /** Recheck an already authenticated record without retaining its bearer. */
   checkTokenRecord(
+    record: UtsTokenRecord,
+    env: UserBearerEnv,
+    waitUntil: WaitUntil
+  ): Promise<RecordCheckResult>;
+  /**
+   * Rechecks a token this gate admitted against the held revocation feed, with the 60 s head-age
+   * limit of a long-lived credential and no signature work. `record` comes from that admission
+   * only; a deployment without UTS configuration answers 503.
+   */
+  checkAdmitted(
     record: UtsTokenRecord,
     env: UserBearerEnv,
     waitUntil: WaitUntil
@@ -478,6 +488,13 @@ export function createUtsUserGate<Route extends string>(
       if ('error' in configured) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
+      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
+    },
+
+    async checkAdmitted(record, env, waitUntil) {
+      const configured = utsConfig(env);
+      if ('error' in configured)
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
       return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
     },
 

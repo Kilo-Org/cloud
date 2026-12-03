@@ -19,7 +19,7 @@ import type { SandboxSessionV2 } from '../../src/control-plane/session/session-d
 import { openMessages } from '../../src/control-plane/session/messages.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
-import { UTS_SANDBOX_GRANT_KEY } from '../../src/uts-sandbox-grant.js';
+import { recordSandboxAttempt, UTS_SANDBOX_GRANT_KEY } from '../../src/uts-sandbox-grant.js';
 import { FakeSandboxPeer } from '../integration/helpers/fake-sandbox-peer.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
@@ -98,6 +98,13 @@ async function utsReachable(stub: DurableObjectStub<SandboxSessionV2>, reachable
   });
 }
 
+/** Makes `attemptId` the session's current route attempt, as a route prepare does. */
+async function becomeCurrent(stub: DurableObjectStub<SandboxSessionV2>, attemptId: string) {
+  await runInDurableObject(stub, (_instance, state) =>
+    recordSandboxAttempt(state.storage, attemptId, Date.now())
+  );
+}
+
 type GrantState = {
   current: { grantId: string | null; allocationId: string } | null;
   retiring: { grantId: string | null }[];
@@ -172,6 +179,8 @@ async function launch(owner = GRANT_OWNER, worktreeId?: string) {
       runtimeAuthorizationSeal: await sealRuntimeAuthorization(authorization, SECRET),
     })
   ).resolves.toEqual({ success: true });
+  // The Sandbox DO's prepare makes its route attempt current; these cases start one directly.
+  await becomeCurrent(stub, ATTEMPT.attemptId);
   const state = () =>
     runInDurableObject(stub, (_instance, storage) =>
       storage.storage.get<GrantState>(UTS_SANDBOX_GRANT_KEY)
@@ -218,7 +227,8 @@ describe('C5 sandbox grant through the Session DO', () => {
       stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
     ).resolves.toBeNull();
 
-    // A new allocation supersedes the grant; the old one ends at UTS.
+    // A new attempt on a new allocation supersedes the grant; the old one ends at UTS.
+    await becomeCurrent(stub, 'attempt_2');
     const second = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_2'), {
       attemptId: 'attempt_2',
     });
@@ -729,5 +739,72 @@ describe('C5 sandbox grant through the Session DO', () => {
     });
     expect(issued).toBeNull();
     expect((await state())?.current ?? null).toBeNull();
+  });
+
+  it('admits no attempt that is not current, however many attempts stopped since', async () => {
+    const { stub, state } = await launch();
+    const stop = (epoch: number, attemptId: string) =>
+      runInDurableObject(stub, instance =>
+        Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+          () =>
+            Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [
+              epoch,
+              Date.now(),
+              attemptId,
+            ]),
+        ])
+      );
+    await stop(1, ATTEMPT.attemptId);
+    for (let attempt = 2; attempt <= 9; attempt += 1) {
+      await becomeCurrent(stub, `attempt_${attempt}`);
+      await stop(attempt, `attempt_${attempt}`);
+    }
+    const posts: string[] = [];
+    const realFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      posts.push(input instanceof Request ? input.url : String(input));
+      return realFetch(input, init);
+    });
+    try {
+      await expect(
+        stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT)
+      ).resolves.toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(posts.filter(url => url.includes('/internal/sandbox-grants'))).toEqual([]);
+    expect((await state())?.current ?? null).toBeNull();
+  });
+
+  it('returns no credential when the allocation changes while the mint is in flight', async () => {
+    const { stub, peer } = await launch();
+    const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
+    if (typeof handle !== 'string') throw new Error('expected a handle');
+    peer.runtimeCredentialProxyFence = fence('alloc_1');
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    const { promise: minting, resolve: started } = Promise.withResolvers<void>();
+    let mints = 0;
+    const realFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/internal/sandbox-tokens')) {
+        mints += 1;
+        const answer = await realFetch(input, init);
+        started();
+        await held;
+        return answer;
+      }
+      return realFetch(input, init);
+    });
+    try {
+      const resolving = stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
+      await minting;
+      peer.runtimeCredentialProxyFence = fence('alloc_other');
+      release();
+      await expect(resolving).resolves.toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(mints).toBe(1);
   });
 });

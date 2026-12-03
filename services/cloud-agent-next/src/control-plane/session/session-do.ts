@@ -84,7 +84,10 @@ import {
 } from '../../runtime-credential-proxy.js';
 import {
   admitSandboxGrant,
+  currentSandboxAttempt,
   mintSandboxGrantToken,
+  recordSandboxAttempt,
+  retireSandboxAttempt,
   retireSandboxGrants,
   sandboxGrantRetryAt,
   sandboxGrantScope,
@@ -1630,14 +1633,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const attemptId = issuance?.attemptId;
       if (attemptId === undefined) return null;
       const admission = await this.enqueue(async () => {
-        // Checked in the queue after any stop or delete queued ahead of this call: a stop that
-        // settled since the call began, or a route attempt a Stop retired (even on an allocation a
-        // newer attempt of this session shares), admits nothing. The state read below is the
-        // state after them. The retired-attempt history keeps the last eight attempts.
+        // Checked in the queue after any stop or delete queued ahead of this call: only the
+        // session's current route attempt, with no stop settled since the call began, admits.
+        // A Stop clears the current attempt and a new attempt replaces it, so a frame of any
+        // earlier attempt, even on an allocation a newer attempt shares, admits nothing.
         if (
           this.registration === null ||
           this.workspaceStop.epoch !== stopEpoch ||
-          this.workspaceStop.attempts.includes(attemptId)
+          (await currentSandboxAttempt(this.ctx.storage)) !== attemptId
         ) {
           return 'unavailable' as const;
         }
@@ -2318,9 +2321,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     stopAt: number,
     retiredAttemptId?: string
   ): Promise<boolean> {
-    // The stopped attempt is retired whether or not this epoch was already applied, so no late
-    // frame of it can admit a sandbox grant.
-    if (retiredAttemptId !== undefined) await this.rememberStoppedAttempt(retiredAttemptId);
     if (stopEpoch <= this.workspaceStop.epoch) return false;
     const newerIntent = openMessages(this.messages).some(message => message.createdAt > stopAt);
     this.workspaceStop = {
@@ -2329,6 +2329,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       attempts: this.workspaceStop.attempts,
     };
     await this.ctx.storage.put(WORKSPACE_STOP_STATE_KEY, this.workspaceStop);
+    await retireSandboxAttempt(this.ctx.storage, stopAt, retiredAttemptId);
     const cancel = openMessages(this.messages)
       .filter(message => message.createdAt <= stopAt)
       .map(message => message.messageId);
@@ -5416,6 +5417,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // A replaced attempt retires its questions and permissions with its
       // runtime: a stale interaction id must not be answerable on the new one.
       await this.clearPendingInteractions();
+    }
+    if (view.state !== 'unknown') {
+      await recordSandboxAttempt(this.ctx.storage, view.attemptId, Date.now());
     }
     await this.ctx.storage.put(ROUTE_KEY, view);
     this.route = view;

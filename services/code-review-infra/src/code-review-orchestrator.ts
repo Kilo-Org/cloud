@@ -1389,10 +1389,11 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       // Build common headers for prepareSession (internalApiProtectedProcedure)
       const internalHeaders: Record<string, string> = {
         Authorization: `Bearer ${this.state.authToken}`,
-        ...(await credential(this.ctx)),
+        ...(await credential('prepare', this.ctx)),
       };
       if (this.state.skipBalanceCheck) {
         internalHeaders['x-skip-balance-check'] = 'true';
+        Object.assign(internalHeaders, await credential('balance', this.ctx));
       }
 
       // Step 1: Prepare session with callback target
@@ -1481,7 +1482,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       };
       if (this.state.skipBalanceCheck) {
         userHeaders['x-skip-balance-check'] = 'true';
-        Object.assign(userHeaders, await credential(this.ctx));
+        Object.assign(userHeaders, await credential('balance', this.ctx));
       }
 
       console.log('[CodeReviewOrchestrator] Calling initiateFromKilocodeSessionV2', {
@@ -1602,7 +1603,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       };
       if (this.state.skipBalanceCheck) {
         userHeaders['x-skip-balance-check'] = 'true';
-        Object.assign(userHeaders, await credential(this.ctx));
+        Object.assign(userHeaders, await credential('balance', this.ctx));
       }
 
       let health: CloudAgentSessionHealthOutput;
@@ -1640,7 +1641,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       // Build internal headers (internalApiProtectedProcedure — API key + Bearer token)
       const internalHeaders: Record<string, string> = {
         Authorization: `Bearer ${this.state.authToken}`,
-        ...(await credential(this.ctx)),
+        ...(await credential('update', this.ctx)),
       };
       if (this.state.skipBalanceCheck) {
         internalHeaders['x-skip-balance-check'] = 'true';

@@ -39,6 +39,7 @@ export type GatewayBearer =
   | { kind: 'legacy-in-dual' }
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
+  | { kind: 'uts-watch'; subject: string; organizationId: string }
   | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
   | ({ kind: 'uts-bot' } & GatewayBotLink)
   | {
@@ -99,7 +100,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'messages' | 'other-chat'
+  route?: 'ci-chat' | 'bot-chat' | 'messages' | 'responses' | 'other-chat'
 ): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
@@ -131,6 +132,7 @@ export function resolveGatewayBearer(
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
       allowReleaseSmokeMessages: route === 'messages',
+      watch: route === 'ci-chat' || route === 'responses',
     }
   );
 }
@@ -163,6 +165,7 @@ async function resolveDualBearer(
 
 const CI_BOT_REFUSAL = { error: 'insufficient_scope', reason: 'ci_bot_account' } as const;
 const BENCHMARK_BOT_REFUSAL = { error: 'access_denied', reason: 'benchmark_account' } as const;
+const WATCH_BOT_REFUSAL = { error: 'access_denied', reason: 'bot_account' } as const;
 
 async function getGatewayUtsAccount(
   subject: string,
@@ -228,6 +231,9 @@ async function authorizePresentedBearer(
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
   if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
+  if (bearer.kind === 'uts-watch') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, WATCH_BOT_REFUSAL);
+  }
   if (bearer.kind === 'uts-ci-bot') {
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId, CI_BOT_REFUSAL);
   }

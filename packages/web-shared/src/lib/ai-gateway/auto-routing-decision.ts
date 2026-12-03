@@ -1,5 +1,5 @@
 import {
-  AutoRoutingDecisionResponseSchema,
+  ConsumerAutoRoutingDecisionResponseSchema,
   CustomRouterErrorResponseSchema,
   detectRequiredInputModalities,
   estimateRoutingTokens,
@@ -218,7 +218,7 @@ async function postDecision(
         ? { kind: 'rejected', error: rejection.data.error }
         : { kind: 'failed' };
     }
-    const parsed = AutoRoutingDecisionResponseSchema.safeParse(await response.json());
+    const parsed = ConsumerAutoRoutingDecisionResponseSchema.safeParse(await response.json());
     if (!parsed.success) {
       outcome = 'invalid_response';
       onError('Efficient auto decision response invalid', { error: 'invalid_response' });

@@ -583,6 +583,34 @@ describe('UTS session-reader admission', () => {
     expect((await request(token, { path, overrides, headers })).response.status).toBe(403);
   });
 
+  it('admits a personal history page only under its own hydration scope', async () => {
+    const path = '/trpc/getSessionMessagesPage';
+    const overrides = { UTS_SESSION_HISTORY_HYDRATE_ACCEPT: 'true' };
+    const token = await mint({ scope: 'cloud-agent-next:session-history.hydrate' });
+    expect((await request(token, { path })).response.status).toBe(401);
+    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    vi.mocked(validateKiloToken).mockClear();
+    // Neither a passive read grant nor the message-result scope reaches hydration.
+    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    const resultToken = await mint({ scope: 'cloud-agent-next:message-result.read' });
+    expect((await request(resultToken, { path, overrides })).response.status).toBe(403);
+    const orgToken = await mint({
+      scope: 'cloud-agent-next:session-history.hydrate',
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    const headers = { 'x-kilocode-organizationid': '11111111-1111-4111-8111-111111111111' };
+    expect((await request(token, { path, overrides, headers })).response.status).toBe(403);
+    const { response, secret } = await request(token, { path, overrides });
+    expect(await response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
   it('dispatches by the token tenant when both message-result switches are on', async () => {
     const path = '/trpc/getMessageResult';
     const overrides = {

@@ -19,6 +19,21 @@ vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
 const trpcMock = vi.hoisted(() => ({
   revokeCurrentDeviceSession: { mutate: vi.fn() },
+  // Each looked-up token names one owned row at version 1.
+  lookupDeliveryRegistrations: {
+    query: vi.fn(async (input: { expoToken?: string; activityTokens?: string[] }) => {
+      await Promise.resolve();
+      return {
+        expo: input.expoToken === undefined ? null : { id: input.expoToken, updatedAt: '1' },
+        activity: (input.activityTokens ?? []).map(token => ({
+          id: token,
+          updatedAt: '1',
+          token,
+          sessionId: null,
+        })),
+      };
+    }),
+  },
   unregisterPushToken: { mutate: vi.fn() },
   unregisterActivityToken: { mutate: vi.fn() },
 }));
@@ -31,6 +46,7 @@ const deliveryMock = vi.hoisted(() => ({
 vi.mock('@/lib/trpc', () => ({
   trpcClient: { user: trpcMock },
 }));
+vi.mock('./delivery-journal', () => ({ journalDeliveryVersions: async () => false }));
 
 vi.mock('@/lib/glanceable/sink-registry', () => ({
   getGlanceableDelivery: () => deliveryMock,
@@ -75,6 +91,8 @@ import {
 } from '@/lib/auth/logout-reconciliation';
 import { getDevicePushTokenOutcome } from '@/lib/notifications';
 import { getActiveToken } from '@/lib/auth/token-owner';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { queryClient } from '@/lib/query-client';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 /* eslint-enable import/first */
@@ -132,6 +150,7 @@ function pushOutcome(kind: 'token' | 'none' | 'lookup-failed', token?: string): 
 // The store reports are claimed per process, so every case starts unclaimed.
 beforeEach(() => {
   forgetUnreadableStoreReports();
+  setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
 });
 
 describe('readLogoutCleanupStore', () => {

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 
 import {
@@ -29,14 +31,18 @@ const mocks = vi.hoisted(() => ({
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
 
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: {
-    user: {
-      registerActivityToken: { mutate: mocks.register },
-      unregisterActivityToken: { mutate: mocks.unregister },
+vi.mock('@/lib/trpc', async () => {
+  const { versionedDeliveryWire } = await import('./versioned-delivery-wire.test-helpers');
+  return {
+    trpcClient: {
+      user: {
+        registerActivityToken: { mutate: mocks.register },
+        ...versionedDeliveryWire(mocks.unregister, () => ['session-1']),
+      },
     },
-  },
-}));
+  };
+});
+vi.mock('@/lib/auth/delivery-journal', () => ({ journalDeliveryVersions: async () => false }));
 
 vi.mock('@/lib/auth/logout-reconciliation', () => ({
   attemptLogoutReconciliation: () => Promise.resolve(),
@@ -75,6 +81,7 @@ beforeEach(() => {
   resetTokenMutationQueue();
   setAndroidSessionScope(CTX);
   _setDevicePushTokenReaderForTests(() => Promise.resolve(mocks.deviceToken));
+  setManagedAuthOwner({ kind: 'account', userId: CTX.userId, epoch: currentAuthEpoch() });
 });
 
 describe('releasing a row written by an earlier process', () => {

@@ -41,14 +41,18 @@ vi.mock('@/lib/auth/logout-cleanup', () => ({
     await getGlanceableDelivery().unregisterTokens(lifetime, activityToken);
   },
 }));
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: {
-    user: {
-      registerActivityToken: trpcMock.registerActivityToken,
-      unregisterActivityToken: trpcMock.unregisterActivityToken,
+vi.mock('@/lib/trpc', async () => {
+  const { versionedDeliveryWire } = await import('./versioned-delivery-wire.test-helpers');
+  return {
+    trpcClient: {
+      user: {
+        registerActivityToken: trpcMock.registerActivityToken,
+        ...versionedDeliveryWire(trpcMock.unregisterActivityToken.mutate, () => ['session-1']),
+      },
     },
-  },
-}));
+  };
+});
+vi.mock('@/lib/auth/delivery-journal', () => ({ journalDeliveryVersions: async () => false }));
 vi.mock('expo-widgets', () => ({
   addPushToStartTokenListener: (
     listener: (event: { activityPushToStartToken: string }) => void
@@ -173,6 +177,7 @@ describe('delivery registerTokens', () => {
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     _resetLiveActivitySwitchForTests();
     setSignOutTeardownActive(false);
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     setActiveToken('access-1', null);
     setNotificationPermissionGrantedValue(true);
   });
@@ -1322,6 +1327,7 @@ describe('delivery session card tokens', () => {
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     setSignOutTeardownActive(false);
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     setActiveToken('access-1', null);
   });
 

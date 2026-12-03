@@ -1,7 +1,8 @@
 /* eslint-disable max-lines -- Android token ordering and reconnect recovery share the transport fixture */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { restoreFollowedSessionCardsFromStorage } from '@/glanceable-android/session-follow-storage';
 import { _setStoredContextReaderForTests } from '@/glanceable-android/session-stored-context';
 
@@ -51,14 +52,18 @@ vi.mock('@/glanceable-android/count-format', () => ({
   formatGlanceableCount: String,
 }));
 
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: {
-    user: {
-      registerActivityToken: { mutate: mocks.register },
-      unregisterActivityToken: { mutate: mocks.unregister },
+vi.mock('@/lib/trpc', async () => {
+  const { versionedDeliveryWire } = await import('./versioned-delivery-wire.test-helpers');
+  return {
+    trpcClient: {
+      user: {
+        registerActivityToken: { mutate: mocks.register },
+        ...versionedDeliveryWire(mocks.unregister, () => ['session-1', 'session-9']),
+      },
     },
-  },
-}));
+  };
+});
+vi.mock('@/lib/auth/delivery-journal', () => ({ journalDeliveryVersions: async () => false }));
 
 vi.mock('@/lib/auth/logout-reconciliation', () => ({
   attemptLogoutReconciliation: vi.fn(async () => {
@@ -95,6 +100,7 @@ beforeEach(() => {
     await Promise.resolve();
     return mocks.deviceToken;
   });
+  setManagedAuthOwner({ kind: 'account', userId: CTX.userId, epoch: currentAuthEpoch() });
 });
 
 describe('registerAndroidSessionToken', () => {

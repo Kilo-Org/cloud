@@ -17,7 +17,11 @@ export const LEGACY_CAPABILITY_PREFIX = {
 } as const;
 
 export const ACCEPTED_CAPABILITY_PREFIXES = {
-  github: [LEGACY_CAPABILITY_PREFIX.github, CURRENT_CAPABILITY_PREFIX.github],
+  github: [
+    LEGACY_CAPABILITY_PREFIX.github,
+    CURRENT_CAPABILITY_PREFIX.github,
+    GITHUB_TASK_CAPABILITY_PREFIX,
+  ],
   gitlab: [LEGACY_CAPABILITY_PREFIX.gitlab, CURRENT_CAPABILITY_PREFIX.gitlab],
   bitbucket: [CURRENT_CAPABILITY_PREFIX.bitbucket],
 } as const satisfies Record<CapabilityPurpose, readonly string[]>;

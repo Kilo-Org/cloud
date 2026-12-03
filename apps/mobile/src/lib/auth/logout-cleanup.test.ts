@@ -1025,11 +1025,8 @@ describe('unregisterActivityTokensAndTombstone', () => {
         needsActivityUnregister: true,
         activityTokens: ['later-activity'],
       });
-      if (!pushSucceeds) {
-        expect(await storedRecordFor('u1')).toMatchObject({
-          pushTokens: ['push-1'],
-        });
-      }
+      // A failed push retire leaves its exact version in the journal, not the record.
+      expect(await storedRecordFor('u1')).toMatchObject({ pushTokens: [] });
       expect(await attemptLogoutReconciliation('u1')).toEqual({ kind: 'spacing-skipped' });
       await expect(hasPendingActivityUnregister('u1')).resolves.toBe(true);
     }

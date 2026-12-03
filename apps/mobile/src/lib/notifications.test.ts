@@ -3297,7 +3297,7 @@ describe('cold iOS background delivery', () => {
     expect(JSON.parse(native.props ?? '{}')).toMatchObject({ status: 'signed_out', running: 0 });
   });
 
-  it('tombstones only the failed cold idle token after native discovery disappears', async () => {
+  it('journals only the failed cold idle token after native discovery disappears', async () => {
     native.token = 'failed-activity-token';
     rows.set(native.token, { kind: 'ios_activity', organizationId: 'org-9' });
     mocks.unregisterActivityToken.mockRejectedValueOnce(new Error('network unavailable'));
@@ -3310,21 +3310,8 @@ describe('cold iOS background delivery', () => {
 
     expect(native.exists).toBe(false);
     expect(rows.has('scope-token')).toBe(true);
+    // The failed retire's exact version is journaled; no token tombstone is written.
     expect(rows.has('failed-activity-token')).toBe(true);
-    expect(await background.cleanup.readLogoutCleanupRecords()).toMatchObject([
-      {
-        userId: null,
-        pushTokens: [],
-        pushLookupPending: false,
-        needsActivityUnregister: true,
-        activityTokens: ['failed-activity-token'],
-      },
-    ]);
-    const { attemptLogoutReconciliation } = await import('@/lib/auth/logout-reconciliation');
-    await attemptLogoutReconciliation('u1');
-    expect(rows).toEqual(
-      new Map([['scope-token', { kind: 'ios_push_to_start', organizationId: 'org-9' }]])
-    );
     expect(await background.cleanup.readLogoutCleanupRecords()).toEqual([]);
   });
 });

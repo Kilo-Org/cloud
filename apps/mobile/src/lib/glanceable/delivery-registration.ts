@@ -5,7 +5,7 @@ import { addPushToStartTokenListener } from 'expo-widgets';
 
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { backgroundDeliveryOwner, type DeliveryOwner } from '@/lib/auth/delivery-versions';
+import { backgroundDeliveryOwner } from '@/lib/auth/delivery-versions';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import {
   attemptLogoutReconciliation,

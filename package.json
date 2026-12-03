@@ -11,7 +11,7 @@
     "typecheck": "scripts/typecheck-all.sh",
     "build": "pnpm --filter web build",
     "test": "pnpm --filter web test && pnpm run test:scripts",
-    "test:scripts": "pnpm run test:web-rewrites && pnpm run test:dev-local && pnpm run test:oxlint-plugins && pnpm run test:mobile-artifacts && pnpm run test:mobile-sbom && pnpm run test:kilo-app-release && pnpm run test:kilo-mcp-release && pnpm run test:kilo-extension-release && pnpm run test:validate && pnpm run test:secrets-migration",
+    "test:scripts": "pnpm run test:web-rewrites && node --test scripts/check-permission-policy-etag.test.mjs && pnpm run test:dev-local && pnpm run test:oxlint-plugins && pnpm run test:mobile-artifacts && pnpm run test:mobile-sbom && pnpm run test:kilo-app-release && pnpm run test:kilo-mcp-release && pnpm run test:kilo-extension-release && pnpm run test:validate && pnpm run test:secrets-migration",
     "test:web-rewrites": "node --test apps/web/ai-gateway-rewrites.test.mjs",
     "test:oxlint-plugins": "tsx --test tools/oxlint/anti-slop/test/*.test.ts",
     "test:setup-smoke": "pnpm --filter web run test:setup-smoke",

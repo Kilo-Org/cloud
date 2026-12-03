@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
@@ -163,9 +164,11 @@ function makeService(extra: Record<string, unknown> = {}) {
     HYPERDRIVE: { connectionString: 'postgres://test' },
     USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
     USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
-    USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
+    STS: testSts({
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(activePrivateKey).toString('base64'),
+      GITHUB_APP_CLIENT_SECRET: 'client-secret',
+    }),
     GITHUB_APP_CLIENT_ID: 'client-id',
-    GITHUB_APP_CLIENT_SECRET: 'client-secret',
     ...extra,
   } as unknown as CloudflareEnv);
 }
@@ -413,7 +416,7 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
   it('classifies missing private-key configuration separately', async () => {
     await expect(
-      makeService({ USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: undefined }).selectUserAuthorization({
+      makeService({ STS: testSts({}) }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
       })
@@ -428,7 +431,9 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
     await expect(
       makeService({
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
+        STS: testSts({
+          USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
+        }),
       }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',

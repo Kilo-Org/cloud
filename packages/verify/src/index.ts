@@ -5,6 +5,7 @@ export {
   inspectBearerScope,
   type AcceptsPats,
   type BearerInspection,
+  type BrowserSessionCheckContext,
   type BrowserSessionRecord,
   type Caller,
   type IssuerKind,

@@ -6,6 +6,7 @@ import {
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
   AuthorityKindSchema,
+  GuidedAccountImportRequestSchema,
   type SubjectOperation,
   type SubjectOperationAnswer,
   type SubjectOperationResult,
@@ -374,14 +375,19 @@ export async function handleInternalRequest(
   }
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   if (route.kind === 'import') {
-    const parsed = AccountImportRequestSchema.safeParse(body);
-    if (!parsed.success) return invalidRequest();
     const requestedMode = request.headers.get(UTS_IMPORT_REPLAY_HEADER);
+    const ordinary = AccountImportRequestSchema.safeParse(body).data;
+    const guided =
+      ordinary === undefined && requestedMode !== null
+        ? GuidedAccountImportRequestSchema.safeParse(body).data
+        : undefined;
+    const snapshot = ordinary ?? guided;
+    if (snapshot === undefined) return invalidRequest();
     let replayMode: typeof UTS_EXACT_IMPORT_REPLAY | typeof UTS_EXACT_MAILBOX_REPLAY | undefined;
     if (requestedMode !== null) {
       if (requestedMode === UTS_EXACT_IMPORT_REPLAY) {
         if (
-          !parsed.data.verified_identities.some(
+          !snapshot.verified_identities.some(
             identity => identity.legacy_provider_subject !== undefined
           )
         )
@@ -389,8 +395,8 @@ export async function handleInternalRequest(
         replayMode = requestedMode;
       } else if (requestedMode === UTS_EXACT_MAILBOX_REPLAY) {
         if (
-          parsed.data.passkeys.length === 0 &&
-          !parsed.data.verified_identities.some(
+          snapshot.passkeys.length === 0 &&
+          !snapshot.verified_identities.some(
             identity => identity.provider !== 'email' && identity.provider !== 'workos'
           )
         )
@@ -401,11 +407,15 @@ export async function handleInternalRequest(
       }
       if (!deps.guidedReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     }
-    const pinned = accountCanaryAdmits(deps.canary, parsed.data.app_user_id);
+    const guidedImport = guided?.guided_import;
+    const pinned = accountCanaryAdmits(deps.canary, snapshot.app_user_id);
     if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
       if (!deps.bulk) return bulkNotReady();
       return importResponse(
-        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload, { replayMode })
+        await runAccountImport(deps.bulk.subjects, snapshot, check.workload, {
+          replayMode,
+          guidedImport,
+        })
       );
     }
     if (!pinned) {
@@ -413,9 +423,10 @@ export async function handleInternalRequest(
       return accountCanaryRefused();
     }
     return importResponse(
-      await runAccountImport(deps.subjects, parsed.data, check.workload, {
+      await runAccountImport(deps.subjects, snapshot, check.workload, {
         enforceSsoPolicy: deps.importSsoPolicyEnabled,
         replayMode,
+        guidedImport,
       })
     );
   }

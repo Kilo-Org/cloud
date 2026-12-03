@@ -57,8 +57,6 @@
     "CF_CLICKHOUSE_URL": "https://api.cloudflare.com/client/v4/accounts/e115e769bcdd4c3d66af59d3332cb394/analytics_engine/sql",
     "CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "GF_SERVER_ROOT_URL": "https://ops.kiloapps.io/",
-    // The completed cutover no longer compares the retained Store values on Grafana admission.
-    "SECRETS_COMPARE_ENABLED": "false",
   },
 
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is what

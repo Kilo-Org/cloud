@@ -1,5 +1,9 @@
 import { GitHubIdentityConflictError } from '@kilocode/db/github-identity';
-import { LOCAL_STS_ISSUER, STS_GIT_TOKEN_SERVICE_ROUTES, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_GIT_TOKEN_SERVICE_ROUTES,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import {
   GIT_TOKEN_USER_ASSERTION_HEADER,

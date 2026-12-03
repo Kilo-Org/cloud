@@ -5,7 +5,11 @@ import { captureException } from '@sentry/nextjs';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, user_github_app_tokens, user_github_forge_grants } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  user_github_app_tokens,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
 import { githubUserTokenIssuer } from './forge-grant';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
 import {

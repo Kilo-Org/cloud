@@ -148,8 +148,6 @@ export async function admitSandboxGrant(input: {
   sessionId: string;
   authorization: RuntimeAuthorization;
   allocationId: string;
-  /** Whether this call may reserve a new key; a replay of the recorded grant needs no reserve. */
-  mayReserve?: () => boolean;
   now?: number;
 }): Promise<{ sessionKey: string } | 'refused' | 'unavailable'> {
   const now = input.now ?? Date.now();
@@ -175,7 +173,6 @@ export async function admitSandboxGrant(input: {
     (binding.expiresAt === null || binding.expiresAt > now);
   if (same && binding !== null && binding.grantId !== null) return { sessionKey: binding.sessionKey };
   if (!same || binding === null) {
-    if (input.mayReserve?.() === false) return 'unavailable';
     // Reserve a fresh key, and keep any earlier grant for its end, before UTS is asked.
     const retiring = state.current === null ? state.retiring : [...state.retiring, state.current];
     binding = {

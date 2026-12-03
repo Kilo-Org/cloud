@@ -14,7 +14,7 @@ import {
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import { decodeJwt } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { openMessages } from '../../src/control-plane/session/messages.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
@@ -43,6 +43,9 @@ const GATEWAY_SCOPE = 'kilo-gateway:inference';
 function b64url(value: string): string {
   return btoa(value).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
+
+/** The route attempt a test frame is for; the Sandbox DO sends its prepare attempt id. */
+const ATTEMPT = { attemptId: 'attempt_1' } as const;
 
 const fence = (allocationId: string) =>
   ({
@@ -181,7 +184,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     const { stub, peer, state } = await launch();
 
     // Allocation admission writes the grant before the handle exists.
-    const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     expect(typeof handle).toBe('string');
     if (typeof handle !== 'string') return;
     const first = (await state())?.current;
@@ -189,7 +192,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     if (!first) return;
 
     // A replay of the same allocation keeps the grant.
-    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     expect((await state())?.current?.grantId).toBe(first.grantId);
 
     // The broker's gateway credential is a UTS token minted from that grant.
@@ -216,7 +219,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     ).resolves.toBeNull();
 
     // A new allocation supersedes the grant; the old one ends at UTS.
-    const second = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_2'));
+    const second = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_2'), { attemptId: 'attempt_2' });
     expect(typeof second).toBe('string');
     const superseded = await state();
     expect(superseded?.current?.grantId).not.toBe(first.grantId);
@@ -260,7 +263,7 @@ describe('C5 sandbox grant through the Session DO', () => {
 
   it('gives a blocked owner a terminal refusal and no handle', async () => {
     const { stub, state } = await launch(BLOCKED_OWNER);
-    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'))).resolves.toEqual({
+    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT)).resolves.toEqual({
       type: 'denied',
       reason: 'issuer_refused',
     });
@@ -269,7 +272,7 @@ describe('C5 sandbox grant through the Session DO', () => {
 
   it('ends the grant before deleting the session, and refuses the delete while UTS is unreachable', async () => {
     const { stub, state } = await launch();
-    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     const grantId = (await state())?.current?.grantId;
     expect(grantId).toBeDefined();
     if (!grantId) return;
@@ -421,11 +424,17 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(JSON.stringify(prepare.credentials)).not.toContain(grantId);
     expect(JSON.stringify(prepare.credentials)).not.toContain(kiloToken);
 
-    // A stop with newer queued work still ends the stopped allocation's grant.
+    // A stop retires this attempt; newer queued work still ends the stopped allocation's grant.
+    const sandboxStatus = await sandbox.status({ sessionId });
+    const attemptId =
+      sandboxStatus.view.state === 'unknown' ? undefined : sandboxStatus.view.attemptId;
+    expect(attemptId).toEqual(expect.any(String));
+    if (attemptId === undefined) return;
     await runInDurableObject(session, async instance => {
       expect(openMessages(Reflect.get(instance, 'messages'))).not.toEqual([]);
       await Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
-        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, 0]),
+        () =>
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, 0, attemptId]),
       ]);
     });
     const stopped = await runInDurableObject(session, (_instance, state) =>
@@ -434,20 +443,34 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(stopped?.current).toBeNull();
     expect(await utsMints(grantId)).toBe(403);
 
-    // That newer work is admitted after the stop, so a genuinely newer allocation gets a grant.
-    const newer = await session.issueRuntimeCredentialProxyGrant({
+    // A late frame of the stopped attempt on the same shared allocation and connection is refused,
+    // although a newer message is queued, and reserves nothing.
+    const sharedFence = {
       plane: 'control',
-      allocationId: 'alloc_newer',
-      providerInstanceId: 'provider_newer',
-      connectionId: 'connection_newer',
-      connectionOrdinal: 2,
-      wrapperInstanceId: 'wr_newer',
+      allocationId,
+      providerInstanceId: 'provider_shared',
+      connectionId: 'connection_shared',
+      connectionOrdinal: 1,
+      wrapperInstanceId: 'wr_c5',
+    } as const;
+    await expect(
+      session.issueRuntimeCredentialProxyGrant(sharedFence, { attemptId })
+    ).resolves.toBeNull();
+    const refused = await runInDurableObject(session, (_instance, state) =>
+      state.storage.get<GrantState & { generation: number }>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(refused?.current).toBeNull();
+    expect(refused?.generation).toBe(1);
+
+    // A legitimate newer attempt on that same allocation and connection gets a grant.
+    const newer = await session.issueRuntimeCredentialProxyGrant(sharedFence, {
+      attemptId: `${attemptId}_newer`,
     });
     expect(typeof newer).toBe('string');
     const admitted = await runInDurableObject(session, (_instance, state) =>
       state.storage.get<GrantState>(UTS_SANDBOX_GRANT_KEY)
     );
-    expect(admitted?.current).toMatchObject({ allocationId: 'alloc_newer' });
+    expect(admitted?.current).toMatchObject({ allocationId });
     const newerGrant = admitted?.current?.grantId;
     expect(newerGrant ? await utsMints(newerGrant) : null).toBe(200);
   });
@@ -464,7 +487,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     await runInDurableObject(stub, instance => {
       Object.assign(instance.env, { STS: gated });
     });
-    const issued = stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    const issued = stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     // The reservation is stored before UTS is asked.
     await waitFor(async () => expect((await state())?.current).toMatchObject({ grantId: null }));
     const stopped = runInDurableObject(stub, instance =>
@@ -485,7 +508,7 @@ describe('C5 sandbox grant through the Session DO', () => {
   it('ends the grant before a worktree delete, and refuses it while UTS is unreachable', async () => {
     const worktreeId = `worktree_${crypto.randomUUID()}`;
     const { stub, state } = await launch(GRANT_OWNER, worktreeId);
-    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     const grantId = (await state())?.current?.grantId;
     expect(grantId).toEqual(expect.any(String));
     if (!grantId) return;
@@ -508,7 +531,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     await runInDurableObject(stub, instance => {
       Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'uts' });
     });
-    const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     expect(typeof handle).toBe('string');
     if (typeof handle !== 'string') return;
     const current = (await state())?.current;
@@ -522,7 +545,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(served && 'token' in served ? decodeJwt(served.token).sid : null).toBe(current?.grantId);
 
     // The Sandbox DO's ready-route refresh reissues through the same call; it names the same key.
-    const refreshed = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    const refreshed = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     expect(typeof refreshed === 'string' ? decodeJwt(refreshed).sandboxSessionKey : null).toBe(
       decodeJwt(handle).sandboxSessionKey
     );
@@ -541,7 +564,7 @@ describe('C5 sandbox grant through the Session DO', () => {
 
   it('keeps an end the issuer refuses queued, and retires the key once UTS answers 204', async () => {
     const { stub, state } = await launch();
-    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     const grantId = (await state())?.current?.grantId;
     expect(grantId).toEqual(expect.any(String));
     if (!grantId) return;
@@ -592,9 +615,13 @@ describe('C5 sandbox grant through the Session DO', () => {
         Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [work]);
       const blocked = enqueue(() => held);
       const stopped = enqueue(() =>
-        Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()])
+        Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [
+          1,
+          Date.now(),
+          ATTEMPT.attemptId,
+        ])
       );
-      const call = instance.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+      const call = instance.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
       release();
       await blocked;
       await stopped;
@@ -613,20 +640,52 @@ describe('C5 sandbox grant through the Session DO', () => {
 
   it('reserves nothing for a stale frame of the stopped allocation that arrives after the stop', async () => {
     const { stub, state } = await launch();
-    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
-        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+        () =>
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [
+            1,
+            Date.now(),
+            ATTEMPT.attemptId,
+          ]),
       ])
     );
     const stopped = await runInDurableObject(stub, (_instance, storage) =>
       storage.storage.get<{ generation: number }>(UTS_SANDBOX_GRANT_KEY)
     );
-    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'))).resolves.toBeNull();
+    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT)).resolves.toBeNull();
     const after = await runInDurableObject(stub, (_instance, storage) =>
       storage.storage.get<{ generation: number }>(UTS_SANDBOX_GRANT_KEY)
     );
     expect(after?.generation).toBe(stopped?.generation);
     expect((await state())?.current).toBeNull();
+  });
+
+  it('reads the fence first and mints one gateway token per request', async () => {
+    const { stub, peer } = await launch();
+    const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
+    if (typeof handle !== 'string') throw new Error('expected a handle');
+    peer.runtimeCredentialProxyFence = fence('alloc_1');
+    const order: string[] = [];
+    const readFence = peer.getRuntimeCredentialProxyFence.bind(peer);
+    peer.getRuntimeCredentialProxyFence = async (...args) => {
+      order.push('fence');
+      return readFence(...args);
+    };
+    const realFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/internal/sandbox-tokens')) order.push('mint');
+      return realFetch(input, init);
+    });
+    try {
+      const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
+      expect(served && 'token' in served).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(order[0]).toBe('fence');
+    expect(order.filter(step => step === 'mint')).toHaveLength(1);
   });
 });

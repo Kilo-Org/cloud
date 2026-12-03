@@ -53,6 +53,9 @@ export type RuntimeProxyGrantDenial =
 
 export type RuntimeProxyGrantIssuance = string | RuntimeProxyGrantDenial | null;
 
+/** The issuance context the Sandbox DO sends with each handle request; not part of the handle. */
+export type RuntimeProxyIssuance = { attemptId: string };
+
 export type RuntimeProxyCredential = {
   token: string;
   organizationId?: string;
@@ -354,6 +357,11 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   authorization: () => Promise<RuntimeAuthorization | null>;
   fence: () => Promise<RuntimeProxyFence | null>;
   token: (secret: string, beforeRenew: () => Promise<boolean>) => Promise<string | null>;
+  /**
+   * The token is minted fresh for this request (a C5 sandbox grant destination): the fence is read
+   * before it, and the request mints exactly once and reuses that token.
+   */
+  mintsPerRequest?: boolean;
   now?: number;
 }): Promise<RuntimeProxyCredential | null> {
   const now = input.now ?? Date.now();
@@ -425,6 +433,10 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     return renewalStarted;
   };
   const readToken = () => input.token(secret, beforeRenew);
+  if (input.mintsPerRequest) {
+    grantFence = readGrantFence();
+    if (!(await grantFence)) return null;
+  }
   const backingToken = await readToken().catch(async (error: unknown) => {
     if (grantFence) throw error;
     grantFence = readGrantFence();
@@ -442,7 +454,7 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     context: current,
     token: backingToken,
     now,
-    renew: async () => (await readToken()) ?? '',
+    renew: input.mintsPerRequest ? async () => backingToken : async () => (await readToken()) ?? '',
   });
   if (!resolved?.token) return reject('resolve', { metadata, fence });
 

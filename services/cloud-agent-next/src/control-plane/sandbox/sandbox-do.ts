@@ -236,7 +236,10 @@ import {
   selectScopeHandleCandidates,
 } from './scope-handle-resolution.js';
 import { buildScopeGrantView, type ScopeGrantView } from './scope-view.js';
-import type { RuntimeProxyGrantIssuance } from '../../runtime-credential-proxy-rpc.js';
+import type {
+  RuntimeProxyGrantIssuance,
+  RuntimeProxyIssuance,
+} from '../../runtime-credential-proxy-rpc.js';
 import { readScopeGrantView } from './scope-view-store.js';
 import {
   SANDBOX_CONTROL_ATTACH_TIMEOUT_MS,
@@ -763,7 +766,9 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
    * never calls back into this DO's queue.
    */
   issueRuntimeCredentialProxyGrant(
-    fence: ControlRuntimeCredentialProxyFence
+    fence: ControlRuntimeCredentialProxyFence,
+    /** The route attempt the handle is for; the Session DO admits no attempt a Stop retired. */
+    issuance?: RuntimeProxyIssuance
   ): Promise<RuntimeProxyGrantIssuance>;
   /**
    * Renews this member's own backing token without matching the caller's handle
@@ -1054,7 +1059,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ControlPlaneSessionPeer,
     ControlRuntimeCredentialProxyFence
   >(
-    (peer, fence) => this.mintRuntimeProxyGrant(peer, fence),
+    (peer, fence, attemptId) => this.mintRuntimeProxyGrant(peer, fence, attemptId),
     handle => this.runtimeProxyHandleClaims(handle)
   );
   /**
@@ -4482,7 +4487,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };
     }
-    const minted = await this.canonicalHandleMints.direct(peer, fence);
+    const candidateAttempt = routes.find(route => route.sessionId === candidate.sessionId)?.attemptId;
+    if (candidateAttempt === undefined) {
+      this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
+      return { grant, adopted: true };
+    }
+    const minted = await this.canonicalHandleMints.direct(peer, fence, candidateAttempt);
     if (minted !== null && 'type' in minted) {
       this.logScopeHandleMaintenance(grant.scopeId, 'runtime_authorization_denied');
       return { grant, adopted: true };
@@ -5365,7 +5375,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (originalDeadline === null || originalDeadline <= Date.now()) continue;
       const retryRoute = { sessionId: route.sessionId, deadline: originalDeadline };
       const peer = this.sessionPeerFor(ownerId, route.sessionId);
-      const handle = peer === null ? null : await this.mintRuntimeProxyGrant(peer, fence);
+      const handle =
+        peer === null ? null : await this.mintRuntimeProxyGrant(peer, fence, route.attemptId);
       if (handle === null) {
         nextRetry.push(retryRoute);
         continue;
@@ -5443,7 +5454,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     } else {
       // Fence-keyed and idempotent: the same allocation/wrapper returns the same
       // persisted grant, a restart or reallocation returns a new one.
-      const handle = await this.mintRuntimeProxyGrant(peer, fence);
+      const handle = await this.mintRuntimeProxyGrant(peer, fence, attemptId);
       if (typeof handle !== 'string') {
         await this.failPrepareAttempt(
           sessionId,
@@ -5517,9 +5528,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const canonical = await this.selectCanonicalForScope(grant, fence, sessionId);
     const needsMint = canonical === null || !canonical.usable || canonical.exp - now < threshold;
     const mintKey = canonicalMintKey(scopeGrantId(grant), fence);
-    let candidate = needsMint ? await this.canonicalHandleMints.shared(mintKey, peer, fence) : null;
+    let candidate = needsMint
+      ? await this.canonicalHandleMints.shared(mintKey, peer, fence, attemptId)
+      : null;
     if (needsMint && candidate === null) {
-      const own = await this.canonicalHandleMints.direct(peer, fence);
+      const own = await this.canonicalHandleMints.direct(peer, fence, attemptId);
       candidate = own !== null && 'handle' in own ? own : null;
     }
     let claim = await this.claimAdoptedScopeHandle({
@@ -5533,7 +5546,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (claim.kind === 'per-session') return 'per-session';
     let failureStage: 'runtime_authorization_denied' | undefined;
     if (claim.kind === 'remint') {
-      const own = await this.canonicalHandleMints.direct(peer, fence);
+      const own = await this.canonicalHandleMints.direct(peer, fence, attemptId);
       claim = await this.claimAdoptedScopeHandle({
         sessionId,
         attemptId,
@@ -5923,11 +5936,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   /** Mint one runtime proxy handle for `fence`, bounded by the grant timeout. */
   private async mintRuntimeProxyGrant(
     peer: ControlPlaneSessionPeer,
-    fence: ControlRuntimeCredentialProxyFence
+    fence: ControlRuntimeCredentialProxyFence,
+    attemptId: string
   ): Promise<RuntimeProxyGrantIssuance> {
     try {
       return await withTimeout(
-        peer.issueRuntimeCredentialProxyGrant(fence),
+        peer.issueRuntimeCredentialProxyGrant(fence, { attemptId }),
         this.grantIssueTimeoutMs(),
         'Runtime credential proxy grant issuance timed out'
       );

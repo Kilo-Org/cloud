@@ -75,6 +75,7 @@ import {
   type RuntimeProxyAuthorizationDenial,
   type RuntimeProxyCredential,
   type RuntimeProxyGrantIssuance,
+  type RuntimeProxyIssuance,
   type RuntimeProxyGrantResolution,
 } from '../../runtime-credential-proxy-rpc.js';
 import {
@@ -1602,11 +1603,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * without a confirmed authorization denial.
    */
   async issueRuntimeCredentialProxyGrant(
-    fence: ControlRuntimeCredentialProxyFence
+    fence: ControlRuntimeCredentialProxyFence,
+    issuance?: RuntimeProxyIssuance
   ): Promise<RuntimeProxyGrantIssuance> {
     await this.initialized;
-    // A stop that settles after this call began ends whatever this call could reserve.
-    const stopEpoch = this.workspaceStop.epoch;
     // Read the backing token first so metadata/authorization are read after it and
     // reflect the latest state at issuance time (parity with the legacy
     // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
@@ -1625,10 +1625,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
     let sandboxSessionKey: string | undefined;
     if (sandboxGrantSelected(this.env)) {
+      const attemptId = issuance?.attemptId;
+      if (attemptId === undefined) return null;
       const admission = await this.enqueue(async () => {
-        // Recheck in the queue: a stop or delete that ran first leaves this call nothing to admit,
-        // and the session state it reads is the state after them.
-        if (this.registration === null || this.workspaceStop.epoch !== stopEpoch) {
+        // The one fence, checked in the queue after any stop or delete queued ahead of this call:
+        // a route attempt a Stop retired admits nothing, even on an allocation a newer attempt of
+        // this session shares, and the state read below is the state after them.
+        if (this.registration === null || this.workspaceStop.attempts.includes(attemptId)) {
           return 'unavailable' as const;
         }
         metadata = await this.getMetadata();
@@ -1643,11 +1646,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           sessionId: metadata.identity.sessionId,
           authorization: authorization.data,
           allocationId: fence.allocationId,
-          // After a settled stop, only work admitted after it (an open message newer than the
-          // stop) opens a new grant, so a stale frame for the stopped allocation reserves nothing.
-          mayReserve: () =>
-            this.workspaceStop.epoch === 0 ||
-            openMessages(this.messages).some(m => m.createdAt > this.workspaceStop.at),
         });
         // A superseded allocation's grant ends now, or from the alarm, whatever this admission found.
         await this.retireSandboxGrantsNow(false);
@@ -1725,6 +1723,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           return result?.fence ?? null;
         },
         token: (secret, beforeRenew) => this.getStoredRuntimeToken(secret, target, beforeRenew),
+        mintsPerRequest: sandboxGrantScope(this.env, target) !== null,
       });
     } catch (error) {
       const fenceOutcome = classifyRuntimeProxyFenceError(error);
@@ -2312,6 +2311,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     stopAt: number,
     retiredAttemptId?: string
   ): Promise<boolean> {
+    // The stopped attempt is retired whether or not this epoch was already applied, so no late
+    // frame of it can admit a sandbox grant.
+    if (retiredAttemptId !== undefined) await this.rememberStoppedAttempt(retiredAttemptId);
     if (stopEpoch <= this.workspaceStop.epoch) return false;
     const newerIntent = openMessages(this.messages).some(message => message.createdAt > stopAt);
     this.workspaceStop = {

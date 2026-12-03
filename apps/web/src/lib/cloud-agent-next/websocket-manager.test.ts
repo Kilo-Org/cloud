@@ -259,7 +259,7 @@ describe('cloud-agent-next websocket-manager', () => {
     expect(third.searchParams.get('ticket')).toBe('replacement-2');
     expect(third.searchParams.get('fromId')).toBe('2269');
     socketAt(2).simulateClose(1006);
-    await jest.advanceTimersByTimeAsync(4000);
+    await jest.advanceTimersByTimeAsync(6000);
     expect(MockWebSocket.instances).toHaveLength(3);
     expect(manager.getState()).toMatchObject({ status: 'error', retryable: false });
   });

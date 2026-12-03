@@ -996,6 +996,7 @@ export async function releaseBrowserAuthority(
       )
     );
 }
+const ambiguousWebSignIn = Symbol('more than one pending Web sign-in to carry');
 export async function publishBrowserAuthority(
   expected: BrowserAuthority,
   operation: string,
@@ -1007,7 +1008,8 @@ export async function publishBrowserAuthority(
     expiresAt: string;
   },
   secure: boolean,
-  cookieHeader: string | null
+  cookieHeader: string | null,
+  carryWebSignIn = false
 ): Promise<readonly string[] | null> {
   const now = Date.now();
   const originalBindingExpiry = Date.parse(expected.binding_expires_at);
@@ -1068,7 +1070,31 @@ export async function publishBrowserAuthority(
         )
       )
       .returning({ generation: web_browser_authorities.generation });
+    if (row !== undefined && carryWebSignIn) {
+      // A guided previous-method proof publishes a new generation in the middle of this
+      // browser's own pending Web sign-in. Carry that one sign-in to the new generation and bind
+      // it to the proved account, so the resumed authorization can finish only as that account.
+      // Every other continuation stays at the old generation and is refused as stale.
+      const carried = await tx
+        .update(web_browser_continuations)
+        .set({ generation, facts: { expected_subject: publication.userId } })
+        .where(
+          and(
+            eq(web_browser_continuations.binding_hash, expected.binding_hash),
+            eq(web_browser_continuations.generation, expected.generation),
+            eq(web_browser_continuations.kind, 'uts_start'),
+            isNull(web_browser_continuations.user_id),
+            isNull(web_browser_continuations.facts),
+            gt(web_browser_continuations.expires_at, sql`now()`)
+          )
+        )
+        .returning({ proof: web_browser_continuations.proof_hash });
+      if (carried.length > 1) throw ambiguousWebSignIn;
+    }
     return row;
+  }).catch((error: unknown) => {
+    if (error === ambiguousWebSignIn) return undefined;
+    throw error;
   });
   if (published === undefined) return null;
   const name = `${SESSION_COOKIE_PREFIX}${generation}`;

@@ -34,6 +34,8 @@ export async function publishLegacyBrowserSignIn(
     returnPath?: string;
     providerSubject?: string;
     guidedWorkos?: GuidedWorkosBinding;
+    /** A guided previous-method proof: the browser's pending Web sign-in moves with it. */
+    guidedMove?: true;
   },
   secure: boolean
 ): Promise<Response> {
@@ -68,7 +70,8 @@ export async function publishLegacyBrowserSignIn(
       expiresAt: new Date((now + MAX_LEGACY_SESSION_SECONDS) * 1000).toISOString(),
     },
     secure,
-    request.headers.get('cookie')
+    request.headers.get('cookie'),
+    account.guidedMove === true
   );
   if (setCookies === null)
     return browserSessionResponse({ status: 503, json: { error: 'browser_session_unavailable' } });

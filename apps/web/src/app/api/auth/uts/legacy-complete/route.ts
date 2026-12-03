@@ -277,6 +277,7 @@ export async function POST(request: NextRequest): Promise<Response> {
           guidedWorkos,
           ssoSourceOrganizationId: guidedWorkos?.appOrganizationId,
           returnPath: location,
+          guidedMove: true,
         },
         secure
       );

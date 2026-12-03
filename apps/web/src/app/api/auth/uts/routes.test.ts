@@ -446,6 +446,87 @@ describe('UTS browser session routes', () => {
     expect(forged.headers.getSetCookie()).toEqual([]);
   });
 
+  describe('a guided previous-method proof in the middle of a Web sign-in', () => {
+    /** Starts a Web sign-in, then publishes the guided proof's legacy session on that binding. */
+    async function guidedProofDuringSignIn(owner: string, guidedMove: boolean) {
+      const { started, binding } = await startWithBinding();
+      const transaction = firstPair(started.headers.getSetCookie()[0]);
+      const { verifier } = JSON.parse(
+        Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+      ) as { verifier: string };
+      const state = new URL(started.headers.get('Location') ?? '').searchParams.get('state') ?? '';
+      const initial = await readBrowserAuthority(binding, false);
+      if (initial.kind !== 'initial') throw new Error('Expected an initial browser binding');
+      const operation = `guided-proof-${randomUUID()}`;
+      const { binding_hash, generation } = initial.authority;
+      if (!(await reserveBrowserAuthority(binding_hash, generation, operation, 'issue'))) {
+        throw new Error('Could not reserve the initial browser binding');
+      }
+      const [user] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, owner));
+      const proved = await publishLegacyBrowserSignIn(
+        navigation(`${APP}/api/auth/uts/legacy-complete`, { cookie: binding }),
+        initial.authority,
+        operation,
+        { user, method: 'email', isNewUser: false, ...(guidedMove ? { guidedMove } : {}) },
+        false
+      );
+      const sessionCookie = proved.headers.getSetCookie()[0];
+      if (proved.status !== 200 || !sessionCookie) throw new Error('Expected a guided session');
+      const cookie = `${binding}; ${firstPair(sessionCookie)}; ${transaction}`;
+      const challenge = createHash('sha256').update(verifier).digest('base64url');
+      const complete = (subject: string) => {
+        const query = new URLSearchParams({
+          code: uts.issueCode(subject, REDIRECT_URI, challenge),
+          state,
+          iss: uts.issuer,
+        });
+        browserSends(cookie);
+        return callback(
+          new NextRequest(`${REDIRECT_URI}?${query}`, {
+            headers: { cookie, 'sec-fetch-site': 'cross-site' },
+          })
+        );
+      };
+      return { complete, state };
+    }
+    const issuedAuthority = (response: Response) =>
+      response.headers
+        .getSetCookie()
+        .map(firstPair)
+        .filter(pair => pair.startsWith('kilo-web-authority-'));
+
+    test('the resumed sign-in finishes once as the proved account', async () => {
+      const owner = await insertTestUser();
+      const { complete, state } = await guidedProofDuringSignIn(owner.id, true);
+      const finished = await complete(owner.id);
+      expect(finished.status).toBe(303);
+      expect(finished.headers.get('Location')).toBe(`${APP}/profile`);
+      expect(issuedAuthority(finished)).toHaveLength(1);
+      expect(await readBrowserContinuation(state, 'uts_start')).toBeUndefined();
+      const replay = await complete(owner.id);
+      expect(replay.status).toBe(400);
+      expect(issuedAuthority(replay)).toEqual([]);
+    });
+
+    test('the resumed sign-in refuses a different account', async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const { complete } = await guidedProofDuringSignIn(owner.id, true);
+      const refused = await complete(other.id);
+      expect(refused.status).not.toBe(303);
+      expect(issuedAuthority(refused)).toEqual([]);
+    });
+
+    test('an ordinary legacy publication leaves the earlier sign-in stale', async () => {
+      const owner = await insertTestUser();
+      const { complete, state } = await guidedProofDuringSignIn(owner.id, false);
+      const stale = await complete(owner.id);
+      expect(stale.status).toBe(400);
+      expect(issuedAuthority(stale)).toEqual([]);
+      expect(await readBrowserContinuation(state, 'uts_start')).toBeDefined();
+    });
+  });
+
   test('recovery of an expired session starts a fresh UTS sign-in', async () => {
     const user = await insertTestUser();
     const { cookie } = await signIn(user.id);

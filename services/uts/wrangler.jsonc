@@ -49,6 +49,11 @@
     // production UTS_ACCOUNT_IMPORT_CANARY_ID pin, unset here, so this admits at most that one
     // account (README, "Single-account canary"). Staging sets no mode.
     "UTS_AUTHORITY_SYNC_MODE": "on",
+    // The D206 readiness arm's removal and hold legs, each independently revertible. Credential
+    // removals and durable subject authority holds stay paused unless their gate is on, and the arm
+    // also requires UTS_WEB_AUTHORITY_CALLERS, so both stay dormant until the Web gate is enabled.
+    "UTS_CREDENTIAL_REMOVAL_SYNC_MODE": "on",
+    "UTS_AUTHORITY_HOLD_MODE": "on",
     // The bot-token mint (src/bot-token/policy.ts) admits one caller: the benchmark Worker, for
     // its pinned bot account and organization, on the four destination scopes its split debug CLI
     // and catalog reads need. Its tokens live at most 10 minutes, the benchmark's own bound.

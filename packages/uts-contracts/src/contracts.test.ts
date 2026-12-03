@@ -112,13 +112,19 @@ describe('the development web loopback redirect', () => {
     ['a trailing slash', 'http://localhost:3000/api/auth/uts/callback/'],
     ['a query', 'http://localhost:3000/api/auth/uts/callback?x=1'],
     ['a fragment', 'http://localhost:3000/api/auth/uts/callback#x'],
-    ['a username', 'http://user@localhost:3000/api/auth/uts/callback'],
-    ['a password', 'http://user:pass@localhost:3000/api/auth/uts/callback'],
     ['a non-canonical host', 'http://LOCALHOST:3000/api/auth/uts/callback'],
     ['a dot segment', 'http://localhost:3000/api/auth/uts/../uts/callback'],
     ['a relative path', '/api/auth/uts/callback'],
   ])('rejects %s', (_name, redirect) => {
     expect(isKiloWebLoopbackRedirect(redirect)).toBe(false);
+  });
+
+  it('rejects synthetic user information in a loopback redirect', () => {
+    const redirect = new URL('http://localhost:3000/api/auth/uts/callback');
+    redirect.username = 'fixture-user';
+    expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
+    redirect.password = 'fixture-only';
+    expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
   });
 });
 

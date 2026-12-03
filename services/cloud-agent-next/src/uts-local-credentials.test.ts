@@ -1,9 +1,12 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import type { BundleResult, MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requestUtsLocalCredential } from './uts-local-credentials.js';
 import { retireSandboxGrants, UTS_SANDBOX_GRANT_KEY } from './uts-sandbox-grant.js';
 
 const sts = {
+  async getBundle(): Promise<BundleResult> {
+    return { status: 'unavailable', reason: 'internal', retryAfterSeconds: 1 };
+  },
   async mintTokens(request: MintRequest): Promise<MintResult> {
     return {
       status: 'ok',

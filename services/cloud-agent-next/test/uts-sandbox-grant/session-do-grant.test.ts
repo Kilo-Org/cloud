@@ -135,6 +135,8 @@ async function launch(owner = GRANT_OWNER, worktreeId?: string) {
       NEXTAUTH_SECRET: SECRET,
       ENVIRONMENT: 'development',
       SANDBOX_GRANT_ISSUER: 'uts',
+      // The env object is shared by every case; each launch starts on the legacy handle issuer.
+      RUNTIME_HANDLE_ISSUER: 'legacy',
       STS: sts,
     });
     instance.sandboxPeerFor = () => peer;
@@ -584,20 +586,21 @@ describe('C5 sandbox grant through the Session DO', () => {
   it('reserves nothing for a call that a stop settled ahead of', async () => {
     const { stub } = await launch();
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
-    // Hold the queue, queue the stop behind it, then start the call: the stop runs first.
-    const blocked = runInDurableObject(stub, instance =>
-      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [() => held])
-    );
-    const stopped = runInDurableObject(stub, instance =>
-      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
-        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
-      ])
-    );
-    const issued = stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
-    release();
-    await blocked;
-    await stopped;
-    await expect(issued).resolves.toBeNull();
+    // Inside the object, in this order: hold the queue, queue the stop behind it, start the call.
+    const issued = await runInDurableObject(stub, async instance => {
+      const enqueue = (work: () => Promise<unknown>) =>
+        Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [work]);
+      const blocked = enqueue(() => held);
+      const stopped = enqueue(() =>
+        Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()])
+      );
+      const call = instance.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+      release();
+      await blocked;
+      await stopped;
+      return await call;
+    });
+    expect(issued).toBeNull();
     const after = await runInDurableObject(stub, (_instance, storage) =>
       storage.storage.get<{ generation: number; current: unknown; retiring: unknown[] }>(
         UTS_SANDBOX_GRANT_KEY

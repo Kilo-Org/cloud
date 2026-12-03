@@ -29,6 +29,8 @@ async function sandboxGrantPending(storage: Memory) {
 }
 
 const NOW = Date.parse('2026-12-03T00:00:00Z');
+/** The expiry UTS persisted, in epoch seconds: half an hour, not the requested hour. */
+const EXPIRES = NOW / 1000 + 1800;
 const GRANT = '11111111-1111-4111-8111-111111111111';
 const NEXT = '22222222-2222-4222-8222-222222222222';
 const env = { SANDBOX_GRANT_ISSUER: 'uts' } as const;
@@ -110,7 +112,7 @@ describe('sandbox grant selection', () => {
 describe('admitSandboxGrant', () => {
   it('binds the persisted owner, authorization, allocation and original deadline', async () => {
     const storage = memory();
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     expect(
       await admit(
         storage,
@@ -135,19 +137,34 @@ describe('admitSandboxGrant', () => {
     );
   });
 
-  it('keeps the recorded grant and its expiry on replay', async () => {
+  it('keeps the recorded grant until the expiry UTS persisted, then issues again', async () => {
     const storage = memory();
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     await admit(storage, 'alloc-1');
+    const stored = await storage.get<{ current: { expiresAt: number } }>(UTS_SANDBOX_GRANT_KEY);
+    expect(stored?.current.expiresAt).toBe(EXPIRES * 1000);
     expect(await admit(storage, 'alloc-1')).toBe('admitted');
     expect(request).toHaveBeenCalledTimes(1);
+
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: NEXT, expires_at: EXPIRES + 1800 } });
+    expect(
+      await admitSandboxGrant({
+        env,
+        storage,
+        sessionId: 'session-1',
+        authorization: authorization(),
+        allocationId: 'alloc-1',
+        now: EXPIRES * 1000,
+      })
+    ).toBe('admitted');
+    expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:1' });
   });
 
   it('supersedes a new allocation under a fresh key and retires the old grant', async () => {
     const storage = memory();
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     await admit(storage, 'alloc-1');
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: NEXT } });
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: NEXT, expires_at: EXPIRES } });
     expect(await admit(storage, 'alloc-2')).toBe('admitted');
     expect(request.mock.calls[1][3]).toMatchObject({
       session_id: 'session-1:1',
@@ -162,7 +179,6 @@ describe('admitSandboxGrant', () => {
       '/internal/sandbox-grants',
       'uts:sandbox-grant.issue',
       {
-        grant_id: GRANT,
         session_id: 'session-1:0',
         authorization_id: '33333333-3333-4333-8333-333333333333',
         allocation_id: 'alloc-1',
@@ -205,7 +221,7 @@ describe('admitSandboxGrant before an answer', () => {
       return { status: 'unavailable', dispatched: true };
     });
     expect(await admit(storage, 'alloc-1')).toBe('unavailable');
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     expect(await admit(storage, 'alloc-1')).toBe('admitted');
     expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:0' });
   });
@@ -220,38 +236,44 @@ describe('admitSandboxGrant before an answer', () => {
     });
   });
 
-  it('ends a grant whose issue answer was lost by asking for it again', async () => {
-    const storage = memory();
-    request.mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
-    await admit(storage, 'alloc-1');
-    request
-      .mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } })
-      .mockResolvedValueOnce({ status: 'ok', body: null });
-    expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBeNull();
-    expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:0', sub: 'user-1' });
-    expect(request.mock.calls[2][3]).toEqual({
-      grant_id: GRANT,
-      session_id: 'session-1:0',
-      authorization_id: '33333333-3333-4333-8333-333333333333',
-      allocation_id: 'alloc-1',
-    });
-    expect(request.mock.calls[2][5]).toBe('DELETE');
-  });
+});
 
-  it('drops a lost issue that UTS confirms holds no live grant', async () => {
+describe('a lost issue answer', () => {
+  it('retires the reserved key without issuing again', async () => {
     const storage = memory();
     request.mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
     await admit(storage, 'alloc-1');
-    request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied' });
+    request.mockResolvedValueOnce({ status: 'ok', body: null });
     expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBeNull();
     expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1].slice(1)).toEqual([
+      '/internal/sandbox-grants',
+      'uts:sandbox-grant.issue',
+      {
+        session_id: 'session-1:0',
+        authorization_id: '33333333-3333-4333-8333-333333333333',
+        allocation_id: 'alloc-1',
+      },
+      undefined,
+      'DELETE',
+    ]);
+  });
+
+  it('keeps retrying an end while UTS is unreachable, however late', async () => {
+    const storage = memory();
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
+    await admit(storage, 'alloc-1');
+    request.mockResolvedValue({ status: 'unavailable', dispatched: true });
+    const late = NOW + 7 * 86_400_000;
+    expect(await retireSandboxGrants({ env, storage, all: true, now: late })).toBe(late + 60_000);
+    request.mockReset();
   });
 });
 
 describe('mintSandboxGrantToken', () => {
   async function admitted() {
     const storage = memory();
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     await admit(storage, 'alloc-1');
     return storage;
   }
@@ -276,7 +298,7 @@ describe('mintSandboxGrantToken', () => {
     ],
     ['a revoked authorization', { authorization: authorization({ state: 'revoked' }) }],
     ['no authorization', { authorization: null }],
-    ['an expired grant', { now: NOW + 3_600_000 }],
+    ['a grant past the expiry UTS persisted', { now: EXPIRES * 1000 }],
   ])('denies %s without asking UTS', async (_, patch) => {
     const storage = await admitted();
     expect(await mint(storage, patch)).toBeNull();
@@ -308,7 +330,7 @@ describe('mintSandboxGrantToken', () => {
 describe('retireSandboxGrants', () => {
   it('keeps an unconfirmed end for retry and ends it once', async () => {
     const storage = memory();
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     await admit(storage, 'alloc-1');
     request.mockResolvedValueOnce({ status: 'unavailable' });
     expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBe(NOW + 60_000);
@@ -321,7 +343,7 @@ describe('retireSandboxGrants', () => {
 
   it('keeps the end when UTS refuses the caller, and drops it once UTS finds no grant', async () => {
     const storage = memory();
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
     await admit(storage, 'alloc-1');
     request.mockResolvedValueOnce({ status: 'denied', error: 'insufficient_scope' });
     expect(await retireSandboxGrants({ env, storage, all: true, now: NOW })).toBe(NOW + 60_000);
@@ -329,22 +351,6 @@ describe('retireSandboxGrants', () => {
     expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBe(NOW + 60_000);
     request.mockResolvedValueOnce({ status: 'denied', error: 'access_denied' });
     expect(await retireSandboxGrants({ env, storage, all: false, now: NOW })).toBeNull();
-  });
-
-  it('gives up an end only after UTS has certainly expired the grant', async () => {
-    const storage = memory();
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
-    await admit(storage, 'alloc-1');
-    const expiry = NOW + 3_600_000;
-    request.mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
-    expect(
-      await retireSandboxGrants({ env, storage, all: true, now: expiry + 5 * 60_000 })
-    ).not.toBeNull();
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(
-      await retireSandboxGrants({ env, storage, all: false, now: expiry + 10 * 60_000 })
-    ).toBeNull();
-    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('does nothing without a grant', async () => {

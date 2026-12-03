@@ -37,15 +37,12 @@ const DESTINATION_SCOPES: Partial<Record<RuntimeTokenDestination, string>> = {
 const GRANT_SCOPES = [...new Set(Object.values(DESTINATION_SCOPES))].sort();
 
 const RETRY_MS = 60_000;
-/** Covers a pending issue still in flight and the clock gap between this Worker and UTS. */
-const EXPIRY_MARGIN_MS = 10 * 60_000;
 
 /**
  * One grant this session reserved. The key, account and binding are stored before UTS is asked,
- * so an issue whose answer is lost can still be found (a repeated issue answers the same grant)
- * and ended. `grantId` is null until UTS answers. `liveUntil` is when UTS ends the grant on its own
- * at the latest: the answer's arrival plus its lifetime, or for a pending issue the reservation
- * plus its lifetime and the request timeout.
+ * so an issue whose answer is lost is asked again under the same key, and its end retires the key
+ * at UTS whether or not a grant was ever written. `grantId` and `expiresAt` (the expiry UTS
+ * persisted, in milliseconds) are null until UTS answers.
  */
 const BindingSchema = z.strictObject({
   sessionKey: z.string().min(1).max(256),
@@ -54,7 +51,7 @@ const BindingSchema = z.strictObject({
   authorizationId: z.string().min(1),
   allocationId: z.string().min(1),
   grantId: z.uuid().nullable(),
-  liveUntil: z.number().int().positive(),
+  expiresAt: z.number().int().positive().nullable(),
 });
 type Binding = z.infer<typeof BindingSchema>;
 
@@ -78,7 +75,7 @@ async function readState(storage: Storage): Promise<State> {
   return parsed.success ? parsed.data : EMPTY;
 }
 
-type IssueOutcome = { grantId: string } | 'refused' | 'unavailable';
+type IssueOutcome = { grantId: string; expiresAt: number } | 'refused' | 'unavailable';
 
 /** Asks UTS for the grant of `binding`; a repeat of an issued binding answers the same grant. */
 async function issue(
@@ -108,7 +105,9 @@ async function issue(
     return answer.error === 'access_denied' ? 'refused' : 'unavailable';
   if (answer.status !== 'ok') return 'unavailable';
   const issued = SandboxGrantResponseSchema.safeParse(answer.body);
-  return issued.success ? { grantId: issued.data.grant_id } : 'unavailable';
+  return issued.success
+    ? { grantId: issued.data.grant_id, expiresAt: issued.data.expires_at * 1000 }
+    : 'unavailable';
 }
 
 export function sandboxGrantSelected(env: SandboxGrantEnv): boolean {
@@ -160,7 +159,7 @@ export async function admitSandboxGrant(input: {
     binding !== null &&
     binding.authorizationId === authorization.id &&
     binding.allocationId === input.allocationId &&
-    binding.liveUntil > now;
+    (binding.expiresAt === null || binding.expiresAt > now);
   if (same && binding?.grantId !== null) return 'admitted';
   if (!same || binding === null) {
     // Reserve a fresh key, and keep any earlier grant for its end, before UTS is asked.
@@ -172,7 +171,7 @@ export async function admitSandboxGrant(input: {
       authorizationId: authorization.id,
       allocationId: input.allocationId,
       grantId: null,
-      liveUntil: now + ttl * 1000 + EXPIRY_MARGIN_MS,
+      expiresAt: null,
     };
     state = {
       generation: state.generation + 1,
@@ -184,8 +183,6 @@ export async function admitSandboxGrant(input: {
   }
 
   const outcome = await issue(input.env, input.ctx, binding, ttl);
-  // UTS starts the lifetime when it commits, before its answer arrives.
-  const receivedAt = input.now ?? Date.now();
   if (outcome === 'unavailable') return 'unavailable';
   if (outcome === 'refused') {
     await input.storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, current: null });
@@ -193,7 +190,7 @@ export async function admitSandboxGrant(input: {
   }
   await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
     ...state,
-    current: { ...binding, grantId: outcome.grantId, liveUntil: receivedAt + ttl * 1000 },
+    current: { ...binding, ...outcome },
   });
   return 'admitted';
 }
@@ -222,7 +219,8 @@ export async function mintSandboxGrantToken(input: {
     Date.parse(authorization.delegationExpiresAt) <= now ||
     held.authorizationId !== authorization.id ||
     held.allocationId !== input.allocationId ||
-    held.liveUntil <= now
+    held.expiresAt === null ||
+    held.expiresAt <= now
   )
     return null;
   const answer = await requestUtsLocalCredential(
@@ -241,8 +239,7 @@ export async function mintSandboxGrantToken(input: {
 
 /**
  * Ends superseded grants, and with `all` the current one too. Each end is idempotent and stays
- * recorded until UTS confirms it (the end, or that no grant has the binding), or until UTS has
- * certainly expired the grant itself; the answer is the next retry time, or null when none remain.
+ * recorded until UTS confirms it; the answer is the next retry time, or null when none remain.
  */
 export async function retireSandboxGrants(input: {
   env: SandboxGrantEnv;
@@ -260,24 +257,13 @@ export async function retireSandboxGrants(input: {
   if (state.retiring.length === 0) return null;
   const left: Binding[] = [];
   for (const binding of state.retiring) {
-    if (binding.liveUntil + EXPIRY_MARGIN_MS <= now) continue;
-    let grantId = binding.grantId;
-    if (grantId === null) {
-      // The issue's answer was lost: asking again answers the grant UTS holds for this key.
-      const outcome = await issue(input.env, input.ctx, binding, UTS_SANDBOX_GRANT_MIN_TTL_SECONDS);
-      if (outcome === 'refused') continue;
-      if (outcome === 'unavailable') {
-        left.push(binding);
-        continue;
-      }
-      grantId = outcome.grantId;
-    }
+    // The end names the reserved key and binding, so it also retires a key whose issue answer was
+    // lost or never written: UTS refuses any later issue for it.
     const answer = await requestUtsLocalCredential(
       input.env,
       UTS_SANDBOX_GRANT_PATH,
       UTS_SANDBOX_GRANT_ISSUE_SCOPE,
       {
-        grant_id: grantId,
         session_id: binding.sessionKey,
         authorization_id: binding.authorizationId,
         allocation_id: binding.allocationId,
@@ -285,11 +271,11 @@ export async function retireSandboxGrants(input: {
       input.ctx,
       'DELETE'
     );
-    // 204 ended it; `access_denied` means UTS holds no grant with this binding. Anything else,
-    // a refused caller included, keeps the end for a retry.
+    // 204 retired the key; `access_denied` means the key holds another binding, never this one.
+    // Anything else, a refused caller included, keeps the end for a retry.
     const ended =
       answer.status === 'ok' || (answer.status === 'denied' && answer.error === 'access_denied');
-    if (!ended) left.push({ ...binding, grantId });
+    if (!ended) left.push(binding);
   }
   const retryAt = left.length === 0 ? null : now + RETRY_MS;
   await input.storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, retiring: left, retryAt });

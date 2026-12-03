@@ -69,6 +69,8 @@ export const KILO_API_UTS_SCOPES = {
   profileRead: `${KILO_API_AUDIENCE}:profile.read`,
   /** `GET /api/users/notifications`. */
   notificationsRead: `${KILO_API_AUDIENCE}:notifications.read`,
+  /** This mobile session's push and Live Activity registrations. */
+  deliveryManage: `${KILO_API_AUDIENCE}:delivery.manage`,
   /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
   organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
   /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */

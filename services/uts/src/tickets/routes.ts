@@ -12,6 +12,11 @@ import {
   ticketMappingOfAudience,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import {
+  SESSION_SYNC_LIVE_AUDIENCE,
+  SESSION_SYNC_LIVE_PURPOSE,
+  sessionSyncLiveResourceSchema,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { UtsConfig } from '../env';
 import { requestFirstPartyClient } from '../oauth/clients';
 import {
@@ -81,6 +86,13 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
     resourceId.status === 'present' ? UtsTicketResourceSchema.safeParse(resourceId.value) : null;
   if (ticketResource !== null && !ticketResource.success) {
     return oauthError('invalid_request', 400, 'resource_id is malformed');
+  }
+  if (
+    audience === SESSION_SYNC_LIVE_AUDIENCE &&
+    (purpose.data !== SESSION_SYNC_LIVE_PURPOSE ||
+      !sessionSyncLiveResourceSchema.safeParse(ticketResource?.data).success)
+  ) {
+    return oauthError('invalid_request', 400, 'A role-bound live socket resource is required');
   }
   // An audience the ticket mapping names (a Cloud Agent stream, say) is no scope audience. Only a
   // client its `grant` entry lists mints one, the purpose must be the mapping's, the mapping's
@@ -155,15 +167,18 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
 /**
  * The services that may redeem tickets, by the deployed name their service binding carries as
  * `props.caller`, with the audiences each may redeem for. A ticket opens one service, so a caller
- * redeems only tickets minted for its own audiences. A listed caller still redeems nothing until a
- * producer mints one of its audiences a ticket, so listing it here changes no live behaviour.
- * `test/repo` keeps every other config from binding the redeemer.
+ * redeems only tickets minted for its own audiences. Cloud Agent Next redeems its own three
+ * audiences in production and staging, and Session Sync redeems its live sockets' one-use tickets
+ * in production (staging lists no Session Sync caller); `test/repo` keeps every other config from
+ * binding the redeemer. A listed caller still redeems nothing until a producer mints one of its
+ * audiences a ticket, so listing it here changes no live behaviour.
  */
 export const TICKET_REDEEMERS: Readonly<
   Record<UtsEnvironment, Readonly<Record<string, readonly string[]>>>
 > = {
   production: {
     'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
+    'session-sync': [SESSION_SYNC_LIVE_AUDIENCE],
   },
   staging: {
     'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
@@ -171,6 +186,7 @@ export const TICKET_REDEEMERS: Readonly<
   development: {
     'uts-ticket-test': ['gateway', 'kilo-chat', 'event-service'],
     'cloud-agent-next': ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'],
+    'session-sync-local': [SESSION_SYNC_LIVE_AUDIENCE],
   },
 };
 
@@ -208,7 +224,10 @@ export async function redeemTicket(
     !parsedAudience.success ||
     !allowed.includes(parsedAudience.data) ||
     !parsedPurpose.success ||
-    !parsedResource.success
+    !parsedResource.success ||
+    (parsedAudience.data === SESSION_SYNC_LIVE_AUDIENCE &&
+      (parsedPurpose.data !== SESSION_SYNC_LIVE_PURPOSE ||
+        !sessionSyncLiveResourceSchema.safeParse(parsedResource.data).success))
   ) {
     console.error(JSON.stringify({ event: 'uts.tickets.redeem_refused', caller }));
     return { status: 'refused' };

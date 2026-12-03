@@ -2,8 +2,16 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readAiAttributionSecret } from '../../../ai-attribution/src/secrets';
-import { readAutoRoutingBenchmarkSecret } from '../../../auto-routing-benchmark/src/secrets';
-import { readAutoRoutingSecret } from '../../../auto-routing/src/secrets';
+import {
+  BINDINGS as benchmarkBindings,
+  readAutoRoutingBenchmarkSecret,
+} from '../../../auto-routing-benchmark/src/secrets';
+import { stsBinding as benchmarkSts } from '../../../auto-routing-benchmark/src/test-support/sts-bundle';
+import {
+  BINDINGS as routingBindings,
+  readAutoRoutingSecret,
+} from '../../../auto-routing/src/secrets';
+import { stsBinding as routingSts } from '../../../auto-routing/src/test-support/sts-bundle';
 import { readCodeReviewInfraSecret } from '../../../code-review-infra/src/secrets';
 import { readKiloclawBillingSecret } from '../../../kiloclaw-billing/src/secrets';
 import { readScimSyncSecret } from '../../../scim-sync/src/secrets';
@@ -232,13 +240,25 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'NEXTAUTH_SECRET',
           'AUTO_ROUTING_DECISION_SECRET',
         ],
-        read: readAutoRoutingSecret,
+        // The production reader serves only the STS bundle. The manifest binding each name maps
+        // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
+        read: async (env, name) => {
+          const value = env[routingBindings[name]];
+          if (value === undefined) throw new Error('no matching manifest binding');
+          return readAutoRoutingSecret({ STS: routingSts({ [name]: value }) }, name);
+        },
       })),
       ...(await proveWorker({
         workload: 'auto-routing-benchmark',
         configPath: 'services/auto-routing-benchmark/wrangler.jsonc',
         names: ['INTERNAL_API_SECRET', 'BOT_TOKEN_MINT_SECRET', 'OPENROUTER_API_KEY'],
-        read: readAutoRoutingBenchmarkSecret,
+        // The production reader serves only the STS bundle. The manifest binding each name maps
+        // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
+        read: async (env, name) => {
+          const value = env[benchmarkBindings[name]];
+          if (value === undefined) throw new Error('no matching manifest binding');
+          return readAutoRoutingBenchmarkSecret({ STS: benchmarkSts({ [name]: value }) }, name);
+        },
       })),
       ...(await proveWorker({
         workload: 'cloudflare-scim-sync',

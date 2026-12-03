@@ -19,7 +19,7 @@ import { z } from 'zod';
  *    cannot serve a single request without it. This database is optional, so
  *    nothing connects until an export query actually runs. `DATA_EXPORT_POSTGRES_URL`
  *    has no tracked dotenv default, so external contributors run without it.
- *    Under `SECRETS_SOURCE=sts` the URL is a runtime secret: it is read on first
+ *    Under a deployed runtime the URL is a runtime secret: it is read on first
  *    use and never from the environment.
  *
  * 2. Pool errors log and continue. `drizzle.ts` calls `process.exit(-1)` on an
@@ -99,18 +99,19 @@ function reportInvalidUrl(): void {
   );
 }
 
-const source = process.env.SECRETS_SOURCE;
+const deployedRuntime =
+  process.env.VERCEL === '1' && process.env.NEXT_PHASE !== 'phase-production-build';
 let urlResult =
-  source === undefined || source === 'env' || process.env.IS_SCRIPT === 'true'
+  !deployedRuntime || process.env.IS_SCRIPT === 'true'
     ? parseDataExportDatabaseUrl(getEnvVariable('DATA_EXPORT_POSTGRES_URL'))
     : null;
 if (urlResult && !urlResult.ok && urlResult.reason === 'invalid') reportInvalidUrl();
 
 /**
- * The URL once read, from the source of this process: the environment on `env`, or STS on `sts`,
- * where the selected read never falls back to the environment. An unset or malformed value is
- * remembered, like the environment value it replaces; a failed read is not, so a later use retries
- * it.
+ * The URL once read, from the source of this process: the environment outside a deployed
+ * runtime, or the runtime secret read in a deployment, which never falls back to the
+ * environment. An unset or malformed value is remembered, like the environment value it
+ * replaces; a failed read is not, so a later use retries it.
  */
 let urlRead: Promise<DataExportUrlResult> | null = null;
 
@@ -180,7 +181,8 @@ export async function isDataExportDbConfigured(): Promise<boolean> {
 
 /**
  * Returns the export database client, creating the pool on first use. The first use also reads the
- * URL from its source, STS under `sts`; concurrent first calls share that read and one pool.
+ * URL from its source: the runtime secret read in a deployed function, the environment at build
+ * and outside Vercel; concurrent first calls share one read and one pool.
  *
  * Rejects when the URL is unset or malformed. Callers that can degrade gracefully should gate on
  * `isDataExportDbConfigured()` first.

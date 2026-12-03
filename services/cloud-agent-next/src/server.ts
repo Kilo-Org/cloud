@@ -29,6 +29,7 @@ import {
 } from './telemetry/report-consumer.js';
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
+import { reconcilePersonalSessionDeletes } from './router/handlers/hosted-workspace-mutations.js';
 import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
@@ -1145,6 +1146,8 @@ app.use(
       utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
       utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
       utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
+      utsSessionDeleteUserId: c.get('utsSessionDeleteUserId'),
+      utsHostedWorkspaceDeleteUserId: c.get('utsHostedWorkspaceDeleteUserId'),
       botId: c.get('botId'),
       validatedSessionAccess: c.get('validatedSessionAccess'),
       request: c.req.raw,
@@ -1241,11 +1244,16 @@ const worker = {
       return;
     }
     if (OUTCOME_AGGREGATE_CRONS.has(controller.cron)) {
-      try {
-        await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);
-      } finally {
-        await runCloudAgentOpenStockCollection(env);
-      }
+      await Promise.all([
+        reconcilePersonalSessionDeletes(env),
+        (async () => {
+          try {
+            await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);
+          } finally {
+            await runCloudAgentOpenStockCollection(env);
+          }
+        })(),
+      ]);
       return;
     }
     logger.warn('Cloud Agent scheduled handler received an unrecognized cron', {

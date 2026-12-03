@@ -105,7 +105,9 @@ export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMap
 
 /** What `scope` mints, or null when it mints no browser-session ticket. */
 export function ticketMappingOfScope(scope: string): UtsTicketScopeMapping | null {
-  return Object.hasOwn(UTS_TICKET_SCOPE_MAPPING, scope) ? UTS_TICKET_SCOPE_MAPPING[scope] : null;
+  return Object.hasOwn(UTS_TICKET_SCOPE_MAPPING, scope)
+    ? (UTS_TICKET_SCOPE_MAPPING[scope] ?? null)
+    : null;
 }
 
 /** The mapping whose tickets open `audience`, or null when no mapping names it. */

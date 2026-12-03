@@ -20,6 +20,9 @@ vi.mock('../dos/SessionAccessCacheDO', () => ({
   getSessionAccessCacheDO: vi.fn(() => sessionCache),
 }));
 
+const readRetirement = vi.hoisted(() => vi.fn());
+vi.mock('./session-creation-fence', () => ({ readCommittedSessionRetirement: readRetirement }));
+
 const { resolveAccessibleKiloSession } = await import('./session-access');
 
 const env = {
@@ -29,6 +32,7 @@ const env = {
 describe('resolveAccessibleKiloSession', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    readRetirement.mockResolvedValue(false);
   });
 
   it('denies a session when the user no longer has current access', async () => {
@@ -123,6 +127,19 @@ describe('resolveAccessibleKiloSession', () => {
       })
     ).rejects.toThrow('database unavailable');
     expect(sessionCache.putValidated).not.toHaveBeenCalled();
+  });
+
+  it('does not reuse a warm admission when retirement cannot be checked', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    sessionCache.getAccess.mockResolvedValue({
+      sessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+    readRetirement.mockRejectedValue(new Error('retirement unavailable'));
+    await expect(
+      resolveAccessibleKiloSession(env, { kiloUserId: 'usr_member', kiloSessionId: sessionId })
+    ).rejects.toThrow('retirement unavailable');
   });
 
   it('reuses a recently validated organization access result', async () => {

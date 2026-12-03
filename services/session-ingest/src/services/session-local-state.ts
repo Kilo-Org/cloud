@@ -1,4 +1,4 @@
-import { withDORetry } from '@kilocode/worker-utils';
+import { DEFAULT_DO_RETRY_CONFIG, withDORetry, type DORetryScope } from '@kilocode/worker-utils';
 import type { Env } from '../env';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
@@ -8,21 +8,26 @@ import { getUserConnectionDO } from '../dos/UserConnectionDO';
 export async function clearSessionLocalState(
   env: Env,
   kiloUserId: string,
-  sessionId: string
+  sessionId: string,
+  scope?: DORetryScope
 ): Promise<void> {
+  const config = scope && { ...DEFAULT_DO_RETRY_CONFIG, scope };
   await withDORetry(
     () => getSessionAccessCacheDO(env, { kiloUserId }),
     sessionCache => sessionCache.remove(sessionId),
-    'SessionAccessCacheDO.remove'
+    'SessionAccessCacheDO.remove',
+    config
   );
   await withDORetry(
     () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-    stub => stub.clear(),
-    'SessionIngestDO.clear'
+    stub => stub.clear({ kiloUserId, sessionId }),
+    'SessionIngestDO.clear',
+    config
   );
   await withDORetry(
     () => getUserConnectionDO(env, { kiloUserId }),
     stub => stub.clearSession(sessionId),
-    'UserConnectionDO.clearSession'
+    'UserConnectionDO.clearSession',
+    config
   );
 }

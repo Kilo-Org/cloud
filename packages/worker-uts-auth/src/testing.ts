@@ -17,9 +17,9 @@ export const FIXTURE_REVOKED_SUBJECT = 'uts-fixture-revoked-subject';
 /** A subject in `blocked_accounts`. */
 export const FIXTURE_BLOCKED_SUBJECT = 'uts-fixture-blocked-subject';
 /** A session id in `revoked_sids`. */
-export const FIXTURE_REVOKED_SESSION = 'uts-fixture-revoked-session';
+export const FIXTURE_REVOKED_SESSION = '732dd913-4c40-4996-8d1d-0cdeed6a77af';
 /** The session id tokens carry unless a test names another. */
-export const FIXTURE_SESSION = 'uts-fixture-live-session';
+export const FIXTURE_SESSION = 'f15358d0-b1a0-4db6-bbef-4dc7c3acfe91';
 /** The client id tokens carry unless a test names another. */
 export const FIXTURE_CLIENT = 'kilo-cli';
 
@@ -71,12 +71,15 @@ export type FixtureClaims = {
   client_id?: string;
   sid?: string | undefined;
   org?: string | undefined;
-  act?: { sub: string; client_id?: string } | undefined;
+  act?: { sub: string; client_id?: string; act?: { sub: string; client_id?: string } } | undefined;
+  /** A workload request or delegation target; no user route accepts one. */
+  req?: string | undefined;
   iat?: number;
   exp?: number;
   iss?: string;
   /** `true` only on a bot token, which UTS mints without `sid` (`bot-token.ts`). */
   bot_user?: true;
+  workflow_grant?: true;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */
   env?: string | undefined;
 };
@@ -208,7 +211,9 @@ export async function createUtsFixture(
  * test controls its allowed clients and organization binding.
  */
 export function fixtureScopeRegistry(
-  scopes: Readonly<Record<string, { allowedClients: readonly string[]; orgMember?: boolean }>>
+  scopes: Readonly<
+    Record<string, { allowedClients: readonly string[]; orgMember?: boolean; delegable?: boolean }>
+  >
 ): (scope: string) => UtsRegistryEntry | null {
   return scope => {
     const entry = Object.hasOwn(scopes, scope) ? scopes[scope] : undefined;
@@ -225,7 +230,7 @@ export function fixtureScopeRegistry(
       privileged: false,
       requiresSession: true,
       requiresOrgClaim: orgMember,
-      delegable: false,
+      delegable: entry.delegable ?? false,
       issuance: 'grant',
       delegatesTo: [],
       consentText: null,

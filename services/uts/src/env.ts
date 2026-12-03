@@ -248,6 +248,12 @@ export type Env = {
    * or empty keeps the mint off; a value that breaks a rule keeps it off and is logged.
    */
   BOT_TOKEN_POLICIES?: string;
+  /**
+   * The workflow-token policies (src/workflow-grants/policy.ts): a JSON array per environment.
+   * Absent or empty keeps the consent and mint routes off; a value that breaks a rule keeps them
+   * off and is logged.
+   */
+  WORKFLOW_TOKEN_POLICIES?: string;
 } & SignInEnv &
   AttestEnv &
   SecretsEnv;

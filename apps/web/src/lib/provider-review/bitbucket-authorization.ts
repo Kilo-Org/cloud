@@ -22,7 +22,7 @@ import {
 } from '@kilocode/app-shared/provider-review';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateInternalServiceToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { gitTokenServiceAuth } from '@/lib/integrations/platforms/git-token-service-auth';
 import {
   getBitbucketWorkspaceAccessTokenStatus,
   readCachedBitbucketWorkspaceAccessTokenRepositories,
@@ -301,19 +301,20 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
 }): Promise<BitbucketWorkspaceAccessTokenReleaseResult> {
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
 
-  let serviceToken: string;
-  try {
-    serviceToken = await generateInternalServiceToken(input.userId, {
-      expiresIn: TOKEN_EXPIRY.fiveMinutes,
-      audience: BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE,
-      organizationId: input.organizationId,
-    });
-  } catch {
-    return { status: 'temporarily_unavailable' };
-  }
+  const body = JSON.stringify({
+    integrationId: input.integrationId,
+    workspaceUuid: input.expectedWorkspace.uuid,
+    workspaceSlug: input.expectedWorkspace.slug,
+  });
 
   let response: Response;
   try {
+    const { headers } = await gitTokenServiceAuth(
+      BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH,
+      input.userId,
+      input.organizationId,
+      body
+    );
     response = await fetch(
       `${GIT_TOKEN_SERVICE_API_URL}${BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH}`,
       {
@@ -321,13 +322,9 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${serviceToken}`,
+          ...headers,
         },
-        body: JSON.stringify({
-          integrationId: input.integrationId,
-          workspaceUuid: input.expectedWorkspace.uuid,
-          workspaceSlug: input.expectedWorkspace.slug,
-        }),
+        body,
         redirect: 'error',
         signal: AbortSignal.timeout(BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS),
       }

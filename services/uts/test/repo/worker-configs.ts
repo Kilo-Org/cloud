@@ -25,6 +25,7 @@ export const MINT_DEV_CONFIG = 'services/uts/wrangler.dev.jsonc';
 export const MINT_TEST_CONFIG = 'services/uts/wrangler.test.jsonc';
 export const FEED_CONFIG = 'services/uts-feed/wrangler.jsonc';
 export const FEED_TEST_CONFIG = 'services/uts-feed/wrangler.test.jsonc';
+const SESSION_SYNC_CONFIG = 'services/session-sync/wrangler.jsonc';
 const UTS_CONFIGS = new Set([
   MINT_CONFIG,
   MINT_DEV_CONFIG,
@@ -389,12 +390,35 @@ function durableObjectProblems(path: string, block: Block): string[] {
  * The `SignerKeys` and `FeedReads` entrypoints answer one caller per environment: the feed
  * Worker, whose bindings name the mint deployment of its own environment at those named
  * entrypoints and carry its own deployed name as `props.caller`. The mint Worker's test config
- * binds itself. A config in `TICKET_REDEEMER_BINDINGS` binds `TicketRedeemer` exactly as listed.
- * Nothing else binds the mint Worker, at any entrypoint.
+ * binds itself. Session Sync separately binds only `TicketRedeemer` in production and local, and a
+ * config in `TICKET_REDEEMER_BINDINGS` binds `TicketRedeemer` exactly as listed. Nothing else
+ * binds the mint Worker, at any entrypoint.
  */
 function mintBindingProblems(path: string, block: Block, binding: ServiceBinding): string[] {
   const where = `${block.where}: ${binding.binding}`;
   if (path === MINT_TEST_CONFIG && binding.service === block.deployedName) return [];
+  if (path === SESSION_SYNC_CONFIG) {
+    const deployment =
+      block.env === null
+        ? { service: UTS_MINT_DEPLOYMENTS.production, caller: 'session-sync' }
+        : block.env === 'local'
+          ? { service: UTS_MINT_DEPLOYMENTS.development, caller: 'session-sync-local' }
+          : undefined;
+    if (
+      deployment &&
+      !block.preview &&
+      block.deployedName === deployment.caller &&
+      binding.binding === 'UTS_TICKETS' &&
+      binding.service === deployment.service &&
+      binding.entrypoint === 'TicketRedeemer' &&
+      binding.environment === undefined &&
+      binding.props?.caller === deployment.caller &&
+      Object.keys(binding.props).length === 1
+    ) {
+      return [];
+    }
+    return [`${where} is not the Session Sync TicketRedeemer binding for this block`];
+  }
   if (binding.entrypoint === TICKET_REDEEMER_ENTRYPOINT) {
     return ticketRedeemerProblems(path, block, binding);
   }
@@ -519,8 +543,13 @@ function feedReaderProblems(path: string, block: Block, binding: ServiceBinding)
 
 function serviceBindingProblems(path: string, block: Block): string[] {
   return (block.bindings.services ?? []).flatMap(binding => {
+    if (
+      isMintName(binding.service) ||
+      (path === SESSION_SYNC_CONFIG && binding.binding === 'UTS_TICKETS')
+    ) {
+      return mintBindingProblems(path, block, binding);
+    }
     if (isFeedName(binding.service)) return feedReaderProblems(path, block, binding);
-    if (isMintName(binding.service)) return mintBindingProblems(path, block, binding);
     return [];
   });
 }

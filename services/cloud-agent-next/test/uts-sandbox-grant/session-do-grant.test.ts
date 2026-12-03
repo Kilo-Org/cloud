@@ -709,4 +709,25 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(order[0]).toBe('fence');
     expect(order.filter(step => step === 'mint')).toHaveLength(1);
   });
+
+  it('reserves nothing for an in-flight call when a stop settles before its attempt is named', async () => {
+    const { stub, state } = await launch();
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    const issued = await runInDurableObject(stub, async instance => {
+      const enqueue = (work: () => Promise<unknown>) =>
+        Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [work]);
+      const blocked = enqueue(() => held);
+      // The stop's status settles with no attempt id, as before its notification arrives.
+      const stopped = enqueue(() =>
+        Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()])
+      );
+      const call = instance.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
+      release();
+      await blocked;
+      await stopped;
+      return await call;
+    });
+    expect(issued).toBeNull();
+    expect((await state())?.current ?? null).toBeNull();
+  });
 });

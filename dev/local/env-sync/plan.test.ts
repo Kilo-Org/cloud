@@ -92,16 +92,22 @@ test('local webhook dispatch mints only against the loopback broker and calls th
   assert.equal(vars.ENVIRONMENT, 'development');
   assert.equal(vars.STS_ENVIRONMENT, 'staging');
   assert.equal(vars.STS_ISSUER, 'http://localhost:8825');
-  assert.deepEqual(services.find(binding => binding.binding === 'STS'), {
-    binding: 'STS',
-    service: 'sts-local',
-    entrypoint: 'SecretsBroker',
-    props: { caller: 'cloudflare-webhook-agent-ingest' },
-  });
-  assert.deepEqual(services.find(binding => binding.binding === 'CLOUD_AGENT'), {
-    binding: 'CLOUD_AGENT',
-    service: 'cloud-agent-next-dev',
-  });
+  assert.deepEqual(
+    services.find(binding => binding.binding === 'STS'),
+    {
+      binding: 'STS',
+      service: 'sts-local',
+      entrypoint: 'SecretsBroker',
+      props: { caller: 'cloudflare-webhook-agent-ingest' },
+    }
+  );
+  assert.deepEqual(
+    services.find(binding => binding.binding === 'CLOUD_AGENT'),
+    {
+      binding: 'CLOUD_AGENT',
+      service: 'cloud-agent-next-dev',
+    }
+  );
   assert.deepEqual(secrets_store_secrets, []);
 });
 

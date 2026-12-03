@@ -1126,12 +1126,97 @@ async function runMobileSelected(admin: pg.Client) {
   );
   const widgetResult = await widget(widgetParent, z.string().parse(widgetParentGrant.refreshToken));
   check(widgetResult.status === 200, `eligible personal widget exchange ${widgetResult.status}`);
+  async function widgetProvenance(response: Response) {
+    const packet = z
+      .looseObject({
+        issued_tokens: z.array(z.looseObject({ access_token: z.string() })),
+        refresh_token: z.string().optional(),
+      })
+      .parse(await response.json());
+    check(response.status === 200 && packet.issued_tokens.length === 1, 'one widget access token');
+    const { payload } = await jwtVerify(packet.issued_tokens[0].access_token, keySet, {
+      issuer,
+      audience: 'kilo-api',
+    });
+    const claims = UtsAccessTokenClaimsSchema.parse(payload);
+    check(
+      claims.scope === KILO_API_HOME_WIDGET_SCOPE &&
+        claims.sub === subject &&
+        typeof claims.grant_rev === 'number' &&
+        claims.grant_rev > 0 &&
+        typeof claims.grant_exp === 'number' &&
+        claims.grant_exp > Math.floor(Date.now() / 1000),
+      'signed widget token carries grant_rev and grant_exp'
+    );
+    return {
+      rev: claims.grant_rev,
+      exp: claims.grant_exp,
+      sid: claims.sid,
+      refresh: packet.refresh_token,
+    };
+  }
+  const exchanged = await widgetProvenance(widgetResult);
+  const widgetRefresh = await widgetProvenance(
+    await token(widgetParent, {
+      grant_type: UTS_GRANT_TYPES.refreshToken,
+      refresh_token: z.string().parse(exchanged.refresh),
+      scope: KILO_API_HOME_WIDGET_SCOPE,
+    })
+  );
+  check(
+    widgetRefresh.sid === exchanged.sid &&
+      widgetRefresh.rev === exchanged.rev &&
+      widgetRefresh.exp === exchanged.exp,
+    'widget refresh preserves grant_rev and grant_exp through the selected-organization wrappers'
+  );
+  const personalRenewed = await readMint(
+    await token(personal, {
+      grant_type: UTS_GRANT_TYPES.refreshToken,
+      refresh_token: personalRefresh,
+      scope: KILO_API_PROFILE_READ_SCOPE,
+    }),
+    KILO_API_PROFILE_READ_SCOPE
+  );
+  check(
+    personalRenewed.sid === personalGrant.sid && personalRenewed.grant_rev === undefined,
+    'ordinary mobile refresh unchanged (no widget provenance claims)'
+  );
+  console.log(
+    `Widget exchange and refresh carry grant_rev/grant_exp (rev ${exchanged.rev}); ordinary refresh unchanged`
+  );
   if (MOBILE_MODE === 'off') {
     const response = await browse(selected.url);
     const callback = new URL(response.headers.get('Location') ?? MOBILE_REDIRECT);
     check(
       response.status === 302 && callback.searchParams.get('error') === 'invalid_scope',
       'feature off refuses dedicated scope'
+    );
+    await admin.query('BEGIN');
+    await admin.query(
+      'SELECT 1 FROM uts.sso_connections WHERE workos_connection_id = $1 FOR NO KEY UPDATE',
+      [SSO_CONNECTION]
+    );
+    let settled = false;
+    const ordinary = signInWithSso((await cliAuthorization()).url).finally(() => {
+      settled = true;
+    });
+    await sleep(1500);
+    const blockedWhileHeld = !settled;
+    await admin.query('ROLLBACK');
+    await ordinary;
+    check(blockedWhileHeld, 'ordinary WorkOS callback overlapped the held connection row');
+    const ordinarySession = await sessionOf(email);
+    const stamped = await admin.query<{ selected_sso_activation: string | null }>(
+      'SELECT selected_sso_activation FROM uts.browser_sessions WHERE id = $1',
+      [ordinarySession.session_id]
+    );
+    check(
+      ordinarySession.session_id !== browserSessionId &&
+        stamped.rows[0].selected_sso_activation !== null,
+      'ordinary WorkOS sign-in waited for the held connection row and recorded provenance'
+    );
+    console.log(
+      'Feature off: ordinary WorkOS start and callback completed while the connection row was held'
     );
     console.log('Feature off: selected scope refused, personal and widget controls passed');
     return;

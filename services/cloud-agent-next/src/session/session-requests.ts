@@ -27,6 +27,8 @@ export type SessionRepositoryRequest =
       type: 'github';
       repo: string;
       githubIntegrationId?: string;
+      /** Internal: immutable GitHub repository ID from the Security Agent. */
+      githubRepositoryId?: number;
       githubAccessPurpose?: 'workflow' | 'agent';
       allowUserAuthorization?: boolean;
       pullRequestNumber?: number;

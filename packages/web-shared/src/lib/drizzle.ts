@@ -56,9 +56,9 @@ export function requireIntegerEnv(name: string, value: string | undefined): numb
 const IS_SCRIPT = process.env.IS_SCRIPT === 'true';
 
 /**
- * Where the pools get their connection URLs. Scripts and the app's env arm keep their eager
- * environment pools, chosen at load as before. With `SECRETS_SOURCE=sts` the pools are only
- * shells at load: a Next bundle may load this module before `instrumentation.ts` runs
+ * Where the pools get their connection URLs. Scripts and processes outside a Vercel deployment
+ * keep their eager environment pools, chosen at load as before. A deployed function's pools are
+ * only shells at load: a Next bundle may load this module before `instrumentation.ts` runs
  * `register()`, so which names that read enrolls is unknowable at load and the source of each
  * URL is selected on first use instead (`primaryUrlOnFirstUse`, `readReplicaUrlFromSecrets`).
  * A database name the installed read does not enroll keeps its environment value; only an
@@ -66,10 +66,7 @@ const IS_SCRIPT = process.env.IS_SCRIPT === 'true';
  * DB credentials.
  */
 const POSTGRES_URL_VARIABLE = selectedPostgresUrlVariable();
-const environmentUrl =
-  !IS_SCRIPT && process.env.SECRETS_SOURCE !== undefined && process.env.SECRETS_SOURCE !== 'env'
-    ? null
-    : environmentPostgresUrl();
+const environmentUrl = IS_SCRIPT || process.env.VERCEL !== '1' ? environmentPostgresUrl() : null;
 
 function environmentPostgresUrl(): string {
   // Base url + test worker suffix (shared). It selects POSTGRES_URL_PRODUCTION or
@@ -98,11 +95,7 @@ export function primaryDatabaseHost(): string {
   if (environmentUrl !== null) {
     return postgresConnectionTarget(environmentUrl).host;
   }
-  if (
-    process.env.SECRETS_SOURCE === 'sts' &&
-    serverSecretReadInstalled() &&
-    !serverSecretFromSts(POSTGRES_URL_VARIABLE)
-  ) {
+  if (serverSecretReadInstalled() && !serverSecretFromSts(POSTGRES_URL_VARIABLE)) {
     return postgresConnectionTarget(computeDatabaseUrl()).host;
   }
   throw new Error('primaryDatabaseHost() is unavailable when database URLs come from STS');
@@ -690,12 +683,12 @@ function euReplicaGroup(
 }
 
 /**
- * The lazy pools for an app whose selector is STS. Nothing is read at load: each pool selects
- * its URL on the first query that needs it, inside a request, where an enrolled name can be
- * read with the function's identity and an unenrolled one still answers from the environment.
- * The region, NODE_ENV and POSTGRES_REPLICAS_DISABLED are not secrets, so the replica
- * slots are chosen here as the environment path chooses its replica URLs, and a disabled or
- * out-of-region replica's URL is never read. EU slots resolve together (`euReplicaGroup`).
+ * The lazy pools for a deployed app. Nothing is read at load: each pool selects its URL on the
+ * first query that needs it, inside a request, where an enrolled name can be read with the
+ * function's identity and an unenrolled one still answers from the environment. The region,
+ * NODE_ENV and POSTGRES_REPLICAS_DISABLED are not secrets, so the replica slots are chosen here
+ * as the environment path chooses its replica URLs, and a disabled or out-of-region replica's
+ * URL is never read. EU slots resolve together (`euReplicaGroup`).
  */
 function secretDatabases(): Databases {
   // The primary and tagged-writer pools share one URL selection; a failed one is forgotten.
@@ -884,6 +877,7 @@ const cleanupRoots = drizzleSql`
  * Leaves the database as `TRUNCATE <every public table> RESTART IDENTITY CASCADE`
  * would: every table and partition empty, every owned identity/serial sequence
  * restarted. Sequence restarts roll back with the deletes if cleanup fails.
+ * Migration-seeded runtime controls are restored to their initial state.
  * TRUNCATE recreates the files of all ~250 tables and their indexes on every
  * call; this only deletes from tables whose heap has pages. A table without
  * pages holds no tuples, so the set never misses rows.
@@ -951,6 +945,7 @@ export async function cleanupDbForTest(): Promise<void> {
     }
     statements.push(...sequenceResets);
     if (statements.length > 0) await tx.execute(drizzleSql.raw(statements.join(';\n')));
+    await tx.insert(schema.legacy_device_auth_issuance).values({ id: 1, retired: false });
     return tables;
   });
 

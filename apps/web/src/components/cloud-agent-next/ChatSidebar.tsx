@@ -127,6 +127,11 @@ type ChatSidebarProps = {
   isDeletionInProgress?: boolean;
   isInSheet?: boolean;
   activeSessions?: ActiveSession[];
+  rosterLoading?: boolean;
+  rosterError?: 'retryable' | 'refused';
+  onRetryRoster?: () => void;
+  onInterruptSession?: (sessionId: string) => void;
+  isInterruptingSession?: boolean;
   foregroundSession?: SidebarForegroundSessionStatus | null;
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
@@ -186,6 +191,8 @@ const SessionRow = memo(function SessionRow({
   isActive,
   isLive,
   onDeleteSession,
+  onInterruptSession,
+  isInterruptingSession,
   isDeleting,
   isDeletionInProgress,
   onStartRename,
@@ -204,6 +211,8 @@ const SessionRow = memo(function SessionRow({
   isActive: boolean;
   isLive: boolean;
   onDeleteSession?: (sessionId: string) => void;
+  onInterruptSession?: (sessionId: string) => void;
+  isInterruptingSession?: boolean;
   isDeleting: boolean;
   isDeletionInProgress: boolean;
   onStartRename?: (session: StoredSession) => void;
@@ -316,7 +325,7 @@ const SessionRow = memo(function SessionRow({
                   <TimeAgo timestamp={session.updatedAt} compact />
                 </span>
               )}
-              {!isDeleting && (onDeleteSession || onStartRename) && (
+              {!isDeleting && (onDeleteSession || onStartRename || onInterruptSession) && (
                 <span
                   className={cn(
                     'absolute inset-0 flex items-center justify-center opacity-0 transition-opacity focus-within:opacity-100 [@media(any-pointer:coarse)]:opacity-100 [@media(hover:none)]:opacity-100',
@@ -335,6 +344,17 @@ const SessionRow = memo(function SessionRow({
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      {onInterruptSession && (
+                        <DropdownMenuItem
+                          disabled={isInterruptingSession}
+                          onClick={event => {
+                            event.stopPropagation();
+                            onInterruptSession(session.sessionId);
+                          }}
+                        >
+                          Interrupt session
+                        </DropdownMenuItem>
+                      )}
                       {onStartRename && isV2 && (
                         <DropdownMenuItem
                           onClick={e => {
@@ -412,16 +432,19 @@ function WorktreeGroupMenuItems({
     Boolean(sourceBranch) &&
     !isDeleting &&
     !stackedSource.isPending &&
+    !stackedSource.ipAllowListMessage &&
     stackedSource.source?.basePushed !== false;
   const stackDisabledReason = stackedSource.isPending
     ? 'Checking whether the branch is pushed…'
-    : !sourceBranch
-      ? 'Push this workspace branch first; it will be pushed after the next successful turn, or enable auto-commit.'
-      : isDeleting
-        ? 'This workspace is being deleted.'
-        : stackedSource.source?.basePushed === false
-          ? `Push \`${sourceBranch}\` first; it will be pushed after the next successful turn, or enable auto-commit`
-          : undefined;
+    : stackedSource.ipAllowListMessage
+      ? stackedSource.ipAllowListMessage
+      : !sourceBranch
+        ? 'Push this workspace branch first; it will be pushed after the next successful turn, or enable auto-commit.'
+        : isDeleting
+          ? 'This workspace is being deleted.'
+          : stackedSource.source?.basePushed === false
+            ? `Push \`${sourceBranch}\` first; it will be pushed after the next successful turn, or enable auto-commit`
+            : undefined;
   const manualFolders = folderControls?.folders.filter(folder => folder.kind === 'manual') ?? [];
 
   return (
@@ -1000,6 +1023,11 @@ export function ChatSidebar({
   isDeletionInProgress = false,
   isInSheet = false,
   activeSessions = [],
+  rosterLoading,
+  rosterError,
+  onRetryRoster,
+  onInterruptSession,
+  isInterruptingSession,
   foregroundSession,
   searchQuery = '',
   onSearchChange,
@@ -1637,6 +1665,10 @@ export function ChatSidebar({
           session={session}
           isActive={session.sessionId === currentSessionId}
           isLive={activeSessionIds.has(session.sessionId)}
+          onInterruptSession={
+            activeSessionIds.has(session.sessionId) ? onInterruptSession : undefined
+          }
+          isInterruptingSession={isInterruptingSession}
           onDeleteSession={onDeleteSession}
           onStartRename={onRenameSession ? onStartRenameSession : undefined}
           isDeleting={isDeleting}
@@ -1674,6 +1706,8 @@ export function ChatSidebar({
       handleSaveRename,
       handleSessionClick,
       isDeletionInProgress,
+      isInterruptingSession,
+      onInterruptSession,
       onDeleteSession,
       onRenameSession,
       onStartRenameSession,
@@ -1864,14 +1898,41 @@ export function ChatSidebar({
             </button>
           </div>
         )}
+        {rosterError && (
+          <div
+            role="alert"
+            className="text-muted-foreground flex items-center justify-between gap-2 px-2 py-2 text-xs"
+          >
+            <span>
+              {rosterError === 'retryable'
+                ? 'Could not load live CLI sessions. Try again.'
+                : 'Live CLI sessions are not available for this selection.'}
+            </span>
+            {rosterError === 'retryable' && (
+              <button
+                type="button"
+                onClick={onRetryRoster}
+                className="focus-visible:ring-ring rounded px-2 py-1 underline focus-visible:ring-2"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
         {isLoading || workspaceFolders?.isFirstLoadPending ? (
           <SidebarListSkeleton />
         ) : !hasStoredRows && liveOnlySessions.length === 0 ? (
-          <div className="text-muted-foreground py-8 text-center text-sm">
-            {workspaceGroups?.length
-              ? 'No recent sessions. Use search to find older sessions.'
-              : 'No sessions yet'}
-          </div>
+          rosterLoading ? (
+            <SidebarListSkeleton />
+          ) : (
+            !rosterError && (
+              <div className="text-muted-foreground py-8 text-center text-sm">
+                {workspaceGroups?.length
+                  ? 'No recent sessions. Use search to find older sessions.'
+                  : 'No sessions yet'}
+              </div>
+            )
+          )
         ) : (
           <>
             {hasWorkspaceGroups && workspaceFolders
@@ -1971,6 +2032,19 @@ export function ChatSidebar({
                       >
                         {activeS.title}
                       </span>
+                      {onInterruptSession && (
+                        <button
+                          type="button"
+                          className="text-muted-foreground hover:text-foreground shrink-0"
+                          disabled={isInterruptingSession}
+                          onClick={event => {
+                            event.stopPropagation();
+                            onInterruptSession(activeS.id);
+                          }}
+                        >
+                          Interrupt
+                        </button>
+                      )}
                       <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                         {activityIndicatorKind ? (
                           <SessionStatusIndicator status={activeS.status} statusUpdatedAt={null} />

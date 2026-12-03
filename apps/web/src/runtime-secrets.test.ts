@@ -17,24 +17,23 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-it.each([undefined, 'env'])('keeps environment credential bytes with selector %s', async source => {
+it('keeps environment credential bytes on a plain preview target', async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    SECRETS_SOURCE: source,
-    VERCEL_ENV: 'production',
-    VERCEL_TARGET_ENV: 'production',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
   });
   const bytes = '  fixture\r\nvalue  ';
   installWebRuntimeSecrets();
 
   await expect(readServerSecret('MODELS_HEALTH_SECRET', bytes)).resolves.toBe(bytes);
   await expect(readServerSecret('DATA_EXPORT_POSTGRES_URL', bytes)).resolves.toBe(bytes);
+  expect(mockReadSts).not.toHaveBeenCalled();
 });
 
 it('installs once per isolate', () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    SECRETS_SOURCE: 'env',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });
@@ -46,18 +45,15 @@ it('installs once per isolate', () => {
 });
 
 it.each(['NEXTAUTH_SECRET', 'DATA_EXPORT_POSTGRES_URL', 'MODELS_HEALTH_SECRET'])(
-  'selects %s on a production selector flip',
+  'selects %s on the exact production target',
   name => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      SECRETS_SOURCE: 'env',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
     });
     installWebRuntimeSecrets();
 
-    expect(serverSecretFromSts(name)).toBe(false);
-    process.env.SECRETS_SOURCE = 'sts';
     expect(serverSecretFromSts(name)).toBe(true);
     expect(serverSecretFromSts('UNENROLLED_TEST_SECRET')).toBe(false);
   }
@@ -66,16 +62,11 @@ it.each(['NEXTAUTH_SECRET', 'DATA_EXPORT_POSTGRES_URL', 'MODELS_HEALTH_SECRET'])
 it('reads a selected Web secret without falling back when STS denies it', async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    SECRETS_SOURCE: 'env',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });
   installWebRuntimeSecrets();
   const read = () => readServerSecret('MODELS_HEALTH_SECRET', 'legacy-fixture');
-  await expect(read()).resolves.toBe('legacy-fixture');
-  expect(mockReadSts).not.toHaveBeenCalled();
-
-  process.env.SECRETS_SOURCE = 'sts';
   const denied = new Error('credential unavailable');
   mockReadSts.mockResolvedValueOnce('selected-fixture').mockRejectedValueOnce(denied);
   await expect(read()).resolves.toBe('selected-fixture');
@@ -83,51 +74,32 @@ it('reads a selected Web secret without falling back when STS denies it', async 
   expect(mockReadSts).toHaveBeenLastCalledWith('MODELS_HEALTH_SECRET');
 });
 
-it('keeps production-only runtime names on the environment in staging', async () => {
+it('keeps every enrolled name on the environment in staging', async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    SECRETS_SOURCE: 'sts',
     VERCEL_ENV: 'preview',
     VERCEL_TARGET_ENV: 'staging',
   });
   installWebRuntimeSecrets();
 
-  expect(serverSecretFromSts('INTERNAL_API_SECRET')).toBe(true);
+  expect(serverSecretFromSts('INTERNAL_API_SECRET')).toBe(false);
   expect(serverSecretFromSts('NEXTAUTH_SECRET')).toBe(false);
+  expect(serverSecretFromSts('UTS_BROWSER_COHORT_KEY')).toBe(false);
   await expect(readServerSecret('NEXTAUTH_SECRET', 'staging-fixture')).resolves.toBe(
     'staging-fixture'
   );
+  expect(mockReadSts).not.toHaveBeenCalled();
 });
 
 it('selects the cohort key on the exact production target', () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    SECRETS_SOURCE: 'env',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });
   installWebRuntimeSecrets();
 
-  expect(serverSecretFromSts('UTS_BROWSER_COHORT_KEY')).toBe(false);
-  process.env.SECRETS_SOURCE = 'sts';
   expect(serverSecretFromSts('UTS_BROWSER_COHORT_KEY')).toBe(true);
-});
-
-it('selects the cohort key only in the staging custom environment', async () => {
-  jest.replaceProperty(process, 'env', {
-    ...process.env,
-    SECRETS_SOURCE: 'sts',
-    VERCEL_ENV: 'preview',
-    VERCEL_TARGET_ENV: 'staging',
-  });
-  installWebRuntimeSecrets();
-
-  expect(serverSecretFromSts('UTS_BROWSER_COHORT_KEY')).toBe(true);
-  mockReadSts.mockResolvedValueOnce('custom-staging-fixture');
-  await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-fallback')).resolves.toBe(
-    'custom-staging-fixture'
-  );
-  expect(mockReadSts).toHaveBeenCalledWith('UTS_BROWSER_COHORT_KEY');
 });
 
 it.each([
@@ -139,7 +111,6 @@ it.each([
   jest.replaceProperty(process, 'env', {
     ...process.env,
     UTS_BROWSER_COHORT_KEY: 'legacy-fixture',
-    SECRETS_SOURCE: 'sts',
     ...labels,
   });
   installWebRuntimeSecrets();
@@ -149,13 +120,12 @@ it.each([
   expect(mockReadSts).not.toHaveBeenCalled();
 });
 
-it('keeps the cohort key on the environment without STS I/O when the selector is off', async () => {
+it('keeps the cohort key on the environment without STS I/O outside its targets', async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     UTS_BROWSER_COHORT_KEY: 'legacy-fixture',
-    SECRETS_SOURCE: undefined,
-    VERCEL_ENV: 'production',
-    VERCEL_TARGET_ENV: 'production',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'preview',
   });
   installWebRuntimeSecrets();
 
@@ -271,8 +241,6 @@ it('keeps enrolled credentials behind a runtime reader outside explicitly approv
   const exceptions: Record<string, true> = {
     // The local DB reset command must validate its explicitly supplied target.
     'apps/web/src/db/require-reset-target.ts: POSTGRES_URL': true,
-    // Unselected mode chooses the in-memory or Redis backend during construction.
-    'apps/web/src/lib/bot/state.ts: REDIS_URL': true,
     // Environment-only availability checks; selected arms check enrollment instead.
     'apps/web/src/lib/coding-plans/inventory-validation.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,
     'apps/web/src/lib/coding-plans/usage.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,

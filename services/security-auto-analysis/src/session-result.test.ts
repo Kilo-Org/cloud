@@ -102,7 +102,25 @@ it('reads just the scoped result using the private proof at the registered recei
   expect(mintTokens).toHaveBeenCalledWith({ tokens: [scope] });
   expect(fetchStub).toHaveBeenCalledWith(
     `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
-    expect.objectContaining({ body: JSON.stringify(target), redirect: 'error' })
+    expect.objectContaining({ body: JSON.stringify(target), redirect: 'manual' })
+  );
+  expect(readLegacy).not.toHaveBeenCalled();
+});
+
+it('fails a scoped read on a redirect without requesting its target', async () => {
+  const { env, readLegacy, fetchStub } = fixture(
+    new Response(null, {
+      status: 307,
+      headers: { Location: 'https://elsewhere.test/security-result' },
+    })
+  );
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toThrow(
+    'Session ingest result read failed with 307'
+  );
+  expect(fetchStub).toHaveBeenCalledTimes(1);
+  expect(fetchStub).toHaveBeenCalledWith(
+    `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
+    expect.objectContaining({ redirect: 'manual' })
   );
   expect(readLegacy).not.toHaveBeenCalled();
 });

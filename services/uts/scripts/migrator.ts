@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 
@@ -9,8 +10,8 @@ import type pg from 'pg';
  * each in its own transaction. Each applied file is recorded with its SHA-256, so a second run
  * applies nothing and a file that changed after it was applied stops the run.
  *
- * The production launcher connects directly as the database's admin login with verified TLS.
- * It never goes through a pooler or sends these transactions through the Worker.
+ * The production launcher connects as the database's admin login with verified TLS, directly or
+ * through the project's session pooler. It never sends these transactions through the Worker.
  */
 
 export const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations', import.meta.url).href);
@@ -26,6 +27,28 @@ export type MigrationRun = { applied: string[]; alreadyApplied: string[] };
 
 export class MigrationStateError extends Error {
   override name = 'MigrationStateError';
+}
+
+export class MigrationLockTimeoutError extends Error {
+  override name = 'MigrationLockTimeoutError';
+}
+
+/** Takes the migration lock, waiting for it at most until `deadline` (epoch milliseconds). */
+async function takeLock(client: pg.Client, deadline: number | undefined): Promise<void> {
+  if (deadline === undefined) {
+    await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+    return;
+  }
+  for (;;) {
+    const { rows } = await client.query<{ locked: boolean }>(
+      'SELECT pg_catalog.pg_try_advisory_lock($1) AS locked',
+      [MIGRATION_LOCK_KEY]
+    );
+    if (rows[0]?.locked) return;
+    const left = deadline - Date.now();
+    if (left <= 0) throw new MigrationLockTimeoutError('The migration lock was not free in time');
+    await sleep(Math.min(left, 1000));
+  }
 }
 
 export async function loadMigrations(dir: string = MIGRATIONS_DIR): Promise<Migration[]> {
@@ -96,17 +119,23 @@ export async function readAppliedPrefixLength(
   return appliedPrefixLength(migrations, await recordedChecksums(client));
 }
 
+/**
+ * Applies the pending migrations under the migration lock. With `lockDeadline` (epoch
+ * milliseconds) it waits for the lock only until then. `approvePending` sees the pending names
+ * while the lock is held, right before the first write; returning false writes nothing.
+ */
 export async function applyMigrations(
   client: pg.Client,
   migrations: readonly Migration[],
-  approvePending?: (names: readonly string[]) => boolean
+  approvePending?: (names: readonly string[]) => boolean | Promise<boolean>,
+  lockDeadline?: number
 ): Promise<MigrationRun> {
-  await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+  await takeLock(client, lockDeadline);
   try {
     const prefixLength = await readAppliedPrefixLength(client, migrations);
     const alreadyApplied = migrations.slice(0, prefixLength).map(({ name }) => name);
     const pending = migrations.slice(prefixLength);
-    const approved = !approvePending || approvePending(pending.map(({ name }) => name));
+    const approved = !approvePending || (await approvePending(pending.map(({ name }) => name)));
     if (!approved || pending.length === 0) {
       return { alreadyApplied, applied: [] };
     }

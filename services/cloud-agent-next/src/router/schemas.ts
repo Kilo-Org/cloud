@@ -504,6 +504,15 @@ const PrepareSessionSharedFields = {
     .uuid()
     .optional()
     .describe('GitHub platform integration ID that must authorize the selected repository'),
+  githubRepositoryId: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .optional()
+    .describe(
+      'Internal: immutable GitHub repository ID set only by the Security Agent; sandbox credentials are then minted for this ID on every issue'
+    ),
   githubToken: z
     .string()
     .optional()
@@ -757,6 +766,21 @@ export const PrepareSessionInput = z
         code: 'custom',
         path: ['sandboxAllocation'],
         message: 'Sandbox allocation cannot be combined with code review',
+      });
+    }
+
+    if (
+      data.githubRepositoryId !== undefined &&
+      (data.githubRepo === undefined ||
+        data.githubIntegrationId === undefined ||
+        (data.createdOnPlatform !== 'security-agent' &&
+          data.createdOnPlatform !== 'security-remediation'))
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['githubRepositoryId'],
+        message:
+          'A GitHub repository ID is only accepted from the Security Agent with a GitHub integration',
       });
     }
 

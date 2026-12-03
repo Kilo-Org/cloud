@@ -193,6 +193,16 @@ describe('signed key-set snapshot', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
+  it('does not use the stored signer when the default Worker signer has no key', async () => {
+    expect((await snapshot()).status).toBe(200);
+    const response = await snapshot({
+      JWKS_SNAPSHOT_SIGNER: undefined,
+      JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: undefined,
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
   it('answers 503 for a signing key that is not an Ed25519 PKCS#8 key and logs neither value nor error', async () => {
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const wrongAlgorithm = await exportPKCS8(

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isControlPlaneFailureReason, messageFailureText } from './failure-messages.js';
+import {
+  isControlPlaneFailureReason,
+  messageFailureText,
+  specificWorkspaceSubtypeMessage,
+} from './failure-messages.js';
 
 describe('messageFailureText', () => {
   it('shows the specific recovery message for unconfirmed completion', () => {
@@ -22,5 +26,19 @@ describe('messageFailureText', () => {
 
   it('passes through wrapper or Kilo user messages', () => {
     expect(messageFailureText('A specific failure')).toBe('A specific failure');
+  });
+
+  it('shows the specific cause only for the reviewed opt-in subtype', () => {
+    expect(specificWorkspaceSubtypeMessage('commit_read_timeout')).toBe(
+      'Reading the repository commit timed out'
+    );
+    expect(specificWorkspaceSubtypeMessage('workspace_setup_unknown')).toBeUndefined();
+    expect(specificWorkspaceSubtypeMessage('git_clone_timeout')).toBeUndefined();
+    expect(specificWorkspaceSubtypeMessage(undefined)).toBeUndefined();
+  });
+
+  it('keeps the legacy reason copy for every pre-existing subtype', () => {
+    expect(messageFailureText('workspace_setup_failed')).toBe('Workspace setup failed');
+    expect(messageFailureText('preparation_timeout')).toBe('Environment preparation timed out');
   });
 });

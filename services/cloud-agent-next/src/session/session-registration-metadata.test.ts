@@ -554,7 +554,7 @@ describe('session registration GitHub task authorization', () => {
       },
     });
     expect(hosted.workspace?.githubAuthorization).toBeUndefined();
-    const aws = await build({ repository: github, workspace: { sandboxProvider: 'aws' } });
+    const aws = await build({ repository: github, workspace: { sandboxProvider: 'aws-ec2' } });
     expect(aws.workspace?.githubAuthorization).toBeUndefined();
   });
 });

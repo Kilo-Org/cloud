@@ -765,6 +765,8 @@ export type TRPCContext = {
   utsSessionReaderOrganizationId?: string;
   /** The verified write grant for the UTS-only billing endpoint, never a runtime token. */
   utsWriteBearer?: string;
+  /** The verified write grant that prepared a session whose runtime custody is being established. */
+  utsPrepareBearer?: string;
   utsAdmittedModelId?: string;
   /** The scoped browser-session actor of a personal environment-build read. */
   utsEnvironmentBuildReadUserId?: string;

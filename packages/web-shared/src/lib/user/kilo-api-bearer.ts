@@ -90,6 +90,18 @@ export const KILO_API_UTS_SCOPES = {
   feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
   /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
   creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
+  /**
+   * The Cloud Agent session reads: the active-session list and instances, the CLI session lists
+   * and transcripts, the Cloud Agent session reads and the worktree-change reads, and the stream
+   * ticket, plus the mobile app's personal history. The extension and mobile hold it; a request
+   * mints its Worker control token from it.
+   */
+  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
+  /**
+   * The Cloud Agent session actions: prepare, initiate, send a message, answer a question or a
+   * permission, interrupt, reject. The extension holds it.
+   */
+  cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
   /** `modelPreferences.get`. */
   modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
   /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
@@ -97,8 +109,6 @@ export const KILO_API_UTS_SCOPES = {
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
   hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
-  /** The mobile app's personal Cloud Agent history reads: session lists and transcripts. */
-  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
   /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
   cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
 } as const;

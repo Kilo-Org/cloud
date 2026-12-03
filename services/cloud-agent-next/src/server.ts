@@ -1,3 +1,4 @@
+import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
 import { registerAwsEgressRoutes } from './egress/aws-route.js';
 import { byocVercelOwnerSchema } from './byoc/vercel-owner.js';
@@ -83,6 +84,7 @@ import {
 import { deriveKiloSandboxTargets, deriveLoopbackFacadeTargets } from './kilo/kilo-targets.js';
 import {
   classifyRuntimeCredentialProxyPath,
+  runtimeProxyGatewayInferencePath,
   inferRuntimeCredentialProxyRoute,
   resolveRuntimeCredentialProxyScopeIngestRoute,
   resolveRuntimeCredentialProxyScopedIngestRoute,
@@ -732,6 +734,7 @@ async function forwardRuntimeCredentialProxy(
   const classified = classifyRuntimeCredentialProxyPath(route, pathname);
   if (!classified) return rejectRoute(undefined);
   const { path, audience: destination } = classified;
+  const inferencePath = runtimeProxyGatewayInferencePath(route, c.req.method, path);
   const rootExport =
     route === 'ingest' &&
     c.req.method === 'GET' &&
@@ -752,7 +755,8 @@ async function forwardRuntimeCredentialProxy(
         session.resolveRuntimeCredentialProxyGrant(
           handle,
           parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
-          rootExport ? 'ingest-binding' : destination
+          rootExport ? 'ingest-binding' : destination,
+          ...(inferencePath === null ? [] : ([true] as const))
         ),
       'resolveRuntimeCredentialProxyGrant'
     );
@@ -766,6 +770,26 @@ async function forwardRuntimeCredentialProxy(
       403,
       { 'Cache-Control': 'no-store' }
     );
+  }
+  if (credential.utsInference) {
+    if (!inferencePath || destination !== 'kilo-gateway')
+      return rejectRoute(credential.organizationId);
+    const environment = UtsEnvironmentSchema.safeParse(c.env.ENVIRONMENT);
+    const origin = environment.success && resourceOriginOf(environment.data, destination);
+    if (!origin) return c.text('Credential unavailable', 503);
+    const upstream = new URL(inferencePath, origin);
+    upstream.search = new URL(c.req.url).search;
+    const headers = runtimeProxyHeaders(c.req.raw, credential.token, credential.organizationId);
+    headers.delete(RUNTIME_PROXY_ATTESTATION_HEADER);
+    try {
+      return sanitizeRuntimeProxyResponse(
+        await fetch(createSanitizedForwardRequest(c.req.raw, upstream, headers, bodyText), {
+          redirect: 'manual',
+        })
+      );
+    } catch {
+      return c.text('Upstream unavailable', 502);
+    }
   }
   if (rootExport && credential.botRuntime === true) {
     // The wrapper restores this exact root over the trusted binding, not with a Gateway bearer.

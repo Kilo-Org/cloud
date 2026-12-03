@@ -80,6 +80,9 @@ jest.mock('@/lib/cloud-agent-next/worktree-review-access', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof OrganizationUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
   const trpcInit = jest.requireActual<typeof TrpcInitModule>('@kilocode/web-shared/lib/trpc/init');
   const z = jest.requireActual<typeof ZodModule>('zod');
   const organizationProcedure = trpcInit.baseProcedure
@@ -90,6 +93,7 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
     });
 
   return {
+    ...actual,
     ensureOrganizationAccess: mockEnsureOrganizationAccess,
     organizationMemberProcedure: organizationProcedure,
     organizationMemberMutationProcedure: organizationProcedure,

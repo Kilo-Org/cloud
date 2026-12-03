@@ -44,6 +44,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSsoDecision: (...args: unknown[]) => mockSsoDecision(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+  SESSION_INGEST_WORKER_URL: 'http://127.0.0.1:8800',
+}));
+
 // The widget credential's own checks are not under test; its route and the database are real.
 jest.mock('@/lib/auth/home-widget-credential', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/auth/home-widget-credential'),
@@ -167,7 +172,7 @@ import {
   browserSessionCookieNames,
   browserSessionPepperBinding,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import type { User } from '@kilocode/db/schema';
+import { platform_integrations, type User } from '@kilocode/db/schema';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
 import type * as EventService from '@kilocode/event-service';
@@ -245,6 +250,22 @@ function trpcBatch(
   return trpcGet(
     new Request(url, {
       headers: { ...headers, ...(token !== null && { authorization: `Bearer ${token}` }) },
+    })
+  );
+}
+
+/** A real `/api/trpc` batch POST through `fetchRequestHandler`, for a mutation procedure. */
+function trpcMutation(path: string, token: string | null): Promise<Response> {
+  const url = new URL(`http://localhost:3000/api/trpc/${path}`);
+  url.searchParams.set('batch', '1');
+  return trpcPost(
+    new Request(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token !== null && { authorization: `Bearer ${token}` }),
+      },
+      body: JSON.stringify({ '0': null }),
     })
   );
 }
@@ -542,6 +563,214 @@ describe('/api/trpc with a UTS token', () => {
       scope: KILO_API_UTS_SCOPES.profileRead,
     });
   });
+
+  test('a token without the Cloud Agent read scope is refused with that scope', async () => {
+    const user = await insertTestUser();
+    const token = await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.profileRead });
+
+    const response = await trpcBatch(['cloudAgentNext.getSession'], token);
+
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+  });
+
+  test('a signed-organization read token reaches an organization procedure', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, user.id, 0);
+    const token = await fixture.token({
+      sub: user.id,
+      org: organization.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+
+    const response = await trpcBatch(['organizations.cloudAgentNext.getSession'], token);
+
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).not.toEqual({ error: 'org_mismatch' });
+  });
+
+  test('the extension picker returns only the repositories of its authorized owner', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const organization = await createTestOrganization(`picker-${crypto.randomUUID()}`, user.id, 0);
+    const otherOrganization = await createTestOrganization(
+      `picker-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    const fresh = new Date().toISOString();
+    await db.insert(platform_integrations).values(
+      [
+        { owned_by_user_id: user.id, name: 'personal' },
+        { owned_by_user_id: otherUser.id, name: 'other-personal' },
+        { owned_by_organization_id: organization.id, name: 'organization' },
+        { owned_by_organization_id: otherOrganization.id, name: 'other-organization' },
+      ].map(({ name, ...owner }, index) => ({
+        ...owner,
+        platform: 'github',
+        integration_type: 'app',
+        integration_status: 'active',
+        github_connection_role: 'workflow' as const,
+        platform_installation_id: `picker-${name}`,
+        repositories_synced_at: fresh,
+        repositories: [{ id: index + 1, name, full_name: `fixture/${name}`, private: true }],
+      }))
+    );
+
+    const claims = {
+      sub: user.id,
+      client_id: KILO_EXTENSION_CLIENT_ID,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    };
+    const personal = await fixture.token(claims);
+    const organizationToken = await fixture.token({ ...claims, org: organization.id });
+    const personalPath = ['cloudAgentNext.listGitHubRepositories'];
+    const orgPath = ['organizations.cloudAgentNext.listGitHubRepositories'];
+
+    const personalResponse = await trpcBatch(personalPath, personal, {}, { 0: {} });
+    expect(personalResponse.status).toBe(200);
+    expect(await personalResponse.json()).toMatchObject([
+      { result: { data: { repositories: [{ fullName: 'fixture/personal' }] } } },
+    ]);
+
+    const organizationResponse = await trpcBatch(
+      orgPath,
+      organizationToken,
+      {},
+      { 0: { organizationId: organization.id } }
+    );
+    expect(organizationResponse.status).toBe(200);
+    expect(await organizationResponse.json()).toMatchObject([
+      { result: { data: { repositories: [{ fullName: 'fixture/organization' }] } } },
+    ]);
+    // The single unbatched GET shape is also the CLI's hosted picker; a session grant keeps its own
+    // policy there instead of the CLI's account-wide repository grant.
+    const unbatched = new URL(`http://localhost:3000/api/trpc/${orgPath[0]}`);
+    unbatched.searchParams.set('input', JSON.stringify({ organizationId: organization.id }));
+    const unbatchedResponse = await trpcGet(
+      new Request(unbatched, { headers: { authorization: `Bearer ${organizationToken}` } })
+    );
+    expect(unbatchedResponse.status).toBe(200);
+
+    expect(
+      (await trpcBatch(orgPath, personal, {}, { 0: { organizationId: organization.id } })).status
+    ).toBe(403);
+    expect(
+      (
+        await trpcBatch(
+          orgPath,
+          organizationToken,
+          {},
+          {
+            0: { organizationId: otherOrganization.id },
+          }
+        )
+      ).status
+    ).toBe(403);
+  });
+
+  test('a read token cannot reach a Cloud Agent write procedure', async () => {
+    const user = await insertTestUser();
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+
+    const response = await trpcMutation('cloudAgentNext.sendMessage', token);
+
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+    });
+  });
+
+  test.each(['cloudAgentNext.prepareSession', 'organizations.cloudAgentNext.prepareSession'])(
+    'requires a write token before validating %s input',
+    async path => {
+      const user = await insertTestUser();
+      const readToken = await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      });
+      const writeToken = await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      });
+      expect((await trpcMutation(path, readToken)).status).toBe(403);
+      expect((await trpcMutation(path, writeToken)).status).toBe(400);
+    }
+  );
+
+  test.each([
+    KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  ])('refuses a %s bearer without a grant before minting any ticket', async scope => {
+    const user = await insertTestUser();
+    const token = await fixture.token({ sub: user.id, scope });
+    const fetch = jest.spyOn(globalThis, 'fetch');
+    try {
+      const response = await trpcMutation('activeSessions.createWebTicket', token);
+      expect(response.status).toBe(403);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  test.each([
+    [KILO_API_UTS_SCOPES.cloudAgentSessionsRead, 'web-subscription-ticket'],
+    [KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, 'web-ticket'],
+  ])(
+    'carries the verified %s grant into the signed %s mint and checks its binding',
+    async (scope, ticketPath) => {
+      const user = await insertTestUser();
+      const sid = crypto.randomUUID();
+      const token = await fixture.token({
+        sub: user.id,
+        scope,
+        sid,
+        client_id: KILO_EXTENSION_CLIENT_ID,
+      });
+      const { iat, exp } = jwt.decode(token) as { iat: number; exp: number };
+      const ticketExpiresAt = Math.floor(Date.now() / 1000) + 30;
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(
+          Response.json({ ticket: 'fixture', expiresAt: ticketExpiresAt, scope: 'account', sid })
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ticket: 'fixture',
+            expiresAt: ticketExpiresAt,
+            scope: 'account',
+            sid: crypto.randomUUID(),
+          })
+        );
+      try {
+        const response = await trpcMutation('activeSessions.createWebTicket', token);
+        expect(response.status).toBe(200);
+        const [url, init] = fetch.mock.calls[0] ?? [];
+        expect(url).toBe(`http://127.0.0.1:8800/api/user/${ticketPath}`);
+        const bearer =
+          new Headers(init?.headers).get('authorization')?.slice('Bearer '.length) ?? '';
+        expect(jwt.decode(bearer)).toMatchObject({
+          aud: 'session-ingest',
+          tokenPurpose: 'internal-service',
+          relayGrant: { sid, issuedAt: iat, expiresAt: exp },
+        });
+        // A ticket bound to another grant is never handed to the caller.
+        expect((await trpcMutation('activeSessions.createWebTicket', token)).status).toBe(502);
+      } finally {
+        fetch.mockRestore();
+      }
+    }
+  );
 
   test('an unreachable feed answers 503 with Retry-After and no sign-out', async () => {
     const user = await insertTestUser();

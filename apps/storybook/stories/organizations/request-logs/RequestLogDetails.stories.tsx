@@ -40,6 +40,9 @@ const request: RequestLogDetails['request'] = {
   editor_name: 'Visual Studio Code 1.145.2',
   mode: 'code',
   inference_region: null,
+  reasoning_setting: null,
+  parent_session_id: null,
+  auto_routing: null,
 };
 
 const directByokDetails: RequestLogDetails = {

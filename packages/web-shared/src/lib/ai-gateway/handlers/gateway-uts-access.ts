@@ -1,5 +1,6 @@
 import { inspectBearerScope, type Verifier, type VerifyContext } from '@kilocode/verify';
 import {
+  BOUNCER_WATCH_BOT,
   GATEWAY_CI_INFERENCE,
   gatewayCiBotAccountId,
   gatewayCiBotMaxLifetimeSeconds,
@@ -7,6 +8,7 @@ import {
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   RELEASE_SMOKE_WORKLOAD,
   utsScopeEntry,
@@ -80,6 +82,7 @@ export type GatewayChatContext = {
   allowBotRuntime?: boolean;
   allowCi?: boolean;
   allowReleaseSmokeMessages?: boolean;
+  watch?: boolean;
 };
 
 export async function verifyGatewayUtsAccess(
@@ -228,6 +231,33 @@ export async function verifyGatewayUtsAccess(
     claims.req !== undefined ||
     'bot_user' in claims
   ) {
+    if (
+      ci?.watch &&
+      claims.bot_user === true &&
+      subject === BOUNCER_WATCH_BOT.userId &&
+      org === BOUNCER_WATCH_BOT.organizationId &&
+      clientId === BOUNCER_WATCH_BOT.workload &&
+      claims.req === clientId &&
+      actor === null &&
+      claims.sid === undefined &&
+      claims.auth_time === undefined &&
+      claims.amr === undefined &&
+      claims.exp - claims.iat <= UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS
+    ) {
+      if (claims.exp * 1000 <= Date.now()) {
+        return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+      }
+      const requested = ci.requestedOrganizationId;
+      if (requested !== null && canonicalUuid(requested) !== org) {
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'watch_org',
+        } as const;
+      }
+      return { kind: 'uts-watch', subject, organizationId: org } as const;
+    }
     if (ci && isBenchmarkBotGrant(claims)) {
       const requested = ci.requestedOrganizationId;
       if (requested !== null && canonicalUuid(requested) !== claims.org) {

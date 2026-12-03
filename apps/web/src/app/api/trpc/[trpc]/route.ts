@@ -6,17 +6,9 @@ import { sessionCheckResponseHeaders } from '@kilocode/web-shared/lib/uts-bff/br
 import { sessionIngestResponseHeaders } from '@/lib/session-ingest-client';
 import { rootRouter } from '@/routers/root-router';
 import {
-  hostedRepositoryUtsPolicy,
-  kiloApiUtsProcedurePolicy,
+  kiloApiUtsRequestPolicy,
   kiloApiUtsResponseMeta,
 } from '@/lib/trpc/kilo-api-uts-procedures';
-import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-
-function presentedScope(req: Request): string | null {
-  const token = extractBearerToken(req.headers.get('authorization'));
-  return token === null ? null : presentedUtsScope(token);
-}
 
 export const maxDuration = 800;
 
@@ -91,12 +83,12 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
-        const ctx = await createTRPCContext({
-          ...opts,
-          uts:
-            hostedRepositoryUtsPolicy(req.method, opts.info) ??
-            kiloApiUtsProcedurePolicy(opts.info, presentedScope(req)),
-        });
+        const uts = await kiloApiUtsRequestPolicy(
+          opts.info,
+          req.headers.get('authorization'),
+          req.method
+        );
+        const ctx = await createTRPCContext({ ...opts, uts });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;
         }

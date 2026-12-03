@@ -18,16 +18,27 @@ function unconfirmedAdmission(cause: unknown): TRPCError {
   });
 }
 
+/** One admission call; a UTS prepare grant and a sidebar admission ride beside the grouped input. */
+function admitOnce(
+  stub: AdmissionStub,
+  input: AdmissionInput,
+  utsPrepareBearer?: string,
+  sidebarAdmission?: string
+) {
+  return utsPrepareBearer === undefined && sidebarAdmission === undefined
+    ? stub.createSessionWithInitialAdmission(input)
+    : stub.createSessionWithInitialAdmission(input, utsPrepareBearer, sidebarAdmission);
+}
+
 export async function createWithInitialAdmissionReplay(
   getStub: () => AdmissionStub,
   input: AdmissionInput,
   signal?: AbortSignal,
+  utsPrepareBearer?: string,
   sidebarAdmission?: string
 ) {
   try {
-    return await (sidebarAdmission === undefined
-      ? getStub().createSessionWithInitialAdmission(input)
-      : getStub().createSessionWithInitialAdmission(input, sidebarAdmission));
+    return await admitOnce(getStub(), input, utsPrepareBearer, sidebarAdmission);
   } catch (firstError) {
     const rejectedAt = Date.now();
     const cfKind = confirmedTransientCloudflareErrorKind(firstError);
@@ -50,9 +61,7 @@ export async function createWithInitialAdmissionReplay(
           if (Date.now() >= deadlineAt)
             throw new Error('Initial admission replay deadline exceeded');
           try {
-            return await (sidebarAdmission === undefined
-              ? stub.createSessionWithInitialAdmission(input)
-              : stub.createSessionWithInitialAdmission(input, sidebarAdmission));
+            return await admitOnce(stub, input, utsPrepareBearer, sidebarAdmission);
           } catch (cause) {
             throw new Error('Initial admission replay RPC failed', { cause });
           }

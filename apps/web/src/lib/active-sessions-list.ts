@@ -525,10 +525,12 @@ export async function listActiveSessions({
       );
 
       // A credential that answered at the deadline leaves nothing to dispatch
-      // with: the read failed, exactly as a fetch that ran out would have.
+      // with: the read failed before the fetch could start, so it is reported
+      // against the operation that spent the budget rather than as a fetch that
+      // ran out.
       const remainingBudgetMs = readDeadlineAt - Date.now();
       if (remainingBudgetMs <= 0) {
-        throw new ServiceFetchTimeoutError(0, SESSION_INGEST_READ_BUDGET_MS, 'fetch_headers');
+        throw new ServiceFetchTimeoutError(0, SESSION_INGEST_READ_BUDGET_MS, 'operation');
       }
 
       // Bounded: a session-ingest worker that never answers aborts inside what

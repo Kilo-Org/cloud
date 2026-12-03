@@ -1,5 +1,5 @@
 {
-  "id": "ba953fb3-ac1b-498f-a9fc-f1ce4cbe8ba6",
+  "id": "a297ef27-dd8f-43ab-866c-dcf9e7e7e2c1",
   "prevId": "cbe0bd13-7982-4539-8af5-fbe7482721bc",
   "version": "7",
   "dialect": "postgresql",
@@ -26171,18 +26171,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "vercel_ip_latitude": {
-          "name": "vercel_ip_latitude",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "vercel_ip_longitude": {
-          "name": "vercel_ip_longitude",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": false
-        },
         "ja4_digest_id": {
           "name": "ja4_digest_id",
           "type": "integer",
@@ -26201,21 +26189,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "has_middle_out_transform": {
-          "name": "has_middle_out_transform",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
         "status_code": {
           "name": "status_code",
           "type": "smallint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "upstream_id": {
-          "name": "upstream_id",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
@@ -26227,12 +26203,6 @@
         },
         "latency": {
           "name": "latency",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "moderation_latency": {
-          "name": "moderation_latency",
           "type": "real",
           "primaryKey": false,
           "notNull": false
@@ -47262,19 +47232,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "authorizer_id": {
-          "name": "authorizer_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "due_at": {
-          "name": "due_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -47284,11 +47241,11 @@
         }
       },
       "indexes": {
-        "idx_work_grant_root_retirements_due": {
-          "name": "idx_work_grant_root_retirements_due",
+        "idx_work_grant_root_retirements_created": {
+          "name": "idx_work_grant_root_retirements_created",
           "columns": [
             {
-              "expression": "due_at",
+              "expression": "created_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -47429,18 +47386,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "http_x_vercel_ip_latitude": {
-          "name": "http_x_vercel_ip_latitude",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "http_x_vercel_ip_longitude": {
-          "name": "http_x_vercel_ip_longitude",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": false
-        },
         "http_x_vercel_ja4_digest": {
           "name": "http_x_vercel_ja4_digest",
           "type": "text",
@@ -47489,12 +47434,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "has_middle_out_transform": {
-          "name": "has_middle_out_transform",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
         "has_error": {
           "name": "has_error",
           "type": "boolean",
@@ -47531,12 +47470,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "upstream_id": {
-          "name": "upstream_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "finish_reason": {
           "name": "finish_reason",
           "type": "text",
@@ -47545,12 +47478,6 @@
         },
         "latency": {
           "name": "latency",
-          "type": "real",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "moderation_latency": {
-          "name": "moderation_latency",
           "type": "real",
           "primaryKey": false,
           "notNull": false
@@ -47664,7 +47591,7 @@
           "notNull": false
         }
       },
-      "definition": "\n  SELECT\n    mu.id,\n    mu.kilo_user_id,\n    meta.message_id,\n    mu.cost,\n    mu.input_tokens,\n    mu.output_tokens,\n    mu.cache_write_tokens,\n    mu.cache_hit_tokens,\n    mu.created_at,\n    ip.http_ip AS http_x_forwarded_for,\n    city.vercel_ip_city AS http_x_vercel_ip_city,\n    country.vercel_ip_country AS http_x_vercel_ip_country,\n    meta.vercel_ip_latitude AS http_x_vercel_ip_latitude,\n    meta.vercel_ip_longitude AS http_x_vercel_ip_longitude,\n    ja4.ja4_digest AS http_x_vercel_ja4_digest,\n    mu.provider,\n    mu.model,\n    mu.requested_model,\n    meta.system_prompt_length,\n    ua.http_user_agent,\n    mu.cache_discount,\n    meta.max_tokens,\n    meta.has_middle_out_transform,\n    mu.has_error,\n    mu.abuse_classification,\n    mu.organization_id,\n    mu.inference_provider,\n    mu.project_id,\n    meta.status_code,\n    meta.upstream_id,\n    frfr.finish_reason,\n    meta.latency,\n    meta.moderation_latency,\n    meta.generation_time,\n    meta.is_byok,\n    meta.is_user_byok,\n    meta.streamed,\n    meta.cancelled,\n    edit.editor_name,\n    ak.api_kind,\n    meta.has_tools,\n    meta.machine_id,\n    feat.feature,\n    meta.session_id,\n    md.mode,\n    am.auto_model,\n    rs.reasoning_setting,\n    meta.market_cost,\n    meta.non_inference_cost,\n    meta.is_free,\n    spk.system_prompt_kind\n  FROM \"microdollar_usage\" mu\n  LEFT JOIN \"microdollar_usage_metadata\" meta ON mu.id = meta.id\n  LEFT JOIN \"http_ip\" ip ON meta.http_ip_id = ip.http_ip_id\n  LEFT JOIN \"vercel_ip_city\" city ON meta.vercel_ip_city_id = city.vercel_ip_city_id\n  LEFT JOIN \"vercel_ip_country\" country ON meta.vercel_ip_country_id = country.vercel_ip_country_id\n  LEFT JOIN \"ja4_digest\" ja4 ON meta.ja4_digest_id = ja4.ja4_digest_id\n  LEFT JOIN \"http_user_agent\" ua ON meta.http_user_agent_id = ua.http_user_agent_id\n  LEFT JOIN \"finish_reason\" frfr ON meta.finish_reason_id = frfr.finish_reason_id\n  LEFT JOIN \"editor_name\" edit ON meta.editor_name_id = edit.editor_name_id\n  LEFT JOIN \"api_kind\" ak ON meta.api_kind_id = ak.api_kind_id\n  LEFT JOIN \"feature\" feat ON meta.feature_id = feat.feature_id\n  LEFT JOIN \"mode\" md ON meta.mode_id = md.mode_id\n  LEFT JOIN \"auto_model\" am ON meta.auto_model_id = am.auto_model_id\n  LEFT JOIN \"reasoning_setting\" rs ON meta.reasoning_setting_id = rs.reasoning_setting_id\n  LEFT JOIN \"system_prompt_kind\" spk ON meta.system_prompt_kind_id = spk.system_prompt_kind_id\n",
+      "definition": "\n  SELECT\n    mu.id,\n    mu.kilo_user_id,\n    meta.message_id,\n    mu.cost,\n    mu.input_tokens,\n    mu.output_tokens,\n    mu.cache_write_tokens,\n    mu.cache_hit_tokens,\n    mu.created_at,\n    ip.http_ip AS http_x_forwarded_for,\n    city.vercel_ip_city AS http_x_vercel_ip_city,\n    country.vercel_ip_country AS http_x_vercel_ip_country,\n    ja4.ja4_digest AS http_x_vercel_ja4_digest,\n    mu.provider,\n    mu.model,\n    mu.requested_model,\n    meta.system_prompt_length,\n    ua.http_user_agent,\n    mu.cache_discount,\n    meta.max_tokens,\n    mu.has_error,\n    mu.abuse_classification,\n    mu.organization_id,\n    mu.inference_provider,\n    mu.project_id,\n    meta.status_code,\n    frfr.finish_reason,\n    meta.latency,\n    meta.generation_time,\n    meta.is_byok,\n    meta.is_user_byok,\n    meta.streamed,\n    meta.cancelled,\n    edit.editor_name,\n    ak.api_kind,\n    meta.has_tools,\n    meta.machine_id,\n    feat.feature,\n    meta.session_id,\n    md.mode,\n    am.auto_model,\n    rs.reasoning_setting,\n    meta.market_cost,\n    meta.non_inference_cost,\n    meta.is_free,\n    spk.system_prompt_kind\n  FROM \"microdollar_usage\" mu\n  LEFT JOIN \"microdollar_usage_metadata\" meta ON mu.id = meta.id\n  LEFT JOIN \"http_ip\" ip ON meta.http_ip_id = ip.http_ip_id\n  LEFT JOIN \"vercel_ip_city\" city ON meta.vercel_ip_city_id = city.vercel_ip_city_id\n  LEFT JOIN \"vercel_ip_country\" country ON meta.vercel_ip_country_id = country.vercel_ip_country_id\n  LEFT JOIN \"ja4_digest\" ja4 ON meta.ja4_digest_id = ja4.ja4_digest_id\n  LEFT JOIN \"http_user_agent\" ua ON meta.http_user_agent_id = ua.http_user_agent_id\n  LEFT JOIN \"finish_reason\" frfr ON meta.finish_reason_id = frfr.finish_reason_id\n  LEFT JOIN \"editor_name\" edit ON meta.editor_name_id = edit.editor_name_id\n  LEFT JOIN \"api_kind\" ak ON meta.api_kind_id = ak.api_kind_id\n  LEFT JOIN \"feature\" feat ON meta.feature_id = feat.feature_id\n  LEFT JOIN \"mode\" md ON meta.mode_id = md.mode_id\n  LEFT JOIN \"auto_model\" am ON meta.auto_model_id = am.auto_model_id\n  LEFT JOIN \"reasoning_setting\" rs ON meta.reasoning_setting_id = rs.reasoning_setting_id\n  LEFT JOIN \"system_prompt_kind\" spk ON meta.system_prompt_kind_id = spk.system_prompt_kind_id\n",
       "name": "microdollar_usage_view",
       "schema": "public",
       "isExisting": false,

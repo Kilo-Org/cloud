@@ -13,6 +13,7 @@ export type HonoContext = {
     /** The token's organization, for a scoped read that named one. */
     utsSessionReaderOrganizationId?: string;
     utsWriteBearer?: string;
+    utsPrepareBearer?: string;
     utsAdmittedModelId?: string;
     utsEnvironmentBuildReadUserId?: string;
     utsAllocationOffersUserId?: string;

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   KILO_API_AUDIENCE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -161,15 +162,16 @@ describe('uts.mint_bot_token', () => {
   });
 
   it.each([
-    [KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
-    [KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
+    ['auto-routing-benchmark', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
+    ['auto-routing-benchmark', KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
+    ['bouncer-watch', KILO_API_AUDIENCE, KILO_API_WATCH_CATALOG_SCOPE],
   ])(
-    'mints the %s benchmark catalog scope only for owners and members',
-    async (audience, scope) => {
+    'mints the %s catalog scope only for owners and members',
+    async (workload, audience, scope) => {
       for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
         const accountId = await insertBot(role);
         const result = await store.mint(
-          input(accountId, { workload: 'auto-routing-benchmark', scope, lifetimeSeconds: 600 })
+          input(accountId, { workload, scope, lifetimeSeconds: 600 })
         );
         if (role === 'owner' || role === 'member') {
           expect(result.outcome).toBe('issued');

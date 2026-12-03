@@ -65,6 +65,9 @@ export async function POST(request: NextRequest) {
           )
           .limit(1);
         if (foreign) throw new TRPCError({ code: 'CONFLICT' });
+        // The lock wait can outlast the deadline; a request that already answered
+        // 504 rolls back instead of rebinding the token.
+        signal.throwIfAborted();
         const registered = await tx
           .insert(user_activity_tokens)
           .values({

@@ -6,6 +6,7 @@ const mockReadBrowserSession = jest.fn();
 const mockSsoDecision = jest.fn();
 const mockSetTag = jest.fn();
 const mockWidgetPrincipal = jest.fn();
+let mockDeadlineMs: number | undefined;
 /** Account ids whose read runs a real query that fails in the database. */
 const mockFailingAccountReads = new Set<string>();
 
@@ -47,6 +48,16 @@ jest.mock('@/lib/auth/home-widget-credential', () => ({
   authenticateHomeWidget: () => mockWidgetPrincipal(),
 }));
 
+// A test may shorten request deadlines; the deadline logic itself is real.
+jest.mock('@kilocode/event-service', () => {
+  const actual = jest.requireActual<typeof EventService>('@kilocode/event-service');
+  return {
+    ...actual,
+    withDeadline: (...[ms, ...rest]: Parameters<typeof actual.withDeadline>) =>
+      actual.withDeadline(mockDeadlineMs ?? ms, ...rest),
+  };
+});
+
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
   setTag: (...args: unknown[]) => mockSetTag(...args),
@@ -81,6 +92,7 @@ import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resou
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
+import { lockActivityToken } from '@/lib/activity-token-lock';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_UTS_SCOPES,
@@ -111,6 +123,7 @@ import {
 import type { User } from '@kilocode/db/schema';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
+import type * as EventService from '@kilocode/event-service';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
@@ -1612,6 +1625,40 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       expect(item?.error?.data?.code).toBe('CONFLICT');
       expect(await ownerIds(activity)).toEqual([widgetOwner.id]);
       expect((await widgetRegister(widgetOwner.id, activity)).status).toBe(200);
+    });
+
+    test('a widget write that outlasts its deadline waiting for the token rebinds nothing', async () => {
+      const first = await insertTestUser();
+      const second = await insertTestUser();
+      const widgetToken = hexToken();
+      expect((await widgetRegister(first.id, widgetToken)).status).toBe(200);
+
+      let release!: () => void;
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let locked!: () => void;
+      const holding = new Promise<void>(resolve => {
+        locked = resolve;
+      });
+      const holder = db.transaction(async tx => {
+        await lockActivityToken(tx, widgetToken);
+        locked();
+        await released;
+      });
+      await holding;
+      mockDeadlineMs = 300;
+      try {
+        expect((await widgetRegister(second.id, widgetToken)).status).toBe(504);
+      } finally {
+        mockDeadlineMs = undefined;
+        release();
+      }
+      await holder;
+      // Queued behind the abandoned write, so it runs once that write has finished.
+      await db.transaction(tx => lockActivityToken(tx, widgetToken));
+
+      expect(await ownerIds(widgetToken)).toEqual([first.id]);
     });
 
     test('a widget token still moves to the account that now holds the widget', async () => {

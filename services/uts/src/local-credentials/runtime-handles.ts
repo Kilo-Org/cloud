@@ -54,7 +54,12 @@ export async function handleRuntimeHandleRequest(
         store.maybeOne(
           {
             text: 'SELECT * FROM uts.issue_runtime_handle($1, $2, $3, $4::jsonb)',
-            values: [deps.config.environment, hash, previousHash, JSON.stringify(input.data.binding)],
+            values: [
+              deps.config.environment,
+              hash,
+              previousHash,
+              JSON.stringify(input.data.binding),
+            ],
           },
           z.object({ claims: RuntimeHandleClaimsSchema, reused: z.boolean() })
         )

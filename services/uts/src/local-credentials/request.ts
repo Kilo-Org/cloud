@@ -11,7 +11,8 @@ export type LocalCredentialDeps = {
   connectionString: string | null;
 };
 
-export const localCredentialUnavailable = () => jsonResponse({ error: 'temporarily_unavailable' }, 503);
+export const localCredentialUnavailable = () =>
+  jsonResponse({ error: 'temporarily_unavailable' }, 503);
 export const localCredentialRefused = () => jsonResponse({ error: 'access_denied' }, 403);
 
 export async function readLocalCredentialRequest(
@@ -36,8 +37,9 @@ export async function readLocalCredentialRequest(
   try {
     const bounded = await readBoundedStream(request.body, 8192);
     if (!bounded.ok) return jsonResponse({ error: 'invalid_request' }, 413);
+    const body: unknown = JSON.parse(new TextDecoder().decode(bounded.bytes));
     return {
-      body: JSON.parse(new TextDecoder().decode(bounded.bytes)),
+      body,
       connectionString: deps.connectionString,
     };
   } catch {

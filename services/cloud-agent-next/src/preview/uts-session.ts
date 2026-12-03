@@ -39,7 +39,12 @@ export async function redeemUtsPreviewEntry(
   const resource = previewTicketResource({ targetId, port: match.port });
   let reply: unknown;
   try {
-    reply = await env.UTS_TICKET_REDEEMER.redeem(ticket, UTS_PREVIEW_TICKET_AUDIENCE, 'preview', resource);
+    reply = await env.UTS_TICKET_REDEEMER.redeem(
+      ticket,
+      UTS_PREVIEW_TICKET_AUDIENCE,
+      'preview',
+      resource
+    );
   } catch {
     return { status: 'unavailable' };
   }
@@ -49,14 +54,20 @@ export async function redeemUtsPreviewEntry(
   }
   if (result.data.status !== 'redeemed') return { status: 'denied' };
   const redeemed = result.data.redemption;
-  if (redeemed.purpose !== 'preview' || redeemed.audience !== UTS_PREVIEW_TICKET_AUDIENCE ||
-    redeemed.resource !== resource || redeemed.client_id !== 'kilo-web') {
+  if (
+    redeemed.purpose !== 'preview' ||
+    redeemed.audience !== UTS_PREVIEW_TICKET_AUDIENCE ||
+    redeemed.resource !== resource ||
+    redeemed.client_id !== 'kilo-web'
+  ) {
     return { status: 'denied' };
   }
   return {
     status: 'ok',
     value: {
-      ...(match.worktreeId !== undefined ? { worktreeId: match.worktreeId } : { cloudAgentSessionId: match.cloudAgentSessionId }),
+      ...(match.worktreeId !== undefined
+        ? { worktreeId: match.worktreeId }
+        : { cloudAgentSessionId: match.cloudAgentSessionId }),
       port: match.port,
       userId: redeemed.sub,
       ...(redeemed.org === undefined ? {} : { organizationId: redeemed.org }),
@@ -75,14 +86,25 @@ export async function issueUtsPreviewSession(
   const targetId = previewTargetId(claims);
   if (targetId === null) return { status: 'denied' } as const;
   const { provider, logicalSandboxId, allocationRef } = coordinates;
-  const result = await requestUtsLocalCredential(env, UTS_PREVIEW_SESSION_PATH, UTS_PREVIEW_SESSION_ISSUE_SCOPE,
-    { ticket, binding: { targetId, host, port: claims.port, provider, logicalSandboxId, allocationRef } }, ctx);
+  const result = await requestUtsLocalCredential(
+    env,
+    UTS_PREVIEW_SESSION_PATH,
+    UTS_PREVIEW_SESSION_ISSUE_SCOPE,
+    {
+      ticket,
+      binding: { targetId, host, port: claims.port, provider, logicalSandboxId, allocationRef },
+    },
+    ctx
+  );
   if (result.status !== 'ok') return result;
   const parsed = PreviewSessionIssueResultSchema.safeParse(result.body);
-  return parsed.success ? { status: 'ok', value: parsed.data } as const : { status: 'unavailable' } as const;
+  return parsed.success
+    ? ({ status: 'ok', value: parsed.data } as const)
+    : ({ status: 'unavailable' } as const);
 }
 
-type BoundPreviewClaims = PreviewEntryClaims & Pick<PreviewProviderCoordinates, 'logicalSandboxId' | 'allocationRef'> & { provider: string };
+type BoundPreviewClaims = PreviewEntryClaims &
+  Pick<PreviewProviderCoordinates, 'logicalSandboxId' | 'allocationRef'> & { provider: string };
 
 export async function verifyUtsPreviewSession(
   env: Env,
@@ -91,19 +113,32 @@ export async function verifyUtsPreviewSession(
   match: PreviewHostMatch,
   ctx?: SecretsExecutionContext
 ): Promise<Answer<BoundPreviewClaims>> {
-  const result = await requestUtsLocalCredential(env, UTS_PREVIEW_SESSION_VERIFY_PATH, UTS_PREVIEW_SESSION_VERIFY_SCOPE,
-    { credential, host }, ctx);
+  const result = await requestUtsLocalCredential(
+    env,
+    UTS_PREVIEW_SESSION_VERIFY_PATH,
+    UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+    { credential, host },
+    ctx
+  );
   if (result.status !== 'ok') return result;
   const parsed = PreviewSessionClaimsSchema.safeParse(result.body);
   if (!parsed.success) return { status: 'unavailable' };
-  const { userId, organizationId, targetId, port, provider, logicalSandboxId, allocationRef } = parsed.data;
-  if (parsed.data.host !== host || targetId !== previewTargetId(match) || port !== match.port || parsed.data.expiresAt * 1000 <= Date.now()) {
+  const { userId, organizationId, targetId, port, provider, logicalSandboxId, allocationRef } =
+    parsed.data;
+  if (
+    parsed.data.host !== host ||
+    targetId !== previewTargetId(match) ||
+    port !== match.port ||
+    parsed.data.expiresAt * 1000 <= Date.now()
+  ) {
     return { status: 'denied' };
   }
   return {
     status: 'ok',
     value: {
-      ...(match.worktreeId !== undefined ? { worktreeId: match.worktreeId } : { cloudAgentSessionId: match.cloudAgentSessionId }),
+      ...(match.worktreeId !== undefined
+        ? { worktreeId: match.worktreeId }
+        : { cloudAgentSessionId: match.cloudAgentSessionId }),
       userId,
       ...(organizationId === undefined ? {} : { organizationId }),
       port,

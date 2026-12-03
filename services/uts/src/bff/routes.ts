@@ -193,12 +193,16 @@ async function mintSessionTicket(
     return oauthError('invalid_request', 400, 'scope, resource and purpose are required once');
   }
   const scope = UtsScopeSchema.safeParse(scopeParam.value);
-  if (!scope.success) return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
+  if (!scope.success)
+    return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
   const preview = scope.data === UTS_PREVIEW_TICKET_SCOPE;
   // The preview-ticket scope is admitted only here, never by the access-token mint.
   const authorityScope = preview ? 'cloud-agent-next:sessions.preview' : scope.data;
   const entry = deps.scopes(authorityScope);
-  if (entry === null || clientScopeRefusal([authorityScope], WEB_MINT_CLIENT, deps.scopes) !== null) {
+  if (
+    entry === null ||
+    clientScopeRefusal([authorityScope], WEB_MINT_CLIENT, deps.scopes) !== null
+  ) {
     return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
   }
   const mapping = ticketMappingOfScope(scope.data);

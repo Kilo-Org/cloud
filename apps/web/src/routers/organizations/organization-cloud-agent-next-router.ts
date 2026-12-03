@@ -1082,12 +1082,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         });
       }
 
-      return issuePreviewOpen({
-        userId: ctx.user.id,
-        port: input.port,
-        organizationId: input.organizationId,
-        ...target,
-      }, input.path);
+      return issuePreviewOpen(
+        {
+          userId: ctx.user.id,
+          port: input.port,
+          organizationId: input.organizationId,
+          ...target,
+        },
+        input.path
+      );
     }),
 
   listPreviewServices: organizationMemberProcedure

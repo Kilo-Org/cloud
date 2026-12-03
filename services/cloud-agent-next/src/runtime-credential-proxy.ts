@@ -205,8 +205,11 @@ async function verifyUtsRuntimeHandle(
     return null;
   }
   const result = await requestUtsLocalCredential(
-    env, UTS_RUNTIME_HANDLE_VERIFY_PATH, UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
-    { credential: value, ...(expiryOnly ? { expiryOnly: true } : {}) }, ctx
+    env,
+    UTS_RUNTIME_HANDLE_VERIFY_PATH,
+    UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+    { credential: value, ...(expiryOnly ? { expiryOnly: true } : {}) },
+    ctx
   );
   if (result.status === 'unavailable') throw new Error('Runtime handle verification unavailable');
   if (result.status !== 'ok') return null;
@@ -295,7 +298,8 @@ export function runtimeProxyClaimsMatchFence(
   const issued = claims.fence;
   return issued.plane === 'legacy'
     ? fence.plane === 'legacy' && issued.instanceGeneration === fence.instanceGeneration
-    : fence.plane === 'control' && issued.connectionId === fence.connectionId &&
+    : fence.plane === 'control' &&
+        issued.connectionId === fence.connectionId &&
         issued.providerInstanceId === fence.providerInstanceId &&
         issued.wrapperInstanceId === fence.wrapperInstanceId;
 }
@@ -352,7 +356,7 @@ export function matchesRuntimeProxyGrant(
 }
 
 export async function resolveRuntimeProxyCredential(input: {
-  claims: RuntimeProxyHandleClaims,
+  claims: RuntimeProxyHandleClaims;
   grant: unknown;
   authorization: { id: string; state: string; delegationExpiresAt: string } | null;
   context: {

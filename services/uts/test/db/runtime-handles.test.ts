@@ -37,7 +37,13 @@ async function grant() {
   } satisfies RuntimeHandleBinding;
   const issued = await app.query<{ grant_id: string }>(
     'SELECT grant_id FROM uts.issue_sandbox_grant($1, NULL, $2, $3, $4, $5, 1800)',
-    [accountId, binding.sessionId, binding.authorizationId, binding.allocationId, ['kilo-api:profile.read']]
+    [
+      accountId,
+      binding.sessionId,
+      binding.authorizationId,
+      binding.allocationId,
+      ['kilo-api:profile.read'],
+    ]
   );
   return { accountId, binding, sandboxGrantId: issued.rows[0].grant_id };
 }
@@ -51,7 +57,8 @@ function issue(binding: RuntimeHandleBinding, hash: Buffer, previous: Buffer | n
 
 async function verify(hash: Buffer, expiryOnly = false) {
   const answer = await app.query<{ claims: unknown }>(
-    'SELECT uts.verify_runtime_handle($1, $2) AS claims', [hash, expiryOnly]
+    'SELECT uts.verify_runtime_handle($1, $2) AS claims',
+    [hash, expiryOnly]
   );
   return answer.rows[0].claims;
 }
@@ -88,15 +95,21 @@ describe('UTS runtime handles', () => {
     expect((await issue(binding, randomHash(), firstHash)).rows).toEqual([]);
 
     await app.query("SELECT uts.end_sandbox_grant('development', $1, $2, $3, $4)", [
-      sandboxGrantId, binding.sessionId, binding.authorizationId, binding.allocationId,
+      sandboxGrantId,
+      binding.sessionId,
+      binding.authorizationId,
+      binding.allocationId,
     ]);
     expect(await verify(nextHash)).toBeNull();
     expect((await issue(nextBinding, randomHash(), nextHash)).rows).toEqual([]);
-    const audit = await owner.query<{ activity: number }>(`
+    const audit = await owner.query<{ activity: number }>(
+      `
       SELECT (event #>> '{data,activityId}')::integer AS activity FROM uts.audit_events
       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.runtime_handle.issued'
       ORDER BY activity
-    `, [accountId]);
+    `,
+      [accountId]
+    );
     expect(audit.rows).toEqual([{ activity: 1 }, { activity: 2 }, { activity: 2 }]);
   });
 
@@ -104,7 +117,10 @@ describe('UTS runtime handles', () => {
     const { binding, sandboxGrantId } = await grant();
     const hash = randomHash();
     const issued = await issue(binding, hash);
-    await owner.query("UPDATE uts.runtime_handles SET expires_at = now() - interval '1 second' WHERE sandbox_grant_id = $1", [sandboxGrantId]);
+    await owner.query(
+      "UPDATE uts.runtime_handles SET expires_at = now() - interval '1 second' WHERE sandbox_grant_id = $1",
+      [sandboxGrantId]
+    );
     expect(await verify(hash)).toBeNull();
     expect(await verify(hash, true)).toEqual(issued.rows[0].claims);
     expect((await issue(binding, randomHash(), hash)).rows).toEqual([]);

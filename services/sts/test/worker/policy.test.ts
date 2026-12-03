@@ -1880,8 +1880,10 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     'uts:preview-session.verify',
   ])('binds %s only to Cloud Agent in production', scope => {
     for (const environment of STS_ENVIRONMENTS) {
-      const callers = policyIndex.forEnvironment(environment)
-        .filter(policy => policy.scopes.includes(scope)).map(policy => policy.workload);
+      const callers = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(scope))
+        .map(policy => policy.workload);
       expect(callers).toEqual(environment === 'production' ? ['cloud-agent-next'] : []);
     }
   });

@@ -11,7 +11,10 @@ const Epoch = z.number().int().positive();
 const Value = z.string().min(1).max(4096);
 
 export const RuntimeHandleFenceSchema = z.discriminatedUnion('plane', [
-  z.strictObject({ plane: z.literal('legacy'), instanceGeneration: z.number().int().nonnegative() }),
+  z.strictObject({
+    plane: z.literal('legacy'),
+    instanceGeneration: z.number().int().nonnegative(),
+  }),
   z.strictObject({
     plane: z.literal('control'),
     providerInstanceId: Id,

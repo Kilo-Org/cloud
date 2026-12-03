@@ -48,7 +48,11 @@ import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
 import { fetchPreviewUpstream } from './upstreams.js';
 import { resolveWorkspacePreviewTarget } from './workspace-target.js';
 import { localCredentialIssuer } from '../uts-local-credentials.js';
-import { issueUtsPreviewSession, redeemUtsPreviewEntry, verifyUtsPreviewSession } from './uts-session.js';
+import {
+  issueUtsPreviewSession,
+  redeemUtsPreviewEntry,
+  verifyUtsPreviewSession,
+} from './uts-session.js';
 
 export const PREVIEW_ENTER_PATH = '/.kilo-preview/enter';
 const UTS_ENTRY_MARKER = 'uts';
@@ -381,12 +385,15 @@ async function handleEntry(
       logger.withFields({ error: errorMessage(error) }).warn('Preview ticket nonce consume failed');
       return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
     }
-    sessionToken = mintPreviewSessionToken({
-      ...claims,
-      provider: coordinates.provider,
-      logicalSandboxId: coordinates.logicalSandboxId,
-      allocationRef: coordinates.allocationRef,
-    }, legacy.secret);
+    sessionToken = mintPreviewSessionToken(
+      {
+        ...claims,
+        provider: coordinates.provider,
+        logicalSandboxId: coordinates.logicalSandboxId,
+        allocationRef: coordinates.allocationRef,
+      },
+      legacy.secret
+    );
     maxAge = PREVIEW_SESSION_LIFETIME_SECONDS;
   } else {
     if (rawTicket === null) return entryResponse(401, 'Preview ticket is missing or invalid');

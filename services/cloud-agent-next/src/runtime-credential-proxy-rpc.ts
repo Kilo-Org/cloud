@@ -132,7 +132,10 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
       wrapperInstanceId: wrapperId,
     }) ||
     !runtimeProxyClaimsMatchFence(claims, {
-      plane: 'control', allocationId, connectionId, providerInstanceId: providerRef,
+      plane: 'control',
+      allocationId,
+      connectionId,
+      providerInstanceId: providerRef,
       wrapperInstanceId: wrapperId,
     }) ||
     !matchesRuntimeProxyGrantHandle(grant, claims) ||
@@ -233,9 +236,16 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
       {
         binding: {
-          grantId: grant.grantId, sessionId: grant.sessionId, kiloSessionId: grant.kiloSessionId,
-          authorizationId: grant.authorizationId, allocationId, nonce: grant.nonce, mode: grant.mode,
-          fence, iat: Math.floor(issuedAt / 1000), exp: Math.floor(grant.leaseExpiresAt / 1000),
+          grantId: grant.grantId,
+          sessionId: grant.sessionId,
+          kiloSessionId: grant.kiloSessionId,
+          authorizationId: grant.authorizationId,
+          allocationId,
+          nonce: grant.nonce,
+          mode: grant.mode,
+          fence,
+          iat: Math.floor(issuedAt / 1000),
+          exp: Math.floor(grant.leaseExpiresAt / 1000),
         },
         ...(grant.utsHandle ? { previous: grant.utsHandle } : {}),
       },
@@ -250,10 +260,12 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     const leaseExpiresAt = claims.data.exp * 1000;
     const stored = { ...grant, leaseExpiresAt, utsHandle: credential };
     if (
-      leaseExpiresAt <= Date.now() || leaseExpiresAt > grant.leaseExpiresAt ||
+      leaseExpiresAt <= Date.now() ||
+      leaseExpiresAt > grant.leaseExpiresAt ||
       !matchesRuntimeProxyGrantHandle(stored, claims.data) ||
       !runtimeProxyClaimsMatchFence(claims.data, current.fence)
-    ) return null;
+    )
+      return null;
     await input.storage.put(RUNTIME_PROXY_GRANT_KEY, stored);
     return credential;
   };
@@ -321,11 +333,12 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
     () => null
   );
   const issuer = localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER);
-  const claims = issuer === 'uts'
-    ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
-    : issuer === 'legacy'
-      ? verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
-      : null;
+  const claims =
+    issuer === 'uts'
+      ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)
+      : issuer === 'legacy'
+        ? verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle)
+        : null;
   if (!secret || !claims || !('sessionId' in claims)) {
     logRuntimeProxyRequestFailed({ upstreamAttempted: false, rejectionStage: 'handle' });
     return null;

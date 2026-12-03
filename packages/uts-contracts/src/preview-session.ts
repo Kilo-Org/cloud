@@ -10,12 +10,17 @@ export const UTS_PREVIEW_SESSION_VERIFY_SCOPE = 'uts:preview-session.verify';
 export const UTS_PREVIEW_SESSION_PREFIX = 'kilo_pvs_';
 
 const Id = z.string().min(1).max(256);
-const Host = z.string().regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[0-9]{1,5})?$/).max(253);
+const Host = z
+  .string()
+  .regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[0-9]{1,5})?$/)
+  .max(253);
 const Ticket = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const Credential = z.string().regex(/^kilo_pvs_[A-Za-z0-9_-]{43}$/);
 
 export const PreviewTicketTargetSchema = z.strictObject({
-  targetId: z.string().regex(/^(?:workspace|worktree)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+  targetId: z
+    .string()
+    .regex(/^(?:workspace|worktree)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
   port: z.number().int().min(1024).max(65535),
 });
 

@@ -57,30 +57,49 @@ export async function issuePreviewOpen(entry: PreviewEntry, path?: string) {
     const { ticket, expiresAt } = await signPreviewTicket(entry);
     return { url: buildPreviewOpenUrl(ticket, path), expiresAt };
   }
-  const unavailable = new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Preview entry is unavailable' });
+  const unavailable = new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Preview entry is unavailable',
+  });
   if (issuer !== 'uts') throw unavailable;
   const target = PreviewTicketTargetSchema.safeParse({
     targetId: entry.worktreeId ?? entry.cloudAgentSessionId,
     port: entry.port,
   });
-  if (!target.success) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid preview target' });
+  if (!target.success)
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid preview target' });
 
   const setup = browserSessionSetup(undefined, undefined, 'existing');
   if (setup === null) throw unavailable;
   const auth = await getUserFromSessionForCredentialIssuance();
   if (auth.sessionCheckUnavailable) throw unavailable;
-  const refused = new TRPCError({ code: 'UNAUTHORIZED', message: 'Sign in again to open this preview' });
-  if (auth.user?.id !== entry.userId || auth.browserSessionFamily !== 'uts' || auth.webSessionPepper === undefined) {
+  const refused = new TRPCError({
+    code: 'UNAUTHORIZED',
+    message: 'Sign in again to open this preview',
+  });
+  if (
+    auth.user?.id !== entry.userId ||
+    auth.browserSessionFamily !== 'uts' ||
+    auth.webSessionPepper === undefined
+  ) {
     throw refused;
   }
-  const selected = await readBrowserAuthority((await headers()).get('cookie'), NEXTAUTH_URL.startsWith('https://'));
+  const selected = await readBrowserAuthority(
+    (await headers()).get('cookie'),
+    NEXTAUTH_URL.startsWith('https://')
+  );
   if (selected.kind === 'unavailable') throw unavailable;
-  if (selected.kind !== 'current' || selected.authority.family !== 'uts' ||
-    selected.authority.user_id !== entry.userId || browserReservationIsLive(selected.authority)) {
+  if (
+    selected.kind !== 'current' ||
+    selected.authority.family !== 'uts' ||
+    selected.authority.user_id !== entry.userId ||
+    browserReservationIsLive(selected.authority)
+  ) {
     throw refused;
   }
   const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper)) throw refused;
+  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper))
+    throw refused;
 
   const requestedAt = Math.floor(Date.now() / 1000);
   const issued = await setup.client.mintAccountTicket(credential.handle, {

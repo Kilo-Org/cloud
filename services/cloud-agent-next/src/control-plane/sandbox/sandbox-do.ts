@@ -2824,13 +2824,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return { type: 'denied' };
     }
-    const claims = this.env.RUNTIME_HANDLE_ISSUER && this.env.RUNTIME_HANDLE_ISSUER !== 'legacy'
-      ? await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)
-      : await verifyRuntimeCredentialProxyHandleWithSecretReader(input.handle, async () => {
-          const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
-          if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
-          return secret;
-        });
+    const claims =
+      this.env.RUNTIME_HANDLE_ISSUER && this.env.RUNTIME_HANDLE_ISSUER !== 'legacy'
+        ? await verifyRuntimeCredentialProxyHandle(this.env, input.handle, this.ctx)
+        : await verifyRuntimeCredentialProxyHandleWithSecretReader(input.handle, async () => {
+            const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
+            if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
+            return secret;
+          });
     if (!claims) return { type: 'denied' };
     const owner = await this.requireOwner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };

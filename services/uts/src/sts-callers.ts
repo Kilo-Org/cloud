@@ -85,7 +85,10 @@ function internalAdmission(
   webAuthorityEnabled: boolean,
   sandboxGrantsEnabled: boolean
 ): boolean {
-  if (routeScope === UTS_PREVIEW_SESSION_ISSUE_SCOPE || routeScope === UTS_PREVIEW_SESSION_VERIFY_SCOPE) {
+  if (
+    routeScope === UTS_PREVIEW_SESSION_ISSUE_SCOPE ||
+    routeScope === UTS_PREVIEW_SESSION_VERIFY_SCOPE
+  ) {
     return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
   if (SANDBOX_SCOPES.has(routeScope)) {

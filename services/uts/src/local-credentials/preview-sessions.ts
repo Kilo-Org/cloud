@@ -39,7 +39,13 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
         store.maybeOne(
           {
             text: 'SELECT uts.issue_preview_session($1, $2, $3, $4, $5::jsonb) AS expires',
-            values: [deps.config.environment, ticketHash, credentialHash, previewTicketResource(binding), JSON.stringify(binding)],
+            values: [
+              deps.config.environment,
+              ticketHash,
+              credentialHash,
+              previewTicketResource(binding),
+              JSON.stringify(binding),
+            ],
           },
           z.object({ expires: z.number().int().positive().nullable() })
         )

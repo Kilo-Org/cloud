@@ -154,7 +154,7 @@ function BranchChips({
 }
 
 /**
- * Editor for the target branches excluded from automatic reviews, shared by
+ * Editor for source branches excluded from automatic reviews, shared by
  * the GitHub/GitLab and Bitbucket Code Reviewer settings forms.
  *
  * It owns no requests: the forms load the current lists and the available
@@ -217,7 +217,7 @@ export function SkipBranchesSection({
       <div className="space-y-0.5">
         <h3 className="text-base font-semibold">Skip branches</h3>
         <p className="text-muted-foreground text-sm">
-          Code Reviewer does not automatically review pull requests into these branches. Use exact,
+          Code Reviewer does not automatically review pull requests from these branches. Use exact,
           case-sensitive names. You can still start reviews and retries manually.
         </p>
         <p className="text-muted-foreground text-sm">

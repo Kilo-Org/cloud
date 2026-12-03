@@ -82,9 +82,9 @@ describe('delivery journal', () => {
   it('rejects when the journal cannot be written, so the caller sends nothing', async () => {
     store.writeDeliveryJournalValue.mockRejectedValueOnce(new Error('keychain locked'));
 
-    await expect(
-      journalDeliveryVersions('u1', { activity: [activity('a', '1')] })
-    ).rejects.toThrow('keychain locked');
+    await expect(journalDeliveryVersions('u1', { activity: [activity('a', '1')] })).rejects.toThrow(
+      'keychain locked'
+    );
     await expect(readDeliveryJournal('u1')).resolves.toBeUndefined();
   });
 

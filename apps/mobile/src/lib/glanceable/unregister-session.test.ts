@@ -50,10 +50,7 @@ describe('deleteActivityTokens with a managed session', () => {
   it('retires one session row at its observed version and never sends a token-only delete', async () => {
     const record = new Set(['device']);
 
-    const failed = await deleteActivityTokens(
-      ['device'],
-      [record],
-      {
+    const failed = await deleteActivityTokens(['device'], [record], {
       owner: currentDeliveryOwner(),
       sessionId: 'session-a',
     });
@@ -93,7 +90,10 @@ describe('deleteActivityTokens with a managed session', () => {
     const record = new Set(['device']);
 
     await expect(
-      deleteActivityTokens(['device'], [record], { owner: currentDeliveryOwner(), sessionId: 'session-a' })
+      deleteActivityTokens(['device'], [record], {
+        owner: currentDeliveryOwner(),
+        sessionId: 'session-a',
+      })
     ).resolves.toEqual([]);
     expect(mocks.journal).toHaveBeenCalledWith('u1', { activity: [rows[1]] });
     expect(mocks.settle).toHaveBeenCalledWith('u1', { activity: [] });
@@ -105,7 +105,10 @@ describe('deleteActivityTokens with a managed session', () => {
     const record = new Set(['device']);
 
     await expect(
-      deleteActivityTokens(['device'], [record], { owner: currentDeliveryOwner(), sessionId: 'session-a' })
+      deleteActivityTokens(['device'], [record], {
+        owner: currentDeliveryOwner(),
+        sessionId: 'session-a',
+      })
     ).resolves.toEqual(['device']);
     expect(record).toEqual(new Set(['device']));
     expect(mocks.unregister).not.toHaveBeenCalled();
@@ -123,9 +126,9 @@ describe('deleteActivityTokens with a managed session', () => {
   });
 
   it('sends nothing without an owner', async () => {
-    await expect(deleteActivityTokens(['device'], [new Set(['device'])], { owner: null })).resolves.toEqual([
-      'device',
-    ]);
+    await expect(
+      deleteActivityTokens(['device'], [new Set(['device'])], { owner: null })
+    ).resolves.toEqual(['device']);
     expect(mocks.lookup).not.toHaveBeenCalled();
   });
 
@@ -133,9 +136,9 @@ describe('deleteActivityTokens with a managed session', () => {
     const owner = currentDeliveryOwner();
     setManagedAuthOwner({ kind: 'signedOut' });
 
-    await expect(deleteActivityTokens(['device'], [new Set(['device'])], { owner })).resolves.toEqual(
-      ['device']
-    );
+    await expect(
+      deleteActivityTokens(['device'], [new Set(['device'])], { owner })
+    ).resolves.toEqual(['device']);
     expect(mocks.lookup).not.toHaveBeenCalled();
   });
 });

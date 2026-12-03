@@ -90,11 +90,7 @@ async function retireExpo(client: DeliveryRetirementClient, retirement: Retireme
   }
 }
 
-async function retireActivity(
-  client: DeliveryRetirementClient,
-  retirement: Retirement,
-  run: Run
-) {
+async function retireActivity(client: DeliveryRetirementClient, retirement: Retirement, run: Run) {
   const { signal, assertCurrent } = run;
   const { userId, journal } = retirement;
   const retire = async (rows: readonly ActivityVersion[]) => {

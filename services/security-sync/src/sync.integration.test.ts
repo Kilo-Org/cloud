@@ -9,7 +9,7 @@ import {
   security_findings,
 } from '@kilocode/db/schema';
 import type { PlatformRepository } from '@kilocode/db/schema-types';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   advanceOwnerSyncFreshness,
   claimOwnerSyncLease,
@@ -1037,6 +1037,91 @@ describe('security sync owner lease in PostgreSQL', () => {
       }
     });
 
+    it('applies the newer observation when two syncs race to insert across a rename', async () => {
+      const oldName = `acme/provenance-race-old-${randomUUID()}`;
+      const newName = `acme/provenance-race-new-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(oldName);
+      const firstClient = createDrizzleClient({ connectionString, ssl: false });
+      const holderClient = createDrizzleClient({ connectionString, ssl: false });
+      const lockKey = randomInt(1, 2 ** 31 - 1);
+      // The first sync's insert stays open until the test releases an advisory lock.
+      await client.db.execute(
+        sql.raw(`CREATE OR REPLACE FUNCTION provenance_test_hold() RETURNS trigger AS $$
+          BEGIN PERFORM pg_advisory_xact_lock(${lockKey}); RETURN NEW; END $$ LANGUAGE plpgsql`)
+      );
+      await client.db.execute(
+        sql.raw(`CREATE TRIGGER provenance_test_hold AFTER INSERT ON security_findings
+          FOR EACH ROW WHEN (NEW.repo_full_name = '${oldName}') EXECUTE FUNCTION provenance_test_hold()`)
+      );
+      const until = async (condition: string) => {
+        for (let i = 0; i < 10_000; i++) {
+          const { rows } = await client.db.execute<{ ok: boolean }>(
+            sql.raw(`SELECT EXISTS (${condition}) AS ok`)
+          );
+          if (rows[0]?.ok) return;
+        }
+        throw new Error(`Condition never held: ${condition}`);
+      };
+      const locked = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const holder = holderClient.db.transaction(async tx => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
+        locked.resolve();
+        await release.promise;
+      });
+      try {
+        await locked.promise;
+        await setInstallationRepos(integrationId, [{ id: 1701, full_name: oldName }]);
+        let observed: unknown = relinkAlert;
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => new Response(JSON.stringify([observed]), { status: 200 }))
+        );
+        const first = syncOwner({
+          ...syncDeps(),
+          db: firstClient.db as never,
+          runId: 'provenance-race-first',
+        }).catch(() => null);
+        await until(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`);
+
+        // The repository is renamed and the first run's lease expires while its insert is open.
+        await setInstallationRepos(integrationId, [{ id: 1701, full_name: newName }]);
+        await resetRuntimeState({
+          sync_lease: {
+            runId: 'provenance-race-first',
+            chunkIndex: 0,
+            expiresAt: '2000-01-01T00:00:00.000Z',
+          },
+        });
+        observed = { ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' };
+        const second = syncOwner({ ...syncDeps(), runId: 'provenance-race-second' });
+        await until(`SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted`);
+        release.resolve();
+        await holder;
+        await first;
+
+        expect(await second).toMatchObject({ errors: 0, synced: 1 });
+        const rows = [...(await findingsFor(oldName)), ...(await findingsFor(newName))];
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          repo_full_name: newName,
+          provider_repository_id: '1701',
+          status: 'fixed',
+        });
+      } finally {
+        release.resolve();
+        await holder.catch(() => null);
+        await client.db.execute(
+          sql`DROP TRIGGER IF EXISTS provenance_test_hold ON security_findings`
+        );
+        await client.db.execute(sql`DROP FUNCTION IF EXISTS provenance_test_hold()`);
+        await firstClient.pool.end();
+        await holderClient.pool.end();
+        await cleanupRelink(oldName, [integrationId]);
+        await cleanupRelink(newName, []);
+      }
+    });
+
     it('allows only one row per repository ID and alert, whatever the name', async () => {
       const nameA = `acme/provenance-race-a-${randomUUID()}`;
       const nameB = `acme/provenance-race-b-${randomUUID()}`;
@@ -1101,7 +1186,8 @@ describe('security sync owner lease in PostgreSQL', () => {
         });
         const result = await syncOwner({ ...syncDeps(), runId: 'provenance-to-2' });
 
-        expect(result.errors).toBe(0);
+        expect(result).toMatchObject({ errors: 1, synced: 0 });
+        expect((await readRuntimeState()).last_completed_run_id).not.toBe('provenance-to-2');
         expect(await readRelinkFinding(newName)).toEqual(legacyBefore);
         expect(await readRelinkFinding(oldName)).toMatchObject({
           id: proven.id,

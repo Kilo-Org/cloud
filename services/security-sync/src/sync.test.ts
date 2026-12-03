@@ -552,6 +552,7 @@ describe('Worker GitHub auth-invalid sync', () => {
           rows: [
             {
               eligible: true,
+              matched: false,
               findingId,
               wasInserted: true,
               previousStatus: null,
@@ -647,6 +648,7 @@ describe('Worker GitHub auth-invalid sync', () => {
           rows: [
             {
               eligible: true,
+              matched: false,
               findingId,
               wasInserted: true,
               previousStatus: null,

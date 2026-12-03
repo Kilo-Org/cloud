@@ -1270,7 +1270,11 @@ async function upsertSecurityFinding(
   const useLegacyRow = z.object({ legacy: z.boolean() }).parse(legacyCheck.rows[0]).legacy;
   const rowKey = useLegacyRow ? legacy : proven;
 
-  const result = await db.execute<Record<string, unknown>>(sql`
+  // A concurrent first insert of the same ID-keyed row makes this statement's ON CONFLICT
+  // update skip (its existing_match snapshot is empty). Rerun once so the newer observation
+  // is applied; a second miss is a retryable failure, never a success.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await db.execute<Record<string, unknown>>(sql`
     WITH existing_match AS (
       SELECT ${security_findings.id} AS id,
              ${security_findings.status} AS previous_status,
@@ -1428,6 +1432,7 @@ async function upsertSecurityFinding(
     )
     SELECT
       (SELECT EXISTS (SELECT 1 FROM eligible_input)) AS "eligible",
+      (SELECT EXISTS (SELECT 1 FROM existing_match)) AS "matched",
       result.*
     FROM (SELECT 1) AS one
     LEFT JOIN (
@@ -1469,15 +1474,20 @@ async function upsertSecurityFinding(
     ) AS result ON true
   `);
 
-  const { eligible, ...upserted } = z
-    .object({ eligible: z.boolean() })
-    .passthrough()
-    .parse(result.rows[0]);
-  // The integration or its repository list changed before the write: nothing was stored.
-  if (!eligible) throw new Error('Repository is no longer eligible for this integration');
-  if (upserted.findingId != null) return upsertSecurityFindingResultSchema.parse(upserted);
+    const { eligible, matched, ...upserted } = z
+      .object({ eligible: z.boolean(), matched: z.boolean() })
+      .passthrough()
+      .parse(result.rows[0]);
+    // The integration or its repository list changed before the write: nothing was stored.
+    if (!eligible) throw new Error('Repository is no longer eligible for this integration');
+    if (upserted.findingId != null) return upsertSecurityFindingResultSchema.parse(upserted);
+    if (matched) return readUnchangedFinding();
+  }
+  throw new Error('Concurrent security finding write; retry the sync');
 
-  const fallback = await db.execute<Record<string, unknown>>(sql`
+  // The row existed and the observation changed nothing material.
+  async function readUnchangedFinding(): Promise<UpsertSecurityFindingResult> {
+    const fallback = await db.execute<Record<string, unknown>>(sql`
     SELECT
       ${security_findings.id} AS "findingId",
       false AS "wasInserted",
@@ -1509,9 +1519,10 @@ async function upsertSecurityFinding(
       AND ${sameAlert}
     LIMIT 1
   `);
-  const recovered = fallback.rows[0];
-  if (!recovered) throw new Error('Failed to upsert security finding');
-  return upsertSecurityFindingResultSchema.parse(recovered);
+    const recovered = fallback.rows[0];
+    if (!recovered) throw new Error('Failed to upsert security finding');
+    return upsertSecurityFindingResultSchema.parse(recovered);
+  }
 }
 
 function toSecurityFindingAuditOwner(owner: SecurityReviewOwner): SecurityFindingAuditOwner {
@@ -2925,6 +2936,11 @@ async function syncRepo(params: {
         ownerAutoAnalysisEnabledAt: params.autoAnalysisEnabledAt,
         autoAnalysisIncludeExisting: slaConfig.auto_analysis_include_existing,
       });
+      if (upserted.repoFullName !== repoFullName) {
+        // The rename could not follow: an older row without an ID holds the new name for this
+        // alert. The state is stored under the previous name; the owner needs attention.
+        throw new Error('Renamed repository conflicts with an older finding');
+      }
       result.synced++;
     } catch (error) {
       result.errors++;

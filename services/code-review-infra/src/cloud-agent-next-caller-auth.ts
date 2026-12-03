@@ -89,11 +89,7 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
       async credential(_kind, ctx): Promise<Record<string, string>> {
         if (mode === 'binding') return {};
         return {
-          'x-internal-api-key': await readCodeReviewInfraSecret(
-            env,
-            'INTERNAL_API_SECRET',
-            ctx
-          ),
+          'x-internal-api-key': await readCodeReviewInfraSecret(env, 'INTERNAL_API_SECRET', ctx),
         };
       },
     };

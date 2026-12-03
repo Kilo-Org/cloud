@@ -58,19 +58,17 @@ function installDb() {
 /** UTS answers the managed grant live until `revoke()`, or 503 while `down`. */
 function grantsEnv() {
   const state = { live: true, down: false, asked: [] as GrantPair[][] };
-  const mintTokens = vi.fn(
-    async (request: MintRequest): Promise<MintResult> => ({
-      status: 'ok',
-      tokens: request.tokens.map(({ audience, scope }) => ({
-        status: 'issued' as const,
-        audience,
-        scope,
-        token: 'minted.uts.token',
-        jti: crypto.randomUUID(),
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-      })),
-    })
-  );
+  const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+    status: 'ok',
+    tokens: request.tokens.map(({ audience, scope }) => ({
+      status: 'issued' as const,
+      audience,
+      scope,
+      token: 'minted.uts.token',
+      jti: crypto.randomUUID(),
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    })),
+  }));
   const uts = {
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       const { pairs } = (await new Request(input, init).json()) as { pairs: GrantPair[] };

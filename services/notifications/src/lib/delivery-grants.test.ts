@@ -2,35 +2,28 @@ import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { UTS_GRANTS_LIVE_PATH, type GrantPair } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 
-import {
-  deliverableRows,
-  pairKey,
-  utsGrantLiveness,
-  type GrantLiveness,
-} from './delivery-grants';
+import { deliverableRows, pairKey, utsGrantLiveness, type GrantLiveness } from './delivery-grants';
 
 const LIVE_SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
 const DEAD_SID = '6a8f8e43-1d2f-4c84-9f62-0d6c4c1b2e33';
 
 function mintBinding(issued: boolean) {
   return {
-    mintTokens: vi.fn(
-      async (request: MintRequest): Promise<MintResult> => ({
-        status: 'ok',
-        tokens: request.tokens.map(({ audience, scope }) =>
-          issued
-            ? {
-                status: 'issued' as const,
-                audience,
-                scope,
-                token: 'minted.uts.token',
-                jti: 'jti-grants',
-                expiresAt: Math.floor(Date.now() / 1000) + 300,
-              }
-            : { status: 'denied' as const, audience, scope, reason: 'unknown_scope' as const }
-        ),
-      })
-    ),
+    mintTokens: vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) =>
+        issued
+          ? {
+              status: 'issued' as const,
+              audience,
+              scope,
+              token: 'minted.uts.token',
+              jti: 'jti-grants',
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            }
+          : { status: 'denied' as const, audience, scope, reason: 'unknown_scope' as const }
+      ),
+    })),
     getBundle: vi.fn(),
   };
 }
@@ -102,15 +95,26 @@ describe('delivery grant liveness', () => {
   it.each([
     ['UTS unbound', () => ({ STS: mintBinding(true), UTS: undefined })],
     ['STS refused', () => ({ STS: mintBinding(false), UTS: utsFetcher(liveOnly).fetcher })],
-    ['a 503', () => ({ STS: mintBinding(true), UTS: utsFetcher(() => new Response(null, { status: 503 })).fetcher })],
-    ['a malformed answer', () => ({ STS: mintBinding(true), UTS: utsFetcher(() => Response.json({ live: 'x' })).fetcher })],
+    [
+      'a 503',
+      () => ({
+        STS: mintBinding(true),
+        UTS: utsFetcher(() => new Response(null, { status: 503 })).fetcher,
+      }),
+    ],
+    [
+      'a malformed answer',
+      () => ({
+        STS: mintBinding(true),
+        UTS: utsFetcher(() => Response.json({ live: 'x' })).fetcher,
+      }),
+    ],
     [
       'an answer naming an unasked pair',
       () => ({
         STS: mintBinding(true),
-        UTS: utsFetcher(() =>
-          Response.json({ live: [{ user_id: 'user-z', sid: LIVE_SID }] })
-        ).fetcher,
+        UTS: utsFetcher(() => Response.json({ live: [{ user_id: 'user-z', sid: LIVE_SID }] }))
+          .fetcher,
       }),
     ],
     [
@@ -130,7 +134,9 @@ describe('delivery grant liveness', () => {
   });
 
   it('skips a malformed sid and the pairs past the bound without asking about them', async () => {
-    const ask = vi.fn<GrantLiveness>(async pairs => new Set(pairs.map(p => pairKey(p.user_id, p.sid))));
+    const ask = vi.fn<GrantLiveness>(
+      async pairs => new Set(pairs.map(p => pairKey(p.user_id, p.sid)))
+    );
     const many = Array.from({ length: 201 }, (_, index) => ({
       token: `t${index}`,
       userId: `user-${index}`,
@@ -145,5 +151,4 @@ describe('delivery grant liveness', () => {
     expect(kept.map(row => row.token)).not.toContain('bad');
     expect(kept).toHaveLength(200);
   });
-
 });

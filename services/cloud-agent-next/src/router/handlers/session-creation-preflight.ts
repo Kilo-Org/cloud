@@ -34,6 +34,7 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import { assertKiloModelAvailable } from '../../model-validation.js';
 import { SessionProfileBundleSchema } from '../../persistence/schemas.js';
 import type { SessionProfileBundle } from '../../session-profile.js';
@@ -581,6 +582,7 @@ type SessionCreationContext = Pick<
   | 'executionCtx'
   | 'internalServiceWorkload'
   | 'codeReviewBindingAction'
+  | 'hostedTenant'
 > &
   Partial<Pick<TRPCContext, 'request'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;
@@ -745,6 +747,7 @@ export async function preflightSessionCreation(
     }
   }
   const organizationId = request.options?.kilocodeOrganizationId;
+  assertHostedTenant(ctx.hostedTenant, organizationId);
   let db: WorkerDb | undefined;
   if (organizationId) {
     db = getPgDb(ctx.env);

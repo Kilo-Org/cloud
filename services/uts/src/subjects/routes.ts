@@ -44,6 +44,7 @@ import {
   UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
+  WebAuthorityHeartbeatRequestSchema,
 } from '@kilocode/uts-contracts';
 import {
   type AccountCanary,
@@ -455,8 +456,21 @@ export async function handleInternalRequest(
     return jsonResponse(await deps.readImportContinuity(), 200, { 'Cache-Control': 'no-store' });
   }
   if (route.kind === 'readiness') {
+    if (route.heartbeat) {
+      // The receiver decides by its own committed row, not by this Worker's
+      // clock: an unreadable renewal is retryable, a refusal is definitive.
+      const parsed = WebAuthorityHeartbeatRequestSchema.safeParse(body);
+      if (!parsed.success) return invalidRequest();
+      if (!deps.bulk) return bulkNotReady();
+      const renewed = await deps.bulk.renew(parsed.data);
+      if (renewed === null) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
+      const headers = { 'Cache-Control': 'no-store' };
+      return renewed === 'accepted'
+        ? jsonResponse({ ready: true, ...parsed.data }, 200, headers)
+        : jsonResponse({ ready: false }, 409, headers);
+    }
     if (!BulkReadinessRequestSchema.safeParse(body).success) return invalidRequest();
-    return (await deps.bulk?.ready(route.heartbeat))
+    return (await deps.bulk?.ready())
       ? jsonResponse({ outcome: 'ready' }, 200, { 'Cache-Control': 'no-store' })
       : bulkNotReady();
   }

@@ -16,6 +16,7 @@ import {
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import { anonymizeCloudUserData } from '@/lib/user';
 import { disableUserAccessForDeletion } from '@/lib/user/deletion-queue/deletion-access';
@@ -108,13 +109,16 @@ async function persistAnonymizeSuccessTx(params: {
   outcome: DeletionHandlerOutcome;
   handlerDeadlineAt?: number;
 }): Promise<PersistTaskOutcomeResult> {
-  return db.transaction(async tx => {
+  const persist = async (
+    tx: DrizzleTransaction,
+    fenceWaitExpired = false
+  ): Promise<PersistTaskOutcomeResult> => {
     const locked = await lockClaimedStep(tx, params);
     if (locked.kind !== 'running') return locked;
 
     const remainingMs = (params.handlerDeadlineAt ?? Date.now()) - Date.now();
     const timeoutMs = remainingMs - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS;
-    if (timeoutMs < USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS) {
+    if (fenceWaitExpired || timeoutMs < USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS) {
       const outcome: DeletionHandlerOutcome = { kind: 'continue' };
       await persistTaskDispositionTx(tx, {
         request: locked.request,
@@ -208,7 +212,26 @@ async function persistAnonymizeSuccessTx(params: {
       effectiveOutcome: params.outcome,
       anonymizedUserId: userId,
     };
-  });
+  };
+  const abortWaitAfterMs =
+    (params.handlerDeadlineAt ?? Date.now()) -
+    Date.now() -
+    USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS -
+    USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS;
+  if (abortWaitAfterMs <= 0) return db.transaction(tx => persist(tx, true));
+
+  const signal = AbortSignal.timeout(abortWaitAfterMs);
+  try {
+    return await withWebAuthorityWriter(persist, { signal });
+  } catch (error) {
+    if (
+      !signal.aborted ||
+      (error !== signal.reason && !(error instanceof Error && error.cause === signal.reason))
+    ) {
+      throw error;
+    }
+    return db.transaction(tx => persist(tx, true));
+  }
 }
 
 async function lockClaimedStep(

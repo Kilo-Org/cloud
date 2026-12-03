@@ -139,7 +139,8 @@ type WSAttachment =
       role: 'web';
       connectionId: string;
       subscribedSessions: string[];
-      replaced?: true;
+      // A rollback that does not recognize subscription tickets ignores their socket frames.
+      replaced?: true | 'subscription';
       // Set from the authenticated /user/web route; undefined on sockets
       // accepted before this field existed. Needed for command/subscribe
       // access rechecks against current session membership.
@@ -592,7 +593,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           this.persistCliAttachment(ws, { ...attachment, heartbeatAt }, false);
         }
       } else {
-        if (attachment.replaced) continue;
+        if (attachment.replaced === true) continue;
         webCount++;
         for (const sessionId of attachment.subscribedSessions) {
           let subs = this.webSubscriptions.get(sessionId);
@@ -685,6 +686,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
       }
     } else {
+      const subscriptionOnly = url.searchParams.get('subscriptionOnly') === 'true';
       const kiloUserId = url.searchParams.get('kiloUserId') ?? undefined;
       // The grant a UTS-minted relay ticket was redeemed for (server-verified). Absent on a
       // legacy internal-token socket, which keeps its current authority model.
@@ -721,11 +723,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       ) {
         return new Response(null, { status: 401 });
       }
-      this.replaceWebSocket(connectionId);
+      this.replaceWebSocket(connectionId, subscriptionOnly);
       const attachment: WSAttachment = {
         role: 'web',
         connectionId,
         subscribedSessions: [],
+        ...(subscriptionOnly ? { replaced: 'subscription' } : {}),
         kiloUserId,
         ...(grant ? { grant, grantCheckBy } : {}),
       };
@@ -777,7 +780,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (attachment.role === 'cli') {
       if (attachment.grant && !this.isLiveGrantSocket(ws, attachment.grant)) return;
       await this.handleCliMessage(ws, attachment, parsed, raw, binaryByteCount);
-    } else if (!attachment.replaced) {
+    } else if (attachment.replaced !== true) {
       await this.handleWebMessage(ws, attachment, parsed);
     }
   }
@@ -2024,7 +2027,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     // Reject anything outside the viewer command allowlist before we touch
     // ownership, allocate a pending slot, or forward to the CLI.
-    if (!ALLOWED_VIEWER_COMMANDS.has(msg.command)) {
+    if (attachment.replaced === 'subscription' || !ALLOWED_VIEWER_COMMANDS.has(msg.command)) {
       this.sendToWeb(ws, {
         type: 'response',
         id: msg.id,
@@ -3535,13 +3538,14 @@ export class UserConnectionDO extends DurableObject<Env> {
     return false;
   }
 
-  private replaceWebSocket(connectionId: string): void {
+  private replaceWebSocket(connectionId: string, subscriptionOnly: boolean): void {
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (
         attachment?.role !== 'web' ||
         attachment.connectionId !== connectionId ||
-        attachment.replaced
+        attachment.replaced === true ||
+        (attachment.replaced === 'subscription') !== subscriptionOnly
       ) {
         continue;
       }
@@ -3577,7 +3581,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private canSendToWeb(attachment: WebAttachment): boolean {
-    if (attachment.replaced) return false;
+    if (attachment.replaced === true) return false;
     if (!attachment.grant) return true;
     const now = Date.now();
     return now < attachment.grant.expiresAt * 1000 && now < (attachment.grantCheckBy ?? 0);
@@ -3585,7 +3589,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private closeWebGrant(ws: WebSocket, reason: 'revoked' | 'unavailable'): void {
     const attachment = ws.deserializeAttachment() as WSAttachment | null;
-    if (attachment?.role !== 'web' || attachment.replaced) return;
+    if (attachment?.role !== 'web' || attachment.replaced === true) return;
     ws.serializeAttachment({ ...attachment, replaced: true });
     this.handleWebDisconnect(ws);
     ws.close(
@@ -3599,7 +3603,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const current = ws.deserializeAttachment() as WSAttachment | null;
     if (
       current?.role !== 'web' ||
-      current.replaced ||
+      current.replaced === true ||
       current.kiloUserId !== expected.sub ||
       current.grant?.sub !== expected.sub ||
       current.grant.sid !== expected.sid ||
@@ -3622,7 +3626,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const due: Promise<void>[] = [];
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       if (now >= this.webGrantRefreshAt(attachment) || now >= attachment.grant.expiresAt * 1000) {
         due.push(this.recheckWebGrant(ws, attachment.grant));
       }
@@ -4272,7 +4276,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       const checkAt = Math.max(
         1,
         Math.min(attachment.grant.expiresAt * 1000, this.webGrantRefreshAt(attachment))

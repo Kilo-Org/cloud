@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { createDrizzleClient, type WorkerDb } from '@kilocode/db/client';
 import type * as ClientModule from '@kilocode/db/client';
 import {
+  agent_configs,
   kilocode_users,
   platform_integrations,
   security_agent_commands,
@@ -21,6 +22,7 @@ import {
 } from './db/queries.js';
 import { consumeManualAnalysisBatch, type ManualAnalysisStartCommand } from './manual-analysis.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
+import { mintPrepareToken } from './sts-token.test-fixture.js';
 
 const connectionString =
   process.env.POSTGRES_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres';
@@ -49,6 +51,7 @@ type PeerRequest = { path: string; body: unknown };
 const cloudAgentRequests: PeerRequest[] = [];
 let admissionOutcome: 'unavailable' | 'admitted' | 'refused' = 'unavailable';
 let beforePrepare: (() => Promise<void>) | undefined;
+let mintTokens = mintPrepareToken;
 
 /**
  * Cloud Agent peer. `unavailable` answers the admission query the way a peer
@@ -162,9 +165,11 @@ beforeEach(() => {
   admissionOutcome = 'unavailable';
   beforePrepare = undefined;
   beforeTriage = undefined;
+  mintTokens = mintPrepareToken;
 });
 
 afterEach(async () => {
+  await client.db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, testUserId));
   const findings = await client.db
     .select({ id: security_findings.id })
     .from(security_findings)
@@ -212,7 +217,7 @@ function analysisEnv(): CloudflareEnv {
       }),
     },
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
-    INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+    STS: { mintTokens },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
     CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
     KILOCODE_BACKEND_BASE_URL: backendUrl,
@@ -382,6 +387,69 @@ describe('manual analysis command replay', () => {
       analysisStatus: 'running',
       sessionId: 'agent-session-1',
     });
+  });
+
+  it('reuses paid triage across repeated STS outages before preparing a session', async () => {
+    const findingId = await insertFinding({ analysisStatus: null });
+    const command = await insertCommand({ findingId });
+    admissionOutcome = 'admitted';
+    mintTokens = vi
+      .fn(mintPrepareToken)
+      .mockRejectedValueOnce(new Error('STS unavailable'))
+      .mockRejectedValueOnce(new Error('STS unavailable'));
+
+    for (const attempt of [1, 2]) {
+      const delivery = await deliver(command, attempt);
+      expect(delivery.retry).toHaveBeenCalledOnce();
+      expect(delivery.ack).not.toHaveBeenCalled();
+    }
+    expect(cloudAgentRequests.some(request => request.path === '/trpc/prepareSession')).toBe(false);
+
+    const delivery = await deliver(command, 3);
+
+    expect(delivery.ack).toHaveBeenCalledTimes(1);
+    expect(delivery.retry).not.toHaveBeenCalled();
+    expect(triageRequests).toHaveLength(1);
+    const prepares = cloudAgentRequests.filter(request => request.path === '/trpc/prepareSession');
+    expect(prepares).toHaveLength(1);
+    expect(await readCommand(command.commandId)).toEqual({
+      status: 'succeeded',
+      resultCode: 'ANALYSIS_LAUNCH_STARTED',
+    });
+  });
+
+  it('reuses triage without preparing a session when the owner switches to shallow', async () => {
+    const configId = randomUUID();
+    await client.db.insert(agent_configs).values({
+      id: configId,
+      owned_by_user_id: testUserId,
+      agent_type: 'security_scan',
+      platform: 'github',
+      config: { analysis_mode: 'deep' },
+      created_by: testUserId,
+    });
+    const findingId = await insertFinding({ analysisStatus: null });
+    const command = await insertCommand({ findingId });
+    admissionOutcome = 'admitted';
+    const mint = vi.fn(mintPrepareToken).mockRejectedValueOnce(new Error('STS unavailable'));
+    mintTokens = mint;
+
+    const first = await deliver(command, 1);
+    expect(first.retry).toHaveBeenCalledOnce();
+    expect(first.ack).not.toHaveBeenCalled();
+
+    await client.db
+      .update(agent_configs)
+      .set({ config: { analysis_mode: 'shallow' } })
+      .where(eq(agent_configs.id, configId));
+
+    const second = await deliver(command, 2);
+    expect(second.ack).toHaveBeenCalledOnce();
+    expect(second.retry).not.toHaveBeenCalled();
+    expect(triageRequests).toHaveLength(1);
+    expect(mint).toHaveBeenCalledOnce();
+    expect(cloudAgentRequests.some(request => request.path === '/trpc/prepareSession')).toBe(false);
+    expect(await readFinding(findingId)).toEqual({ analysisStatus: 'completed', sessionId: null });
   });
 
   it('settles the row as failed when the last delivery still cannot decide', async () => {

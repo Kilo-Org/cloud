@@ -1,5 +1,6 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import * as z from 'zod';
@@ -40,7 +41,7 @@ export const salesDemoRouter = createTRPCRouter({
       }
 
       try {
-        const organization = await db.transaction(async tx =>
+        const organization = await withWebAuthorityWriter(async tx =>
           createSalesDemoOrganization({
             targetUser,
             adminUser: ctx.user,

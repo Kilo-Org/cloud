@@ -221,6 +221,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:delivery.manage',
       'kilo-api:organizations.read',
       'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
       KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
       'kilo-api:home-widget.use',
     ]);
@@ -470,6 +471,7 @@ describe('the UTS scope registry', () => {
       KILO_API_BENCHMARK_CATALOG_SCOPE,
       KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
       'kilo-api:cloud-agent.repositories.read',
+      'kilo-api:cloud-agent.session-history.hydrate',
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.sessions.write',
       'kilo-api:credits.redeem',
@@ -487,6 +489,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:organizations.write',
       'kilo-api:permission-policy.read',
       'kilo-api:profile.read',
+      'kilo-api:runtime-organization-models.read',
       'kilo-api:sessions.write',
       'kilo-api:shell-security.analyze',
     ]);
@@ -733,6 +736,8 @@ describe('Wave 1 resource and grant closure', () => {
       'cloud-agent-next:sessions.read',
       'cloud-agent-next:sessions.terminal',
       'cloud-agent-next:sessions.write',
+      'cloud-agent-next:workspaces.parent.register',
+      'cloud-agent-next:worktrees.chat.create',
       'cloud-agent-next:worktrees.delete-sole-session',
     ],
     'event-service': ['event-service:events.subscribe'],

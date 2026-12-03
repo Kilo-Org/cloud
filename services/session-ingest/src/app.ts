@@ -172,8 +172,13 @@ app.on(
 );
 app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
 app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
-// The account-wide relay ticket mint: a UTS `live.connect` grant, personal by construction.
-app.on('POST', '/api/user/web-ticket', selectUtsUserRoute('connect'));
+// The account-wide relay ticket mints (full and subscription-only): a UTS `live.connect` grant,
+// personal by construction.
+app.on(
+  'POST',
+  ['/api/user/web-ticket', '/api/user/web-subscription-ticket'],
+  selectUtsUserRoute('connect')
+);
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
 // The tenant-scoped roster is a UTS user read and has no service-credential or
 // account-wide fallback: it never reaches the legacy `/api/sessions/active` arm.

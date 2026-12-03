@@ -37,13 +37,13 @@ export type ServiceContract = {
 
 /** The STS workload of code-review-infra (services/code-review-infra/wrangler.jsonc). */
 const CODE_REVIEW_WORKLOAD = 'kilo-code-review-worker';
+const WEBHOOK_WORKLOAD = 'cloudflare-webhook-agent-ingest';
 
 /** The tRPC procedures behind `internalApiProtectedProcedure`, one action scope each. */
 export const INTERNAL_PROCEDURES = {
-  /** web (cloud-agent-client) and code-review-infra (code-review-orchestrator). */
   prepareSession: {
     scope: STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope,
-    workloads: ['web', CODE_REVIEW_WORKLOAD],
+    workloads: ['web', CODE_REVIEW_WORKLOAD, 'security-auto-analysis', WEBHOOK_WORKLOAD],
   },
   /** code-review-infra only; web never calls it. */
   updateSession: {
@@ -68,11 +68,17 @@ export const ORG_PENDING_INTERACTIONS_FORWARD = {
   workloads: ['web'],
 } as const satisfies ServiceContract;
 
+const INITIATE_BALANCE_BYPASS = {
+  ...BALANCE_BYPASS,
+  workloads: [...BALANCE_BYPASS.workloads, WEBHOOK_WORKLOAD],
+} as const satisfies ServiceContract;
+
 /**
  * Which credentials a guard accepts. Closed set: a value outside it refuses, never a default.
  * Unset or empty means `legacy-only`, the behaviour before phase 4, which reads neither service
  * header nor any STS setting. `INTERNAL_CREDENTIAL_ACCEPT` covers the tRPC guard and both
- * balance bypasses; `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` covers the Hono `/internal/*` routes.
+ * balance bypasses; `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` covers the Hono `/internal/*` routes
+ * outside production.
  */
 const CREDENTIAL_ACCEPTANCE = {
   disabled: { legacy: false, sts: false },
@@ -287,6 +293,8 @@ export type BalanceBypassDecision =
  */
 export async function decideBalanceBypass(input: {
   site: 'balance' | 'authority_preflight';
+  /** The single, non-batched tRPC call, when decided by the balance middleware. */
+  procedure?: string;
   request: Request;
   env: Env;
   executionCtx: SecretsExecutionContext | undefined;
@@ -336,7 +344,9 @@ export async function decideBalanceBypass(input: {
   const verdict = await verifyServiceToken(
     input.env,
     credential,
-    BALANCE_BYPASS,
+    input.site === 'balance' && input.procedure === 'initiateFromKilocodeSessionV2'
+      ? INITIATE_BALANCE_BYPASS
+      : BALANCE_BYPASS,
     input.executionCtx
   );
   if (!verdict.ok) return refuse(verdict.reason);

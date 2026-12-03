@@ -1938,6 +1938,8 @@ api.get('/user/web', async c => {
   // The DO can't recover the user from its idFromName-derived id; the web
   // attachment needs it for command/subscribe access rechecks.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
+  // Set only from the consumed ticket; the DO request carries no client query.
+  if (c.get('webSubscriptionOnly') === true) wsUrl.searchParams.set('subscriptionOnly', 'true');
   // The grant a UTS-minted ticket names, already re-checked against the live feed at
   // redemption. The DO keeps it on the attachment and rechecks each control frame.
   const ticketSession = c.get('ticketSession');
@@ -1963,9 +1965,13 @@ api.get('/user/web', async c => {
 // attributable response.
 const WEB_TICKET_MINT_BUDGET_MS = 3_000;
 
-api.post('/user/web-ticket', async c => {
+api.post('/user/web-ticket', c => mintWebTicket(c, false));
+api.post('/user/web-subscription-ticket', c => mintWebTicket(c, true));
+
+async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) {
   const kiloUserId = c.get('user_id');
-  const utsSession = c.get('userBearer') === 'uts' ? c.get('utsSession') : undefined;
+  // A `live.connect` bearer's grant, or the verified grant Web's internal mint credential names.
+  const utsSession = c.get('utsSession');
   const now = Date.now();
   // The one-use ticket can never outlive the access token that authorized its issue.
   const expiresAt = utsSession
@@ -1976,7 +1982,10 @@ api.post('/user/web-ticket', async c => {
       'cache-control': 'no-store',
     });
   }
-  const { ticket, secret, getStub } = createConnectionTicket(c.env.CONNECTION_TICKET_DO);
+  const { ticket, secret, getStub } = createConnectionTicket(
+    c.env.CONNECTION_TICKET_DO,
+    subscriptionOnly
+  );
 
   try {
     await withDORetry(
@@ -2032,4 +2041,4 @@ api.post('/user/web-ticket', async c => {
     },
     200
   );
-});
+}

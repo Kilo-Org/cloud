@@ -6,10 +6,8 @@ import { sessionCheckResponseHeaders } from '@kilocode/web-shared/lib/uts-bff/br
 import { sessionIngestResponseHeaders } from '@/lib/session-ingest-client';
 import { rootRouter } from '@/routers/root-router';
 import {
-  hostedRepositoryUtsPolicy,
-  kiloApiUtsProcedurePolicy,
+  kiloApiUtsRequestPolicy,
   kiloApiUtsResponseMeta,
-  presentedUtsScope,
 } from '@/lib/trpc/kilo-api-uts-procedures';
 import { orgPendingInteractionsUtsPolicy } from '@/lib/trpc/org-pending-interactions-policy';
 
@@ -86,20 +84,10 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
-        const ctx = await createTRPCContext({
-          ...opts,
-          uts:
-            hostedRepositoryUtsPolicy(req.method, opts.info) ??
-            orgPendingInteractionsUtsPolicy(req, opts.info) ??
-            kiloApiUtsProcedurePolicy(
-              {
-                ...opts.info,
-                method: req.method,
-                methodOverride: req.headers.get('x-http-method-override'),
-              },
-              presentedUtsScope(req.headers.get('authorization'))
-            ),
-        });
+        const uts =
+          orgPendingInteractionsUtsPolicy(req, opts.info) ??
+          (await kiloApiUtsRequestPolicy(opts.info, req.headers.get('authorization'), req.method));
+        const ctx = await createTRPCContext({ ...opts, uts });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;
         }
@@ -113,11 +101,14 @@ const handler = async (req: Request): Promise<Response> => {
     },
     // Context refusals set their own status and headers; any other error caused by an unchecked
     // browser session keeps its Retry-After.
-    responseMeta: ({ errors }) =>
+    responseMeta: ({ errors, info }) =>
       contextRefusalMeta(contextFailures.at(-1)?.error ?? null) ?? {
         headers: {
           ...sessionCheckResponseHeaders(errors),
           ...sessionIngestResponseHeaders(errors),
+          ...(info?.calls.some(call => call.path === 'factory.uiAccess') && {
+            'cache-control': 'private, no-store',
+          }),
         },
       },
     allowMethodOverride: true,

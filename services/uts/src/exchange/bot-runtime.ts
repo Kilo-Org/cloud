@@ -78,7 +78,7 @@ export type BotRuntimeStore = {
   revoke(input: Lease): Promise<z.infer<typeof Revoked> | null>;
 };
 
-export function botRuntimeDelegations(connection: string, context: WaitUntil): BotRuntimeStore {
+export function botRuntimeDelegations(connection: string, context: WaitUntil, automation = false): BotRuntimeStore {
   function statement<T extends z.ZodType>(text: string, values: readonly unknown[], schema: T) {
     return withIdentityStore(connection, context, store =>
       store.maybeOne({ text, values }, schema)
@@ -113,6 +113,14 @@ export function botRuntimeDelegations(connection: string, context: WaitUntil): B
       );
     },
     read({ environment, id }: Lease) {
+      if (!automation) {
+        return statement(
+          `SELECT grant_id AS "grantId", subject, organization_id AS "organizationId", purpose, target
+           FROM uts.read_bot_runtime_delegation($1, $2)`,
+          [environment, id],
+          BotRuntimeLinkSchema
+        );
+      }
       return statement(
         'SELECT uts.read_workspace_runtime_link($1, $2) AS link',
         [environment, id],

@@ -92,7 +92,12 @@ export async function scheduled(
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return;
   await startRelays(env, config);
-  const botRuntimeDelegations = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on';
+  const botRuntimeDelegations =
+    env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' ||
+    (config.environment !== 'staging' &&
+      env.UTS_RUNTIME_DELEGATION_MODE === 'on' &&
+      env.UTS_WORK_SOURCES === 'on' &&
+      env.UTS_AUTOMATION_RUNTIME_DELEGATIONS === 'on');
   await step('connect', () =>
     withIdentityStore(binding.connectionString, context, store =>
       runMaintenance(store, {

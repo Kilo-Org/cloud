@@ -542,7 +542,7 @@ it.each([
   });
   const workspace = await automationWorkspaceId(binding);
   const id = workspace.slice('workspace_'.length);
-  const store = botRuntimeDelegations(db.url('uts_app_a'), context);
+  const store = botRuntimeDelegations(db.url('uts_app_a'), context, true);
   let valid = true;
   const admissionEntered = Promise.withResolvers<void>();
   const releaseAdmission = Promise.withResolvers<void>();

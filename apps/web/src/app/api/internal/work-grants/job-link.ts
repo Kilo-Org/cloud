@@ -200,6 +200,7 @@ export async function activeReview(input: WorkGrantJobLink, runtime?: RuntimeAdm
     .where(
       and(
         eq(attempts.id, attemptId),
+        isNull(attempts.retry_of_attempt_id),
         input.org === null
           ? isNull(reviews.owned_by_organization_id)
           : eq(reviews.owned_by_organization_id, input.org),

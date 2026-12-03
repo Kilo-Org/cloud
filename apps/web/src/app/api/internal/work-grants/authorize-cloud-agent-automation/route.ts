@@ -46,6 +46,7 @@ export async function POST(request: Request): Promise<Response> {
     ) return outcome(403);
 
     const security = source.scope === 'cloud-agent-next:security-analysis.control';
+    if (security && process.env.UTS_SECURITY_ANALYSIS_RUNTIME !== 'on') return outcome(403);
     const unbound = phase === 'credit' || phase === 'prepare' || phase === 'lease';
     if (unbound && cloudAgentSessionId !== await automationWorkspaceId(source)) return outcome(403);
     if ('rootGrantId' in source) {

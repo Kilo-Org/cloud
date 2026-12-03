@@ -397,14 +397,13 @@ export async function handleRequest(
       return jsonResponse({ error: 'not_found' }, 404);
     }
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const needsBotStore = surface.botStore || automationEnabled ||
-      (config.environment !== 'staging' && delegationOperation === 'revoke');
+    const needsBotStore = surface.botStore || automationEnabled;
     const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
         ? {
             config,
-            store: botRuntimeDelegations(binding.connectionString, ctx),
+            store: botRuntimeDelegations(binding.connectionString, ctx, automationEnabled),
             validateLink: botEnabled
               ? botRuntimeLinkValidator(env.STS, config, ctx)
               : async () => 'invalid' as const,
@@ -415,7 +414,7 @@ export async function handleRequest(
             sign: oauth.deps.sign,
           }
         : undefined;
-    if (surface.botStore && botRuntime === undefined) return temporarilyUnavailable();
+    if (needsBotStore && botRuntime === undefined) return temporarilyUnavailable();
     const runtime = oauth.deps.exchange?.runtime;
     if (botIssue) {
       const keys = oauth.deps.exchange?.keys;

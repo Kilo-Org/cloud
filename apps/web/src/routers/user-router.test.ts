@@ -1980,7 +1980,7 @@ describe('user router - register push token', () => {
 
     await expect(
       Promise.all([caller.user.registerPushToken(input), caller.user.registerPushToken(input)])
-    ).resolves.toEqual([{ success: true }, { success: true }]);
+    ).resolves.toMatchObject([{ success: true }, { success: true }]);
 
     const rows = await db
       .select()

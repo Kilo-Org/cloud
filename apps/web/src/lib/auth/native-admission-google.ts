@@ -20,6 +20,12 @@ import { countAdmissionCondition } from './native-admission-counters';
 
 const PLAY_INTEGRITY_API_BASE = 'https://playintegrity.googleapis.com/v1';
 const PLAY_INTEGRITY_SECRET_NAME = 'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
+const PLAY_INTEGRITY_ENV_NAME = 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
+
+/** Exact Vercel Production, where the enrolled STS names are the only credential inputs. */
+function isExactProductionTarget(): boolean {
+  return process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+}
 
 /** Abort budget for both outbound Google calls. */
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000;
@@ -248,7 +254,10 @@ function dropRejectedAccessToken(clientEmail: string, rejectedToken: string): vo
 
 async function getPlayIntegrityConfig() {
   const fromSts = serverSecretFromSts(PLAY_INTEGRITY_SECRET_NAME);
-  const legacyKey = fromSts ? '' : getEnvVariable('GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY');
+  // A production deployment has no environment fallback: without the enrolled read, the
+  // verifier refuses rather than use a legacy credential.
+  const legacyKey =
+    fromSts || isExactProductionTarget() ? '' : getEnvVariable(PLAY_INTEGRITY_ENV_NAME);
   if ((!fromSts && !legacyKey) || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME) {
     captureMessage('google_play_integrity_missing_credentials');
     throw new Error('Google Play Integrity credentials not configured');

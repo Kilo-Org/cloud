@@ -131,6 +131,27 @@ describe('verifyPlayIntegrity without credentials', () => {
     );
   });
 
+  test('fails closed in exact Production without the STS reader, never the legacy key', async () => {
+    mockCaptureMessage.mockClear();
+    mockGetEnvVariable.mockClear();
+    mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = 'env-fixture';
+    globalThis.__kilocodeServerSecretRead = undefined;
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    try {
+      await expect(verifyPlayIntegrity('fake-token', 'fake-challenge')).rejects.toThrow(
+        'Google Play Integrity credentials not configured'
+      );
+    } finally {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+    }
+    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
+      'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
+    );
+    expect(mockCaptureMessage).toHaveBeenCalledWith('google_play_integrity_missing_credentials');
+  });
+
   test.each([undefined, '', ' , , '])(
     'reports and throws on a %s certificate-digest allowlist',
     async allowlist => {

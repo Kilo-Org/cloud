@@ -252,4 +252,20 @@ describe('google-play-sdk', () => {
     await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow('sts unavailable');
     expect(mockGoogleAuth).not.toHaveBeenCalled();
   });
+
+  it('fails closed in exact Production without the STS reader instead of the legacy value', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    });
+
+    const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
+
+    // The legacy value is still set here; a production deployment must not send it.
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
+      'Missing required environment variable GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON'
+    );
+    expect(mockGoogleAuth).not.toHaveBeenCalled();
+  });
 });

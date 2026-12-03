@@ -13,6 +13,14 @@ const ANDROID_PUBLISHER_SCOPE = 'https://www.googleapis.com/auth/androidpublishe
 
 const GOOGLE_PLAY_CREDENTIALS_INVALID = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid';
 
+const GOOGLE_PLAY_PUBLISHER_SECRET_NAME = 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON';
+const GOOGLE_PLAY_PUBLISHER_ENV_NAME = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON';
+
+/** Exact Vercel Production, where the enrolled STS names are the only credential inputs. */
+function isExactProductionTarget(): boolean {
+  return process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
+}
+
 const GooglePlayServiceAccountSchema = z.looseObject({
   client_email: z.string().min(1),
   private_key: z.string().min(1),
@@ -42,9 +50,10 @@ function parseGooglePlayServiceAccountCredentials(json: string): JWTInput {
 
 export async function createGooglePlayAndroidPublisherClient(): Promise<androidpublisher_v3.Androidpublisher> {
   const serviceAccountJson = requireEnv(
-    'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
-    await readServerSecret('WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON', () =>
-      getEnvVariable('GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON')
+    GOOGLE_PLAY_PUBLISHER_ENV_NAME,
+    await readServerSecret(
+      GOOGLE_PLAY_PUBLISHER_SECRET_NAME,
+      isExactProductionTarget() ? undefined : () => getEnvVariable(GOOGLE_PLAY_PUBLISHER_ENV_NAME)
     )
   );
   if (cachedPublisherClient?.key === serviceAccountJson) {

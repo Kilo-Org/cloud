@@ -41,6 +41,7 @@ const FUNCTION_WRITTEN_TABLES = [
   'tickets',
   'webauthn_challenges',
   'workflow_grants',
+  'session_ingest_runtime_parents',
   'sign_in_methods',
   'email_codes',
   'email_code_limits',
@@ -97,8 +98,6 @@ const FUNCTION_ONLY_TABLES = [
   'preview_sessions',
   // Migration 0047: only the sandbox grant end and issue functions reach it.
   'retired_sandbox_sessions',
-  // Only the runtime Session Ingest functions reach it.
-  'session_ingest_runtime_parents',
   // Only the worktree runtime and workspace sidebar grant functions reach these.
   'worktree_runtime_grants',
   'worktree_runtime_grant_revocations',
@@ -790,6 +789,8 @@ describe('functions', () => {
       { routine: 'live_feed_entries', grantee: 'uts_app' },
       { routine: 'live_feed_entries_of_refresh_token', grantee: 'uts_app' },
       { routine: 'live_mobile_grants', grantee: 'uts_app' },
+      { routine: 'lock_session_ingest_mint_membership', grantee: 'uts_app' },
+      { routine: 'lock_session_ingest_mint_parent', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_attestation_rows', grantee: 'uts_app' },

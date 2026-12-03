@@ -30,6 +30,11 @@ import { Brain } from 'lucide-react';
 import { MobileToolbarPopover } from '../MobileToolbarPopover';
 import { AttachmentPreviewStrip } from '../AttachmentPreviewStrip';
 import {
+  AutoModelPreviewButton,
+  AutoModelPreviewDock,
+} from '../auto-model-preview/AutoModelPreview';
+import { useAutoModelPreview } from '../auto-model-preview/useAutoModelPreview';
+import {
   useCloudAgentAttachmentUpload,
   type CloudAgentAttachmentFile,
   type UseCloudAgentAttachmentUploadOptions,
@@ -214,6 +219,32 @@ export function CloudComposer({
     conversationKey ?? DEFAULT_CONVERSATION_KEY
   );
   const isNewChatDraft = isWorktreeNewChatCommand(value.trim(), onNewChat !== undefined);
+  const previewModelOptions = useMemo(
+    () => (pinnedModelOption ? [pinnedModelOption, ...modelOptions] : modelOptions),
+    [modelOptions, pinnedModelOption]
+  );
+  const autoPreview = useAutoModelPreview({
+    prompt: value,
+    model,
+    models: previewModelOptions,
+    agent: mode,
+    organizationId: attachmentUploadOptions.organizationId,
+    disabled: textareaDisabled || value.length > CLOUD_AGENT_PROMPT_MAX_LENGTH || isNewChatDraft,
+    surface: 'cloud_chat',
+    draftKey: conversationKey ?? DEFAULT_CONVERSATION_KEY,
+  });
+
+  useEffect(() => {
+    if (!autoPreview.open) return;
+    const handleEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      autoPreview.close();
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [autoPreview.close, autoPreview.open]);
+
   const internalTextareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = inputRef ?? internalTextareaRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -507,6 +538,9 @@ export function CloudComposer({
         if (!createsWorktreeChat) setAttachmentSubmissionPending(false, conversationAtSend);
         const currentKey = conversationKeyRef.current ?? DEFAULT_CONVERSATION_KEY;
         if (accepted) {
+          if (!createsWorktreeChat) {
+            autoPreview.recordPromptSubmitted(model);
+          }
           const removeIds = acceptedSubmissionAttachmentIdsToRemove(submittedAttachments, accepted);
           if (removeIds.length > 0) {
             if (currentKey === conversationAtSend) {
@@ -567,7 +601,9 @@ export function CloudComposer({
     [
       attachmentUpload,
       attachmentsEnabled,
+      autoPreview,
       disabled,
+      model,
       onSend,
       onSendCommand,
       onNewChat,
@@ -712,6 +748,7 @@ export function CloudComposer({
       }}
       className="px-[max(1rem,calc(50%_-_27rem))] py-2"
     >
+      <AutoModelPreviewDock controller={autoPreview} className="mb-2" />
       <div
         className={cn(
           'relative overflow-hidden bg-muted/30 focus-within:ring-ring rounded-lg border focus-within:ring-2',
@@ -955,6 +992,7 @@ export function CloudComposer({
             </div>
           )}
           <div className="flex-1" />
+          <AutoModelPreviewButton controller={autoPreview} />
           {!isStreaming && attachmentsEnabled && (
             <UIButton
               type="button"

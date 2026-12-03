@@ -703,7 +703,12 @@ describe('/api/trpc with a UTS token', () => {
     async (scope, ticketPath) => {
       const user = await insertTestUser();
       const sid = crypto.randomUUID();
-      const token = await fixture.token({ sub: user.id, scope, sid });
+      const token = await fixture.token({
+        sub: user.id,
+        scope,
+        sid,
+        client_id: KILO_EXTENSION_CLIENT_ID,
+      });
       const { iat, exp } = jwt.decode(token) as { iat: number; exp: number };
       const ticketExpiresAt = Math.floor(Date.now() / 1000) + 30;
       const fetch = jest

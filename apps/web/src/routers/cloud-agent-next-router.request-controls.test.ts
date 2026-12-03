@@ -58,12 +58,22 @@ jest.mock('@/lib/cloud-agent-next/personal-session-read', () => ({
   ) => mockReadPersonalUtsStackedWorkspaceSource(...args),
 }));
 
-jest.mock('@/lib/cloud-agent/stacked-workspace-preparation', () => ({
-  resolveStackedWorkspaceSource: (...args: Parameters<typeof mockResolveStackedWorkspaceSource>) =>
-    mockResolveStackedWorkspaceSource(...args),
-  resolveStackedWorkspacePreparation: jest.fn(),
-  assertSuppliedRepositoryMatchesParent: jest.fn(),
-}));
+let mockUseRealResolver = false;
+jest.mock('@/lib/cloud-agent/stacked-workspace-preparation', () => {
+  const actual =
+    jest.requireActual<typeof StackedWorkspaceModule>(
+      '@/lib/cloud-agent/stacked-workspace-preparation'
+    );
+  return {
+    ...actual,
+    resolveStackedWorkspaceSource: (
+      ...args: Parameters<typeof actual.resolveStackedWorkspaceSource>
+    ) =>
+      mockUseRealResolver
+        ? actual.resolveStackedWorkspaceSource(...args)
+        : mockResolveStackedWorkspaceSource(...args),
+  };
+});
 
 jest.mock('@/lib/cloud-agent/session-ownership', () => ({
   verifyUserOwnsSessionV2ByCloudAgentId: jest.fn(),
@@ -79,7 +89,35 @@ jest.mock('@/lib/cloud-agent-next/preview-worktree-access', () => ({
   verifyUserOwnsPreviewWorktree: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
+// Synthetic parent and root rows for the real resolver. The table name comes from drizzle's own
+// symbol so the factory keeps no import-time dependency on the schema module.
+const mockParentRow = {
+  userId: 'request-controls-owner',
+  organizationId: null,
+  deletionStartedAt: null,
+  deletionCompletedAt: null,
+};
+const mockRootRow = {
+  cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  gitUrl: 'https://github.com/acme/widgets',
+  prNumber: null,
+};
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    select: () => ({
+      from: (table: object) => ({
+        where: () => {
+          const name = String((table as Record<symbol, unknown>)[Symbol.for('drizzle:Name')]);
+          const rows = name === 'cloud_agent_worktrees' ? [mockParentRow] : [mockRootRow];
+          return {
+            limit: async () => rows,
+            orderBy: () => ({ limit: async () => rows }),
+          };
+        },
+      }),
+    }),
+  },
+}));
 
 const PREVIEW_FLAG = 'CLOUD_AGENT_PREVIEW_OPTIONS_TOKEN_ISSUER';
 const WORKER_URL_VAR = 'NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL';
@@ -147,6 +185,7 @@ function legacyContext(): CallerContext {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUseRealResolver = false;
   process.env[PREVIEW_FLAG] = 'uts';
   process.env[STACKED_FLAG] = 'uts';
   mockGetPreviewOptions.mockResolvedValue({ enabled: true, hostTemplate });
@@ -276,13 +315,18 @@ describe('cloudAgentNextRouter.getStackedWorkspaceSource request controls', () =
     expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses an organization-bound or foreign source without a legacy retry', async () => {
+  it('refuses a foreign source through the real resolver without a legacy retry', async () => {
+    mockUseRealResolver = true;
     mockReadPersonalUtsStackedWorkspaceSource.mockRejectedValueOnce(
-      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Cloud Agent stream state' })
+      new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' })
     );
     await expect(
       createCaller(scopedContext()).getStackedWorkspaceSource({ worktreeId })
-    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'Could not read the branch of that workspace. Try again.',
+    });
+    expect(mockReadPersonalUtsStackedWorkspaceSource).toHaveBeenCalledTimes(1);
     expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
   });
 });

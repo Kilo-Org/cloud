@@ -6,15 +6,17 @@ import type * as PersonalSessionReadModule from '@/lib/cloud-agent-next/personal
 import type * as ScopedBrowserReadModule from '@/lib/cloud-agent-next/scoped-browser-read';
 import type * as StackedWorkspaceModule from '@/lib/cloud-agent/stacked-workspace-preparation';
 
-const mockCreateCloudAgentControlToken = jest.fn<(user: User, headers?: Headers) => Promise<string>>(
-  async () => 'legacy-control-token'
-);
-const mockGetPreviewOptions = jest.fn<
-  (
-    input: CloudAgentClientModule.GetPreviewOptionsInput
-  ) => Promise<{ enabled: false } | { enabled: true; hostTemplate: string }>
->();
-const mockQueryScopedPreviewOptions = jest.fn<typeof ScopedBrowserReadModule.queryScopedPreviewOptions>();
+const mockCreateCloudAgentControlToken = jest.fn<
+  (user: User, headers?: Headers) => Promise<string>
+>(async () => 'legacy-control-token');
+const mockGetPreviewOptions =
+  jest.fn<
+    (
+      input: CloudAgentClientModule.GetPreviewOptionsInput
+    ) => Promise<{ enabled: false } | { enabled: true; hostTemplate: string }>
+  >();
+const mockQueryScopedPreviewOptions =
+  jest.fn<typeof ScopedBrowserReadModule.queryScopedPreviewOptions>();
 const mockReadPersonalUtsStackedWorkspaceSource =
   jest.fn<typeof PersonalSessionReadModule.readPersonalUtsStackedWorkspaceSource>();
 const mockResolveStackedWorkspaceSource =

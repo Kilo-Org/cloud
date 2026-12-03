@@ -898,10 +898,7 @@ describe('scoped preview options over the real Worker HTTP route', () => {
   it('answers a personal preview target for a scoped-only context', async () => {
     const res = await (
       await app()
-    ).fetch(
-      previewRequest(await mintScoped(), { cloudAgentSessionId: sessionId }),
-      await env()
-    );
+    ).fetch(previewRequest(await mintScoped(), { cloudAgentSessionId: sessionId }), await env());
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       result: { data: { enabled: boolean; hostTemplate?: string } };
@@ -917,7 +914,10 @@ describe('scoped preview options over the real Worker HTTP route', () => {
     const res = await (
       await app()
     ).fetch(
-      previewRequest(await mintScoped(), { cloudAgentSessionId: sessionId, organizationId: organization }),
+      previewRequest(await mintScoped(), {
+        cloudAgentSessionId: sessionId,
+        organizationId: organization,
+      }),
       await env()
     );
     expect(res.status).toBe(403);

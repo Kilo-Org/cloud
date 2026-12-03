@@ -20,6 +20,11 @@ import { applyMigrations, loadMigrations, readAppliedPrefixLength } from './migr
 const targetSchema = z.strictObject({
   projectRef: z.string().regex(/^[a-z0-9]{20}$/),
   caSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  /** The provider's IPv4 session pooler for this project, reached as `postgres.<projectRef>`. */
+  poolerHost: z
+    .string()
+    .regex(/^aws-\d+-[a-z]+-[a-z]+-\d+\.pooler\.supabase\.com$/)
+    .optional(),
 });
 
 function readTarget(): z.infer<typeof targetSchema> {
@@ -52,10 +57,14 @@ function readTarget(): z.infer<typeof targetSchema> {
 
 function pinnedConnection(url: URL): pg.ClientConfig {
   const target = readTarget();
+  const endpointMatches =
+    url.hostname === `db.${target.projectRef}.supabase.co`
+      ? (url.port === '' || url.port === '5432') && url.username === 'postgres'
+      : url.hostname === target.poolerHost &&
+        url.port === '5432' &&
+        url.username === `postgres.${target.projectRef}`;
   if (
-    url.hostname !== `db.${target.projectRef}.supabase.co` ||
-    (url.port !== '' && url.port !== '5432') ||
-    url.username !== 'postgres' ||
+    !endpointMatches ||
     url.pathname !== '/postgres' ||
     !url.password ||
     url.hash ||
@@ -106,6 +115,17 @@ try {
   });
   try {
     await client.connect();
+    if (!values.apply) {
+      failure = 'Could not make the database session read-only.';
+      // The session pooler drops startup options, so set read-only in the session and check it.
+      await client.query('SET default_transaction_read_only = on');
+      const { rows } = await client.query<{ default_transaction_read_only: string }>(
+        'SHOW default_transaction_read_only'
+      );
+      if (rows[0]?.default_transaction_read_only !== 'on') {
+        throw new Error('The session is not read-only');
+      }
+    }
     const matchesExpected = (pending: readonly string[]): boolean => {
       for (const name of pending) console.log(`pending ${name}`);
       if (pending.length === expected.length && pending.every((name, i) => name === expected[i])) {

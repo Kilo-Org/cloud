@@ -18,6 +18,11 @@ on:
         required: false
         type: string
         default: ''
+      window_end:
+        description: 'apply only, required: the end of the recorded migration window, UTC (YYYY-MM-DDTHH:MMZ), at most 20 minutes after this dispatch; apply refuses once it has passed'
+        required: false
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -72,6 +77,7 @@ jobs:
       name: uts-production-migrations
       deployment: false
     permissions:
+      actions: read
       contents: read
       id-token: write
 
@@ -93,12 +99,21 @@ jobs:
           sudo install -d -m 0755 /usr/local/libexec/kilo
           sudo install -m 0755 "$(command -v node)" /usr/local/libexec/kilo/uts-migration-node
 
-      # Fails before the password is read when this runner cannot reach the direct host.
-      - name: Check the identity-store direct host
+      # The run's creation time: apply's window must end at most 20 minutes after it.
+      - name: Read the dispatch time
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          ref=$(jq -er .projectRef services/uts/production-migration-target.json)
-          timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/5432"' _ "db.$ref.supabase.co" ||
-            { echo "::error::db.$ref.supabase.co:5432 is not reachable from this runner"; exit 1; }
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          echo "created_at=$created" >>"$GITHUB_OUTPUT"
+
+      # Fails before the password is read when this runner cannot reach the session pooler.
+      - name: Check the identity-store session pooler
+        run: |
+          pooler=$(jq -er .poolerHost services/uts/production-migration-target.json)
+          timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/5432"' _ "$pooler" ||
+            { echo "::error::$pooler:5432 is not reachable from this runner"; exit 1; }
 
       - name: Read the admin login from STS
         id: sts
@@ -120,6 +135,10 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           EXPECT_TOP: ${{ inputs.expect_top }}
+          UTS_MIGRATION_WINDOW_END: ${{ inputs.window_end }}
+          UTS_MIGRATION_DISPATCHED_AT: ${{ steps.dispatch.outputs.created_at }}
+          UTS_MIGRATION_RUN_ATTEMPT: ${{ github.run_attempt }}
+          UTS_MIGRATION_MAIN_URL: https://github.com/Kilo-Org/cloud.git
           UTS_MIGRATION_TARGET: services/uts/production-migration-target.json
           # The Supabase Root 2021 CA alone; the target pins its SHA-256.
           UTS_MIGRATION_CA: services/migration-proxy/container/ca-bundle.pem

@@ -20,10 +20,12 @@ vi.mock('./uts-local-credentials.js', async original => ({
 
 /** The reserved key and grant id of the current binding, as storage holds them. */
 async function sandboxGrantPending(storage: Memory) {
-  const state = await storage.get<{ current: { sessionKey: string; grantId: string | null } | null }>(
-    UTS_SANDBOX_GRANT_KEY
-  );
-  return state?.current ? { sessionKey: state.current.sessionKey, grantId: state.current.grantId } : null;
+  const state = await storage.get<{
+    current: { sessionKey: string; grantId: string | null } | null;
+  }>(UTS_SANDBOX_GRANT_KEY);
+  return state?.current
+    ? { sessionKey: state.current.sessionKey, grantId: state.current.grantId }
+    : null;
 }
 
 const NOW = Date.parse('2026-12-03T00:00:00Z');
@@ -196,7 +198,10 @@ describe('admitSandboxGrant before an answer', () => {
   it('reserves the key before asking, and a lost answer re-asks under the same key', async () => {
     const storage = memory();
     request.mockImplementationOnce(async () => {
-      expect(await sandboxGrantPending(storage)).toEqual({ sessionKey: 'session-1:0', grantId: null });
+      expect(await sandboxGrantPending(storage)).toEqual({
+        sessionKey: 'session-1:0',
+        grantId: null,
+      });
       return { status: 'unavailable', dispatched: true };
     });
     expect(await admit(storage, 'alloc-1')).toBe('unavailable');
@@ -209,7 +214,10 @@ describe('admitSandboxGrant before an answer', () => {
     const storage = memory();
     request.mockResolvedValueOnce({ status: 'denied', error: 'insufficient_scope' });
     expect(await admit(storage, 'alloc-1')).toBe('unavailable');
-    expect(await sandboxGrantPending(storage)).toEqual({ sessionKey: 'session-1:0', grantId: null });
+    expect(await sandboxGrantPending(storage)).toEqual({
+      sessionKey: 'session-1:0',
+      grantId: null,
+    });
   });
 
   it('ends a grant whose issue answer was lost by asking for it again', async () => {
@@ -329,9 +337,13 @@ describe('retireSandboxGrants', () => {
     await admit(storage, 'alloc-1');
     const expiry = NOW + 3_600_000;
     request.mockResolvedValueOnce({ status: 'unavailable', dispatched: true });
-    expect(await retireSandboxGrants({ env, storage, all: true, now: expiry + 5 * 60_000 })).not.toBeNull();
+    expect(
+      await retireSandboxGrants({ env, storage, all: true, now: expiry + 5 * 60_000 })
+    ).not.toBeNull();
     expect(request).toHaveBeenCalledTimes(2);
-    expect(await retireSandboxGrants({ env, storage, all: false, now: expiry + 10 * 60_000 })).toBeNull();
+    expect(
+      await retireSandboxGrants({ env, storage, all: false, now: expiry + 10 * 60_000 })
+    ).toBeNull();
     expect(request).toHaveBeenCalledTimes(2);
   });
 

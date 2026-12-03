@@ -449,7 +449,8 @@ describe('C5 sandbox grant through the Session DO', () => {
     await waitFor(async () => expect((await state())?.current).toMatchObject({ grantId: null }));
     const stopped = runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
-        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+        () =>
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
       ])
     );
     gated.gate = null;

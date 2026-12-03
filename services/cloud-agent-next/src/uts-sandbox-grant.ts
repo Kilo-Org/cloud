@@ -104,7 +104,8 @@ async function issue(
   );
   // `access_denied` refuses the grant itself (inactive account, removed membership, or a key whose
   // grant ended or expired), so no live grant has this key. Any other refusal is the caller's.
-  if (answer.status === 'denied') return answer.error === 'access_denied' ? 'refused' : 'unavailable';
+  if (answer.status === 'denied')
+    return answer.error === 'access_denied' ? 'refused' : 'unavailable';
   if (answer.status !== 'ok') return 'unavailable';
   const issued = SandboxGrantResponseSchema.safeParse(answer.body);
   return issued.success ? { grantId: issued.data.grant_id } : 'unavailable';

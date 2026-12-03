@@ -93,15 +93,14 @@ beforeEach(() => {
   // the legacy credential when no proof rides along.
   jest.mocked(gitTokenServiceAuth).mockImplementation(async (...args) => {
     const utsBearer = args[4];
-    return utsBearer === undefined
-      ? { headers: { 'x-test-sender': 'legacy' } }
-      : {
-          headers: {
+    const headers: Record<string, string> =
+      utsBearer === undefined
+        ? { 'x-test-sender': 'legacy' }
+        : {
             'x-kilo-service-authorization': 'sts-caller-fixture',
             'x-kilo-git-user-assertion': utsBearer,
-          },
-          redirect: 'error',
-        };
+          };
+    return utsBearer === undefined ? { headers } : { headers, redirect: 'error' };
   });
 });
 

@@ -91,20 +91,16 @@ async function fetchBitbucketRepositoriesOutcome(
     utsBearer = issued.token;
   }
 
-  let auth: Awaited<ReturnType<typeof gitTokenServiceAuth>>;
-  try {
-    // The UTS proof rides only beside the Web STS caller token: a sender that is not STS refuses
-    // here, so a selected UTS call never downgrades to the legacy or signed-user credential.
-    auth = await gitTokenServiceAuth(
-      REPOSITORIES_PATH,
-      kiloUserId,
-      organizationId,
-      undefined,
-      utsBearer
-    );
-  } catch {
-    return utsArm ? refusedWith('not_connected') : unavailable;
-  }
+  // The UTS proof rides only beside the Web STS caller token: a sender that is not STS refuses
+  // here, so a selected UTS call never downgrades to the legacy or signed-user credential.
+  const auth = await gitTokenServiceAuth(
+    REPOSITORIES_PATH,
+    kiloUserId,
+    organizationId,
+    undefined,
+    utsBearer
+  ).catch(() => null);
+  if (auth === null) return utsArm ? refusedWith('not_connected') : unavailable;
 
   let response: Response;
   try {

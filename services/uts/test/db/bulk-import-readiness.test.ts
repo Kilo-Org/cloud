@@ -166,7 +166,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect((await post(statusPath, subject, 'uts:accounts.read')).status).toBe(403);
   expect((await post(statusPath, subject, importScope, { workload: 'o11y' })).status).toBe(403);
   expect((await post(statusPath, { ...subject, extra: true }, importScope)).status).toBe(400);
-  expect(await post(BULK_HEARTBEAT_PATH, {}, syncScope, { configured: null })).toEqual(notReady);
+  expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { configured: null })).status).toBe(400);
   expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { serviceTokens: refuse })).status).toBe(
     403
   );

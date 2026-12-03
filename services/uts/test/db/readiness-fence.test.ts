@@ -72,6 +72,7 @@ it('refuses a cutoff the database clock has already passed or cannot accept', as
 });
 
 it('keeps the pinned read and retires only the legacy boolean writer', async () => {
+  await owner.query("UPDATE uts.web_authority_readiness SET fresh_until = '-infinity'");
   expect(
     (await app.query<{ ready: boolean }>("SELECT uts.bulk_import_ready('staging', false) AS ready"))
       .rows[0]?.ready
@@ -101,5 +102,5 @@ it('rejects an environment outside the readiness contract', async () => {
       await cutoff(5_000),
       1,
     ])
-  ).rejects.toMatchObject({ code: '22023' });
+  ).rejects.toThrow(/renew_web_authority_readiness/);
 });

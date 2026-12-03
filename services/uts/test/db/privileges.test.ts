@@ -852,6 +852,8 @@ describe('functions', () => {
       { routine: 'verify_preview_session', grantee: 'uts_app' },
       { routine: 'verify_runtime_handle', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
+      { routine: 'renew_web_authority_readiness', grantee: 'uts_app' },
+      { routine: 'web_authority_readiness_state', grantee: 'uts_app' },
     ]);
   });
 });

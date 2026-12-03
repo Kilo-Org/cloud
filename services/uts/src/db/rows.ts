@@ -891,6 +891,7 @@ export const IDENTITY_STORE_TABLES = {
   web_authority_readiness: z.strictObject({
     environment: z.enum(['development', 'staging', 'production']),
     fresh_until: timestamp,
+    generation: z.bigint(),
   }),
   web_organization_authority_holds: z.strictObject({
     intent_id: uuid,

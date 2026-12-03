@@ -834,6 +834,26 @@ export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
 } as const;
 
 /**
+ * The Cloud Agent workload issues one sandbox grant at launch
+ * (`POST /internal/sandbox-grants`, `packages/uts-contracts` `UTS_SANDBOX_GRANT_ISSUE_SCOPE`).
+ * Registered so a policy can grant it; no shipped policy grants it yet.
+ */
+export const STS_UTS_SANDBOX_GRANT_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:sandbox-grant.issue',
+} as const;
+
+/**
+ * The same workload's sandbox broker mints one token per destination scope
+ * (`POST /internal/sandbox-tokens`, `UTS_SANDBOX_TOKEN_MINT_SCOPE`). Registered so a policy can
+ * grant it; no shipped policy grants it yet.
+ */
+export const STS_UTS_SANDBOX_TOKEN_MINT = {
+  audience: 'uts',
+  scope: 'uts:sandbox-token.mint',
+} as const;
+
+/**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
@@ -909,6 +929,8 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_ACCOUNTS_GUIDED_START.scope,
       STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
       STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
+      STS_UTS_SANDBOX_GRANT_ISSUE.scope,
+      STS_UTS_SANDBOX_TOKEN_MINT.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },

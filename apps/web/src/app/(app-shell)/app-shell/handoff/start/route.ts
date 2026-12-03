@@ -11,6 +11,7 @@ import {
   APP_SHELL_CONTINUE_PATH,
   APP_SHELL_EXPIRED_PATH,
   APP_SHELL_HANDOFF_PATH,
+  APP_SHELL_UNAVAILABLE_PATH,
   appShellTargetSchema,
   buildAppShellSignInPath,
   buildAppShellTargetPath,
@@ -62,6 +63,7 @@ function parseTarget(params: URLSearchParams) {
  */
 export async function GET(request: NextRequest) {
   let destination = APP_SHELL_EXPIRED_PATH;
+  let retryAfterSeconds: number | null = null;
   const target = parseTarget(request.nextUrl.searchParams);
   if (
     target &&
@@ -95,6 +97,13 @@ export async function GET(request: NextRequest) {
         destination = buildAppShellSignInPath({ callbackPath });
       } else if (state.status === 'signed_in' && state.family === 'uts') {
         destination = `${APP_SHELL_CONTINUE_PATH}${query}`;
+      } else if (state.status === 'unavailable') {
+        // The service could not say whether the browser holds a session, so
+        // nothing mints and nothing ends: offer the same entry again instead
+        // of the terminal page. A signed-in or legacy answer above stays
+        // distinct; this is only the unknown one.
+        destination = `${APP_SHELL_UNAVAILABLE_PATH}${query}`;
+        retryAfterSeconds = state.retryAfterSeconds;
       }
     }
   }
@@ -102,5 +111,8 @@ export async function GET(request: NextRequest) {
   const response = appShellRedirect(destination);
   response.headers.set('Cache-Control', 'no-store, max-age=0');
   response.headers.set('Referrer-Policy', 'no-referrer');
+  if (retryAfterSeconds !== null) {
+    response.headers.set('Retry-After', String(retryAfterSeconds));
+  }
   return response;
 }

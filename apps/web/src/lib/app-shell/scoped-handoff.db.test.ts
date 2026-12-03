@@ -21,6 +21,7 @@ import type * as BrowserEnd from '@/app/api/auth/uts/end/route';
 import type * as HandoffStart from '@/app/(app-shell)/app-shell/handoff/start/route';
 import type * as Handoff from '@/app/(app-shell)/app-shell/handoff/route';
 import type * as GithubAppPage from '@/app/(app-shell)/app-shell/github-app/page';
+import type * as UnavailablePage from '@/app/(app-shell)/app-shell/unavailable/page';
 import type * as ShellPaths from '@/lib/app-shell/shell-paths';
 import type * as Session from './session';
 import { createAppShellHandoff } from './handoff-token';
@@ -54,6 +55,9 @@ Object.assign(globalThis, { React });
 
 const { default: AppShellGitHubAppPage } = jest.requireActual<typeof GithubAppPage>(
   '@/app/(app-shell)/app-shell/github-app/page'
+);
+const { default: AppShellUnavailablePage } = jest.requireActual<typeof UnavailablePage>(
+  '@/app/(app-shell)/app-shell/unavailable/page'
 );
 const { APP_SHELL_SESSION_COOKIE, requireAppShellUser, verifyAppShellSessionToken } =
   jest.requireActual<typeof Session>('./session');
@@ -452,5 +456,75 @@ describe('app-shell GitHub App page role gate', () => {
     );
     expect(ownerMarkup).toContain('Open GitHub setup');
     expect(ownerMarkup).not.toContain('Ask an organization owner or admin');
+  });
+});
+
+/**
+ * Makes the session read answer 503 for the rest of the test, as a UTS outage
+ * does, while leaving every other endpoint live. Returns the restore.
+ */
+function failSessionReads(uts: FakeUts): () => void {
+  const live = uts.fetch;
+  const spy = jest.spyOn(globalThis, 'fetch');
+  spy.mockImplementation((input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    return url.endsWith('/account/browser-sessions/read')
+      ? Promise.resolve(
+          new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 })
+        )
+      : live(input, init);
+  });
+  return () => spy.mockImplementation(live);
+}
+
+describe('app-shell start when the session check is unavailable', () => {
+  const CUSTOM_TAB = { 'sec-fetch-site': 'cross-site' };
+  const UNAVAILABLE_PATH = '/app-shell/unavailable?page=connected-accounts';
+
+  test('a Custom Tab open offers the same entry again, and the retry mints', async () => {
+    const uts = await installIssuer();
+    delete process.env.APP_SHELL_HANDOFF_ISSUER;
+    const user = await insertTestUser();
+    const browser = await signIn(uts, user.id);
+    const restore = failSessionReads(uts);
+
+    const unavailable = await mint(browserRequest(START_PATH, browser, CUSTOM_TAB));
+    expect(location(unavailable)).toBe(UNAVAILABLE_PATH);
+    expect(unavailable.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+
+    restore();
+    // The retry page's Try again form is a same-origin tap on the same URL.
+    const handoff = location(await mint(browserRequest(START_PATH, browser)));
+    expect(new URL(handoff, APP_ORIGIN).pathname).toBe('/app-shell/handoff');
+    expect(location(await redeem(browserRequest(handoff, browser)))).toBe(
+      '/app-shell/connected-accounts'
+    );
+  });
+
+  test('the Continue tap is retryable too, with the same start URL', async () => {
+    const uts = await installIssuer();
+    delete process.env.APP_SHELL_HANDOFF_ISSUER;
+    const user = await insertTestUser();
+    const browser = await signIn(uts, user.id);
+    const restore = failSessionReads(uts);
+
+    expect(location(await mint(browserRequest(START_PATH, browser)))).toBe(UNAVAILABLE_PATH);
+
+    restore();
+    expect(
+      new URL(location(await mint(browserRequest(START_PATH, browser))), APP_ORIGIN).pathname
+    ).toBe('/app-shell/handoff');
+  });
+
+  test('the retry page submits the same start route with the same target', async () => {
+    const markup = renderToStaticMarkup(
+      await AppShellUnavailablePage({
+        searchParams: Promise.resolve({ page: 'connected-accounts' }),
+      })
+    );
+    expect(markup).toContain('Try again');
+    expect(markup).toContain('action="/app-shell/handoff/start"');
+    expect(markup).toContain('name="page"');
+    expect(markup).toContain('value="connected-accounts"');
   });
 });

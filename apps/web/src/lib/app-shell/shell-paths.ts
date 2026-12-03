@@ -29,6 +29,12 @@ export const APP_SHELL_HANDOFF_START_PATH = `${APP_SHELL_HANDOFF_PATH}/start`;
 export const APP_SHELL_ACCOUNT_UNAVAILABLE_PATH = `${APP_SHELL_PREFIX}/account-unavailable`;
 
 /**
+ * The retry page for a session check that could not answer. It is not terminal:
+ * its button re-enters the same start URL with the same target.
+ */
+export const APP_SHELL_UNAVAILABLE_PATH = `${APP_SHELL_PREFIX}/unavailable`;
+
+/**
  * The providers whose connect/manage page the shell hosts. Bitbucket is absent
  * on purpose: the app connects Bitbucket natively.
  */

@@ -132,11 +132,20 @@ async function launch(owner = GRANT_OWNER) {
     stub.registerSessionFromMetadata({
       metadata: parseSessionMetadata({
         metadataSchemaVersion: 2,
-        identity: { sessionId, userId: owner, orgId: GRANT_ORG, createdOnPlatform: 'cloud-agent-web' },
+        identity: {
+          sessionId,
+          userId: owner,
+          orgId: GRANT_ORG,
+          createdOnPlatform: 'cloud-agent-web',
+        },
         auth: { kiloSessionId, kilocodeToken: kiloToken },
         agent: { mode: 'code', model: 'test/model' },
         repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'main' },
-        workspace: { branchName: 'kilo/test-branch', sandboxId, sandboxProvider: 'cloudflare-containers' },
+        workspace: {
+          branchName: 'kilo/test-branch',
+          sandboxId,
+          sandboxProvider: 'cloudflare-containers',
+        },
         lifecycle: { version: 1, timestamp: 1 },
       }),
       sandboxSelection: { provider: 'cloudflare-containers' },
@@ -210,7 +219,9 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(pending?.current).toBeNull();
     expect(pending?.retiring.map(entry => entry.grantId)).toEqual([secondGrant]);
     expect(await utsMints(secondGrant)).toBe(200);
-    const alarmAt = await runInDurableObject(stub, (_instance, storage) => storage.storage.getAlarm());
+    const alarmAt = await runInDurableObject(stub, (_instance, storage) =>
+      storage.storage.getAlarm()
+    );
     expect(alarmAt).not.toBeNull();
 
     await utsReachable(stub, true);

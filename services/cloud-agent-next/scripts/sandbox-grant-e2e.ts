@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { decodeJwt } from 'jose';
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import type { BundleResult, MintRequest, MintResult } from '@kilocode/sts-contracts';
 import {
   RuntimeAuthorizationSchema,
   type RuntimeAuthorization,
@@ -43,6 +43,10 @@ function check(step: string, ok: boolean, detail: unknown = '') {
 
 function stsFor(workload: string) {
   return {
+    // The grant routes read no secret bundle.
+    async getBundle(): Promise<BundleResult> {
+      return { status: 'unavailable', reason: 'internal', retryAfterSeconds: 1 };
+    },
     async mintTokens(request: MintRequest): Promise<MintResult> {
       return {
         status: 'ok',

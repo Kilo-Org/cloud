@@ -111,7 +111,9 @@ export function PrReviewOverview({
   }, [owner, repo, number, router]);
 
   const handleInstallApp = useCallback(() => {
-    const couldNotOpen = () => toast.error(t('prReview.couldNotOpenGitHubAppSettings'));
+    const couldNotOpen = () => {
+      toast.error(t('prReview.couldNotOpenGitHubAppSettings'));
+    };
     void (async () => {
       try {
         const wait = await openAuthorizationAndWaitForReturn(

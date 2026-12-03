@@ -37,7 +37,9 @@ function appShellBase(): string {
  */
 export function appShellStartUrl(target: AppShellTarget): string {
   const params = new URLSearchParams({ page: target.page });
-  if ('platform' in target) params.set('platform', target.platform);
+  if ('platform' in target) {
+    params.set('platform', target.platform);
+  }
   if ('organizationId' in target && target.organizationId) {
     params.set('organizationId', target.organizationId);
   }

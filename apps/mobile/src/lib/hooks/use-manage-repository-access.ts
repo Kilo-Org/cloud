@@ -106,7 +106,7 @@ export function useManageRepositoryAccess(
     []
   );
 
-  const open = useCallback(async (): Promise<boolean> => {
+  const open = useCallback((): Promise<boolean> => {
     const label = t('codeReviewer.repos.repositoryAccess');
     const couldNotOpen = () => {
       toast.error(t('common.couldNotOpen', { label }));
@@ -146,7 +146,7 @@ export function useManageRepositoryAccess(
         })
       );
     }
-    return false;
+    return Promise.resolve(false);
   }, [orgScope, platform, t]);
 
   const handlePress = useCallback(() => {

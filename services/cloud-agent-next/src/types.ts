@@ -512,6 +512,7 @@ export type Env = {
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
   UTS_PREPARATION_READ_ACCEPT?: string;
   UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
+  UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
@@ -582,6 +583,7 @@ export type Env = {
   BYOC_LOOKUP_SENDER_AUTH?: string;
   PR_REFRESH_SENDER_AUTH?: string;
   CALLBACK_SENDER_AUTH_WEB?: string;
+  CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
   CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
   CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   /** Runtime startup requires this private artifact bucket; missing configuration fails preflight. */

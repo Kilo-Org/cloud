@@ -55,6 +55,10 @@ import type { CodeReviewCouncilResult, CodeReviewTerminalReason } from '@kilocod
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
 import { isCodeReviewActionRequiredReason } from '../action-required-shared';
 import {
+  gitLabReviewInstanceCondition,
+  type GitLabLegacyReviewIdentity,
+} from './gitlab-review-identity';
+import {
   activeCodeReviewWorkCondition,
   reconsiderableCodeReviewWorkCondition,
   FUNDED_CODE_REVIEW_BALANCE_THRESHOLD_MICRODOLLARS,
@@ -130,6 +134,12 @@ export type ReviewScope = {
  */
 export type IntegrationReviewScope = ReviewScope & { platformIntegrationId: string };
 
+function reviewOwnerCondition(owner: Owner) {
+  return owner.type === 'org'
+    ? eq(cloud_agent_code_reviews.owned_by_organization_id, owner.id)
+    : eq(cloud_agent_code_reviews.owned_by_user_id, owner.id);
+}
+
 function providerRepositoryCondition(id: string | null | undefined) {
   return id === undefined
     ? undefined
@@ -138,18 +148,30 @@ function providerRepositoryCondition(id: string | null | undefined) {
       : eq(cloud_agent_code_reviews.provider_repository_id, id);
 }
 
-function reviewScopeConditions(scope: ReviewScope) {
-  return [
-    scope.owner.type === 'org'
-      ? eq(cloud_agent_code_reviews.owned_by_organization_id, scope.owner.id)
-      : eq(cloud_agent_code_reviews.owned_by_user_id, scope.owner.id),
-    eq(cloud_agent_code_reviews.platform, scope.platform),
-    eq(cloud_agent_code_reviews.repo_full_name, scope.repoFullName),
-    eq(cloud_agent_code_reviews.pr_number, scope.prNumber),
+function reviewScopeConditions(
+  scope: ReviewScope,
+  gitLabLegacyReview?: GitLabLegacyReviewIdentity
+) {
+  const identity = and(
     providerRepositoryCondition(scope.providerRepositoryId),
     scope.gitLabInstanceUrl === undefined
       ? undefined
-      : eq(cloud_agent_code_reviews.gitlab_instance_url, scope.gitLabInstanceUrl),
+      : gitLabReviewInstanceCondition(scope.gitLabInstanceUrl)
+  );
+  return [
+    reviewOwnerCondition(scope.owner),
+    eq(cloud_agent_code_reviews.platform, scope.platform),
+    eq(cloud_agent_code_reviews.repo_full_name, scope.repoFullName),
+    eq(cloud_agent_code_reviews.pr_number, scope.prNumber),
+    gitLabLegacyReview && scope.platformIntegrationId
+      ? or(
+          identity,
+          and(
+            providerRepositoryCondition(null),
+            gitLabReviewInstanceCondition(null, gitLabLegacyReview)
+          )
+        )
+      : identity,
     scope.platformProjectId === undefined
       ? undefined
       : eq(cloud_agent_code_reviews.platform_project_id, scope.platformProjectId),
@@ -408,8 +430,13 @@ export async function createVerifiedGitLabWebhookReview(
       providerRepositoryId: null,
       platformProjectId: params.platformProjectId,
     };
+    const identity = {
+      platformIntegrationId: params.platformIntegrationId,
+      platformProjectId: params.platformProjectId,
+      prUrl: params.prUrl,
+    };
     const cancelled = await cancelCodeReviewsWithDatabase(tx, {
-      targetPredicate: sql`${and(...reviewScopeConditions(scope))}`,
+      targetPredicate: sql`${and(...reviewScopeConditions(scope, identity))}`,
       terminalReason: 'superseded',
       errorMessage: 'Superseded by a verified merge request delivery',
       clearDispatchReservation: false,
@@ -2240,7 +2267,8 @@ export async function resetCodeReviewForRetry(reviewId: string): Promise<number>
  */
 export async function findActiveReviewsForPR(
   scope: ReviewScope,
-  excludeSha: string
+  excludeSha: string,
+  gitLabLegacyReview?: GitLabLegacyReviewIdentity
 ): Promise<string[]> {
   try {
     const reviews = await db
@@ -2248,12 +2276,13 @@ export async function findActiveReviewsForPR(
       .from(cloud_agent_code_reviews)
       .where(
         and(
-          ...reviewScopeConditions(scope),
+          ...reviewScopeConditions(scope, gitLabLegacyReview),
           ne(cloud_agent_code_reviews.head_sha, excludeSha),
           inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
         )
       )
       .orderBy(
+        ...(gitLabLegacyReview ? [asc(isNull(cloud_agent_code_reviews.gitlab_instance_url))] : []),
         sql`CASE ${cloud_agent_code_reviews.status} WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END`,
         desc(cloud_agent_code_reviews.created_at),
         asc(cloud_agent_code_reviews.id)
@@ -2273,9 +2302,24 @@ export async function findActiveProviderPublishingReview(input: {
   platformIntegrationId: string;
   repoFullName: string;
   prNumber: number;
-  gitLabInstanceUrl?: string | null;
+  gitLabInstanceUrl?: string;
+  gitLabLegacyReview?: GitLabLegacyReviewIdentity;
+  retiringGitLabWebhookOwner?: Owner;
 }): Promise<{ id: string } | null> {
   try {
+    const retiringOwner = input.retiringGitLabWebhookOwner;
+    const publisherInstance = retiringOwner
+      ? and(
+          gitLabReviewInstanceCondition(null, input.gitLabLegacyReview),
+          sql`(${and(
+            reviewOwnerCondition(retiringOwner),
+            isNull(cloud_agent_code_reviews.manual_config),
+            providerRepositoryCondition(null)
+          )}) IS NOT TRUE`
+        )
+      : input.gitLabInstanceUrl === undefined
+        ? undefined
+        : gitLabReviewInstanceCondition(input.gitLabInstanceUrl, input.gitLabLegacyReview);
     const [review] = await db
       .select({ id: cloud_agent_code_reviews.id })
       .from(cloud_agent_code_reviews)
@@ -2284,14 +2328,7 @@ export async function findActiveProviderPublishingReview(input: {
           eq(cloud_agent_code_reviews.platform_integration_id, input.platformIntegrationId),
           eq(cloud_agent_code_reviews.repo_full_name, input.repoFullName),
           eq(cloud_agent_code_reviews.pr_number, input.prNumber),
-          input.gitLabInstanceUrl === undefined
-            ? undefined
-            : input.gitLabInstanceUrl === null
-              ? isNull(cloud_agent_code_reviews.gitlab_instance_url)
-              : or(
-                  eq(cloud_agent_code_reviews.gitlab_instance_url, input.gitLabInstanceUrl),
-                  isNull(cloud_agent_code_reviews.gitlab_instance_url)
-                ),
+          publisherInstance,
           providerPublishingCondition(),
           inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
         )
@@ -2477,10 +2514,11 @@ async function cancelCodeReviewsWithDatabase(
 async function cancelReviewsForPR(
   database: CodeReviewDatabase,
   scope: ReviewScope,
-  excludeSha?: string
+  excludeSha?: string,
+  gitLabLegacyReview?: GitLabLegacyReviewIdentity
 ): Promise<CancelledReviewRow[]> {
   const targetPredicate = and(
-    ...reviewScopeConditions(scope),
+    ...reviewScopeConditions(scope, gitLabLegacyReview),
     excludeSha === undefined ? undefined : ne(cloud_agent_code_reviews.head_sha, excludeSha)
   );
   return cancelCodeReviewsWithDatabase(database, {
@@ -2659,10 +2697,11 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
 
 export async function cancelSupersededReviewsForPR(
   scope: ReviewScope,
-  excludeSha: string
+  excludeSha: string,
+  gitLabLegacyReview?: GitLabLegacyReviewIdentity
 ): Promise<CancelledReviewRow[]> {
   try {
-    const cancelled = await cancelReviewsForPR(db, scope, excludeSha);
+    const cancelled = await cancelReviewsForPR(db, scope, excludeSha, gitLabLegacyReview);
     await settleCancelledReviews(cancelled, 'superseded');
     return cancelled;
   } catch (error) {
@@ -2695,7 +2734,7 @@ export function cancelActiveReviewsForPRInTransaction(
  * the same row.
  */
 export async function findPreviousCompletedReview(
-  scope: IntegrationReviewScope,
+  scope: IntegrationReviewScope & { gitLabLegacyReview?: GitLabLegacyReviewIdentity },
   excludeSha: string
 ): Promise<{ head_sha: string; session_id: string | null } | null> {
   try {
@@ -2707,7 +2746,7 @@ export async function findPreviousCompletedReview(
       .from(cloud_agent_code_reviews)
       .where(
         and(
-          ...reviewScopeConditions(scope),
+          ...reviewScopeConditions(scope, scope.gitLabLegacyReview),
           ne(cloud_agent_code_reviews.head_sha, excludeSha),
           eq(cloud_agent_code_reviews.status, 'completed')
         )
@@ -2760,17 +2799,33 @@ export async function updateCheckRunId(reviewId: string, checkRunId: number): Pr
 export async function updateReviewHeadShaAndCheckRun(
   reviewId: string,
   headSha: string,
-  checkRunId: number | null
-): Promise<void> {
+  checkRunId: number | null,
+  gitLab?: { instanceUrl: string; legacyReview: GitLabLegacyReviewIdentity }
+): Promise<boolean> {
   try {
-    await db
+    const { rowCount } = await db
       .update(cloud_agent_code_reviews)
       .set({
         head_sha: headSha,
         check_run_id: checkRunId,
+        gitlab_instance_url: gitLab?.instanceUrl,
         updated_at: new Date().toISOString(),
       })
-      .where(eq(cloud_agent_code_reviews.id, reviewId));
+      .where(
+        and(
+          eq(cloud_agent_code_reviews.id, reviewId),
+          gitLab
+            ? and(
+                eq(
+                  cloud_agent_code_reviews.platform_integration_id,
+                  gitLab.legacyReview.platformIntegrationId
+                ),
+                gitLabReviewInstanceCondition(gitLab.instanceUrl, gitLab.legacyReview)
+              )
+            : undefined
+        )
+      );
+    return (rowCount ?? 0) > 0;
   } catch (error) {
     captureException(error, {
       tags: { operation: 'updateReviewHeadShaAndCheckRun' },

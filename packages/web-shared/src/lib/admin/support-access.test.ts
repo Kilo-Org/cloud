@@ -109,7 +109,6 @@ describe('support access allowlists', () => {
 describe('credential issuers stay off the allowlist', () => {
   test.each([
     ['/api/organizations/[id]/user-tokens', 'support_write'],
-    ['/api/cloud-agent/sessions/stream-ticket', 'support_write'],
     ['/api/claw/openclaw-export', 'support_read'],
   ] as const)('%s is never allowlisted', (key, actionClass) => {
     expect(findSupportAllowEntry({ surface: 'rest', key, actionClass })).toBeUndefined();

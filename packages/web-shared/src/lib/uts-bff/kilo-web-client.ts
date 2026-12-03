@@ -124,12 +124,14 @@ type AccountTokenTarget =
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
   | { scope: CloudAgentControlScope; org?: string }
   | { scope: 'cloud-agent-next:pending-interactions.read'; org?: never }
+  | { scope: 'cloud-agent-next:preview-options.read'; org?: never }
   | {
       scope:
         | 'cloud-agent-next:worktrees.delete-sole-session'
         | 'cloud-agent-next:environment-build.read'
         | 'session-ingest:sessions.read'
         | 'session-ingest:sessions.share'
+        | 'session-ingest:sessions.delete-personal'
         | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE;
       org?: never;
     }
@@ -423,6 +425,7 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:sessions.preview':
         case 'cloud-agent-next:sessions.delete':
         case 'cloud-agent-next:pending-interactions.read':
+        case 'cloud-agent-next:preview-options.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':
         case 'cloud-agent-next:org-message-result.read':
@@ -431,6 +434,7 @@ export function createKiloWebClient(config: {
           break;
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
+        case 'session-ingest:sessions.delete-personal':
         case SESSION_INGEST_LIVE_CONNECT_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;

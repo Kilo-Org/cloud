@@ -8,6 +8,7 @@ import {
   type BenchmarkSchedulerSettingKey,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
+import type { BenchmarkLaneFailureClass } from './profile-failure';
 
 export type PaidExecutionKey = {
   runId: string;
@@ -709,12 +710,30 @@ export async function deferCatalogChunk(
     .run();
 }
 
-export async function failChunk(db: D1Database, id: string, token: string): Promise<void> {
-  await db
-    .prepare(`UPDATE scheduler_chunks SET status = 'failed', slot = NULL, lease_until = 0
-    WHERE id = ? AND token = ? AND status IN ('queued', 'active')`)
-    .bind(id, token)
-    .run();
+/** Settle an owned chunk with its lane cause before recovery can see an unclassified failure. */
+export async function failChunk(
+  db: D1Database,
+  id: string,
+  token: string,
+  failureClass: BenchmarkLaneFailureClass,
+  nowIso: string = new Date().toISOString()
+): Promise<boolean> {
+  const [, failed] = await db.batch([
+    db
+      .prepare(`
+        INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at, failure_class)
+        SELECT run_id, model, variant, rep, chunk, 0, ?, ?
+        FROM scheduler_chunks
+        WHERE id = ? AND token = ? AND status = 'active'
+        ON CONFLICT DO NOTHING
+      `)
+      .bind(nowIso, failureClass, id, token),
+    db
+      .prepare(`UPDATE scheduler_chunks SET status = 'failed', slot = NULL, lease_until = 0
+        WHERE id = ? AND token = ? AND status = 'active'`)
+      .bind(id, token),
+  ]);
+  return (failed?.meta.changes ?? 0) > 0;
 }
 
 /**

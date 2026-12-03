@@ -497,8 +497,11 @@ describe('Session Ingest personal browser deletion', () => {
     const cli = await mutationBearer('session-ingest:sessions.delete-personal', {
       client_id: 'kilo-cli',
     });
+    const mobile = await mutationBearer('session-ingest:sessions.delete-personal', {
+      client_id: 'kilo-mobile',
+    });
     const org = await mutationBearer('session-ingest:sessions.delete-personal', { org: orgId });
-    for (const token of [writer, cli, org]) expect((await remove(root, token)).status).toBe(403);
+    for (const token of [writer, mobile, org]) expect((await remove(root, token)).status).toBe(403);
     for (const id of [foreign, mixed, orgChild]) expect((await remove(id)).status).toBe(404);
     expect((await remove(managed)).status).toBe(409);
     expect(clear).not.toHaveBeenCalled();
@@ -543,6 +546,14 @@ describe('Session Ingest personal browser deletion', () => {
     expect(
       (await request(`/api/session/${root}/ingest`, deleteBearer, { method: 'POST' }, env)).status
     ).toBe(401);
+
+    // The CLI holds the same personal authority as the web app.
+    const cliRoot = await seedSession();
+    expect((await remove(foreign, cli)).status).toBe(404);
+    expect((await remove(mixed, cli)).status).toBe(404);
+    expect((await remove(cliRoot, cli)).status).toBe(200);
+    expect(await publicIdOf(cliRoot)).toBeUndefined();
+    expect(await publicIdOf(foreign)).toBeNull();
   });
 
   it.each([

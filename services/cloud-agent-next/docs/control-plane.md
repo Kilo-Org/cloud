@@ -1932,7 +1932,8 @@ remain decisive. No inspected validator enforces task-branch names or parses rec
 A workspace selects its GitHub policy once. A new workspace records
 `workspace.githubAuthorization: "task"` when its launch repository or a V2 environment repository
 is on GitHub. Existing legacy workspaces, hosted workspaces, AWS workspaces, and workspaces
-without a GitHub repository stay on legacy authorization. An absent field selects that policy.
+without a GitHub repository stay on legacy authorization. Security Agent sessions pinned to a
+GitHub repository ID also use legacy authorization. An absent field selects that policy.
 Sibling chats copy their workspace policy. Renewal, reconnect and cold restore keep it.
 No existing workspace is upgraded or recreated. Renewal and sibling attachments keep credential aliases.
 

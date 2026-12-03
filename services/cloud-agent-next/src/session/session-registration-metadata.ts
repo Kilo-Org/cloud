@@ -305,9 +305,11 @@ export async function buildSessionMetadataFromRegistration(
       ...input.workspace,
       // Hosted workspaces keep legacy authorization: their additional repositories have no task ref.
       // AWS keeps it too until its SCM forwarding path enforces the task policy.
+      // Pinned repository IDs use the broker's installation-only authorization.
       // Only a workspace with a GitHub repository of its own gets the task policy.
       ...(input.hostedGitHubRepositories ||
       input.workspace?.sandboxProvider === 'aws' ||
+      (repository?.type === 'github' && repository.githubRepositoryId !== undefined) ||
       !hasGitHubRepository(input.repository, environment.reference)
         ? {}
         : { githubAuthorization: 'task' as const }),

@@ -14,6 +14,7 @@ import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
 import { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send';
 import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
+import { terminalClientFailureSchema } from '@/lib/cloud-agent-next/terminal-client-failure';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
@@ -732,6 +733,12 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
       return await client.deleteWorkspaceArtifact(input);
+    }),
+
+  reportTerminalClientFailure: baseProcedure
+    .input(terminalClientFailureSchema)
+    .mutation(({ input }) => {
+      console.warn('cloud_agent_terminal_client_failure', { code: input.code });
     }),
 
   createTerminal: baseProcedure

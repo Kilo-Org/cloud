@@ -204,7 +204,9 @@ export async function handleRequest(
   const secrets = requestSecrets(env, config, ctx);
   const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
   const oauth = oauthService(
-    env, ctx, config,
+    env,
+    ctx,
+    config,
     {
       ...mint,
       scopes: scope =>

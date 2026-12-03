@@ -226,7 +226,10 @@ export type DeviceExchangeResult =
 
 export type SignInStore = {
   readSession(sessionTokenHash: Uint8Array): Promise<BrowserSession | null>;
-  selectedOrganizationSsoIsCurrent(session: BrowserSession, organizationId: string): Promise<boolean>;
+  selectedOrganizationSsoIsCurrent(
+    session: BrowserSession,
+    organizationId: string
+  ): Promise<boolean>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;

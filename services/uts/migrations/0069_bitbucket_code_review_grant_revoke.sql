@@ -35,6 +35,7 @@ AS $$
         'git-token-service:bitbucket.code-review.webhooks.ensure',
         'pages-dev:tools.use',
         'kilo-api:mcp.read',
+        'kilo-api:mcp.call',
         'cloud-agent-next:review-session.start',
         'cloud-agent-next:review-session.resume',
         'cloud-agent-next:security-analysis.control',
@@ -56,7 +57,7 @@ AS $$
       ) THEN '300'
       ELSE '600'
     END
-    FROM unnest(p_scopes) WITH ORDINALITY AS item(scope, position)
+    FROM unnest($1) WITH ORDINALITY AS item(scope, position)
     ORDER BY item.position
   ))
 $$;

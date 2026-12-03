@@ -76,6 +76,8 @@ export async function POST(request: NextRequest) {
             organization_id: principal.organizationId,
             kind: 'ios_widget',
             platform: 'ios',
+            // A WidgetKit row is never stamped with a delivery grant.
+            uts_sid: null,
           })
           .onConflictDoUpdate({
             target: [user_activity_tokens.token, user_activity_tokens.session_id],
@@ -84,6 +86,7 @@ export async function POST(request: NextRequest) {
               organization_id: principal.organizationId,
               updated_at: sql`now()`,
               superseded_at: null,
+              uts_sid: null,
             },
             // The installation token binds to the account that currently holds this
             // device's widget credential; reload hints carry no data. Live Activity

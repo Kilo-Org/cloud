@@ -155,15 +155,18 @@ const PERSONAL_TOP_UP_DESCRIPTIONS = ['Top-up via stripe', AUTO_TOP_UP_DESCRIPTI
 const registrationVersion = z.object({ id: z.uuid(), updatedAt: z.string().min(1).max(64) });
 
 /**
- * The `sid` (UTS grant) a delivery registration is stamped with: the verified UTS bearer's own, or
- * null for a legacy bearer. A UTS delivery grant always carries one (its scope requires a session).
+ * The `sid` (UTS grant) a delivery registration is stamped with: the verified UTS bearer's own,
+ * lowercased as UTS answers it, or null for a legacy bearer. A UTS delivery grant always carries
+ * one (its scope requires a session).
  */
-function deliveryGrantSid(ctx: Pick<TRPCContext, 'userBearerFamily' | 'userBearerSid'>): string | null {
+function deliveryGrantSid(
+  ctx: Pick<TRPCContext, 'userBearerFamily' | 'userBearerSid'>
+): string | null {
   if (ctx.userBearerFamily !== 'uts') return null;
   if (ctx.userBearerSid === undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'A delivery grant must name its session.' });
   }
-  return ctx.userBearerSid;
+  return ctx.userBearerSid.toLowerCase();
 }
 
 /**

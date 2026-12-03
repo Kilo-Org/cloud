@@ -1747,6 +1747,21 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       expect(mockGrantLiveness).not.toHaveBeenCalled();
     });
 
+    test('records the sid lowercased, as UTS answers it', async () => {
+      const user = await insertTestUser();
+      const push = `push-${crypto.randomUUID()}`;
+
+      await registration(
+        await mutate(
+          'user.registerPushToken',
+          pushInput(push),
+          await mobileToken(user.id, { sid: SID_A.toUpperCase() })
+        )
+      );
+
+      expect(await pushRow(push)).toEqual([{ userId: user.id, utsSid: SID_A }]);
+    });
+
     test('a legacy write records no sid, and a newer grant of the same account replaces the sid', async () => {
       const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
       const legacy = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });

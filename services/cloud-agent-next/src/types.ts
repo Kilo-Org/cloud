@@ -720,6 +720,12 @@ export type Env = {
   VERCEL_SANDBOX_EXTEND_DURATION_MS?: string;
   /** Comma-separated user or organization IDs allowed workspace snapshots; `*` includes everyone. */
   WORKSPACE_SNAPSHOT_IDS?: string;
+  /**
+   * Comma-separated user or paying organization IDs whose sandboxes require the runtime proxy
+   * origin proof. `*` includes all owners on providers whose egress adds the proof.
+   * Empty or unset enforces nothing.
+   */
+  RUNTIME_PROXY_ORIGIN_ENFORCE_IDS?: string;
   /** R2 endpoint for S3-compatible API access (presigned URL generation) */
   R2_ENDPOINT?: string;
   /** R2 read-only access key ID for downloading image attachments */

@@ -171,11 +171,16 @@ describe('mobile UTS grant ownership', () => {
     const restoring = restoreMobileGrant(epoch, () => true);
     await requested.promise;
     const replacement = newSession();
-    replacement.tokens.set(MOBILE_SESSION_SCOPE, { value: 'replacement', expiresAt: Date.now() + 60_000 });
+    replacement.tokens.set(MOBILE_SESSION_SCOPE, {
+      value: 'replacement',
+      expiresAt: Date.now() + 60_000,
+    });
     publishMobileGrant(replacement, epoch);
     response.reject(new MobileUtsError('invalid_grant'));
     await expect(restoring).rejects.toMatchObject({ code: 'invalid_grant' });
-    await expect(mobileAccessToken(MOBILE_SESSION_SCOPE, origin, epoch)).resolves.toBe('replacement');
+    await expect(mobileAccessToken(MOBILE_SESSION_SCOPE, origin, epoch)).resolves.toBe(
+      'replacement'
+    );
   });
 
   it('never restores a locally retired grant and completes pending revoke before storing another', async () => {

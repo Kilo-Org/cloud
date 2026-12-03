@@ -43,9 +43,9 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test('a global model read beside a procedure outside the mobile router needs two scopes', () => {
-    expect(
-      kiloApiUtsProcedurePolicy(calls('query', 'models.preferred', 'admin.users.list'))
-    ).toBe(KILO_API_UTS_MIXED_SCOPES);
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.preferred', 'admin.users.list'))).toBe(
+      KILO_API_UTS_MIXED_SCOPES
+    );
   });
 
   test('a global model read beside a mobile read takes the mobile session scope', () => {
@@ -81,13 +81,17 @@ describe('kiloApiUtsProcedurePolicy', () => {
       allowedClients: ['kilo-mobile'],
       requiresSession: true,
     });
-    expect(
-      kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))
-    ).toEqual({ scope: KILO_API_UTS_SCOPES.mobileSession, allowedClients: ['kilo-mobile'] });
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.mobileSession,
+      allowedClients: ['kilo-mobile'],
+    });
   });
 
   test.each([
-    ['an unlisted procedure beside an admitted one', calls('query', 'user.getMe', 'admin.users.list')],
+    [
+      'an unlisted procedure beside an admitted one',
+      calls('query', 'user.getMe', 'admin.users.list'),
+    ],
     [
       'unlisted procedures beside an admitted one',
       calls('query', 'factory.uiAccess', 'stepUp.getStatus', 'user.getMe'),
@@ -97,7 +101,10 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test.each([
-    ['procedures outside the mobile router', calls('query', 'admin.users.list', 'factory.uiAccess')],
+    [
+      'procedures outside the mobile router',
+      calls('query', 'admin.users.list', 'factory.uiAccess'),
+    ],
     ['no procedure', calls('query')],
     ['no request info', undefined],
   ])('%s keep the legacy bearer only', (_label, info) => {

@@ -90,10 +90,7 @@ export function kiloApiUtsProcedureIsTargetBound(
 }
 
 /** The scopes one procedure admits, in priority order: its own scope, then the mobile session. */
-function procedureScopes(
-  path: string,
-  type: string | undefined
-): readonly KiloApiUtsScope[] {
+function procedureScopes(path: string, type: string | undefined): readonly KiloApiUtsScope[] {
   const scopes: KiloApiUtsScope[] = [];
   if (Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)) {
     const primary = KILO_API_UTS_PROCEDURE_SCOPES[path];

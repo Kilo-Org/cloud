@@ -513,6 +513,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',
       'kilo-api:mcp.read',
+      'kilo-api:mobile.session',
       'kilo-api:model-preferences.read',
       'kilo-api:model-preferences.write',
       'kilo-api:notifications.read',

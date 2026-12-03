@@ -21,7 +21,11 @@ const PROCEDURES = Object.keys(routerInternals._def.procedures);
 const DENIED = Object.keys(KILO_API_MOBILE_SESSION_DENY_PROCEDURES);
 const MOBILE_SESSION_SCOPE = KILO_API_UTS_SCOPES.mobileSession;
 
-function policyFor(paths: readonly string[], type: 'query' | 'mutation' = 'query', presented?: string) {
+function policyFor(
+  paths: readonly string[],
+  type: 'query' | 'mutation' = 'query',
+  presented?: string
+) {
   return kiloApiUtsProcedurePolicy(
     { type, calls: paths.map(path => ({ path })) },
     presented ?? null
@@ -46,9 +50,9 @@ describe('the mobile session scope over the mobile router', () => {
   test('denies only procedures the mobile router mounts, each with a reason', () => {
     const mounted = new Set(PROCEDURES);
     expect(DENIED.filter(path => !mounted.has(path))).toEqual([]);
-    expect(DENIED.filter(path => (KILO_API_MOBILE_SESSION_DENY_PROCEDURES[path] ?? '') === '')).toEqual(
-      []
-    );
+    expect(
+      DENIED.filter(path => (KILO_API_MOBILE_SESSION_DENY_PROCEDURES[path] ?? '') === '')
+    ).toEqual([]);
     expect(DENIED.filter(path => kiloApiMobileSessionAcceptsProcedure(path))).toEqual([]);
   });
 

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { createCloudAgentNextCaller } from './cloud-agent-next-caller-auth';
 import type { Env } from './types';
 
@@ -10,22 +11,41 @@ const customerHeaders = {
   'x-skip-balance-check': 'true',
 };
 
-function harness(mode?: string, bind = true) {
+const PREPARE_HEADER = 'x-kilo-service-authorization';
+const BYPASS_HEADER = 'x-kilo-balance-bypass-authorization';
+
+function minted(request: MintRequest): MintResult {
+  return {
+    status: 'ok',
+    tokens: request.tokens.map(token => ({
+      status: 'issued' as const,
+      audience: token.audience,
+      scope: token.scope,
+      token: `token:${token.scope}`,
+      jti: `jti:${token.scope}`,
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    })),
+  };
+}
+
+function harness(mode?: string, bind = true, sts: 'present' | 'missing' = 'present') {
   const bindingFetch = vi.fn(async (_request: Request) =>
     Response.json({ result: { data: output } })
   );
   const urlFetch = vi.fn(async () => Response.json({ result: { data: output } }));
   const secretRead = vi.fn(() => 'internal-key-fixture');
+  const mint = vi.fn(async (request: MintRequest) => minted(request));
   vi.stubGlobal('fetch', urlFetch);
   const env = {
     CLOUD_AGENT_NEXT_URL: base,
     CLOUD_AGENT_NEXT_CALLER_AUTH: mode,
     CLOUD_AGENT_NEXT: bind ? { fetch: bindingFetch } : undefined,
+    ...(sts === 'present' ? { STS: { mintTokens: mint } } : {}),
     get INTERNAL_API_SECRET() {
       return secretRead();
     },
   } as unknown as Env;
-  return { env, secretRead, urlFetch, bindingFetch };
+  return { env, secretRead, urlFetch, bindingFetch, mint };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -35,7 +55,7 @@ describe('Cloud Agent Next caller transport', () => {
     const { env, secretRead, urlFetch, bindingFetch } = harness(mode);
     const { client, credential } = createCloudAgentNextCaller(env);
     await expect(
-      client.prepareSession({ ...customerHeaders, ...(await credential()) }, input)
+      client.prepareSession({ ...customerHeaders, ...(await credential('prepare')) }, input)
     ).resolves.toEqual(output);
     expect(bindingFetch).not.toHaveBeenCalled();
     expect(secretRead).toHaveBeenCalledOnce();
@@ -54,7 +74,7 @@ describe('Cloud Agent Next caller transport', () => {
     const { env, secretRead, urlFetch, bindingFetch } = harness('binding');
     const { client, credential } = createCloudAgentNextCaller(env);
     await expect(
-      client.prepareSession({ ...customerHeaders, ...(await credential()) }, input)
+      client.prepareSession({ ...customerHeaders, ...(await credential('prepare')) }, input)
     ).resolves.toEqual(output);
     expect(urlFetch).not.toHaveBeenCalled();
     expect(secretRead).not.toHaveBeenCalled();
@@ -74,7 +94,11 @@ describe('Cloud Agent Next caller transport', () => {
       Response.json({ result: { data: { ...output, executionId: 'execution-fixture' } } })
     );
     const { client, credential } = createCloudAgentNextCaller(env);
-    const headers = { ...customerHeaders, ...(await credential()) };
+    const headers = {
+      ...customerHeaders,
+      ...(await credential('update')),
+      ...(await credential('balance')),
+    };
     const session = { cloudAgentSessionId: output.cloudAgentSessionId };
     await client.updateSession(headers, session);
     await client.initiateFromPreparedSession(headers, session);
@@ -89,8 +113,8 @@ describe('Cloud Agent Next caller transport', () => {
       expect(request.headers.get('Authorization')).toBe(customerHeaders.Authorization);
       expect(request.headers.get('x-skip-balance-check')).toBe('true');
       expect(request.headers.has('x-internal-api-key')).toBe(false);
-      expect(request.headers.has('x-kilo-service-authorization')).toBe(false);
-      expect(request.headers.has('x-kilo-balance-bypass-authorization')).toBe(false);
+      expect(request.headers.has(PREPARE_HEADER)).toBe(false);
+      expect(request.headers.has(BYPASS_HEADER)).toBe(false);
     }
     expect(urlFetch).not.toHaveBeenCalled();
     expect(secretRead).not.toHaveBeenCalled();
@@ -106,21 +130,86 @@ describe('Cloud Agent Next caller transport', () => {
     );
     const { client, credential } = createCloudAgentNextCaller(env);
     await expect(
-      client.prepareSession({ ...customerHeaders, ...(await credential()) }, input)
+      client.prepareSession({ ...customerHeaders, ...(await credential('prepare')) }, input)
     ).rejects.toThrow('307');
     expect(bindingFetch).toHaveBeenCalledOnce();
     expect(urlFetch).not.toHaveBeenCalled();
     expect(secretRead).not.toHaveBeenCalled();
   });
 
+  it('mints the prepare scope for prepareSession over the URL, not the binding', async () => {
+    const { env, secretRead, urlFetch, bindingFetch, mint } = harness('sts');
+    const { client, credential } = createCloudAgentNextCaller(env);
+    await expect(
+      client.prepareSession({ ...customerHeaders, ...(await credential('prepare')) }, input)
+    ).resolves.toEqual(output);
+    expect(bindingFetch).not.toHaveBeenCalled();
+    expect(secretRead).not.toHaveBeenCalled();
+    expect(mint).toHaveBeenCalledExactlyOnceWith({
+      tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
+    });
+    expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${base}/trpc/prepareSession`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...customerHeaders,
+        [PREPARE_HEADER]: 'Bearer token:cloud-agent-next:session.prepare',
+      },
+      body: JSON.stringify(input),
+    });
+  });
+
+  it('mints the update scope for updateSession and the bypass scope for the skip header', async () => {
+    const { env, urlFetch, bindingFetch, mint } = harness('sts');
+    urlFetch.mockResolvedValue(
+      Response.json({ result: { data: { ...output, executionId: 'execution-fixture' } } })
+    );
+    const { client, credential } = createCloudAgentNextCaller(env);
+    const session = { cloudAgentSessionId: output.cloudAgentSessionId };
+
+    await client.updateSession({ ...customerHeaders, ...(await credential('update')) }, session);
+    await client.initiateFromPreparedSession(
+      { ...customerHeaders, ...(await credential('balance')) },
+      session
+    );
+    await client.sendMessageV2(
+      { ...customerHeaders, ...(await credential('balance')) },
+      { ...session, ...input }
+    );
+
+    expect(bindingFetch).not.toHaveBeenCalled();
+    expect(mint.mock.calls.flatMap(([request]) => request.tokens.map(token => token.scope))).toEqual(
+      [
+        'cloud-agent-next:session.update',
+        'cloud-agent-next:balance.bypass',
+        'cloud-agent-next:balance.bypass',
+      ]
+    );
+    const headers = urlFetch.mock.calls.map(([, init]) => (init as RequestInit).headers);
+    expect(headers[0]).toMatchObject({
+      [PREPARE_HEADER]: 'Bearer token:cloud-agent-next:session.update',
+    });
+    expect(headers[1]).toMatchObject({
+      [BYPASS_HEADER]: 'Bearer token:cloud-agent-next:balance.bypass',
+    });
+    expect(headers[2]).toMatchObject({
+      [BYPASS_HEADER]: 'Bearer token:cloud-agent-next:balance.bypass',
+    });
+    for (const header of headers) {
+      expect(header).not.toHaveProperty('x-internal-api-key');
+    }
+  });
+
   it.each([
-    ['binding', false],
-    ['unknown', true],
-  ] as const)('sends nothing under misconfigured %s', (mode, bind) => {
-    const { env, secretRead, urlFetch, bindingFetch } = harness(mode, bind);
+    ['binding', false, 'missing'],
+    ['sts', true, 'missing'],
+    ['unknown', true, 'present'],
+  ] as const)('sends nothing under misconfigured %s', (mode, bind, sts) => {
+    const { env, secretRead, urlFetch, bindingFetch, mint } = harness(mode, bind, sts);
     expect(() => createCloudAgentNextCaller(env)).toThrow();
     expect(secretRead).not.toHaveBeenCalled();
     expect(urlFetch).not.toHaveBeenCalled();
     expect(bindingFetch).not.toHaveBeenCalled();
+    expect(mint).not.toHaveBeenCalled();
   });
 });

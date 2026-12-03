@@ -31,14 +31,22 @@ const mockFrom = jest.fn(() => ({ leftJoin: mockLeftJoin }));
 const mockSelect = jest.fn(() => ({ from: mockFrom }));
 const mockWorkerCreateWorktreeChat =
   jest.fn<(input: CreateWorktreeChatInput) => Promise<CreateWorktreeChatOutput>>();
-const mockCreateCloudAgentNextClient = jest.fn(() => ({
-  createWorktreeChat: mockWorkerCreateWorktreeChat,
-}));
-const mockCreateControlTokenForRequest = jest.fn(async () => ({ token: 'cloud-agent-token' }));
-const mockMintWorkspaceBrowserAdmission = jest.fn(async () => ({
-  origin: 'https://worker.test',
-  token: 'uts-browser-admission',
-}));
+const mockCreateCloudAgentNextClient = jest.fn(
+  (_token: string, _options?: Record<string, unknown>) => ({
+    createWorktreeChat: mockWorkerCreateWorktreeChat,
+  })
+);
+const mockCreateControlTokenForRequest = jest.fn(
+  async (_user: unknown, _resource: string, _options?: Record<string, unknown>) => ({
+    token: 'cloud-agent-token',
+  })
+);
+const mockMintWorkspaceBrowserAdmission = jest.fn(
+  async (_ctx: unknown, _scope: string, _organizationId?: string) => ({
+    origin: 'https://worker.test',
+    token: 'uts-browser-admission',
+  })
+);
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: { select: mockSelect },
@@ -361,7 +369,11 @@ describe('createWorktreeChat UTS browser admission', () => {
     worktreeId: WORKTREE_ID,
     replayed: false,
   } satisfies CreateWorktreeChatOutput;
-  const browser = {
+  const browser: {
+    scopedUtsBrowserSession: true;
+    webSessionId: string;
+    webSessionPepper: string;
+  } = {
     scopedUtsBrowserSession: true,
     webSessionId: '8f6b2f2e-8a9a-4c60-9c05-1f6f7a1e6b11',
     webSessionPepper: 'browser-session-pepper',
@@ -449,7 +461,7 @@ describe('createWorktreeChat UTS browser admission', () => {
     await expect(
       createWorktreeChat({
         user,
-        browser: { scopedUtsBrowserSession: false },
+        browser: {},
         sourceKiloSessionId: SOURCE_KILO_SESSION_ID,
         operationKey: UUID,
       })

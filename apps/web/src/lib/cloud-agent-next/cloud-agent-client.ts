@@ -895,8 +895,7 @@ export class CloudAgentNextClient {
             ...(typeof op.context?.organizationId === 'string'
               ? { 'x-kilocode-organizationid': op.context.organizationId }
               : {}),
-            ...(op.path === 'createWorktreeChat' &&
-            options.worktreeChatOrganizationId !== undefined
+            ...(op.path === 'createWorktreeChat' && options.worktreeChatOrganizationId !== undefined
               ? { 'x-kilocode-organizationid': options.worktreeChatOrganizationId }
               : {}),
             ...(op.path === 'prepareSession' && admission !== undefined

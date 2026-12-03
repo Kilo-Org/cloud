@@ -1608,8 +1608,11 @@ describe('UTS worktree-chat browser admission', () => {
     sub: 'worktree-owner',
     client_id: 'kilo-web',
   };
-  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
-    fixture.mint({ ...claims, ...overrides });
+  const mint = async (overrides: Partial<FixtureClaims> = {}) => {
+    // The registry caps this scope at 300 s; the fixture's default 600 s lifetime would be refused.
+    const iat = Math.floor(Date.now() / 1000);
+    return (await fixture).mint({ ...claims, iat, exp: iat + 240, ...overrides });
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1650,7 +1653,7 @@ describe('UTS worktree-chat browser admission', () => {
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
-      UTS_FEED: fixture.feed,
+      UTS_FEED: (await fixture).feed,
       UTS_WORKTREE_CHAT_ACCEPT: 'true',
       ...overrides,
     } as Env;
@@ -1716,6 +1719,7 @@ describe('UTS worktree-chat browser admission', () => {
     const read = await mint({ scope: 'cloud-agent-next:sessions.read' });
     const revoked = await mint({ sid: FIXTURE_REVOKED_SESSION });
     const blocked = await mint({ sub: FIXTURE_BLOCKED_SUBJECT });
+    const longLived = await mint({ exp: Math.floor(Date.now() / 1000) + 600 });
     for (const [token, headers, status] of [
       [personal, { 'x-kilocode-organizationid': organization }, 403],
       [bound, {}, 403],
@@ -1723,6 +1727,7 @@ describe('UTS worktree-chat browser admission', () => {
       [read, {}, 403],
       [revoked, {}, 401],
       [blocked, {}, 401],
+      [longLived, {}, 401],
     ] as const) {
       const { response, body } = await request(token, { headers });
       expect(response.status).toBe(status);
@@ -1743,7 +1748,9 @@ describe('UTS worktree-chat browser admission', () => {
       expect(response.status, `${method} ${path}`).toBe(401);
       expect(body.worktreeUserId).toBeUndefined();
     }
-    expect(validateKiloToken).toHaveBeenCalled();
+    // A UTS credential is never retried through the legacy verifier once this deployment
+    // accepts UTS; it is refused as an unadmitted route.
+    expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
   it('keeps the legacy path when the Worker flag is off', async () => {
@@ -1754,6 +1761,6 @@ describe('UTS worktree-chat browser admission', () => {
     expect(response.status).toBe(401);
     expect(body.worktreeUserId).toBeUndefined();
     expect(findKiloUserPepper).not.toHaveBeenCalled();
-    expect(validateKiloToken).toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
   });
 });

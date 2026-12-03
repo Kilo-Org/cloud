@@ -203,9 +203,7 @@ export async function createWorktreeChat({
       uts
         ? {
             forwardedUtsBearer: true,
-            ...(organizationId === undefined
-              ? {}
-              : { worktreeChatOrganizationId: organizationId }),
+            ...(organizationId === undefined ? {} : { worktreeChatOrganizationId: organizationId }),
           }
         : undefined
     );

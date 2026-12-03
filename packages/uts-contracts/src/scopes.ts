@@ -367,7 +367,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.write': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
-  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
     accountOnly: true,
   }),

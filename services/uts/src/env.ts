@@ -16,6 +16,7 @@ import type { UtsSignerDO } from './dos/UtsSignerDO';
 import type { UtsFeedDO } from './feed/UtsFeedDO';
 import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
+import type { PrincipalMintBinding } from './workflow-grants/security-principal';
 
 const HostSchema = z
   .string()
@@ -180,6 +181,10 @@ export type Env = {
   UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_WORK_SOURCES?: string;
+  UTS_SECURITY_WORK_GRANTS?: string;
+  UTS_BOT_RUNTIME_DELEGATIONS?: string;
+  STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
   UTS_SANDBOX_GRANT_ROUTES?: string;
   /** `on` serves the runtime Session Ingest mint (src/session-ingest-runtime/); else 404. */

@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
 import {
+  BotRuntimeClaimFields,
+  isValidBotRuntimeBinding,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
+import {
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
 } from './session-ingest-runtime';
@@ -89,11 +94,23 @@ export const UtsAccessTokenClaimsSchema = z
     sandbox_grant: z.literal(true).optional(),
     root_session_id: SessionIngestRootSessionIdSchema.optional(),
     workflow_grant: z.literal(true).optional(),
+    workflow_root: z.uuid().optional(),
+    target: UtsWorkGrantTargetSchema.optional(),
+    ...BotRuntimeClaimFields,
   })
   .refine(
     claims => audienceOfScope(claims.scope) === claims.aud,
     'scope must belong to the audience'
   )
+  .refine(
+    claims =>
+      claims.workflow_root === undefined ||
+      (claims.workflow_grant === true &&
+        claims.sid !== undefined &&
+        claims.sid !== claims.workflow_root),
+    'a workflow root must accompany a distinct child SID'
+  )
+  .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
   .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token');
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;

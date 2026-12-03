@@ -176,6 +176,45 @@ export async function generateGitHubInstallationTokenForMaintenance(
   };
 }
 
+export async function verifyGitHubInstallationRepository(params: {
+  installationId: string;
+  integrationId: string;
+  appType: GitHubAppType;
+  repositoryId: number;
+  repositoryFullName: string;
+}) {
+  const { installationId, integrationId, appType, repositoryId, repositoryFullName } = params;
+  const [owner, repo, extra] = repositoryFullName.split('/');
+  if (!owner || !repo || extra !== undefined) return false;
+  const signal = AbortSignal.timeout(4000);
+  try {
+    await assertGitHubInstallationRuntimeAuthorized(
+      installationId,
+      appType,
+      integrationId,
+      'workflow'
+    );
+    const { token } = await generateGitHubInstallationTokenForMaintenance(
+      installationId,
+      appType,
+      signal,
+      [repositoryId]
+    );
+    const { data } = await new Octokit({ auth: token }).repos.get({
+      owner,
+      repo,
+      request: { signal },
+    });
+    return data.id === repositoryId && data.full_name === repositoryFullName;
+  } catch (error) {
+    if (error instanceof GitHubRuntimeAuthorizationError) return false;
+    const rateLimit = toGitHubRateLimitError(error);
+    if (rateLimit) throw rateLimit;
+    if (isHttpError(error) && [401, 403, 404, 422].includes(error.status)) return false;
+    throw error;
+  }
+}
+
 export async function deleteGitHubInstallation(
   installationId: string,
   appType: GitHubAppType = 'standard'

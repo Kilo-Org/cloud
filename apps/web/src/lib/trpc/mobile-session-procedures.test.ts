@@ -42,6 +42,12 @@ describe('the mobile session scope over the mobile router', () => {
     expect(uncovered).toEqual([]);
   });
 
+  test('pins the router size, so a newly mounted procedure needs a review', () => {
+    // The namespaces admit new procedures automatically; this pin makes that growth a visible CI
+    // failure until someone reviews the new procedure against the deny-list.
+    expect(PROCEDURES.length).toBe(802);
+  });
+
   test('lists exactly the namespaces the mobile router mounts', () => {
     const mounted = [...new Set(PROCEDURES.map(path => path.split('.')[0] ?? ''))].sort();
     expect([...KILO_API_MOBILE_SESSION_NAMESPACES].sort()).toEqual(mounted);

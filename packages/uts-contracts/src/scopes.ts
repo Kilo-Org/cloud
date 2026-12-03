@@ -405,8 +405,20 @@ export const KILO_API_MOBILE_SESSION_DENY_PROCEDURES: Readonly<Record<string, st
   'credits.completeAppStorePurchase': 'purchase',
   'credits.completePlayPurchase': 'purchase',
 
-  // Cross-user reads: the organization's member list.
+  // Cross-user reads: the organization's member list and its members' request payloads.
   'organizations.withMembers': 'cross-user read',
+  'organizations.requestLogs.getDetails': 'cross-user read',
+  'organizations.requestLogs.getEnkryptRequestDetails': 'cross-user read',
+
+  // Payment portals: opening the hosted billing portal moves money and payment methods.
+  'organizations.subscription.getCustomerPortalUrl': 'payment',
+  'kiloPass.getCustomerPortalUrl': 'payment',
+
+  // Credential writes: these store or rotate a provider, bot or webhook secret.
+  'organizations.bitbucket.replaceToken': 'credential write',
+  'organizations.kiloclaw.patchSecrets': 'credential write',
+  'organizations.reviewAgent.rotateGitLabWebhookSecret': 'credential write',
+  'gitlab.regenerateWebhookSecret': 'credential write',
 
   // Export creation: an export is a one-shot capability over the account's data.
   'userExports.createDownload': 'export creation',

@@ -5,6 +5,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import type { Organization, User } from '@kilocode/db/schema';
+import { baseGetSessionNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
 
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
@@ -158,6 +159,7 @@ describe('UTS personal-only Agent history guards', () => {
 });
 
 describe('native UTS runtime reads at the procedure boundary', () => {
+  const NATIVE_BEARER = 'native-uts-runtime-token';
   beforeAll(async () => {
     await db.insert(cli_sessions_v2).values({
       session_id: 'ses_native_uts_runtime_proc',
@@ -185,22 +187,58 @@ describe('native UTS runtime reads at the procedure boundary', () => {
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
 
-  it('forwards the exact inbound Authorization for runtime state', async () => {
+  it('returns runtime state while forwarding the exact inbound Authorization', async () => {
     process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
+    const runtime = baseGetSessionNextOutputSchema.parse({
+      sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+      userId: user.id,
+      title: null,
+      associatedPr: null,
+      totalCostMicrodollars: null,
+      createdOnPlatform: null,
+      profileId: null,
+      latestEventId: 7,
+    });
     createCloudAgentNextClient.mockReset();
     createCloudAgentNextClient.mockImplementation(() => ({
-      getSession: async () => {
-        throw new Error('stop');
-      },
+      getSession: async () => runtime,
       getPreparationAttempts: async () => [],
     }));
     const uts = await createUtsBearerCallerForUser(user.id, {
-      headers: { Authorization: 'Bearer native-uts-runtime-token' },
+      headers: { Authorization: `Bearer ${NATIVE_BEARER}` },
     });
-    await expect(
-      uts.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_native_uts_runtime_proc' })
-    ).rejects.toBeDefined();
-    expect(createCloudAgentNextClient).toHaveBeenCalledWith('native-uts-runtime-token');
+    const result = await uts.cliSessionsV2.getWithRuntimeState({
+      session_id: 'ses_native_uts_runtime_proc',
+    });
+    expect(result.runtimeState?.sessionId).toBe(runtime.sessionId);
+    expect(createCloudAgentNextClient).toHaveBeenCalledWith(NATIVE_BEARER);
+  });
+
+  it('returns first-page enrichment while forwarding the exact inbound Authorization', async () => {
+    process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER = 'uts';
+    createCloudAgentNextClient.mockReset();
+    createCloudAgentNextClient.mockImplementation(() => ({
+      getSession: async () => ({
+        sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+        userId: user.id,
+        latestEventId: 11,
+      }),
+      getPreparationAttempts: async () => [],
+    }));
+    fetchSessionMessagesPage.mockReset();
+    fetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: 'ses_native_uts_runtime_proc',
+      history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      sessionMetadata: null,
+    });
+    const uts = await createUtsBearerCallerForUser(user.id, {
+      headers: { Authorization: `Bearer ${NATIVE_BEARER}` },
+    });
+    const page = await uts.cliSessionsV2.getSessionMessagesPage({
+      session_id: 'ses_native_uts_runtime_proc',
+    });
+    expect(page.watermarkEventId).toBe(11);
+    expect(createCloudAgentNextClient).toHaveBeenCalledWith(NATIVE_BEARER);
   });
 
   it('fails closed when the native request has no bearer', async () => {

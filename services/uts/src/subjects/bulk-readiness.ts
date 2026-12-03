@@ -12,14 +12,9 @@ export const BULK_READINESS_PATH = '/internal/authority/readiness/check';
 export const BulkReadinessRequestSchema = z.strictObject({});
 
 const ReadyRow = z.object({ ready: z.boolean() });
-const RenewalRow = z.object({
-  ready: z.boolean(),
-  generation: z.union([z.string(), z.number()]),
-});
-const StateRow = z.object({
-  fresh: z.boolean(),
-  generation: z.union([z.string(), z.number()]),
-});
+const GenerationRow = z.union([z.string(), z.number(), z.bigint()]);
+const RenewalRow = z.object({ ready: z.boolean(), generation: GenerationRow });
+const StateRow = z.object({ fresh: z.boolean(), generation: GenerationRow });
 const AdditionalProvider = z.enum([
   'apple',
   'openai',

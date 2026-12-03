@@ -176,9 +176,10 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect(await post(BULK_READINESS_PATH, {}, syncScope)).toEqual(notReady);
   await assertNoWrites();
 
-  expect(await post(BULK_HEARTBEAT_PATH, {}, syncScope)).toEqual({
+  const renewed = heartbeat();
+  expect(await post(BULK_HEARTBEAT_PATH, renewed, syncScope)).toEqual({
     status: 200,
-    body: { outcome: 'ready' },
+    body: { ready: true, ...renewed },
   });
   expect(await post(BULK_READINESS_PATH, {}, syncScope)).toEqual({
     status: 200,

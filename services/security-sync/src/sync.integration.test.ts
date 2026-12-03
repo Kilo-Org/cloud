@@ -1078,7 +1078,9 @@ describe('security sync owner lease in PostgreSQL', () => {
           vi.fn(async () => {
             await setInstallationRepos(integrationId, [{ id: 1399, full_name: repo }]);
             return new Response(
-              JSON.stringify([{ ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' }]),
+              JSON.stringify([
+                { ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' },
+              ]),
               { status: 200 }
             );
           })

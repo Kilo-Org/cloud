@@ -1651,7 +1651,12 @@ async function runMcpSelected(
     (await exchange(keep(olderGrant.issued_tokens[0].access_token))).status === 400,
     'ordinary consent cannot authorize this scope'
   );
-  check((await exchange(subjectToken, 'web')).status === 401, 'only the MCP broker can exchange');
+  const webExchange = await exchange(subjectToken, 'web');
+  check(
+    webExchange.status === 400 &&
+      z.object({ error: z.string() }).parse(await webExchange.json()).error === 'invalid_scope',
+    'only the MCP broker can exchange'
+  );
   const delegated = await exchange(subjectToken);
   check(delegated.ok, `broker exchange ${delegated.status}`);
   const packet = TokenExchangeResponseSchema.parse(await delegated.json());

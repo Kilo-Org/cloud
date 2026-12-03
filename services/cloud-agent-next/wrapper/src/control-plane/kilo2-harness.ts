@@ -14,6 +14,7 @@ import type { Kilo2Lifecycle } from './kilo2-lifecycle.js';
 import { readKilo2BackgroundActivity } from './kilo2-background.js';
 import { readKilo2AgentBoard } from './kilo2-board.js';
 import { createKilo2Terminals } from './kilo2-terminals.js';
+import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 
 const MCP_SERVER_NAME = 'kilo-cloud-agent';
 const MODEL_NOT_FOUND_RETRY_DELAYS_MS = [
@@ -30,6 +31,7 @@ export function createKilo2Harness(options: {
   directory: string;
   lifecycle: Kilo2Lifecycle;
   log?: (message: string) => void;
+  onTerminalDiagnostic?: ControlDiagnosticReporter;
   wait?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
 }): Harness {
   const api = createKilo2Api(options.server);
@@ -163,6 +165,7 @@ export function createKilo2Harness(options: {
   const kilo2Terminals = createKilo2Terminals({
     api,
     server: options.server,
+    onDiagnostic: options.onTerminalDiagnostic,
     listSessionIds: async (directory, signal) =>
       (await list(directory, signal)).map(info => info.id),
   });

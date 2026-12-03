@@ -169,10 +169,52 @@ describe('createPersistentTerminalProtocol', () => {
     const protocol = createPersistentTerminalProtocol();
     protocol.message(snapshot());
     expect(protocol.message(attached({ inputProtocol: undefined }))).toEqual([
-      { type: 'outdated' },
+      { type: 'failure', code: 'protocol_unsupported' },
     ]);
     expect(protocol.acceptsOutput()).toBe(false);
     expect(protocol.input(encoder.encode('a'))).toEqual([]);
+  });
+
+  it.each(['malformed attachment', 'missing replay completion', 'out-of-order replay'])(
+    'fails a %s at the replay deadline',
+    scenario => {
+      const protocol = createPersistentTerminalProtocol();
+      protocol.message(snapshot());
+      protocol.size({ cols: 80, rows: 24 });
+      protocol.input(encoder.encode('held'));
+      if (scenario === 'malformed attachment') protocol.message(attached({ info: {} }));
+      if (scenario === 'out-of-order replay') protocol.message(REPLAY_COMPLETE);
+      if (scenario !== 'malformed attachment') protocol.message(attached());
+      expect(protocol.awaitsReplay()).toBe(true);
+      expect(protocol.replayTimeout()).toEqual([
+        { type: 'failure', code: 'protocol_replay_timeout' },
+      ]);
+      expect(protocol.replayTimeout()).toEqual([]);
+      expect(protocol.message(REPLAY_COMPLETE)).toEqual([]);
+      expect(protocol.acceptsOutput()).toBe(false);
+    }
+  );
+
+  it('does not time out completed replay', () => {
+    const protocol = attach();
+    protocol.message(REPLAY_COMPLETE);
+    expect(protocol.awaitsReplay()).toBe(false);
+    expect(protocol.replayTimeout()).toEqual([]);
+  });
+
+  it('fails an invalid checkpoint without throwing or accepting input', () => {
+    const protocol = createPersistentTerminalProtocol();
+    expect(
+      protocol.message(
+        JSON.stringify({
+          type: 'snapshot',
+          size: { cols: 80, rows: 24 },
+          checkpoint: '!',
+        })
+      )
+    ).toEqual([{ type: 'failure', code: 'checkpoint_decode_failed' }]);
+    expect(protocol.message(attached())).toEqual([]);
+    expect(protocol.input(encoder.encode('x'))).toEqual([]);
   });
 
   it('stops input after the shell exits but still shows its last output', () => {

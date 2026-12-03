@@ -14,6 +14,7 @@ import {
   parseBearerCredential,
 } from '../sandbox-control/credential.js';
 import { getSessionWorkspacePath } from '../workspace.js';
+import { logger } from '../logger.js';
 
 const TERMINAL_TAG = 'terminal';
 const TERMINAL_CAPABILITY_LIFETIME_MS = 45_000;
@@ -332,6 +333,9 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     const [metadata, record] = await Promise.all([getMetadata(), getTerminal(ptyId)]);
     if (!metadata) return new Response('PTY not found', { status: 404 });
     if (record === 'wrapper-unavailable') {
+      logger
+        .withFields({ code: 'wrapper_unavailable', statusCode: 503 })
+        .warn('cloud_agent_terminal_bridge_failure');
       return new Response('Terminal unavailable', { status: 503 });
     }
     if (record && !recordMatchesMetadata(record, metadata, ptyId)) {
@@ -339,6 +343,9 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
     }
 
     if (!record || record.state === 'ended') {
+      logger
+        .withFields({ code: record ? 'pty_ended' : 'pty_missing' })
+        .info('cloud_agent_terminal_bridge_failure');
       // Browsers cannot read the HTTP status of a failed WebSocket upgrade.
       const pair = new WebSocketPair();
       state.acceptWebSocket(pair[1]);

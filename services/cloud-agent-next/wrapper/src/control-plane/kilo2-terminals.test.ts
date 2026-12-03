@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { createKilo2Api } from './kilo2-api.js';
 import { createKilo2Terminals } from './kilo2-terminals.js';
+import { createControlDiagnostics } from '../control/diagnostics.js';
+import { createSandboxTransferClient } from '../control/sandbox-transfer-client.js';
 
 const directory = '/workspace/terminals';
 const sessionId = 'ses_terminal';
@@ -100,16 +102,68 @@ function startKilo(state: {
   return { url: server.url.toString(), requests, upgrades };
 }
 
-function terminalsFor(url: string, sessions: string[] = [sessionId]) {
+function terminalsFor(
+  url: string,
+  sessions: string[] = [sessionId],
+  onDiagnostic?: Parameters<typeof createKilo2Terminals>[0]['onDiagnostic']
+) {
   const server = { url, authorization };
   return createKilo2Terminals({
     api: createKilo2Api(server),
     server,
     listSessionIds: async () => sessions,
+    onDiagnostic,
   });
 }
 
 describe('Kilo v2 persistent terminals', () => {
+  it('uploads fixed failure codes through the wrapper diagnostic sink', async () => {
+    const batches: unknown[] = [];
+    const diagnostics = createControlDiagnostics({
+      client: createSandboxTransferClient({
+        baseUrl: 'https://example.com',
+        grant: 'test-grant',
+        expiresAt: Date.now() + 10_000,
+        fetch: async (_url, init) => {
+          if (typeof init.body !== 'string') throw new Error('Expected JSON');
+          batches.push(JSON.parse(init.body));
+          return new Response(null, { status: 204 });
+        },
+      }),
+    });
+    const kilo = startKilo({ ptys: new Map() });
+    const { terminals, closeDirectory } = terminalsFor(
+      kilo.url,
+      ['session-1'],
+      diagnostics.onDiagnostic
+    );
+    expect(
+      await terminals.connectPty('pty_missing', directory, 'bridge-1').catch(() => 'rejected')
+    ).toBe('rejected');
+    expect(await closeDirectory(directory)).toBeUndefined();
+    await diagnostics.flush();
+    expect(batches).toEqual([
+      {
+        version: 1,
+        sequence: 0,
+        droppedRecords: 0,
+        droppedTerminalRecords: 0,
+        records: [
+          {
+            timestamp: expect.any(Number),
+            event: 'control.terminal',
+            fields: { terminalFailureCode: 'snapshot_failed', statusCode: 404 },
+          },
+          {
+            timestamp: expect.any(Number),
+            event: 'control.terminal',
+            fields: { terminalFailureCode: 'cleanup_list_failed', statusCode: 500 },
+          },
+        ],
+      },
+    ]);
+  });
+
   it('creates, resizes and removes terminals through the persistent PTY API', async () => {
     const state = { ptys: new Map<string, 'running' | 'exited'>() };
     const kilo = startKilo(state);

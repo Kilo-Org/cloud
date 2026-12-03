@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-client-failure';
 
 /**
  * The browser side of Kilo v2's persistent PTY protocol, after OpenCode's GUI
@@ -18,8 +19,7 @@ export type PersistentTerminalEffect =
   | { type: 'write'; data: Uint8Array }
   | { type: 'send'; frame: Uint8Array<ArrayBuffer> }
   | { type: 'exited' }
-  /** The PTY service does not speak the size-prefixed input protocol. */
-  | { type: 'outdated' };
+  | { type: 'failure'; code: Exclude<TerminalClientFailureCode, 'ghostty_load_failed'> };
 
 const INPUT_PROTOCOL = 1;
 const MAX_FRAME_DATA_BYTES = 64 * 1024;
@@ -101,7 +101,7 @@ type State =
       size?: TerminalSize;
       pending: Uint8Array[];
     }
-  | { status: 'exited' | 'outdated' };
+  | { status: 'exited' | 'failed' };
 
 function sameSize(left: TerminalSize | undefined, right: TerminalSize): boolean {
   return left?.cols === right.cols && left.rows === right.rows;
@@ -132,20 +132,34 @@ function goLive(size: TerminalSize, pending: Uint8Array[]): PersistentTerminalEf
 export function createPersistentTerminalProtocol() {
   let state: State = { status: 'restoring', pending: [] };
 
+  function fail(
+    code: Extract<PersistentTerminalEffect, { type: 'failure' }>['code']
+  ): PersistentTerminalEffect[] {
+    state = { status: 'failed' };
+    return [{ type: 'failure', code }];
+  }
+
+  function restore(size: TerminalSize, checkpoint: string): PersistentTerminalEffect[] {
+    try {
+      return [
+        { type: 'resize', size },
+        { type: 'write', data: checkpointOutput(checkpoint) },
+      ];
+    } catch {
+      return fail('checkpoint_decode_failed');
+    }
+  }
+
   function receive(message: Message): PersistentTerminalEffect[] {
     if (message.type === 'snapshot') {
       if (state.status !== 'restoring') return [];
-      return [
-        { type: 'resize', size: message.size },
-        { type: 'write', data: checkpointOutput(message.checkpoint) },
-      ];
+      return restore(message.size, message.checkpoint);
     }
 
     if (message.type === 'attached') {
       if (state.status !== 'restoring') return [];
       if (message.inputProtocol !== INPUT_PROTOCOL) {
-        state = { status: 'outdated' };
-        return [{ type: 'outdated' }];
+        return fail('protocol_unsupported');
       }
       state = {
         status: 'replaying',
@@ -160,11 +174,7 @@ export function createPersistentTerminalProtocol() {
     if (state.status !== 'replaying' && state.status !== 'live') return [];
 
     if (message.type === 'resized') {
-      const size = { cols: message.cols, rows: message.rows };
-      return [
-        { type: 'resize', size },
-        { type: 'write', data: checkpointOutput(message.checkpoint) },
-      ];
+      return restore({ cols: message.cols, rows: message.rows }, message.checkpoint);
     }
 
     if (message.type === 'exited') {
@@ -193,6 +203,16 @@ export function createPersistentTerminalProtocol() {
   }
 
   return {
+    awaitsReplay(): boolean {
+      return state.status === 'restoring' || state.status === 'replaying';
+    },
+
+    replayTimeout(): PersistentTerminalEffect[] {
+      return state.status === 'restoring' || state.status === 'replaying'
+        ? fail('protocol_replay_timeout')
+        : [];
+    },
+
     message(text: string): PersistentTerminalEffect[] {
       const message = parseMessage(text);
       return message ? receive(message) : [];
@@ -232,7 +252,7 @@ export function createPersistentTerminalProtocol() {
 
     /** Output still reaches the screen until the attachment fails; an exited shell's last output too. */
     acceptsOutput(): boolean {
-      return state.status !== 'outdated';
+      return state.status !== 'failed';
     },
 
     hasExited(): boolean {

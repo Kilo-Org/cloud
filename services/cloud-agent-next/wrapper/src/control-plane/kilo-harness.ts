@@ -15,12 +15,14 @@ import { reportRestoreIncomplete } from '../restore-incomplete.js';
 import type { Harness } from './harness.js';
 import { readSessionSnapshot } from './session-snapshot.js';
 import { kiloActivityReads } from './kilo-message-activity.js';
+import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 
 const RELEASE_CLEANUP_MAX_DEPTH = 8;
 const RELEASE_CLEANUP_MAX_NODES = 64;
 const RELEASE_CLEANUP_ATTEMPTS = 2;
 
 export type KiloHarnessOptions = {
+  onTerminalDiagnostic?: ControlDiagnosticReporter;
   server: KiloServer;
   directory: string;
   client?: WrapperKiloClient;

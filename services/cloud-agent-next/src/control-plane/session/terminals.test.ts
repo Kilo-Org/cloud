@@ -180,12 +180,24 @@ describe('V2 control-plane terminals projection', () => {
     const { terminals, values } = fixture({ getWrapperId: async () => undefined });
     values.set('control_terminal:pty_existing', record(CURRENT_WRAPPER, 'pty_existing'));
 
-    const response = await terminals.handleBrowserUpgrade(
-      new Request('https://control.test/terminal/browser?ptyId=pty_existing', {
-        headers: { Upgrade: 'websocket' },
-      })
-    );
-    expect(response.status).toBe(503);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const response = await terminals.handleBrowserUpgrade(
+        new Request('https://control.test/terminal/browser?ptyId=pty_existing', {
+          headers: { Upgrade: 'websocket' },
+        })
+      );
+      expect(response.status).toBe(503);
+      expect(log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'cloud_agent_terminal_bridge_failure',
+          code: 'wrapper_unavailable',
+          statusCode: 503,
+        })
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('reports a sleeping sandbox without forwarding a terminal request', async () => {

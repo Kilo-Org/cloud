@@ -53,10 +53,11 @@ describe('security headers', () => {
     expect(getPolicyDirective(policy, 'img-src')).toContain(r2Origin);
   });
 
-  it('allows the Cloud Agent terminal to load its embedded WebAssembly', () => {
+  it('permits same-origin WASM without adding data URLs to connect-src', () => {
     const policy = buildContentSecurityPolicy();
 
-    expect(getPolicyDirective(policy, 'connect-src').split(' ')).toContain('data:');
+    expect(getPolicyDirective(policy, 'connect-src').split(' ')).toContain("'self'");
+    expect(getPolicyDirective(policy, 'connect-src').split(' ')).not.toContain('data:');
     expect(getPolicyDirective(policy, 'script-src')).toContain("'wasm-unsafe-eval'");
   });
 

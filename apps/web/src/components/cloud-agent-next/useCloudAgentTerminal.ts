@@ -11,6 +11,8 @@ import {
   type SandboxLifecycleStatus,
 } from '@/routers/cloud-agent-next-schemas';
 import { subscribeSandboxStatus } from './sandbox-status-stream';
+import { loadGhostty } from './ghostty-wasm';
+import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-client-failure';
 import {
   classifyTerminalCreateError,
   classifyTerminalSocketClose,
@@ -44,6 +46,8 @@ type CloudAgentTerminalResult = {
 const RESIZE_DEBOUNCE_MS = 150;
 const MAX_PENDING_RAW_INPUT = 1024;
 const MAX_RESTORED_PTY_RETRIES = 1;
+const PERSISTENT_REPLAY_TIMEOUT_MS = 10_000;
+const reportedTerminalFailures = new Set<TerminalClientFailureCode>();
 
 /**
  * How one connection streams. A Kilo v2 terminal opens with a snapshot and
@@ -106,6 +110,9 @@ export function useCloudAgentTerminal({
   const orgResize = useMutation(trpc.organizations.cloudAgentNext.resizeTerminal.mutationOptions());
   const personalClose = useMutation(trpc.cloudAgentNext.closeTerminal.mutationOptions());
   const orgClose = useMutation(trpc.organizations.cloudAgentNext.closeTerminal.mutationOptions());
+  const reportFailure = useMutation(
+    trpc.cloudAgentNext.reportTerminalClientFailure.mutationOptions({ retry: false })
+  );
 
   const personalCreateRef = useRef(personalCreate.mutateAsync);
   const orgCreateRef = useRef(orgCreate.mutateAsync);
@@ -115,6 +122,7 @@ export function useCloudAgentTerminal({
   const orgResizeRef = useRef(orgResize.mutate);
   const personalCloseRef = useRef(personalClose.mutate);
   const orgCloseRef = useRef(orgClose.mutate);
+  const reportFailureRef = useRef(reportFailure.mutate);
 
   personalCreateRef.current = personalCreate.mutateAsync;
   orgCreateRef.current = orgCreate.mutateAsync;
@@ -124,6 +132,7 @@ export function useCloudAgentTerminal({
   orgResizeRef.current = orgResize.mutate;
   personalCloseRef.current = personalClose.mutate;
   orgCloseRef.current = orgClose.mutate;
+  reportFailureRef.current = reportFailure.mutate;
 
   const createTerminal = useCallback(
     (input: { cloudAgentSessionId: string; cols?: number; rows?: number }) => {
@@ -236,6 +245,18 @@ export function useCloudAgentTerminal({
     let restoredPty: string | null = null;
     let reachedPty: string | null = null;
     let connectionReplaced = false;
+    let replayTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function clearReplayDeadline() {
+      clearTimeout(replayTimer);
+      replayTimer = undefined;
+    }
+
+    function reportTerminalFailure(code: TerminalClientFailureCode) {
+      if (reportedTerminalFailures.has(code)) return;
+      reportedTerminalFailures.add(code);
+      reportFailureRef.current({ code });
+    }
 
     function updateStatus(next: TerminalStatus, text: string) {
       if (disposed) return;
@@ -311,7 +332,13 @@ export function useCloudAgentTerminal({
           updateStatus('exited', 'Terminal exited');
         } else {
           stopInput(term);
-          updateStatus('error', 'Terminal service is outdated');
+          reportTerminalFailure(effect.code);
+          updateStatus(
+            'error',
+            effect.code === 'protocol_unsupported'
+              ? 'Terminal service is outdated'
+              : 'Terminal connection failed'
+          );
         }
       }
     }
@@ -350,12 +377,13 @@ export function useCloudAgentTerminal({
         mode = 'persistent';
         if (dims) applyEffects(term, protocol.size(dims));
         for (const data of held) applyEffects(term, protocol.input(encoder.encode(data)));
-        return;
+        return 'persistent';
       }
       mode = 'raw';
       if (dims) sendResize(dims.cols, dims.rows);
       const ws = wsRef.current;
       if (ws?.readyState === WebSocket.OPEN) for (const data of held) ws.send(data);
+      return 'raw';
     }
 
     function scheduleReconnect(term: Terminal, fitAddon: FitAddon, text: string) {
@@ -380,6 +408,7 @@ export function useCloudAgentTerminal({
       setPtyId(null);
       stopInput(term);
       const ws = wsRef.current;
+      clearReplayDeadline();
       wsRef.current = null;
       ws?.close(1000, 'Terminal sleeping');
       updateStatus('sleeping', SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped);
@@ -408,6 +437,7 @@ export function useCloudAgentTerminal({
     }
 
     function connectWs(term: Terminal, fitAddon: FitAddon, wsUrl: string) {
+      clearReplayDeadline();
       const ws = new WebSocket(resolveCloudAgentTerminalWsUrl(wsUrl, CLOUD_AGENT_NEXT_WS_URL));
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
@@ -428,11 +458,17 @@ export function useCloudAgentTerminal({
         if (mode === 'pending') {
           reconnectAttemptsRef.current = 0;
           reachedPty = ptyIdRef.current;
-          startStream(term, fitAddon, event.data);
+          if (startStream(term, fitAddon, event.data) === 'persistent') {
+            replayTimer = setTimeout(() => {
+              if (!disposed && wsRef.current === ws) applyEffects(term, protocol.replayTimeout());
+            }, PERSISTENT_REPLAY_TIMEOUT_MS);
+          }
         }
         if (mode === 'persistent') {
-          if (typeof event.data === 'string') applyEffects(term, protocol.message(event.data));
-          else if (protocol.acceptsOutput()) writeOutput(term, new Uint8Array(event.data));
+          if (typeof event.data === 'string') {
+            applyEffects(term, protocol.message(event.data));
+            if (!protocol.awaitsReplay()) clearReplayDeadline();
+          } else if (protocol.acceptsOutput()) writeOutput(term, new Uint8Array(event.data));
           return;
         }
         if (isPtyControlFrame(event.data)) return;
@@ -445,6 +481,7 @@ export function useCloudAgentTerminal({
 
       ws.onclose = event => {
         if (disposed || wsRef.current !== ws) return;
+        clearReplayDeadline();
         wsRef.current = null;
         if (sleepingRef.current) {
           updateStatus('sleeping', SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped);
@@ -574,30 +611,32 @@ export function useCloudAgentTerminal({
       const container = terminalRef.current;
       if (!container) return;
 
-      const { init: initGhostty, Terminal, FitAddon } = await import('ghostty-web');
+      let term: Terminal;
+      let fitAddon: FitAddon;
       try {
-        await initGhostty();
+        const { Ghostty, Terminal, FitAddon } = await import('ghostty-web');
+        const ghostty = await loadGhostty(Ghostty);
+        if (disposed) return;
+        fitAddon = new FitAddon();
+        term = new Terminal({
+          ghostty,
+          cursorBlink: true,
+          fontSize: 13,
+          fontFamily:
+            '"JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          theme: {
+            background: '#0a0a0a',
+            foreground: '#e5e5e5',
+            cursor: '#fafafa',
+            selectionBackground: '#404040',
+          },
+          scrollback: 5000,
+        });
       } catch {
+        if (!disposed) reportTerminalFailure('ghostty_load_failed');
         updateStatus('error', 'Terminal failed to load');
         return;
       }
-
-      if (disposed) return;
-
-      const fitAddon = new FitAddon();
-      const term = new Terminal({
-        cursorBlink: true,
-        fontSize: 13,
-        fontFamily:
-          '"JetBrains Mono", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-        theme: {
-          background: '#0a0a0a',
-          foreground: '#e5e5e5',
-          cursor: '#fafafa',
-          selectionBackground: '#404040',
-        },
-        scrollback: 5000,
-      });
 
       term.loadAddon(fitAddon);
       term.open(container);
@@ -621,6 +660,7 @@ export function useCloudAgentTerminal({
         intentionalCloseRef.current = false;
         if (protocol.hasExited() && ptyIdRef.current) retirePty();
         const ws = wsRef.current;
+        clearReplayDeadline();
         wsRef.current = null;
         ws?.close(1000, 'Terminal reconnecting');
         mode = 'pending';
@@ -661,6 +701,7 @@ export function useCloudAgentTerminal({
     return () => {
       disposed = true;
       intentionalCloseRef.current = true;
+      clearReplayDeadline();
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
       resizeObserverRef.current?.disconnect();

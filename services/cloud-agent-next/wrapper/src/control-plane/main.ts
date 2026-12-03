@@ -600,6 +600,7 @@ async function main(
       log: logToFile,
       workload,
       onNativeDiagnostic: projector,
+      onTerminalDiagnostic: diagnostics.onDiagnostic,
     },
     turn: {
       emit: frame => connection.send(frame),

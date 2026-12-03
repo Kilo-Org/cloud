@@ -1567,6 +1567,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
     'session-ingest:security-analysis.result.read': ['security-auto-analysis'],
+    'web:bot-token.benchmark.mint': ['auto-routing-benchmark'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:models-health.read': ['models-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
@@ -1709,7 +1710,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
-    'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'git-token-service:github-user-authorizations.disconnect':
       'receiver contract only; the Web grant is separate',

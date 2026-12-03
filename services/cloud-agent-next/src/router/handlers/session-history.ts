@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { cloudAgentManagedProcedure } from '../auth.js';
+import { cloudAgentManagedProcedure, cloudAgentSessionHistoryHydrateProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { withDORetry } from '../../utils/do-retry.js';
@@ -13,7 +13,7 @@ import {
   type ToolPartDetail,
 } from '../../control-plane/session/tool-detail.js';
 
-export const getSessionMessagesPage = cloudAgentManagedProcedure
+export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
   .input(
     sessionHistoryPageInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
       sessionId: z.templateLiteral(['workspace_', z.uuid()]),
@@ -21,11 +21,18 @@ export const getSessionMessagesPage = cloudAgentManagedProcedure
     })
   )
   .query(async ({ input, ctx }) => {
+    // A scoped personal caller names no organization: the session must belong to the verified
+    // subject and carry none, checked before the session may import its stored history.
+    const scopedPersonal = ctx.utsSessionReaderUserId !== undefined;
+    if (scopedPersonal && input.organizationId !== undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
     const access = await requireCurrentSessionAccess({
       env: ctx.env,
       kiloUserId: ctx.userId,
       cloudAgentSessionId: input.sessionId,
       validatedSessionAccess: ctx.validatedSessionAccess,
+      ...(scopedPersonal ? { expectedOrganizationId: null } : {}),
     });
     if (input.cursor !== undefined) {
       let cursor: ReturnType<typeof decodeSessionHistoryCursor>;

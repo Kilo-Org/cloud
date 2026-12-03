@@ -16,7 +16,10 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { baseGetMessageResultNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
+import {
+  baseGetMessageResultNextOutputSchema,
+  baseGetSessionMessagesPageNextOutputSchema,
+} from '@/routers/cloud-agent-next-schemas';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 import { getResourceDelegationAuthority } from '@/lib/auth/resource-delegation';
 import { lookupSso } from '@/lib/organizations/workos-authority';
@@ -264,5 +267,26 @@ export async function queryScopedMessageResult(
   );
   return baseGetMessageResultNextOutputSchema.nullable().parse(
     await query('getMessageResult', input)
+  );
+}
+
+/**
+ * One history page of the owner's personal session. The Worker may import the session's stored
+ * history on this read, so it runs under its own hydration scope, never a passive read grant.
+ */
+export async function queryScopedSessionMessagesPage(
+  ctx: BrowserReadContext,
+  input: object,
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    { scope: 'cloud-agent-next:session-history.hydrate' },
+    unavailable,
+    signal
+  );
+  return baseGetSessionMessagesPageNextOutputSchema.parse(
+    await query('getSessionMessagesPage', input)
   );
 }

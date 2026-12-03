@@ -411,6 +411,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // One page of a personal session's history. Effectful: a first read imports the session's
+  // stored history from Session Ingest into the session's own store, bound to the session's
+  // canonical owner. It never starts or reconciles a sandbox.
+  'cloud-agent-next:session-history.hydrate': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   // The sandbox allocation offers one tenant is shown before saving a choice. The grant names
   // that tenant: it is a preview read only, so it never reaches a build or a cost operation.
   'cloud-agent-next:allocation-offers.read': firstPartyScope('cloud-agent-next', [BFF], {

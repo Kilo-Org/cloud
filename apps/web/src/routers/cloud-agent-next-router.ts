@@ -20,7 +20,10 @@ import {
   usesPersonalUtsRuntimeRead,
 } from '@/lib/cloud-agent-next/personal-session-read';
 import { readScopedPendingInteractions } from '@/lib/cloud-agent-next/pending-interactions';
-import { queryScopedMessageResult } from '@/lib/cloud-agent-next/scoped-browser-read';
+import {
+  queryScopedMessageResult,
+  queryScopedSessionMessagesPage,
+} from '@/lib/cloud-agent-next/scoped-browser-read';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { resolveGitHubPrepareParams } from '@/lib/cloud-agent-next/github-prepare-params';
 import {
@@ -151,6 +154,10 @@ function messageResultUnavailable(): TRPCError {
     code: 'SERVICE_UNAVAILABLE',
     message: 'Message result is temporarily unavailable. Try again.',
   });
+}
+
+function sessionMessagesUnavailable(): TRPCError {
+  return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE });
 }
 
 function buildTerminalUrl(params: {
@@ -1060,16 +1067,32 @@ export const cloudAgentNextRouter = createTRPCRouter({
   getSessionMessagesPage: baseProcedure
     .input(baseGetSessionMessagesPageNextSchema)
     .output(baseGetSessionMessagesPageNextOutputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
       await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
+      // A first page may import stored history, so the scoped path asks for the hydration scope.
+      const scoped =
+        process.env.CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true &&
+        ctx.cloudAgentAuthority === undefined;
+      const client = scoped
+        ? null
+        : createCloudAgentNextClient(
+            await createCloudAgentControlToken(ctx.user, ctx.headersList)
+          );
 
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
           message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-          read: () => client.getSessionMessagesPage(input),
+          read: budget =>
+            client === null
+              ? queryScopedSessionMessagesPage(
+                  ctx,
+                  input,
+                  sessionMessagesUnavailable,
+                  signal === undefined ? budget : AbortSignal.any([signal, budget])
+                )
+              : client.getSessionMessagesPage(input),
         });
       } catch (error) {
         throw (

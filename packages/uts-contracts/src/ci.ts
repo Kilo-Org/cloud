@@ -53,14 +53,22 @@ export function isGatewayCiClientId(clientId: string): clientId is GatewayCiClie
   return Object.hasOwn(GATEWAY_CI_INFERENCE.policies, clientId);
 }
 
+export const RELEASE_SMOKE_WORKLOAD = 'ci-kilocode-release-smoke';
+
 export const GATEWAY_CI_BOT_WORKLOADS = [
   'ci-kilocode-docs-sync',
   'ci-kilocode-v2-port-tracker',
   'ci-kilocode-landing-review-bot',
+  RELEASE_SMOKE_WORKLOAD,
 ] as const;
 
 export function isGatewayCiBotWorkload(value: string): boolean {
   return GATEWAY_CI_BOT_WORKLOADS.some(workload => workload === value);
+}
+
+export function gatewayCiBotMaxLifetimeSeconds(workload: string): number {
+  // Harbor may build the sandbox before its first inference request.
+  return workload === RELEASE_SMOKE_WORKLOAD ? 1800 : GATEWAY_CI_INFERENCE.lifetimeSeconds;
 }
 
 export function gatewayCiBotAccountId(organizationId: string): string {

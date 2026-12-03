@@ -8,6 +8,7 @@ import { parse } from 'yaml';
 import { DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING, type CloudflareDeployPins } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import {
+  KILO_BENCH_READ_GRANT,
   PolicySchema,
   RegistrationSchema,
   cloudflareDeployGrant,
@@ -49,7 +50,9 @@ function dynamicKey(entry: DynamicGrant): string {
   if (isLeaseDynamicGrant(entry)) {
     return `${entry.grant}:${entry.maxTtlSeconds}:${entry.defaultTtlSeconds}:${entry.maxActive}`;
   }
-  if (entry.grant === MIGRATION_RUN_GRANT) return entry.grant;
+  if (entry.grant === MIGRATION_RUN_GRANT || entry.grant === KILO_BENCH_READ_GRANT) {
+    return entry.grant;
+  }
   const short = (ids: string[]) =>
     [...ids]
       .sort()
@@ -115,7 +118,11 @@ function canonicalIdentity(policy: Policy): string {
         identity.repoContextRef === undefined
           ? ''
           : `|repo-context-ref:${identity.repoContextRef.callerWorkflowRef}`;
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${overrides}`;
+      const callers =
+        identity.callerWorkflowRefs === undefined
+          ? ''
+          : `|caller-workflow-refs:${sortedList(identity.callerWorkflowRefs)}`;
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${callers}${overrides}`;
     }
     case 'vercel-oidc':
       return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments.map(vercelEnvironmentKey))}`;

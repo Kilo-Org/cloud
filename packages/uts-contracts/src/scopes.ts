@@ -195,6 +195,7 @@ export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.rea
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
   UTS_BOT_KEYS_MANAGE_SCOPE,
+  'git-token-service:github-user-authorizations.disconnect',
 ];
 
 /**
@@ -337,6 +338,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
   }),
+  'kilo-api:cloud-agent.repositories.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+    requiresSession: true,
+    accountOnly: true,
+  }),
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
@@ -394,13 +399,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
-  'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
+  'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
   }),
   // One control scope per Cloud Agent operation. A request that names no organization mints a
   // personal token; one that names its organization mints an organization-bound token, which the
   // mint validates as a membership and the Worker route checks against the request.
-  'cloud-agent-next:sessions.write': firstPartyScope('cloud-agent-next', [BFF], {
+  'cloud-agent-next:sessions.write': firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.terminal': firstPartyScope('cloud-agent-next', [BFF], {
@@ -409,7 +414,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:sessions.preview': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
-  'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF], {
+  'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
   }),
   // The caller's own personal environment's build status and logs.
@@ -417,6 +422,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // One stored send result (delivery, failure or queued state) of a personal session. It reads
+  // DO-local history only and never starts or reconciles a sandbox.
+  'cloud-agent-next:message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   // The Worker's preview host template for one personal session or worktree. It grants no preview

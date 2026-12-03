@@ -9,6 +9,7 @@ import type * as InstallationLookupServiceModule from './installation-lookup-ser
 const serviceMocks = vi.hoisted(() => ({
   findInstallationId: vi.fn(),
   findManagedInstallationForRepo: vi.fn(),
+  findInstallationForRepositoryId: vi.fn(),
   findRefreshCandidates: vi.fn(),
   updateAccountLogin: vi.fn(),
   assertActiveAssociationForInstallation: vi.fn(),
@@ -54,6 +55,7 @@ vi.mock('./installation-lookup-service.js', async importOriginal => ({
   InstallationLookupService: class InstallationLookupService {
     findInstallationId = serviceMocks.findInstallationId;
     findManagedInstallationForRepo = serviceMocks.findManagedInstallationForRepo;
+    findInstallationForRepositoryId = serviceMocks.findInstallationForRepositoryId;
     findRefreshCandidates = serviceMocks.findRefreshCandidates;
     updateAccountLogin = serviceMocks.updateAccountLogin;
     assertActiveAssociationForInstallation = serviceMocks.assertActiveAssociationForInstallation;
@@ -1172,6 +1174,54 @@ describe('GitTokenRPCEntrypoint Bitbucket runtime authorization', () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('GitTokenRPCEntrypoint.getTokenForRepositoryId', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('mints a token restricted to the repository ID without any repository name', async () => {
+    serviceMocks.findInstallationForRepositoryId.mockResolvedValue({
+      success: true,
+      installationId: '123',
+      accountLogin: 'owner',
+      githubAppType: 'standard',
+    });
+    serviceMocks.getTokenForRepositoryIds.mockResolvedValue('id-scoped-token');
+    const params = {
+      repositoryId: 4242,
+      userId: 'user-1',
+      expectedIntegrationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    };
+
+    await expect(createService().getTokenForRepositoryId(params)).resolves.toEqual({
+      success: true,
+      token: 'id-scoped-token',
+      installationId: '123',
+      accountLogin: 'owner',
+      appType: 'standard',
+    });
+    expect(serviceMocks.findInstallationForRepositoryId).toHaveBeenCalledWith(params);
+    expect(serviceMocks.getTokenForRepositoryIds).toHaveBeenCalledWith('123', [4242], 'standard');
+    expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
+  });
+
+  it('refuses a repository ID outside the expected integration', async () => {
+    serviceMocks.findInstallationForRepositoryId.mockResolvedValue({
+      success: false,
+      reason: 'integration_mismatch',
+    });
+
+    await expect(
+      createService().getTokenForRepositoryId({
+        repositoryId: 4242,
+        userId: 'user-1',
+        expectedIntegrationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      })
+    ).resolves.toEqual({ success: false, reason: 'integration_mismatch' });
+    expect(serviceMocks.getTokenForRepositoryIds).not.toHaveBeenCalled();
+  });
 });
 
 describe('GitTokenRPCEntrypoint.getTokenForRepo', () => {

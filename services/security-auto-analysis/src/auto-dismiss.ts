@@ -106,8 +106,13 @@ async function writeBackDependabotDismissal(params: {
       rows[0]?.githubAppType ?? 'standard',
       params.finding.platform_integration_id
     );
+    // A finding with an immutable repository ID is written back by that ID, never by its
+    // stored name, which may now belong to another repository. Older rows keep the name.
+    const alertPath = params.finding.provider_repository_id
+      ? `repositories/${params.finding.provider_repository_id}`
+      : `repos/${target.repoOwner}/${target.repoName}`;
     const response = await fetch(
-      `https://api.github.com/repos/${target.repoOwner}/${target.repoName}/dependabot/alerts/${target.alertNumber}`,
+      `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
       {
         method: 'PATCH',
         headers: {

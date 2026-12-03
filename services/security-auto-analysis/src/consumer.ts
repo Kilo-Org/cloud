@@ -1,5 +1,8 @@
 import { randomUUID } from 'crypto';
-import { z } from 'zod';
+import {
+  resolveFindingRepository,
+  type FindingRepositoryResolution,
+} from './repository-identity.js';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { decideAutoAnalysisEligibility } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
@@ -267,60 +270,6 @@ async function releasePendingClaims(params: {
   }
 }
 
-async function resolveGitHubToken(params: {
-  env: CloudflareEnv;
-  owner: QueueOwner;
-  actorUserId: string;
-  githubRepo: string;
-  expectedIntegrationId: string | null;
-}): Promise<string | undefined> {
-  if (!params.expectedIntegrationId) return undefined;
-  const lookup = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
-    githubRepo: params.githubRepo,
-    userId: params.actorUserId,
-    orgId: params.owner.type === 'org' ? params.owner.id : undefined,
-    expectedIntegrationId: params.expectedIntegrationId,
-  });
-
-  if (!lookup.success) {
-    if (lookup.reason === 'database_not_configured') {
-      throw new Error('database_not_configured');
-    }
-
-    return undefined;
-  }
-
-  return lookup.token;
-}
-
-const githubRepositorySchema = z.object({ id: z.number(), full_name: z.string().min(1) });
-
-type RepositoryResolution = { status: 'ok'; fullName: string } | { status: 'missing' };
-
-/**
- * Resolves the repository's current name from its immutable ID with the installation token,
- * so a stale or reused name can never select another repository. `missing` means the ID is
- * not visible to this installation.
- */
-async function resolveRepositoryById(
-  githubToken: string,
-  repositoryId: string
-): Promise<RepositoryResolution> {
-  const response = await fetch(`https://api.github.com/repositories/${repositoryId}`, {
-    headers: {
-      Authorization: `Bearer ${githubToken}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'cloudflare-security-auto-analysis',
-    },
-  });
-  if (response.status === 404 || response.status === 403) return { status: 'missing' };
-  if (!response.ok) throw new Error(`GitHub repository lookup failed: ${response.status}`);
-  const repository = githubRepositorySchema.parse(await response.json());
-  if (String(repository.id) !== repositoryId) return { status: 'missing' };
-  return { status: 'ok', fullName: repository.full_name };
-}
-
 async function processOwnerMessage(params: {
   env: CloudflareEnv;
   owner: QueueOwner;
@@ -514,13 +463,13 @@ async function processOwnerMessage(params: {
 
       await clearOwnerActorResolutionFailure(db, launchOwner);
 
-      let githubToken: string | undefined;
+      let repository: FindingRepositoryResolution;
       try {
-        githubToken = await resolveGitHubToken({
+        repository = await resolveFindingRepository({
           env: params.env,
-          owner: launchOwner,
-          actorUserId: actorResolution.user.id,
-          githubRepo: finding.repo_full_name,
+          providerRepositoryId: finding.provider_repository_id,
+          userId: actorResolution.user.id,
+          orgId: launchOwner.type === 'org' ? launchOwner.id : undefined,
           expectedIntegrationId: finding.platform_integration_id,
         });
       } catch (error) {
@@ -545,7 +494,7 @@ async function processOwnerMessage(params: {
         continue;
       }
 
-      if (!githubToken) {
+      if (repository.status === 'token_unavailable') {
         const nextAttemptCount = row.attempt_count + 1;
         const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
         await markQueuePendingState({
@@ -572,29 +521,6 @@ async function processOwnerMessage(params: {
         }
         continue;
       }
-
-      let repository: RepositoryResolution;
-      try {
-        repository = await resolveRepositoryById(githubToken, finding.provider_repository_id);
-      } catch (error) {
-        await markQueuePendingState({
-          db,
-          rowId: row.id,
-          claimToken: row.claim_token,
-          status: 'queued',
-          failureCode: 'TEMP_TOKEN_FAILURE',
-          errorMessage: error instanceof Error ? error.message : String(error),
-          nextRetryAt: nextRetryAt(row.attempt_count + 1),
-          logContext: {
-            jobId,
-            owner: launchOwner,
-            findingId: row.finding_id,
-            attemptCount: row.attempt_count,
-          },
-        });
-        counters.requeued += 1;
-        continue;
-      }
       if (repository.status === 'missing') {
         await markQueuePendingState({
           db,
@@ -619,7 +545,7 @@ async function processOwnerMessage(params: {
         env: params.env,
         findingId: finding.id,
         actorUser: actorResolution.user,
-        githubToken,
+        githubToken: repository.token,
         githubRepo: repository.fullName,
         triageModel: models.triageModel,
         analysisModel: models.analysisModel,

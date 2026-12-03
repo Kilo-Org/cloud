@@ -100,7 +100,7 @@ function scheduledEnv(): CloudflareEnv {
     INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
     GIT_TOKEN_SERVICE: {
-      getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+      getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
     },
   } as unknown as CloudflareEnv;
 }
@@ -131,6 +131,39 @@ describe('consumeOwnerBatch repository identity', () => {
       platform_integration_id: 'integration-a',
     } as never);
     vi.stubGlobal('fetch', githubStandIn({ '4242': 'kilo/new-name', '7': 'kilo/old-name' }));
+    const getTokenForRepositoryId = vi.fn(async () => ({ success: true, token: 'github-token' }));
+    const getTokenForRepo = vi.fn(async () => ({ success: true, token: 'github-token' }));
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: { getTokenForRepositoryId, getTokenForRepo },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId: 4242, expectedIntegrationId: 'integration-a' })
+    );
+    expect(getTokenForRepo).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({ githubRepo: 'kilo/new-name', githubToken: 'github-token' })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('requeues when GitHub rate-limits the repository lookup', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('API rate limit exceeded', {
+            status: 403,
+            headers: { 'x-ratelimit-remaining': '0' },
+          })
+      )
+    );
     const message = scheduledMessage();
 
     await consumeOwnerBatch(
@@ -138,10 +171,15 @@ describe('consumeOwnerBatch repository identity', () => {
       scheduledEnv()
     );
 
-    expect(startSecurityAnalysis).toHaveBeenCalledWith(
-      expect.objectContaining({ githubRepo: 'kilo/new-name', githubToken: 'github-token' })
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'TEMP_TOKEN_FAILURE',
+      })
     );
-    expect(message.ack).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -179,7 +217,7 @@ describe('consumeOwnerBatch repository identity', () => {
 
 describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
   it('keeps the launch handoff unchanged', async () => {
-    const getTokenForRepo = vi.fn(async () => ({ success: true, token: 'github-token' }));
+    const getTokenForRepositoryId = vi.fn(async () => ({ success: true, token: 'github-token' }));
     const message = {
       body: {
         ownerType: 'user',
@@ -217,7 +255,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo,
+          getTokenForRepositoryId,
         },
       } as unknown as CloudflareEnv,
       { waitUntil, passThroughOnException: vi.fn() }
@@ -236,7 +274,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         },
       })
     );
-    expect(getTokenForRepo).toHaveBeenCalledWith(
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
       expect.objectContaining({ expectedIntegrationId: 'integration-a' })
     );
     expect(updateQueueFromPending).not.toHaveBeenCalled();
@@ -273,7 +311,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
@@ -334,7 +372,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
           INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
           GIT_TOKEN_SERVICE: {
-            getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+            getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
           },
         } as unknown as CloudflareEnv
       );
@@ -380,7 +418,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
@@ -438,7 +476,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
@@ -493,7 +531,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
@@ -573,7 +611,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
-          getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
         },
       } as unknown as CloudflareEnv
     );
@@ -653,7 +691,7 @@ function stsEnv(getBundle: () => Promise<unknown>): CloudflareEnv {
     ENVIRONMENT: 'production',
     STS: { getBundle },
     GIT_TOKEN_SERVICE: {
-      getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+      getTokenForRepositoryId: async () => ({ success: true, token: 'github-token' }),
     },
   } as unknown as CloudflareEnv;
 }

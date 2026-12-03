@@ -51,6 +51,12 @@ declare type GitTokenService = {
     orgId?: string;
     expectedIntegrationId?: string;
   }): Promise<GitTokenForRepoResult>;
+  getTokenForRepositoryId(params: {
+    repositoryId: number;
+    userId: string;
+    orgId?: string;
+    expectedIntegrationId: string;
+  }): Promise<GitTokenForRepoResult>;
   getToken(
     installationId: string,
     appType?: 'standard' | 'lite',

@@ -226,6 +226,32 @@ describe('maybeAutoDismissCompletedAnalysis', () => {
     );
   });
 
+  it('writes back a finding with a repository ID by that ID, not its stored name', async () => {
+    const finding = makeFinding({
+      repo_full_name: 'kilo/old-name',
+      provider_repository_id: '4242',
+    });
+    const { db } = createDbHarness({ finding });
+    const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await maybeAutoDismissCompletedAnalysis({
+      db: db as never,
+      env: {
+        GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+      } as unknown as CloudflareEnv,
+      findingId: FINDING_ID,
+      finding: finding as never,
+      analysis: sandboxAnalysis('correlation-id-route'),
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://api.github.com/repositories/4242/dependabot/alerts/42',
+      expect.objectContaining({ method: 'PATCH' })
+    );
+  });
+
   it('keeps canonical local dismissal when upstream writeback fails', async () => {
     const { db, state } = createDbHarness();
     const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 503 }));

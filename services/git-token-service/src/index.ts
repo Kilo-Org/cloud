@@ -142,6 +142,13 @@ export type GetTokenForRepoParams = {
   expectedIntegrationId?: string;
 };
 
+export type GetTokenForRepositoryIdParams = {
+  repositoryId: number;
+  userId: string;
+  orgId?: string;
+  expectedIntegrationId: string;
+};
+
 export type GetTokenForRepoSuccess = {
   success: true;
   token: string;
@@ -520,6 +527,7 @@ function validateBitbucketCapabilityUpstream(
 
 type GitTokenRpcOperation =
   | 'getTokenForRepo'
+  | 'getTokenForRepositoryId'
   | 'authorizeCloudAgentGitHubRepo'
   | 'listHostedWorkspaceGitHubRepositories'
   | 'resolveHostedWorkspaceGitHubRepositories'
@@ -744,6 +752,48 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           installation.githubAppType
         );
 
+        return {
+          success: true,
+          token,
+          installationId: installation.installationId,
+          accountLogin: installation.accountLogin,
+          appType: installation.githubAppType,
+        };
+      } catch (error) {
+        if (error instanceof GitHubTokenGenerationError && error.reason !== undefined) {
+          return { success: false, reason: error.reason };
+        }
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Get a GitHub token for a repository identified by its immutable ID. The installation is the
+   * expected integration for this owner, and the token is restricted to that repository ID, so a
+   * stale or reused repository name can never select a different repository.
+   */
+  async getTokenForRepositoryId(
+    params: GetTokenForRepositoryIdParams
+  ): Promise<GetTokenForRepoResult> {
+    return guardRpc('getTokenForRepositoryId', async () => {
+      const installation =
+        await this.installationLookupService.findInstallationForRepositoryId(params);
+      if (!installation.success) {
+        return {
+          success: false,
+          reason:
+            installation.reason === 'ambiguous_installation'
+              ? 'no_installation_found'
+              : installation.reason,
+        };
+      }
+      try {
+        const token = await this.githubService.getTokenForRepositoryIds(
+          installation.installationId,
+          [params.repositoryId],
+          installation.githubAppType
+        );
         return {
           success: true,
           token,

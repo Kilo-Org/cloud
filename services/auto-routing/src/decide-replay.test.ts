@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { expect, test } from 'vitest';
 
-const replay = fileURLToPath(import.meta.resolve('../scripts/decide-replay.ts'));
+const replay = fileURLToPath(new URL('../scripts/decide-replay.ts', import.meta.url));
 const fetchProbe = `data:text/javascript,${encodeURIComponent(`
   globalThis.fetch = async (target) => {
     console.log('fetch attempted:', target);
@@ -15,7 +15,7 @@ function runReplay(url?: string, env: Record<string, string> = {}) {
     process.execPath,
     [
       '--import',
-      import.meta.resolve('tsx'),
+      'tsx',
       '--import',
       fetchProbe,
       replay,
@@ -26,6 +26,7 @@ function runReplay(url?: string, env: Record<string, string> = {}) {
       ...(url === undefined ? [] : ['--url', url]),
     ],
     {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
       env: {
         O11Y_CF_ACCOUNT_ID: process.env.O11Y_CF_ACCOUNT_ID,
         KILO_WEB_API_BASE_URL: 'http://127.0.0.1:3000',

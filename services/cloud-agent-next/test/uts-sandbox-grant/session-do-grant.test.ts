@@ -20,6 +20,16 @@ import { parseSessionMetadata } from '../../src/persistence/session-metadata.js'
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { UTS_SANDBOX_GRANT_KEY } from '../../src/uts-sandbox-grant.js';
 import { FakeSandboxPeer } from '../integration/helpers/fake-sandbox-peer.js';
+import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
+import { sessionDoName } from '../../src/session-identity.js';
+import {
+  createFakeCredentialBroker,
+  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
+  installFakeSandboxEnv,
+} from '../integration/helpers/fake-credentials.js';
+import { FakeWrapper } from '../integration/helpers/fake-wrapper.js';
+import { waitFor } from '../integration/wait-for.js';
 
 export const GRANT_OWNER = 'e2e-c5-do-owner';
 export const BLOCKED_OWNER = 'e2e-c5-do-blocked';
@@ -264,5 +274,136 @@ describe('C5 sandbox grant through the Session DO', () => {
     await utsReachable(stub, true);
     await stub.deleteSession();
     expect(await utsMints(grantId)).toBe(403);
+  });
+
+  it('reaches the writer from the accepted admission route at the launched allocation', async () => {
+    // No direct call: admission launches the sandbox, the wrapper connects for the allocation the
+    // Sandbox DO reserved, and its `session.prepare` asks the Session DO for the handle.
+    const sessionId = `workspace_${crypto.randomUUID()}`;
+    const sandboxId = await generateSandboxId(sessionId);
+    const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const secret = Reflect.get(env, 'NEXTAUTH_SECRET') as string;
+    const workerUrl = 'https://control.test';
+    const launchEnvs: Record<string, string>[] = [];
+    const provider: ProviderAdapter = {
+      async ensureBillingAdmission() {},
+      async create(intent) {
+        return { providerRef: `mem_${intent.intentId}` };
+      },
+      async launch(_ref, { env: launchEnv }) {
+        launchEnvs.push({ ...launchEnv });
+        return { startSource: 'image' as const };
+      },
+      async observe(ref) {
+        return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
+      },
+      async stop() {
+        return 'terminal' as StopResult;
+      },
+      async ensureLeaseAtLeast() {},
+      async applyContainedCredentials() {},
+      async logs() {
+        return '';
+      },
+    };
+    const sandbox = (
+      Reflect.get(env, 'SANDBOX_CONTROL') as DurableObjectNamespace<SandboxControlV2>
+    ).getByName(sandboxId);
+    await runInDurableObject(sandbox, async instance => {
+      await instance.getAllocationState();
+      installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
+        SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
+        WORKER_URL: workerUrl,
+        KILOCODE_BACKEND_BASE_URL: workerUrl,
+        KILO_OPENROUTER_BASE: workerUrl,
+        KILO_SESSION_INGEST_URL: workerUrl,
+      });
+      Object.assign(instance, { createProviderAdapter: () => provider, provider });
+    });
+
+    const now = Date.now();
+    const authorizationId = crypto.randomUUID();
+    const authorization: RuntimeAuthorization = {
+      version: 1,
+      id: authorizationId,
+      resourceKind: 'cloud-agent-next',
+      resourceId: sessionId,
+      userId: GRANT_OWNER,
+      authorizationUserId: GRANT_OWNER,
+      organizationId: GRANT_ORG,
+      issuedAt: new Date(now).toISOString(),
+      delegationExpiresAt: new Date(now + 60 * 60_000).toISOString(),
+      state: 'active',
+      bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
+      source: { admissionSource: 'user' },
+    };
+    const kiloToken = `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(
+      JSON.stringify({
+        runtimeAuthorization: { id: authorizationId },
+        aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
+        exp: Math.floor(now / 1000) + 30 * 60,
+      })
+    )}.sig`;
+    const session = sessions.getByName(sessionDoName(GRANT_OWNER, sessionId));
+    await runInDurableObject(session, instance => {
+      Object.assign(instance.env, {
+        WORKER_URL: workerUrl,
+        ENVIRONMENT: 'development',
+        SANDBOX_GRANT_ISSUER: 'uts',
+        STS: sts,
+      });
+    });
+    await session.createSessionWithInitialAdmission({
+      metadata: parseSessionMetadata({
+        metadataSchemaVersion: 2,
+        identity: { sessionId, userId: GRANT_OWNER, orgId: GRANT_ORG, createdOnPlatform: 'cloud-agent-web' },
+        auth: { kiloSessionId, kilocodeToken: kiloToken },
+        agent: { mode: 'code', model: 'test/model' },
+        repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },
+        workspace: { branchName: 'kilo/test-branch', sandboxId, sandboxProvider: 'vercel' },
+        lifecycle: { version: 1, timestamp: 1 },
+      }),
+      message: {
+        messageId: `msg_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}${crypto
+          .randomUUID()
+          .replaceAll('-', '')
+          .slice(0, 14)}`,
+        turn: { type: 'prompt', prompt: 'hello' },
+        agent: { mode: 'code', model: 'test/model' },
+      },
+      sandboxSelection: {
+        provider: 'vercel',
+        byoc: { organizationId: GRANT_ORG, credentialId: '22222222-2222-4222-8222-222222222222' },
+      },
+      runtimeAuthorizationSeal: await sealRuntimeAuthorization(authorization, secret),
+    });
+    await waitFor(() => expect(launchEnvs).toHaveLength(1));
+    const credential = launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL;
+    const allocationId = launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
+    if (!credential || !allocationId) throw new Error('launch environment is missing identity');
+
+    // Before the wrapper connects, nothing is granted.
+    const before = await runInDurableObject(session, (_instance, state) =>
+      state.storage.get<GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(before?.current ?? null).toBeNull();
+
+    const wrapper = await FakeWrapper.connect({ sandboxId, credential });
+    await wrapper.hello({ wrapperId: 'wr_c5', allocationId });
+    const prepare = await wrapper.next();
+    expect(prepare?.type).toBe('session.prepare');
+    if (prepare?.type !== 'session.prepare') return;
+    expect(prepare.credentials.proxy?.handle).toEqual(expect.any(String));
+
+    const granted = await runInDurableObject(session, (_instance, state) =>
+      state.storage.get<GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(granted?.current).toMatchObject({ allocationId, authorizationId });
+    const grantId = granted?.current?.grantId;
+    if (!grantId) return;
+    expect(await utsMints(grantId)).toBe(200);
+    // The handle the wrapper got carries no backing bearer: it is not the grant or a UTS token.
+    expect(JSON.stringify(prepare.credentials)).not.toContain(grantId);
+    expect(JSON.stringify(prepare.credentials)).not.toContain(kiloToken);
   });
 });

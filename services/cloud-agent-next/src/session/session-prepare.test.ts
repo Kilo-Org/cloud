@@ -5219,6 +5219,82 @@ describe('createSessionWithLedger takeover reconciliation ladder', () => {
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
   });
 
+  describe('UTS runtime create', () => {
+    const BEARER = 'uts-prepare-bearer';
+
+    async function utsRow(ageSeconds: number) {
+      return makeLedgerRow({
+        canonical_result: {
+          ...canonicalIds,
+          sandboxId: 'ses-0123456789abcdef',
+          sandboxProvider: 'cloudflare',
+          [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+            makeRequest({ options: { operationKey: OPERATION_KEY } }),
+            true
+          ),
+        },
+        admitted_at: new Date(Date.now() - ageSeconds * 1000).toISOString(),
+      });
+    }
+
+    it('resumes the recorded allocation in the same DO while the row is younger than the abandonment age', async () => {
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'takeover',
+        row: await utsRow(SESSION_CREATE_ABANDON_AFTER_SECONDS - 60),
+      });
+      getPgDbMock.mockReturnValue(makeDb([[{ sessionId: KILO_SESSION_ID }]]));
+      const doStub = makeDoStub({
+        getMetadata: vi.fn().mockResolvedValue(null),
+        // The DO refuses to exchange again after an ambiguous outcome.
+        createSessionWithInitialAdmission: vi
+          .fn()
+          .mockRejectedValue(new Error('Runtime delegation exchange outcome unavailable')),
+      });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: BEARER };
+
+      await expect(runCreate(ctx)).rejects.toThrow(
+        'Runtime delegation exchange outcome unavailable'
+      );
+
+      expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(doStub.createSessionWithInitialAdmission.mock.calls[0]?.[1]).toBe(BEARER);
+      expect(createdRpcInput(doStub).metadata?.identity).toMatchObject({
+        sessionId: SANDBOX_SESSION_ID,
+      });
+      expect(settleOperationMock).not.toHaveBeenCalled();
+    });
+
+    it('settles failed past the abandonment age without reaching the DO reservation again', async () => {
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'takeover',
+        row: await utsRow(SESSION_CREATE_ABANDON_AFTER_SECONDS + 60),
+      });
+      getPgDbMock.mockReturnValue(
+        makeDb([[{ sessionId: KILO_SESSION_ID }], [{ email: 'test@example.com' }]])
+      );
+      const doStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: BEARER };
+
+      await expect(runCreate(ctx)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'session_creation_failed',
+      });
+
+      expect(doStub.getMetadata).toHaveBeenCalledTimes(2);
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+      expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+      expect(settleOperationMock).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({
+          rowId: ROW_ID,
+          status: 'failed',
+          outcomeCode: SESSION_CREATE_ABANDONED_OUTCOME_CODE,
+        })
+      );
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    });
+  });
+
   it('(d) settles and replays when metadata exists and the initial message is admitted', async () => {
     admitOperationMock.mockResolvedValueOnce({
       admission: 'takeover',

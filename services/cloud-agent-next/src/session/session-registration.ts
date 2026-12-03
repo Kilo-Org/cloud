@@ -3071,6 +3071,7 @@ async function failUnrecoverableCreate(
  *      a fresh allocation; an un-tombstoned clone resumes its stored IDs;
  *      an old non-clone create keeps the existing fresh allocation.
  *   c. Ownership row present, both metadata reads absent → `creation_in_progress`
+ *      (a UTS create instead resumes its recorded allocation in the same DO)
  *      while the row is younger than `SESSION_CREATE_ABANDON_AFTER_SECONDS`;
  *      older than that the create RPC is definitively lost, so the row settles
  *      `failed` and the client receives the typed terminal failure.
@@ -3155,7 +3156,7 @@ async function reconcileLedgerCreate(
 
   // (c) Ownership present → read the DO state.
   if (!(await readSessionMetadata(ctx, ids.cloudAgentSessionId, input))) {
-    if (worktreeAllocation) {
+    if (worktreeAllocation && ctx.utsPrepareBearer === undefined) {
       return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, true);
     }
     // A single null metadata read is NOT proof of no registration (a transient
@@ -3163,13 +3164,6 @@ async function reconcileLedgerCreate(
     // once more before treating the ownership row as stale.
     if (await readSessionMetadata(ctx, ids.cloudAgentSessionId, input)) {
       return confirm();
-    }
-    if (ctx.utsPrepareBearer !== undefined) {
-      // The same Session DO serializes retries against its exchange reservation. Only a
-      // definite non-issuance can exchange again; a known abandoned handle is revoked there.
-      const allocation = await rebuildRecordedSessionAllocation(input, ctx, row, options);
-      const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
-      return resumeAllocatedSession(input, ctx, options, allocation, hooks);
     }
 
     // Both reads absent. They still do not fence a later DO registration: the
@@ -3180,12 +3174,24 @@ async function reconcileLedgerCreate(
     //
     // Past the abandonment age the RPC cannot still be in flight, so a row that
     // never produced DO state is definitively lost. The next attempt uses a new
-    // operation key, new IDs, and a new DO.
+    // operation key, new IDs, and a new DO. A UTS reservation the DO still holds
+    // is bounded by the same age, never by its delegation deadline.
     if (isCreateAbandonable(row)) {
       logger
         .withFields({ rowId: row.id, cloudAgentSessionId: ids.cloudAgentSessionId })
         .error('Abandoned session create: the Durable Object create RPC was never delivered');
       return failUnrecoverableCreate(input, ctx, options, db, row);
+    }
+
+    if (ctx.utsPrepareBearer !== undefined) {
+      // The same Session DO serializes retries against its exchange reservation. Only a
+      // definite non-issuance can exchange again; a known abandoned handle is revoked there.
+      if (worktreeAllocation) {
+        return resumeFirstWorktreeCreate(input, ctx, options, db, row, worktreeAllocation, true);
+      }
+      const allocation = await rebuildRecordedSessionAllocation(input, ctx, row, options);
+      const hooks = await buildLedgerHooks(input, ctx, options, db, row, 'takeover');
+      return resumeAllocatedSession(input, ctx, options, allocation, hooks);
     }
 
     throw creationInProgressError();

@@ -1481,6 +1481,24 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     expect(revoke).toHaveBeenCalledTimes(2);
   });
 
+  it('acknowledges an ordinary absent personal delete with the null-generation receipt', async () => {
+    const sessionId = newSessionId();
+    const identity = {
+      ownerId: USER_ID,
+      cloudAgentSessionId: sessionId,
+      kiloSessionId: kiloSessionId(),
+    };
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const target = await stub.preparePersonalSessionDeletion(identity);
+    if (target?.kind !== 'absent') throw new Error('Expected an absent runtime');
+    await expect(stub.deletePersonalSessionIfCurrent(target.receipt)).resolves.toBe(true);
+    await evictAllDurableObjects();
+    await expect(stub.preparePersonalSessionDeletion(identity)).resolves.toEqual({
+      kind: 'deleted',
+      receipt: target.receipt,
+    });
+  });
+
   const botStopPhases = ['reserved', 'accepted', 'preparing'];
   it.each(botStopPhases)('requires a durable bot Stop receipt (%s)', async phase => {
     const issued = phase !== 'reserved';

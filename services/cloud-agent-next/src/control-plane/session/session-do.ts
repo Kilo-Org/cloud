@@ -3946,10 +3946,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         if (this.metadata?.auth.botRuntime !== true && !reservationOwnsReceipt) return true;
         return !('state' in (await this.stopBotRuntime()));
       };
-      if (this.registration === null && this.metadata === null) {
+      if (this.registration === null && this.metadata === null && reservationOwnsReceipt) {
         // Only the reservation identifies this session after a reset; keep the auth and
         // tenant check, then revoke before writing the receipt and the consumed-launch marker.
-        if (!reservationOwnsReceipt) return false;
         if (!(await revokeBot())) return 'revocation-pending';
         await this.resetSessionStorage(receipt, true);
         return true;

@@ -54,6 +54,45 @@ describe('TriggerDO', () => {
   const testUserNamespace = `user/${testUserId}`;
   const testOrgNamespace = `org/${testOrgId}`;
 
+  it('uses the replacement work grant only for deliveries captured after reconfiguration', async () => {
+    const triggerId = 'replace-work-grant';
+    const stub = env.TRIGGER_DO.get(
+      env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+    );
+    const config = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Run now',
+    };
+    const firstGrantId = '00000000-0000-4000-8000-000000000001';
+    const replacementGrantId = '00000000-0000-4000-8000-000000000002';
+    await stub.configure(testUserNamespace, triggerId, { ...config, utsWorkGrantId: firstGrantId });
+    const first = await stub.captureRequest(webhookRequest);
+    if (!first.success) throw new Error('Expected request capture to succeed');
+
+    await stub.configure(testUserNamespace, triggerId, {
+      ...config,
+      utsWorkGrantId: replacementGrantId,
+    });
+    await stub.configure(testUserNamespace, triggerId, config);
+    const second = await stub.captureRequest(webhookRequest);
+    if (!second.success) throw new Error('Expected request capture to succeed');
+
+    const claim = {
+      capabilityExpiresAt: Date.now() + 60_000,
+      capabilityHash: 'a'.repeat(64),
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000003',
+      startedAt: new Date().toISOString(),
+    };
+    expect(await stub.claimDispatch(first.requestId, { ...claim, workGrantId: firstGrantId }))
+      .toMatchObject({ outcome: 'lost' });
+    expect(await stub.claimDispatch(first.requestId, { ...claim, workGrantId: replacementGrantId }))
+      .toMatchObject({ outcome: 'lost' });
+    expect(await stub.claimDispatch(second.requestId, { ...claim, workGrantId: replacementGrantId }))
+      .toEqual({ outcome: 'claimed' });
+  });
+
   it.each(['webhook', 'scheduled'] as const)(
     'retains active requests and the newest terminal rows during %s capture',
     async activationMode => {

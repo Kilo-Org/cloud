@@ -138,6 +138,7 @@ export type ScheduledInvocationResult =
 
 type ConfigureInput = {
   executionUserId?: string;
+  utsWorkGrantId?: string | null;
   targetType?: WebhookTriggerTarget;
   cloudAgentSessionId?: string;
   kiloclawInstanceId?: string;
@@ -255,6 +256,7 @@ export class TriggerDO extends DurableObject<Env> {
       assertCreatorWebhookSecretStrength(configOverrides.webhookAuth?.secret);
     }
     const existing = this.db.select().from(triggerConfigTable).limit(1).get();
+    const workGrantId = TriggerConfig.shape.utsWorkGrantId.parse(configOverrides.utsWorkGrantId);
     if (existing && existing.execution_user_id !== executionUserId) {
       throw new Error('Execution user is immutable after creation');
     }
@@ -273,6 +275,7 @@ export class TriggerDO extends DurableObject<Env> {
       userId,
       orgId,
       executionUserId,
+      utsWorkGrantId: workGrantId === undefined ? (existing?.uts_work_grant_id ?? null) : workGrantId,
       createdAt: new Date().toISOString(),
       isActive: true,
       targetType,
@@ -302,6 +305,7 @@ export class TriggerDO extends DurableObject<Env> {
       user_id: config.userId,
       org_id: config.orgId,
       execution_user_id: config.executionUserId,
+      uts_work_grant_id: config.utsWorkGrantId,
       created_at: config.createdAt,
       is_active: config.isActive ? 1 : 0,
       target_type: config.targetType,

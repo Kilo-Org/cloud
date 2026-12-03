@@ -141,6 +141,8 @@ export type Route = {
   org?: string;
   /** The route needs a live session (`sid`), whatever its scope's registry entry says; UTS only. */
   requiresSession?: boolean;
+  /** Do not release a credential from a cached revocation list. UTS only. */
+  feed?: 'refresh';
 };
 
 /**
@@ -533,6 +535,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     issuer: UtsIssuer,
     scope: CallScope
   ): Promise<VerifyResult> {
+    const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
     const signed = await verifySignedToken(source, issuer, sts?.issuer ?? null, scope);
@@ -564,7 +567,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       claims.workflow_grant || claims.sandbox_grant
         ? Math.min(lifetimeHeadAge, FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS)
         : lifetimeHeadAge,
-      scope
+      scope,
+      refreshFeed
     );
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);

@@ -90,6 +90,7 @@ const utsGate = createUtsUserGate({
       scope: GITLAB_CREDENTIALS_READ_SCOPE,
       requiresSession: true,
       org: 'optional',
+      feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
   },

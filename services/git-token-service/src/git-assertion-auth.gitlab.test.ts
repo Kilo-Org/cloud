@@ -175,4 +175,30 @@ describe('GitLab credential reads with a git-forge workflow token', () => {
     expect(admission.kind).toBe('refused');
     if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
   });
+
+  it('refuses the same bearer on the first read after revocation is published', async () => {
+    const bearer = await workflowToken();
+    expect((await admit(bearer, 'legacy-and-uts')).kind).toBe('uts');
+    await uts.setRevokedSessions([GRANT_ID]);
+    try {
+      const admission = await admit(bearer, 'legacy-and-uts');
+      expect(admission.kind).toBe('refused');
+      if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
+    } finally {
+      await uts.setRevokedSessions([]);
+    }
+  });
+
+  it('does not use a previously verified feed when a fresh check fails', async () => {
+    const bearer = await workflowToken();
+    expect((await admit(bearer, 'legacy-and-uts')).kind).toBe('uts');
+    uts.setAvailable(false);
+    try {
+      const admission = await admit(bearer, 'legacy-and-uts');
+      expect(admission.kind).toBe('refused');
+      if (admission.kind === 'refused') expect(admission.response.status).toBe(503);
+    } finally {
+      uts.setAvailable(true);
+    }
+  });
 });

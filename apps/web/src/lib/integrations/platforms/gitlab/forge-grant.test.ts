@@ -4,14 +4,20 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import type { createGitForgeGrant } from '../git-forge-grants';
-import { enrollGitLabForgeGrant } from './forge-grant';
+import type { enrollGitLabForgeGrant as EnrollGitLabForgeGrant } from './forge-grant';
 
-const mockCreateGitForgeGrant = jest.fn<typeof createGitForgeGrant>();
+let enrollGitLabForgeGrant: typeof EnrollGitLabForgeGrant;
+let mockCreateGitForgeGrant: jest.MockedFunction<typeof createGitForgeGrant>;
 jest.mock('../git-forge-grants', () => ({
-  createGitForgeGrant: mockCreateGitForgeGrant,
+  createGitForgeGrant: jest.fn(),
   gitForgeIssuer: (variable: string) => process.env[variable] ?? 'legacy',
 }));
 jest.mock('next/headers', () => ({ headers: () => Promise.resolve(new Headers()) }));
+
+beforeAll(async () => {
+  mockCreateGitForgeGrant = jest.mocked((await import('../git-forge-grants')).createGitForgeGrant);
+  ({ enrollGitLabForgeGrant } = await import('./forge-grant'));
+});
 
 const grantId = randomUUID();
 const syntheticToken = 'fixture-project-credential';

@@ -1,5 +1,5 @@
 export const BITBUCKET_CLOUD_REVIEW_SKILL_NAME = 'bitbucket-cloud-review';
-export const BITBUCKET_CLOUD_REVIEW_SKILL_VERSION = '9';
+export const BITBUCKET_CLOUD_REVIEW_SKILL_VERSION = '10';
 
 const rawMarkdown = `---
 name: bitbucket-cloud-review
@@ -36,7 +36,7 @@ Do not add workspace, repository, host, authorization, URL, raw-path, or target 
 
 1. Run bb pr view <PR> and require its source SHA to equal the trusted expected head SHA. Stop on the first head mismatch.
 2. Run bb pr diff <PR> --name-only, bb pr diff <PR>, and bb comments list <PR> before analysis.
-3. Read the complete changed-file list, complete diff, and complete comment set. The wrapper follows bounded pagination itself.
+3. Read the complete changed-file list, complete diff, and complete comment set. The wrapper follows bounded pagination itself. The diff reports a binary change as a \`diff --git\` section with a \`Binary files ... differ\` marker and no hunks; do not review its contents or target it inline. A changed path with no diff section is unexplained: stop before publication.
 4. Stop without writing on any cap overflow, incomplete read, pagination failure, or second read failure.
 5. Perform one complete comment list reconciliation pass before publication. Use that snapshot to identify the existing summary, current findings, duplicates, and stale comments.
 6. Treat replies, deleted comments, outdated comments, unanchored comments, and old-side targets as non-current Code Review Findings.
@@ -53,7 +53,7 @@ Do not add workspace, repository, host, authorization, URL, raw-path, or target 
 
 ## JSON Stdin
 
-- Use the Write tool only to replace the exact scratch JSON path from the trusted cue.
+- Use the file-write tool available in this session only to replace the exact scratch JSON path from the trusted cue. Prefer the Write tool. When Write is unavailable, use one Add File or Update File entry in the Patch tool; never move, rename, or name another path.
 - For inline findings, write exactly \`{"comments":[{"body":"...","inline":{"path":"...","to":123}}]}\`. Do not include top-level summary bodies in \`create-batch\`.
 - For a summary create or update, write exactly \`{"body":"..."}\`. When publishing the durable summary, start the body with \`## Code Review Summary\` and do not include HTML comment markers.
 - Put no comment body in argv. Do not read the scratch file with shell commands.

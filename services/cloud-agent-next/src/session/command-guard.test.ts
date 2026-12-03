@@ -1,10 +1,26 @@
+import { relative } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 import {
   bitbucketReviewInputPath,
+  bitbucketReviewScratchDirectory,
   buildCommandGuardBashPermissions,
+  getCommandGuardPermissions,
   getCommandGuardPolicy,
+  matchesKiloPermissionPattern,
   resolveCommandGuardBashPermission,
 } from './command-guard.js';
+
+function effectiveEditDecision(
+  rules: Record<string, 'allow' | 'deny'>,
+  path: string
+): 'allow' | 'deny' | undefined {
+  let decision: 'allow' | 'deny' | undefined;
+  for (const [pattern, action] of Object.entries(rules)) {
+    if (matchesKiloPermissionPattern(path, pattern)) decision = action;
+  }
+  return decision;
+}
 
 describe('code-review command guard policy', () => {
   it('allows required review publication and remote refresh commands while denying repository mutation', () => {
@@ -427,6 +443,19 @@ describe('code-review command guard policy', () => {
     ]) {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
     }
+
+    const editPermissions = getCommandGuardPermissions(policy, '/tmp/worktree', reviewId)
+      .edit as Record<string, 'allow' | 'deny'>;
+    const scratchDirectory = bitbucketReviewScratchDirectory(reviewId);
+    expect(editPermissions).toEqual({
+      '*': 'deny',
+      [`${relative('/tmp/worktree', scratchDirectory)}/*`]: 'allow',
+      [`${scratchDirectory}/*`]: 'allow',
+    });
+    expect(effectiveEditDecision(editPermissions, inputPath)).toBe('allow');
+    expect(effectiveEditDecision(editPermissions, `${scratchDirectory}/probe.json`)).toBe('allow');
+    expect(effectiveEditDecision(editPermissions, '/tmp/worktree/src/widget.ts')).toBe('deny');
+    expect(effectiveEditDecision(editPermissions, '/tmp/bb-other/input.json')).toBe('deny');
 
     for (const command of [
       'env',

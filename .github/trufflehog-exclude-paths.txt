@@ -130,5 +130,5 @@ scripts/secrets-migration/batch-copy/vercel-export-build\.test\.mjs
 # code-reviews.test.ts and the synthetic webhook secret "fixture-webhook-secret"
 # in validate-link/route.test.ts. Earlier commits on the branch carry both
 # fixtures, so exclude the fixture paths so those commits do not fail the scan.
-apps/web/src/lib/code-reviews/db/code-reviews\.test\.ts
-apps/web/src/app/api/internal/work-grants/validate-link/route\.test\.ts
+^apps/web/src/lib/code-reviews/db/code-reviews\.test\.ts$
+^apps/web/src/app/api/internal/work-grants/validate-link/route\.test\.ts$

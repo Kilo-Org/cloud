@@ -87,6 +87,7 @@ import {
   parkLegacyBrowserVerification,
 } from '@/lib/auth/legacy-browser-attempt';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { OpenAiConnectSessionProof } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   authAuditCode,
@@ -1264,6 +1265,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
           authorize: credentials =>
             authorizeWithAudit('email', async () => {
               if (
+                utsBrowserSessionEnvironment() !== null &&
                 (await servesUtsBrowserSignIn((await headers()).get('cookie'))) &&
                 !legacyBrowserAttempt()?.original
               ) {
@@ -1302,7 +1304,12 @@ const authProviders = new Map<string, AuthProviderDefinition>(
           },
           authorize: credentials =>
             authorizeWithAudit('passkey', async subject => {
-              if (await servesUtsBrowserSignIn((await headers()).get('cookie'))) return null;
+              if (
+                utsBrowserSessionEnvironment() !== null &&
+                (await servesUtsBrowserSignIn((await headers()).get('cookie')))
+              ) {
+                return null;
+              }
               if (!credentials?.ticket) {
                 await recordCredentialsSignInFailure('passkey', 'missing_ticket');
                 return null;
@@ -1432,7 +1439,10 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         decision = { outcome: 'failure', failureReason };
       };
       const browserAttempt = legacyBrowserAttempt();
-      const utsBrowserSignIn = await servesUtsBrowserSignIn((await headers()).get('cookie'));
+      const utsBrowserSignIn =
+        utsBrowserSessionEnvironment() === null
+          ? false
+          : await servesUtsBrowserSignIn((await headers()).get('cookie'));
       const scopedOpenAi = account?.provider === 'openai' && utsBrowserSignIn;
       const openAiLink = scopedOpenAi ? browserAttempt?.openAiLink : undefined;
       const connectingOpenAi = openAiLink?.kind === 'connect';
@@ -2244,6 +2254,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (!account) throw new Error(`TRAP: No account found: ${trigger}`);
         if (
           account.provider === 'openai' &&
+          utsBrowserSessionEnvironment() !== null &&
           (await servesUtsBrowserSignIn((await headers()).get('cookie')))
         ) {
           throw new Error('ChatGPT sign-in requires the scoped browser handoff');

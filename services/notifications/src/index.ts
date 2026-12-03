@@ -306,9 +306,10 @@ async function internalAdmission(
 app.get(internalReceiver.metadataPath, c => {
   const gatewayEnv = gatewayReceiverEnv(c.env);
   if (gatewayEnv === null) {
-    return internalReceiver.protectedResourceMetadata(c.env) ?? c.notFound();
+    return internalReceiver.protectedResourceMetadata(webReceiverEnv(c.env)) ?? c.notFound();
   }
-  const webSts = internalCredentialAcceptance(c.env.INTERNAL_CREDENTIAL_ACCEPT)?.sts === true;
+  const webSts =
+    internalCredentialAcceptance(webReceiverEnv(c.env).INTERNAL_CREDENTIAL_ACCEPT)?.sts === true;
   const discovery = webSts ? combinedDiscovery : gatewayDiscovery;
   return discovery.protectedResourceMetadata(gatewayEnv) ?? c.notFound();
 });

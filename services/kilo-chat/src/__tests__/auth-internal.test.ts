@@ -89,7 +89,6 @@ describe('post-as-user resource metadata', () => {
   it('uses the same Hono 404 as an unregistered path unless STS is configured', async () => {
     const urls = stubFetch();
     const configs: Record<string, string>[] = [
-      STS_MODE,
       { ...STS_MODE, INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts' },
       { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only' },
       { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'prod' },

@@ -275,7 +275,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       auto_dismiss_enabled: true,
       auto_dismiss_confidence_threshold: 'high',
     } as never);
-    vi.mocked(setFindingPending).mockResolvedValue(undefined);
+    vi.mocked(setFindingPending).mockResolvedValue('written');
     vi.mocked(clearSupersededAnalysisStatus).mockResolvedValue(undefined);
     vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
     vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
@@ -493,19 +493,30 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
         )
       );
 
-    await expect(
-      startSecurityAnalysis(createParams(true, cloudAgentFetch as never))
-    ).resolves.toEqual({
+    const params = createParams(true, cloudAgentFetch as never);
+    params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH = 'sts';
+    params.lifecycleClaim.claimToken = crypto.randomUUID();
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
       started: true,
       triageOnly: false,
     });
 
     expect(triageSecurityFinding).not.toHaveBeenCalled();
-    expect(setFindingPending).toHaveBeenNthCalledWith(1, {}, finding.id, previousAnalysis);
+    expect(setFindingPending).toHaveBeenNthCalledWith(
+      1,
+      {},
+      params.lifecycleClaim,
+      previousAnalysis,
+      {
+        phase: 'reserve',
+        selector: 'sts',
+      }
+    );
     expect(setFindingPending).toHaveBeenNthCalledWith(
       2,
       {},
-      finding.id,
+      params.lifecycleClaim,
       expect.objectContaining({
         triage: existingTriage,
         findingDataSnapshot: expect.objectContaining({
@@ -515,12 +526,16 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
           repoFullName: 'kilo/repo',
           packageName: 'package-name',
         }),
-      })
+      }),
+      { phase: 'prepare' }
     );
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
       expect.objectContaining({
-        claim: expect.objectContaining({ source: 'manual', claimToken: 'manual-claim-token' }),
+        claim: expect.objectContaining({
+          source: 'manual',
+          claimToken: params.lifecycleClaim.claimToken,
+        }),
         outcome: {
           type: 'sandbox-running',
           cloudAgentSessionId: 'agent-session',
@@ -544,7 +559,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     });
 
     expect(triageSecurityFinding).toHaveBeenCalledTimes(1);
-    expect(setFindingPending).toHaveBeenCalledWith({}, finding.id, null);
+    expect(setFindingPending).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ findingId: finding.id }),
+      null,
+      { phase: 'reserve', selector: undefined }
+    );
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
       expect.objectContaining({

@@ -8,6 +8,7 @@ import {
   organization_memberships,
 } from '@kilocode/db/schema';
 import { and, asc, count, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
 import {
   AUTO_ANALYSIS_OWNER_CAP,
@@ -434,10 +435,8 @@ export async function prepareActiveAnalysisRestart(
   db: WorkerDb,
   params: { findingId: string; owner: QueueOwner; commandId: string }
 ): Promise<ActiveAnalysisRestartPreparation> {
-  // This release still writes the command-derived token. A redelivery recognises its own claim by
-  // that token or by its job id, and keeps whatever token the claim stored, so a later release may
-  // store a random token and still be rolled back to this one without losing redelivery.
-  const derivedClaimToken = `manual-restart:${params.commandId}`;
+  // The job ID identifies a redelivery. The claim is private and remains stable on replay,
+  // including for older rows whose stored claim was derived from the command ID.
   const jobId = `manual-restart:${params.commandId}`;
 
   return db.transaction(async tx => {
@@ -456,7 +455,6 @@ export async function prepareActiveAnalysisRestart(
       .limit(1);
     const queue = queueRows[0];
     if (!queue) return { status: 'no-op' };
-
     const findingRows = await tx
       .select({
         id: security_findings.id,
@@ -484,8 +482,8 @@ export async function prepareActiveAnalysisRestart(
 
     const storedToken = queue.claimToken;
     const ownClaim =
-      storedToken !== null && (storedToken === derivedClaimToken || queue.claimedByJobId === jobId);
-    const claimToken = ownClaim ? storedToken : derivedClaimToken;
+      storedToken !== null && (storedToken === jobId || queue.claimedByJobId === jobId);
+    const claimToken = ownClaim ? storedToken : crypto.randomUUID();
     if (ownClaim) {
       if (queue.status === 'running' || finding.analysisStatus === 'running') {
         return { status: 'launch-started' };
@@ -797,29 +795,79 @@ export async function tryAcquireAnalysisStartLease(
 
 export async function setFindingPending(
   db: WorkerDb,
-  findingId: string,
-  analysis: SecurityFindingAnalysis | null
-): Promise<void> {
-  await db
-    .update(security_findings)
-    .set({
-      analysis_status: 'pending',
-      analysis_error: null,
-      analysis: analysis ? sql`${JSON.stringify(analysis)}::jsonb` : null,
-      analysis_completed_at: null,
-      session_id: null,
-      cli_session_id: null,
-      updated_at: sql`now()`.mapWith(String),
-    })
-    .where(
-      and(
-        eq(security_findings.id, findingId),
-        or(
-          isNull(security_findings.ignored_reason),
-          not(like(security_findings.ignored_reason, 'superseded:%'))
+  claim: { findingId: string; claimToken: string },
+  analysis: SecurityFindingAnalysis | null,
+  options: { phase: 'reserve' | 'prepare'; selector?: string }
+): Promise<'written' | 'stale' | 'invalid-selector'> {
+  // The private claim must never be stored on the public finding.
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(claim.claimToken));
+  const attempt = Array.from(new Uint8Array(digest), byte =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+  return db.transaction(async tx => {
+    const [queue] = await tx
+      .select({ id: security_analysis_queue.id })
+      .from(security_analysis_queue)
+      .where(
+        and(
+          eq(security_analysis_queue.finding_id, claim.findingId),
+          eq(security_analysis_queue.claim_token, claim.claimToken),
+          eq(security_analysis_queue.queue_status, 'pending')
         )
       )
+      .for('update');
+    if (!queue) return 'stale';
+    const guard = and(
+      eq(security_findings.id, claim.findingId),
+      or(
+        isNull(security_findings.analysis_status),
+        eq(security_findings.analysis_status, 'pending')
+      ),
+      or(
+        isNull(security_findings.ignored_reason),
+        not(like(security_findings.ignored_reason, 'superseded:%'))
+      )
     );
+    const [finding] = await tx
+      .select({
+        attempt: sql<string | null>`${security_findings.analysis}->>'resultReadAttempt'`,
+        mode: sql<string | null>`${security_findings.analysis}->>'resultReadAuth'`,
+      })
+      .from(security_findings)
+      .where(guard)
+      .for('update');
+    if (!finding) return 'stale';
+    const pinned = finding.attempt === attempt;
+    if (pinned && finding.mode === 'invalid') return 'invalid-selector';
+    if (pinned && options.phase === 'reserve') return 'written';
+    if (!pinned && options.phase === 'prepare') return 'stale';
+    const selector = options.selector;
+    let mode = finding.mode;
+    if (!pinned) {
+      if (selector === 'sts') {
+        mode = z.uuidv4().safeParse(claim.claimToken).success ? 'sts' : null;
+      } else {
+        // Commit an invalid decision under the same locks as a valid pin. No
+        // replay may launch this claim while its failure is being settled.
+        mode =
+          selector === undefined || selector === '' || selector === 'legacy' ? null : 'invalid';
+      }
+    }
+    const pin = { resultReadAttempt: attempt, resultReadAuth: mode ?? undefined };
+    await tx
+      .update(security_findings)
+      .set({
+        analysis_status: 'pending',
+        analysis_error: null,
+        analysis: sql`${JSON.stringify({ ...analysis, ...pin })}::jsonb`,
+        analysis_completed_at: null,
+        session_id: null,
+        cli_session_id: null,
+        updated_at: sql`now()`.mapWith(String),
+      })
+      .where(guard);
+    return mode === 'invalid' ? 'invalid-selector' : 'written';
+  });
 }
 
 /**
@@ -845,6 +893,7 @@ export async function clearSupersededAnalysisStatus(
     .where(
       and(
         eq(security_findings.id, params.findingId),
+        like(security_findings.ignored_reason, 'superseded:%'),
         inArray(security_findings.analysis_status, ['pending', 'running']),
         sql`EXISTS (
           SELECT 1

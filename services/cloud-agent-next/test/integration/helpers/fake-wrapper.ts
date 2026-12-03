@@ -4,6 +4,8 @@ import {
   RUNTIME_INSTRUCTIONS_VERSION,
   RUNTIME_WEB_SEARCH_HEADER,
   RUNTIME_WEB_SEARCH_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
   WORKTREE_RUNTIME_HEADER,
@@ -28,6 +30,8 @@ export type FakeWrapperConnectInput = {
   workspaceConfiguration?: boolean;
   runtimeInstructions?: boolean;
   runtimeWebSearch?: boolean;
+  /** Advertise review-publication target support on the upgrade. */
+  reviewPublication?: boolean;
   /** Raw `x-kilo-runtime-harness` value, so a test can also send an unknown one. */
   runtimeHarness?: string;
   kiloCliVersion?: string;
@@ -112,6 +116,9 @@ export class FakeWrapper {
           : {}),
         ...(input.runtimeWebSearch
           ? { [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION }
+          : {}),
+        ...(input.reviewPublication
+          ? { [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION }
           : {}),
         ...(input.runtimeHarness === undefined
           ? {}

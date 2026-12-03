@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
@@ -35,7 +36,9 @@ function encryptedPatFixture() {
     crypto: new GitLabCredentialCrypto({
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
-      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
+      STS: testSts({
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
+      }),
     }),
     tokenEncrypted: encryptKeyedEnvelope(
       'glpat-secret',
@@ -65,7 +68,9 @@ function encryptedOAuthFixture() {
     crypto: new GitLabCredentialCrypto({
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
-      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
+      STS: testSts({
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
+      }),
     }),
     tokenEncrypted: encryptKeyedEnvelope(
       'oauth-access-secret',
@@ -94,7 +99,9 @@ function encryptedProjectTokenFixture() {
     crypto: new GitLabCredentialCrypto({
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
-      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
+      STS: testSts({
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
+      }),
     }),
     tokenEncrypted: encryptKeyedEnvelope(
       'glpat-project-secret',

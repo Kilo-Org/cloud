@@ -108,7 +108,8 @@ describe('bounded spending provider enforcement', () => {
   function attempt(
     providerId: string,
     userByok: BYOKResult[] | null,
-    availableBalanceMicrodollars = 2_000_000
+    availableBalanceMicrodollars = 2_000_000,
+    isFree = false
   ) {
     jest.mocked(upstreamRequest).mockResolvedValue({
       type: 'success',
@@ -117,7 +118,7 @@ describe('bounded spending provider enforcement', () => {
     return sendUpstreamAttempt({
       dataRegion: null,
       upstreamDurationBudgetMs,
-      providerContext: { provider: { type: providerId }, userByok } as never,
+      providerContext: { provider: { type: providerId }, userByok, isFree } as never,
       requestedModel: model.id,
       request: {
         kind: 'chat_completions',
@@ -165,6 +166,13 @@ describe('bounded spending provider enforcement', () => {
       });
     }
     expect(upstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('applies no debit limit to a free route, which Kilo never debits', async () => {
+    const result = await attempt('vercel', null, 0, true);
+
+    expect(result.type).toBe('success');
+    expect(upstreamRequest).toHaveBeenCalledTimes(1);
   });
 
   it('caps an OpenRouter attempt at the cheaper picker route price', async () => {

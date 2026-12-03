@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrizzleClient } from '@kilocode/db/client';
@@ -100,12 +101,14 @@ describe.skipIf(!databaseUrl)(
         HYPERDRIVE: { connectionString: databaseUrl },
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_CLIENT_ID: 'synthetic-client',
-        GITHUB_APP_CLIENT_SECRET: 'synthetic-secret',
+        STS: testSts({
+          GITHUB_APP_CLIENT_SECRET: 'synthetic-secret',
+          SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+          USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
+        }),
         GITHUB_APP_BOT_USER_ID: '123',
-        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
         USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'test',
         USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(keys.publicKey).toString('base64'),
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
       } as unknown as CloudflareEnv;
       service = new GitTokenRPCEntrypoint({} as ExecutionContext, configuration);
       authorizationService = new GitHubUserAuthorizationService(configuration);

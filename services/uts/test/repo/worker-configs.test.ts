@@ -297,14 +297,15 @@ describe('the TicketRedeemer entrypoint', () => {
       expect.stringContaining('only the feed Worker may'),
       expect.stringContaining('only the feed Worker may'),
     ]);
+    const withPreview = cloudAgent(redeemer('uts'), redeemer('uts-local'));
     expect(
       workerConfigProblems([
-        consumer(
-          { name: 'cloud-agent-next', previews: { services: [redeemer('uts')] } },
-          CLOUD_AGENT
-        ),
+        parseWorkerConfig(CLOUD_AGENT, {
+          ...withPreview.config,
+          previews: { services: [redeemer('uts')] },
+        }),
       ])
-    ).toEqual([expect.stringContaining('only the feed Worker may')]);
+    ).toEqual([expect.stringContaining('previews: UTS_TICKET_REDEEMER binds the UTS mint Worker')]);
     expect(workerConfigProblems([cloudAgent(redeemer('uts-local'), redeemer('uts'))])).toEqual([
       expect.stringContaining('binds uts-local; this block must bind uts'),
       expect.stringContaining('binds uts; this block must bind uts-local'),
@@ -331,8 +332,58 @@ describe('the TicketRedeemer entrypoint', () => {
         ),
       ])
     ).toEqual([
+      expect.stringContaining('(top level): binds UTS_TICKET_REDEEMER at TicketRedeemer 0 times'),
+      expect.stringContaining('(env.dev): binds UTS_TICKET_REDEEMER at TicketRedeemer 0 times'),
       expect.stringContaining('only the feed Worker may'),
       expect.stringContaining('only the feed Worker may'),
+    ]);
+  });
+
+  it('fails Cloud Agent Next when a block renames, drops or repeats the redeemer binding', () => {
+    expect(
+      workerConfigProblems([
+        cloudAgent({ ...redeemer('uts'), binding: 'UTS_REDEEMER' }, redeemer('uts-local')),
+      ])
+    ).toEqual([
+      expect.stringContaining('(top level): binds UTS_TICKET_REDEEMER at TicketRedeemer 0 times'),
+      expect.stringContaining(
+        'UTS_REDEEMER binds TicketRedeemer; name the binding UTS_TICKET_REDEEMER'
+      ),
+    ]);
+    expect(
+      workerConfigProblems([
+        consumer(
+          {
+            name: 'cloud-agent-next',
+            services: [redeemer('uts')],
+            env: { dev: { name: 'cloud-agent-next-dev', services: [] } },
+          },
+          CLOUD_AGENT
+        ),
+      ])
+    ).toEqual([
+      expect.stringContaining('(env.dev): binds UTS_TICKET_REDEEMER at TicketRedeemer 0 times'),
+    ]);
+    expect(
+      workerConfigProblems([
+        consumer({ name: 'cloud-agent-next', services: [redeemer('uts')] }, CLOUD_AGENT),
+      ])
+    ).toEqual([
+      expect.stringContaining('(env.dev): binds UTS_TICKET_REDEEMER at TicketRedeemer 0 times'),
+    ]);
+    expect(
+      workerConfigProblems([
+        consumer(
+          {
+            name: 'cloud-agent-next',
+            services: [redeemer('uts'), redeemer('uts')],
+            env: { dev: { name: 'cloud-agent-next-dev', services: [redeemer('uts-local')] } },
+          },
+          CLOUD_AGENT
+        ),
+      ])
+    ).toEqual([
+      expect.stringContaining('(top level): binds UTS_TICKET_REDEEMER at TicketRedeemer 2 times'),
     ]);
   });
 });

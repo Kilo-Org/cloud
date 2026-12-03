@@ -61,10 +61,14 @@ export const MINT_ENTRYPOINTS: readonly string[] = [
 /** The one mint entrypoint a ticket-taking service binds; it answers `redeem` and nothing else. */
 export const TICKET_REDEEMER_ENTRYPOINT = 'TicketRedeemer';
 
+/** The binding name the Cloud Agent Worker reads the redeemer from (`Env.UTS_TICKET_REDEEMER`). */
+export const TICKET_REDEEMER_BINDING = 'UTS_TICKET_REDEEMER';
+
 /**
  * The configs that bind `TicketRedeemer`, with the mint deployment each Wrangler block binds and
  * the caller it names; the caller is listed in `TICKET_REDEEMERS` (src/tickets/routes.ts) for the
- * same environment. A block not listed here binds no redeemer.
+ * same environment. Each listed block binds it exactly once as `TICKET_REDEEMER_BINDING`, since
+ * the Worker refuses every UTS ticket without it; a block not listed here binds no redeemer.
  */
 export const TICKET_REDEEMER_BINDINGS: ReadonlyMap<
   string,
@@ -432,6 +436,9 @@ function ticketRedeemerProblems(path: string, block: Block, binding: ServiceBind
     return [`${where} binds the UTS mint Worker ${binding.service}; only the feed Worker may`];
   }
   const problems: string[] = [];
+  if (binding.binding !== TICKET_REDEEMER_BINDING) {
+    problems.push(`${where} binds TicketRedeemer; name the binding ${TICKET_REDEEMER_BINDING}`);
+  }
   if (binding.service !== expected.service) {
     problems.push(`${where} binds ${binding.service}; this block must bind ${expected.service}`);
   }
@@ -446,6 +453,27 @@ function ticketRedeemerProblems(path: string, block: Block, binding: ServiceBind
     );
   }
   return problems;
+}
+
+/** Each block `TICKET_REDEEMER_BINDINGS` lists binds the redeemer exactly once, by its name. */
+function ticketRedeemerPresenceProblems(worker: WorkerConfig): string[] {
+  const listed = TICKET_REDEEMER_BINDINGS.get(worker.path);
+  if (listed === undefined) return [];
+  const blocks = blocksOf(worker).filter(block => !block.preview);
+  return [...listed.keys()].flatMap(env => {
+    const where = `${worker.path} (${env === null ? 'top level' : `env.${env}`})`;
+    const block = blocks.find(candidate => candidate.env === env);
+    const bound = (block?.bindings.services ?? []).filter(
+      binding =>
+        binding.binding === TICKET_REDEEMER_BINDING &&
+        binding.entrypoint === TICKET_REDEEMER_ENTRYPOINT
+    );
+    return bound.length === 1
+      ? []
+      : [
+          `${where}: binds ${TICKET_REDEEMER_BINDING} at TicketRedeemer ${bound.length} times; expected once`,
+        ];
+  });
 }
 
 /**
@@ -515,6 +543,7 @@ function routeProblems(path: string, block: Block): string[] {
 export function workerConfigProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
   for (const worker of configs) {
+    problems.push(...ticketRedeemerPresenceProblems(worker));
     for (const block of blocksOf(worker)) {
       problems.push(...durableObjectProblems(worker.path, block));
       problems.push(...serviceBindingProblems(worker.path, block));

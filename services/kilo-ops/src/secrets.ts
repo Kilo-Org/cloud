@@ -1,5 +1,3 @@
-import { timingSafeEqual } from 'node:crypto';
-import { Buffer } from 'node:buffer';
 import {
   createWorkerSecrets,
   type BundleBinding,
@@ -142,86 +140,5 @@ export async function readSecretState(
       err instanceof Error ? err.message : err
     );
     return { state: 'failed' };
-  }
-}
-
-type SecretsCompareEnv = KiloOpsSecretsEnv & { SECRETS_COMPARE_ENABLED?: string };
-type Comparison = 'match' | 'mismatch' | 'unproven';
-
-export const SECRETS_COMPARE_EVENT = 'kilo_ops_secrets_compare';
-const SECRETS_COMPARE_DEADLINE_MS = 25_000;
-const COMPARED_NAMES = Object.keys(BINDINGS) as KiloOpsSecretName[];
-
-// One deadline-bounded comparison per isolate, admitted only by trusted application paths.
-export function createSecretsComparison() {
-  let started = false;
-  return {
-    shouldCompare(env: SecretsCompareEnv): boolean {
-      return !started && env.SECRETS_COMPARE_ENABLED === 'true';
-    },
-    admitted(
-      env: SecretsCompareEnv,
-      ctx: SecretsExecutionContext | undefined,
-      route: 'grafana'
-    ): void {
-      if (started || env.SECRETS_COMPARE_ENABLED !== 'true' || ctx === undefined) return;
-      let source: SecretsSource;
-      try {
-        source = secretsSource(env);
-      } catch {
-        return;
-      }
-
-      // Do not start any comparator reads unless the invocation accepted the lifetime work.
-      const gate = Promise.withResolvers<boolean>();
-      const work = gate.promise.then(async registered => {
-        if (!registered) return;
-        for (const line of await compareAll(env, source, route)) {
-          console.log(SECRETS_COMPARE_EVENT, line);
-        }
-      });
-      try {
-        ctx.waitUntil(work);
-      } catch {
-        gate.resolve(false);
-        return;
-      }
-      started = true;
-      gate.resolve(true);
-    },
-  };
-}
-
-export const secretsComparison = createSecretsComparison();
-
-async function compareAll(env: SecretsCompareEnv, source: SecretsSource, route: string) {
-  const deadline = Promise.withResolvers<Comparison>();
-  const handle = setTimeout(() => deadline.resolve('unproven'), SECRETS_COMPARE_DEADLINE_MS);
-  try {
-    return await Promise.all(
-      COMPARED_NAMES.map(async secret => {
-        const result = await Promise.race([compareName(env, secret), deadline.promise]);
-        return { route, secret, source, result };
-      })
-    );
-  } finally {
-    clearTimeout(handle);
-  }
-}
-
-async function compareName(env: SecretsCompareEnv, name: KiloOpsSecretName): Promise<Comparison> {
-  try {
-    if (env.STS === undefined) return 'unproven';
-    // The comparator already owns the invocation lifetime; avoid a second waitUntil.
-    const [stored, bundled] = await Promise.all([
-      readLegacySecret(env, name),
-      readBundleSecret(env.STS, name),
-    ]);
-    if (!stored || !bundled) return 'unproven';
-    const left = Buffer.from(stored);
-    const right = Buffer.from(bundled);
-    return left.length === right.length && timingSafeEqual(left, right) ? 'match' : 'mismatch';
-  } catch {
-    return 'unproven';
   }
 }

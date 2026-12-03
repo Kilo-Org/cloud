@@ -16,6 +16,7 @@ import type { UtsSignerDO } from './dos/UtsSignerDO';
 import type { UtsFeedDO } from './feed/UtsFeedDO';
 import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
+import type { PrincipalMintBinding } from './workflow-grants/security-principal';
 
 const HostSchema = z
   .string()
@@ -48,6 +49,8 @@ const EnvVarsSchema = z
       .optional(),
     /** Registers the released extension builds' callbacks (design 5.5). Off unless `on`. */
     UTS_EXTENSION_RELEASE_CLIENT: z.enum(['on', 'off']).optional(),
+    /** Admits the extension's selected-organization Cloud Agent grant. Off unless `on`. */
+    UTS_EXTENSION_SELECTED_ORG: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -127,6 +130,8 @@ export type UtsConfig = {
   extensionRedirectUris?: readonly string[];
   /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
   extensionReleaseClient: boolean;
+  /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
+  extensionSelectedOrg?: true;
   /** When enabled, unknown subjects cannot attach or create. A missing Web origin fails closed. */
   guidedMigration?: { webOrigin: string | null };
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
@@ -150,6 +155,8 @@ export type Env = {
   UTS_EXTENSION_REDIRECT_URIS?: string;
   /** `on` registers the released extension builds' callbacks; absent is off. */
   UTS_EXTENSION_RELEASE_CLIENT?: string;
+  /** `on` admits the extension's selected-organization Cloud Agent grant; absent is off. */
+  UTS_EXTENSION_SELECTED_ORG?: string;
   /** Required in staging and production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
@@ -180,6 +187,11 @@ export type Env = {
   UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
+  UTS_WORK_SOURCES?: string;
+  UTS_SECURITY_WORK_GRANTS?: string;
+  UTS_BOT_RUNTIME_DELEGATIONS?: string;
+  STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
   UTS_SANDBOX_GRANT_ROUTES?: string;
   /** `on` serves the runtime Session Ingest mint (src/session-ingest-runtime/); else 404. */
@@ -306,6 +318,7 @@ export function readConfig(env: Env): UtsConfig {
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
     extensionReleaseClient: vars.UTS_EXTENSION_RELEASE_CLIENT === 'on',
+    ...(vars.UTS_EXTENSION_SELECTED_ORG === 'on' ? { extensionSelectedOrg: true as const } : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

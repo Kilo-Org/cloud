@@ -1263,7 +1263,7 @@ describe('/api/trpc without any credential', () => {
 
   test.each([
     ['the default mode', 'legacy-only', 'user.getMe'],
-    ['a procedure that did not opt in', 'legacy-and-uts', 'user.getProfileLinks'],
+    ['a procedure that did not opt in', 'legacy-and-uts', 'factory.uiAccess'],
   ])('%s keeps the 401 without a challenge', async (_label, mode, path) => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
 
@@ -1320,7 +1320,7 @@ describe('/api/trpc with a legacy token', () => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-    const response = await trpcBatch(['user.getProfileLinks'], await legacyToken(user));
+    const response = await trpcBatch(['factory.uiAccess'], await legacyToken(user));
 
     expect(response.status).toBe(200);
   });

@@ -275,6 +275,7 @@ describe('the mobile session scope allow-list', () => {
       policyFor(['modelPreferences.get'], 'query', KILO_API_UTS_SCOPES.modelPreferencesRead)
     ).toEqual({
       scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+      allowedClients: ['kilo-extension'],
     });
   });
 

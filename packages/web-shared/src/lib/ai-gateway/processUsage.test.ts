@@ -2461,14 +2461,8 @@ describe('logMicrodollarUsage', () => {
     const usage = { ...core, kilo_user_id: user.id, organization_id: organization.id, cost: 400 };
     const requestId = 'req-org-usage-lock-order';
 
-    let releaseBlocker = () => {};
-    const blockerReleased = new Promise<void>(resolve => {
-      releaseBlocker = resolve;
-    });
-    let reportBlockerPid = (_pid: number) => {};
-    const blockerPid = new Promise<number>(resolve => {
-      reportBlockerPid = resolve;
-    });
+    const blockerReleased = Promise.withResolvers<void>();
+    const blockerPid = Promise.withResolvers<number>();
     const blocker = db.transaction(async tx => {
       const { rows } = await tx.execute<{ pid: number }>(sql`
         SELECT pg_backend_pid() AS pid
@@ -2477,27 +2471,39 @@ describe('logMicrodollarUsage', () => {
         FOR UPDATE
       `);
       assert.ok(rows[0]);
-      reportBlockerPid(rows[0].pid);
-      await blockerReleased;
+      blockerPid.resolve(rows[0].pid);
+      await blockerReleased.promise;
+    });
+    const blockerFinished = blocker.then(() => {
+      throw new Error('the blocker transaction finished before the lock-order check');
     });
 
+    type WaitingWriter = { pid: number; query: string };
+    let stopPolling = false;
+    let polling: Promise<WaitingWriter> | undefined;
     let write: ReturnType<typeof insertUsageRecord> | undefined;
     try {
-      const pid = await blockerPid;
+      const pid = await Promise.race([blockerPid.promise, blockerFinished]);
       write = insertUsageRecord(usage, metadata, {
         request_id: requestId,
         payload: { requestId, accountId: `user:${user.id}`, costMicrodollars: usage.cost },
       });
-
-      let waiting: { pid: number; query: string } | undefined;
-      for (let attempt = 0; attempt < 400 && !waiting; attempt++) {
-        const { rows } = await db.execute<{ pid: number; query: string }>(sql`
-          SELECT pid, query FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))
-        `);
-        waiting = rows[0];
-        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
-      }
-      assert.ok(waiting, 'the usage write never waited on the held organization_user_usage row');
+      const writerFinished = write.then(result => {
+        assert.ok(result, 'the usage write failed before the lock-order check');
+        throw new Error('the usage write finished without waiting on the held member row');
+      });
+      polling = (async () => {
+        const deadline = performance.now() + 2_000;
+        while (!stopPolling && performance.now() < deadline) {
+          const { rows } = await db.execute<WaitingWriter>(sql`
+            SELECT pid, query FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))
+          `);
+          if (rows[0]) return rows[0];
+          if (!stopPolling) await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        throw new Error('the usage write never waited on the held organization_user_usage row');
+      })();
+      const waiting = await Promise.race([polling, blockerFinished, writerFinished]);
 
       // Relation locks last until COMMIT, so they show which writes this transaction already ran.
       const { rows: held } = await db.execute<{ relation: string }>(sql`
@@ -2521,10 +2527,12 @@ describe('logMicrodollarUsage', () => {
         )
       );
     } finally {
-      releaseBlocker();
-      await blocker;
+      stopPolling = true;
+      blockerReleased.resolve();
+      await Promise.allSettled([blocker, write, polling]);
     }
 
+    await blocker;
     await expect(write).resolves.toMatchObject({ usageId: usage.id, wasRedelivery: false });
     const { rows: versions } = await db.execute<{ source: string; xmin: string }>(sql`
       SELECT 'usage' AS source, xmin::text FROM microdollar_usage WHERE id = ${usage.id}

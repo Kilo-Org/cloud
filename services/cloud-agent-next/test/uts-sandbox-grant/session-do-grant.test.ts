@@ -14,8 +14,8 @@ import {
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import { decodeJwt } from 'jose';
-import { describe, expect, it, vi } from 'vitest';
-import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { openMessages } from '../../src/control-plane/session/messages.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
@@ -314,6 +314,8 @@ async function launchThroughSandbox() {
 }
 
 describe('C5 sandbox grant through the Session DO', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('issues at allocation, serves only the gateway from the grant, supersedes, and ends on stop with retry', async () => {
     const { stub, peer, state } = await launch();
 
@@ -1005,24 +1007,20 @@ describe('C5 sandbox grant through the Session DO', () => {
     // Hold the Session DO's announcement handling, and count the mints it is asked for.
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const mints: string[] = [];
-    await runInDurableObject(session, instance => {
-      const announce = instance.onRestartedAttempt.bind(instance);
-      const issue = instance.issueRuntimeCredentialProxyGrant.bind(instance);
-      Object.defineProperty(instance, 'onRestartedAttempt', {
-        value: async (input: Parameters<typeof announce>[0]) => {
-          await held;
-          return announce(input);
-        },
-        configurable: true,
-      });
-      Object.defineProperty(instance, 'issueRuntimeCredentialProxyGrant', {
-        value: async (...args: Parameters<typeof issue>) => {
-          mints.push(args[1]?.attemptId ?? 'none');
-          return issue(...args);
-        },
-        configurable: true,
-      });
-    });
+    const announce = SandboxSessionV2.prototype.onRestartedAttempt;
+    const issue = SandboxSessionV2.prototype.issueRuntimeCredentialProxyGrant;
+    vi.spyOn(SandboxSessionV2.prototype, 'onRestartedAttempt').mockImplementation(
+      async function (this: SandboxSessionV2, input) {
+        await held;
+        return announce.call(this, input);
+      }
+    );
+    vi.spyOn(SandboxSessionV2.prototype, 'issueRuntimeCredentialProxyGrant').mockImplementation(
+      async function (this: SandboxSessionV2, fenceArg, issuance) {
+        mints.push(issuance?.attemptId ?? 'none');
+        return issue.call(this, fenceArg, issuance);
+      }
+    );
 
     first.close();
     const restarted = await FakeWrapper.connect({ sandboxId, credential });

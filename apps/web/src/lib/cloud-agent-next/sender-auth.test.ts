@@ -11,6 +11,7 @@ import type * as ContainerBilling from '@/lib/cloud-agent/compute-billing-mode';
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),
+  stsServiceTokenFrom: jest.fn(),
   stsTokenFailure: () => ({ errorName: 'FixtureMintFailure' }),
 }));
 jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
@@ -41,6 +42,11 @@ function harness(overrides: Record<string, string | undefined> = {}) {
       .stsServiceToken
   );
   mint.mockImplementation(async (_environment, request: ServiceTokenRequest) => request.scope);
+  const mintFrom = jest.mocked(
+    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens')
+      .stsServiceTokenFrom
+  );
+  mintFrom.mockImplementation(async (_issuer, request: ServiceTokenRequest) => request.scope);
   const legacyRead = jest.mocked(
     jest.requireMock<typeof LegacyCredential>('@kilocode/web-shared/lib/internal-api-secret')
       .readInternalApiSecret
@@ -49,7 +55,7 @@ function harness(overrides: Record<string, string | undefined> = {}) {
   const fetch = jest.spyOn(globalThis, 'fetch');
   const { CloudAgentNextClient } = jest.requireActual<typeof Trpc>('./cloud-agent-client');
   const internal = jest.requireActual<typeof Internal>('./cloud-agent-internal-api');
-  return { mint, legacyRead, fetch, CloudAgentNextClient, internal };
+  return { mint, mintFrom, legacyRead, fetch, CloudAgentNextClient, internal };
 }
 
 afterEach(() => {
@@ -137,6 +143,90 @@ describe('Cloud Agent Next Web sender', () => {
     expect(request.headers.get(skipHeader)).toBeNull();
     expect(request.headers.get(bypassHeader)).toBeNull();
     expect(mint).toHaveBeenCalledTimes(1);
+  });
+
+  it('mints the exact prepare scope from the pinned local STS issuer to the pinned loopback Worker in development', async () => {
+    const { mint, mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    fetch.mockResolvedValue(Response.json({ result: { data: {} } }));
+    await prepare(new CloudAgentNextClient(userBearer, { delegatedAuthority: true }));
+    const request = wireRequest(fetch);
+    expect(`${new URL(request.url).origin}${new URL(request.url).pathname}`).toBe(
+      'http://localhost:8794/trpc/prepareSession'
+    );
+    expect(request.redirect).toBe('error');
+    expect(request.headers.get(actionHeader)).toBe('Bearer cloud-agent-next:session.prepare');
+    expect(request.headers.get('x-internal-api-key')).toBeNull();
+    // The isolated dev-stack grant: the local `web` identity at exactly
+    // LOCAL_STS_ISSUER holds cloud-agent-next:session.prepare (the hosted
+    // staging policy and the production grant stay untouched).
+    expect(mintFrom.mock.calls).toEqual([
+      [
+        'http://localhost:8825',
+        { audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' },
+      ],
+    ]);
+    expect(mint).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'any Worker other than the pinned loopback origin',
+      'http://localhost:8825',
+      'http://localhost:9999',
+    ],
+    [
+      'any STS origin other than the pinned local issuer',
+      'http://localhost:8790',
+      'http://localhost:8794',
+    ],
+    ['a 127.0.0.1 spelling of the local issuer', 'http://127.0.0.1:8825', 'http://localhost:8794'],
+  ])('refuses development STS to %s', async (_label, stsUrl, workerUrl) => {
+    const { mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: stsUrl,
+      CLOUD_AGENT_NEXT_API_URL: workerUrl,
+    });
+    await expect(new CloudAgentNextClient(userBearer).health()).rejects.toThrow();
+    expect(mintFrom).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses the local STS path when Vercel env labels are set, even to development', async () => {
+    const { mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: undefined,
+      VERCEL_ENV: 'development',
+      VERCEL_TARGET_ENV: 'development',
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    await expect(new CloudAgentNextClient(userBearer).health()).rejects.toThrow();
+    expect(mintFrom).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses the local STS path on Vercel (VERCEL=1) even with both env labels absent', async () => {
+    const { mint, mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: '1',
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    await expect(new CloudAgentNextClient(userBearer).health()).rejects.toThrow();
+    expect(mint).not.toHaveBeenCalled();
+    expect(mintFrom).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('keeps tRPC legacy independently of the HTTP switch', async () => {

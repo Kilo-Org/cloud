@@ -36,6 +36,7 @@ import {
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   runHeldWebAuthorityMutation,
@@ -407,7 +408,7 @@ async function verifyRegistrationWithAuthorization(
 
   const { credential, credentialDeviceType, credentialBackedUp, aaguid } = registrationInfo;
 
-  return db.transaction(async tx => {
+  return withWebAuthorityWriter(async tx => {
     const [owner] = await tx
       .select({ web_session_pepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)
@@ -880,7 +881,7 @@ export async function deletePasskey(
     return deleted ?? null;
   }
   return webAuthorityEnabled() && !('rollback' in fromDb)
-    ? fromDb.transaction(remove)
+    ? withWebAuthorityWriter(remove, { database: fromDb })
     : remove(fromDb);
 }
 

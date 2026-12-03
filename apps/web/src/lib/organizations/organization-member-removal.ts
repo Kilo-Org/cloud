@@ -8,7 +8,7 @@ import {
   organization_memberships,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { sql } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
@@ -20,6 +20,7 @@ import {
   enqueueUserAuthorities,
   membershipAuthorityEvent,
   userAuthorityActor,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -163,7 +164,7 @@ export async function removeUserFromOrganization(
             return { value, effects: value.rowCount === 1 ? [effect] : [] };
           },
         })) ?? { rowCount: 0 })
-      : await db.transaction(run);
+      : await withWebAuthorityWriter(run);
 
   // Session access invalidation is a best-effort network call and must not run
   // inside a caller-provided transaction; the caller handles it after commit.

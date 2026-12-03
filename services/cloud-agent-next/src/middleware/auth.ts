@@ -373,6 +373,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
       return next();
     }
     const cloudAgentAuthorityAllowed =
+      (c.env.UTS_WORKSPACE_SIDEBAR_ACCEPT === 'true' &&
+        c.req.method === 'POST' &&
+        pathname === '/trpc/authorizeWorkspaceSidebar' &&
+        url.search === '') ||
       procedureName === 'prepareSession' ||
       (procedureName !== null && isCloudAgentManagementPath(procedureName));
     let result: Awaited<ReturnType<typeof validateKiloToken>>;

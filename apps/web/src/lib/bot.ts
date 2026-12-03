@@ -1,12 +1,4 @@
-import {
-  Chat,
-  Message,
-  ThreadImpl,
-  type Adapter,
-  type SerializedThread,
-  type StateAdapter,
-  type Thread,
-} from 'chat';
+import { Chat, Message, ThreadImpl, type Adapter, type SerializedThread, type Thread } from 'chat';
 import type { GitHubAdapter } from '@chat-adapter/github';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';
@@ -19,16 +11,10 @@ import {
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
-import { createChatState } from '@/lib/bot/state';
+import { getBotState } from '@/lib/bot/state';
 import { botPlatformLoaders, requireBotPlatformName, type BotPlatform } from '@/lib/bot/platforms';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
-
-let chatState: StateAdapter | undefined;
-
-export function getBotState(): StateAdapter {
-  return (chatState ??= createChatState());
-}
 
 function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatform: BotPlatform) {
   const chatBot = new Chat({

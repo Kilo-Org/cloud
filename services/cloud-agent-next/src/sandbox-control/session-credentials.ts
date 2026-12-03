@@ -1,3 +1,5 @@
+import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
+import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
 import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
 import jwt from 'jsonwebtoken';
@@ -40,6 +42,7 @@ import {
   runtimeCredentialProxyFacadeBaseUrl,
 } from '../runtime-credential-proxy.js';
 import { CONTROL_RUNTIME_RESERVED_ENV_VARS } from '../shared/runtime-environment.js';
+import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../shared/credential-upgrade.js';
 import type { GitHubReviewTarget } from '../shared/github-review-target.js';
 import {
@@ -144,7 +147,7 @@ const capabilitySchema = cachedCapabilitySchema(hasCurrentCapabilityPrefix);
 const legacyKiloCapabilitySchema = cachedCapabilitySchema(credential =>
   credential.startsWith(LEGACY_CAPABILITY_PREFIX.kilo)
 );
-const repositorySchema = z.discriminatedUnion('type', [
+export const repositorySchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('github'),
@@ -182,7 +185,7 @@ const repositorySchema = z.discriminatedUnion('type', [
     })
     .strict(),
 ]);
-const scmSchema = z
+export const scmSchema = z
   .object({
     purpose: z.enum(['github', 'gitlab', 'bitbucket']),
     alias: tokenSchema.optional(),
@@ -885,13 +888,23 @@ async function assertHostedGitHubRepositoryAccess(input: {
     fail(primary.fullName, 'repository_unavailable');
 }
 
-async function refreshScmCapability(
-  env: CredentialEnv,
-  grant: SessionCredentialGrant,
+/** Discard cached authority while preserving the alias and pinned SCM identity. */
+function withoutCachedScmCapability(scm: ScmGrant | undefined): ScmGrant | undefined {
+  return scm ? { ...scm, capability: undefined } : undefined;
+}
+
+/**
+ * Returns `existingScm` unchanged while its cached capability is current for this container
+ * (a GitHub grant must also record its app type).
+ * Otherwise issues a new capability and keeps the existing alias and pinned SCM identity.
+ * To force a renewal, pass the grant without its capability (`withoutCachedScmCapability`).
+ */
+export async function refreshScmCapability(
+  env: Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>,
+  grant: { userId: string; orgId?: string; sandboxId: string },
   repository: CredentialRepository,
   outboundContainerId: string,
   now: number,
-  refresh = false,
   existingScm: ScmGrant | undefined = undefined,
   diagnostic?: GrantDiagnostic
 ): Promise<ScmGrant> {
@@ -916,11 +929,10 @@ async function refreshScmCapability(
     });
     if (!authorized.success) {
       diagnostic?.record(brokerGrantFailure('broker_authorization', authorized.error.reason));
-      throw new Error('GitHub credential is unavailable');
+      throw new ScmCapabilityIssueError('github', authorized.error.reason);
     }
   }
   if (
-    !refresh &&
     isCapabilityCurrent(existingScm?.capability, outboundContainerId, now) &&
     (repository.type !== 'github' || existingScm?.githubAppType !== undefined)
   )
@@ -960,7 +972,7 @@ async function refreshScmCapability(
           issued.success ? undefined : issued.error.rejectionProvenance
         )
       );
-      throw new Error('GitHub capability issuance is unavailable');
+      throw new ScmCapabilityIssueError('github', issued.success ? 'unknown' : issued.error.reason);
     }
     scm = {
       purpose: 'github',
@@ -984,7 +996,7 @@ async function refreshScmCapability(
     });
     if (!issued.success) {
       diagnostic?.record(brokerGrantFailure('broker_issuance', issued.reason));
-      throw new Error('GitLab capability issuance is unavailable');
+      throw new ScmCapabilityIssueError('gitlab', issued.reason);
     }
     const { capability, gitUrl, ...gitlab } = issued.value;
     if (
@@ -1027,7 +1039,7 @@ async function refreshScmCapability(
     });
     if (!issued.success) {
       diagnostic?.record(brokerGrantFailure('broker_issuance', issued.reason));
-      throw new Error('Bitbucket capability issuance is unavailable');
+      throw new ScmCapabilityIssueError('bitbucket', issued.reason);
     }
     const gitUrl = canonicalRepositoryUrl(issued.value.gitUrl, true, diagnostic);
     if (!parseCanonicalBitbucketCloneUrl(gitUrl)) {
@@ -1070,6 +1082,7 @@ export const ISSUED_CREDENTIAL_ENV_KEYS = [
   'KILO_BITBUCKET_REPOSITORY_SLUG',
   'KILO_BITBUCKET_WORKSPACE_UUID',
   'KILO_BITBUCKET_REPOSITORY_UUID',
+  BITBUCKET_REVIEW_TARGET_ENV,
   ...CONTROL_RUNTIME_RESERVED_ENV_VARS,
 ] as const;
 
@@ -1156,6 +1169,7 @@ function preparedPayload(input: {
   env.KILOCODE_TOKEN = kiloToken;
   const networkEnv = networkSecretEnvironment(grant.networkSecrets);
   Object.assign(env, networkEnv);
+  delete env[BITBUCKET_REVIEW_TARGET_ENV];
   if (grant.scm?.purpose === 'github' && scmToken) {
     if (input.source.createdOnPlatform === 'code-review') {
       env.GH_TOKEN = scmToken;
@@ -1186,6 +1200,13 @@ function preparedPayload(input: {
     env.KILO_BITBUCKET_REPOSITORY_SLUG = canonical.repositorySlug;
     env.KILO_BITBUCKET_WORKSPACE_UUID = `{${repository.workspaceUuid}}`;
     env.KILO_BITBUCKET_REPOSITORY_UUID = `{${repository.repositoryUuid}}`;
+    if (
+      input.source.createdOnPlatform === 'code-review' &&
+      reviewRepository?.type === 'bitbucket' &&
+      reviewRepository.reviewTarget
+    ) {
+      env[BITBUCKET_REVIEW_TARGET_ENV] = JSON.stringify(reviewRepository.reviewTarget);
+    }
   }
   return {
     ...payloadWithoutGit,
@@ -1426,6 +1447,7 @@ export async function prepareCredentialGrant(
     repository: additionalRepositoryOf(member.source, existing, source, diagnostic),
   }));
   const additionalRepositories = additionalEntries.map(entry => entry.repository);
+  if (provider === 'aws-ec2') assertAwsScmRepositories([repository, ...additionalRepositories]);
   if (
     existing &&
     (!isContainedSessionCredentialGrant(existing) ||
@@ -1533,8 +1555,7 @@ export async function prepareCredentialGrant(
           member,
           outboundContainerId,
           now,
-          input.refreshBacking,
-          existingScm,
+          input.refreshBacking ? withoutCachedScmCapability(existingScm) : existingScm,
           diagnostic
         );
         return hosted === undefined ? scm : { ...scm, hostedRepositoryVerifiedAt: now };
@@ -1623,6 +1644,7 @@ function credentialRepositoryFromMetadata(
         ...(repository.bitbucketIntegrationId
           ? { bitbucketIntegrationId: repository.bitbucketIntegrationId }
           : {}),
+        ...(repository.reviewTarget ? { reviewTarget: repository.reviewTarget } : {}),
       };
     case 'git':
       return {
@@ -1914,7 +1936,6 @@ export async function resolveSessionCredential(input: {
       repository,
       input.outboundContainerId,
       now,
-      false,
       entry.scm
     );
     grant = withEntryScm(

@@ -23,7 +23,7 @@ DECLARE
   request_time timestamptz := statement_timestamp();
 BEGIN
   SELECT * INTO authority FROM uts.sandbox_grants AS grant_row
-  WHERE grant_row.sandbox_session_id = p_binding ->> 'sessionId'
+  WHERE grant_row.sandbox_session_id = p_binding ->> 'sandboxSessionKey'
     AND grant_row.authorization_id = p_binding ->> 'authorizationId'
     AND grant_row.allocation_id = p_binding ->> 'allocationId'
   FOR UPDATE;

@@ -27,6 +27,11 @@ export const RuntimeHandleFenceSchema = z.discriminatedUnion('plane', [
 export const RuntimeHandleBindingSchema = z.strictObject({
   grantId: z.uuid(),
   sessionId: Id,
+  /**
+   * The sandbox grant's reserved session key (`<session>:<generation>`). UTS issues a handle only
+   * for the grant with exactly this key, authorization and allocation; without it none matches.
+   */
+  sandboxSessionKey: Id.optional(),
   authorizationId: z.uuid(),
   allocationId: Id,
   kiloSessionId: Id,

@@ -18,8 +18,11 @@ afterAll(async () => db?.drop());
 async function grant() {
   const accountId = await insertAccount(owner);
   const iat = Math.floor(Date.now() / 1000);
+  const sessionId = `agent_${randomUUID()}`;
+  // The C5 launch reserves the grant under `<session>:<generation>`; the handle keeps the session.
   const binding = {
-    sessionId: `agent_${randomUUID()}`,
+    sessionId,
+    sandboxSessionKey: `${sessionId}:0`,
     kiloSessionId: `ses_${randomUUID()}`,
     grantId: randomUUID(),
     authorizationId: randomUUID(),
@@ -40,7 +43,7 @@ async function grant() {
     'SELECT grant_id FROM uts.issue_sandbox_grant($1, NULL, $2, $3, $4, $5, 1800)',
     [
       accountId,
-      binding.sessionId,
+      binding.sandboxSessionKey,
       binding.authorizationId,
       binding.allocationId,
       ['kilo-api:profile.read'],
@@ -70,9 +73,21 @@ describe('UTS runtime handles', () => {
     const firstHash = randomHash();
     const denied = await issue({ ...binding, allocationId: randomUUID() }, firstHash);
     expect(denied.rows).toEqual([]);
+    const { sandboxSessionKey: _key, ...unkeyed } = binding;
+    expect((await issue(unkeyed, firstHash)).rows).toEqual([]);
+    const bareSession = await issue(
+      { ...binding, sandboxSessionKey: binding.sessionId },
+      firstHash
+    );
+    expect(bareSession.rows).toEqual([]);
     const accepted = await issue(binding, firstHash);
     const first = accepted.rows[0].claims;
-    expect(first).toMatchObject({ userId: accountId, fence: binding.fence });
+    expect(first).toMatchObject({
+      userId: accountId,
+      sessionId: binding.sessionId,
+      sandboxSessionKey: binding.sandboxSessionKey,
+      fence: binding.fence,
+    });
     expect(first.exp).toBeLessThan(binding.exp);
     expect(await verify(firstHash)).toEqual(first);
 
@@ -96,7 +111,7 @@ describe('UTS runtime handles', () => {
     expect((await issue(binding, randomHash(), firstHash)).rows).toEqual([]);
 
     await app.query("SELECT uts.end_sandbox_grant('development', $1, $2, $3)", [
-      binding.sessionId,
+      binding.sandboxSessionKey,
       binding.authorizationId,
       binding.allocationId,
     ]);

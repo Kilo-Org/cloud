@@ -154,6 +154,7 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('cloudAgentNext.getWorkspaceSnapshotRecovery')).toBe(false);
       expect(isDenylistedPath('cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.deleteWorkspaceArtifact')).toBe(true);
+      expect(isDenylistedPath('cloudAgentNext.reportTerminalClientFailure')).toBe(true);
       expect(isDenylistedPath('cloudAgentNext.listWorkspaceArtifacts')).toBe(false);
       expect(isDenylistedPath('cloudAgentNext.getWorkspaceArtifactDownloadUrl')).toBe(false);
       expect(isDenylistedPath('organizations.cloudAgentNext.listWorkspaceArtifacts')).toBe(false);

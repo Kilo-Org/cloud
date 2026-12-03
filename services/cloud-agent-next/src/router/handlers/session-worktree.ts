@@ -678,9 +678,11 @@ async function createDestinationRuntimeAuthorization(
 ): Promise<WorktreeRuntimeAuthorization> {
   const admission = ctx.worktreeChatAdmission;
   if (admission !== undefined) {
-    const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
-      () => null
-    );
+    const secret = await readCloudAgentNextSecret(
+      ctx.env,
+      'NEXTAUTH_SECRET',
+      ctx.executionCtx
+    ).catch(() => null);
     if (!secret) {
       throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
     }

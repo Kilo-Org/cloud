@@ -374,7 +374,7 @@ export async function createRuntimeAuthorization(
     const active = await readDeviceSessionActive(input, claims.deviceSessionId, user.id);
     if (!active) rejectBinding(input, 'device_session_inactive');
   }
-  return await sealRuntimeAuthorization({
+  return await assembleRuntimeAuthorization({
     ...input,
     user,
     authorizationUser,
@@ -442,7 +442,7 @@ export async function createRuntimeAuthorizationForAdmission(
   ) {
     throw new Error('Invalid runtime admission');
   }
-  return await sealRuntimeAuthorization({
+  return await assembleRuntimeAuthorization({
     ...input,
     user,
     authorizationUser: user,
@@ -456,7 +456,7 @@ export async function createRuntimeAuthorizationForAdmission(
   });
 }
 
-type SealRuntimeAuthorizationInput = CommonInput &
+type AssembleRuntimeAuthorizationInput = CommonInput &
   BindingDiagnostics & {
     user: RuntimeAuthorizationPrincipal;
     authorizationUser: RuntimeAuthorizationPrincipal;
@@ -474,8 +474,8 @@ type SealRuntimeAuthorizationInput = CommonInput &
   };
 
 /** The builder both admissions share: membership rows, the sealed digests, the destination tokens. */
-async function sealRuntimeAuthorization(
-  input: SealRuntimeAuthorizationInput
+async function assembleRuntimeAuthorization(
+  input: AssembleRuntimeAuthorizationInput
 ): Promise<{ authorization: RuntimeAuthorization } & RuntimeTokenSet> {
   const { user, authorizationUser } = input;
   let userMembershipId: string | undefined;

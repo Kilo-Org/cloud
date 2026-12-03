@@ -492,7 +492,11 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.set('userId', userId);
         c.set(
           'worktreeChatAdmission',
-          createWorktreeChatAdmission({ userId, pepper: account.pepper, organizationId: org })
+          createWorktreeChatAdmission({
+            userId,
+            pepper: account.pepper,
+            organizationId: org ?? null,
+          })
         );
         return next();
       }

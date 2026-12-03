@@ -43,13 +43,11 @@ function attestSecurityAgentPrepare(
 
   const reason = isBatch
     ? 'batch'
-    : hasServiceToken
-      ? 'service_token'
-      : hasBalanceBypass
-        ? 'balance_bypass'
-        : action !== 'prepareSession' || procedures.length !== 1 || c.req.method !== 'POST'
-          ? 'unsupported_action'
-          : undefined;
+    : hasBalanceBypass
+      ? 'balance_bypass'
+      : action !== 'prepareSession' || procedures.length !== 1 || c.req.method !== 'POST'
+        ? 'unsupported_action'
+        : undefined;
   if (reason !== undefined) {
     logger
       .withFields({ event: 'security_agent_prepare_attestation_refused', reason })
@@ -77,7 +75,8 @@ export const internalCallerMiddleware = createMiddleware<HonoContext>(async (c, 
     if (c.get('securityAgentPrepareAttested') && mode === null) {
       return buildTrpcErrorResponse(500, 'Server misconfigured', 'prepareSession');
     }
-    // This attestation is not admission. tRPC still requires the shared key and customer token.
+    // Props attest the caller. tRPC still enforces its configured shared-key or scoped STS
+    // admission and requires the customer token.
     return next();
   }
   const action = procedures.find(name => name === 'prepareSession' || name === 'updateSession');

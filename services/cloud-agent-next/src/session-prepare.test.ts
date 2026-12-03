@@ -15,7 +15,7 @@ import {
   getSandboxAllocationRequest,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as schemas from './router/schemas.js';
 
 const {
@@ -632,6 +632,10 @@ describe('prepareSession endpoint', () => {
 
   describe('pinned repository admission', () => {
     const securityAgentProps = { caller: 'security-auto-analysis' };
+    let signer: Awaited<ReturnType<typeof testSigner>>;
+    beforeAll(async () => {
+      signer = await testSigner();
+    });
     const key = 'test-internal-api-secret';
     const pinnedInput = {
       prompt: 'Test prompt',
@@ -737,7 +741,6 @@ describe('prepareSession endpoint', () => {
       { route: 'cleanupSession', reason: 'unsupported_action' },
       { route: 'prepareSession?batch=1', reason: 'batch' },
       { route: 'prepareSession,updateSession?batch=1', reason: 'batch' },
-      { headers: { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: 'fixture' }, reason: 'service_token' },
       { headers: { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: 'fixture' }, reason: 'balance_bypass' },
       { headers: { 'x-skip-balance-check': 'true' }, reason: 'balance_bypass' },
       {
@@ -792,24 +795,81 @@ describe('prepareSession endpoint', () => {
       }
     });
 
-    it('refuses the pinned field after STS admission', async () => {
-      const signer = await testSigner();
-      stubKeySet(signer);
+    it.each([
+      { props: securityAgentProps, scope: 'prepareSession', status: 200 },
+      { props: securityAgentProps, scope: 'cleanupSession', status: 403 },
+      { props: undefined, scope: 'prepareSession', status: 403 },
+    ] as const)(
+      'enforces STS scope and caller attestation (%j)',
+      async ({ props, scope, status }) => {
+        stubKeySet(signer);
+        try {
+          const { response, doStub } = await invoke({
+            props,
+            credentialMode: 'sts-only',
+            headers: {
+              [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await serviceToken(signer, {
+                workload: 'security-auto-analysis',
+                scope: INTERNAL_PROCEDURES[scope].scope,
+              }),
+            },
+          });
+          expect(response.status).toBe(status);
+          if (status === 200) {
+            expect(doStub.registerSessionFromMetadata).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({
+                metadata: expect.objectContaining({
+                  repository: expect.objectContaining({
+                    githubRepositoryId: pinnedInput.githubRepositoryId,
+                    githubIntegrationId: pinnedInput.githubIntegrationId,
+                  }),
+                }),
+              })
+            );
+          } else {
+            expect(await response.json()).toMatchObject({
+              error: {
+                message:
+                  props === undefined
+                    ? 'A pinned GitHub repository requires Security Agent attestation'
+                    : 'Service token refused',
+                data: { code: 'FORBIDDEN' },
+              },
+            });
+            expect(createCliSessionMock).not.toHaveBeenCalled();
+            expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+          }
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      }
+    );
+
+    it('refuses balance bypass with Security Agent props and scoped STS', async () => {
+      const fetch = stubKeySet(signer);
+      const log = vi.spyOn(logger, 'withFields');
       try {
-        const { response } = await invoke({
+        const { response, doStub } = await invoke({
+          props: securityAgentProps,
           credentialMode: 'sts-only',
           headers: {
+            'x-skip-balance-check': 'true',
             [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await serviceToken(signer, {
+              workload: 'security-auto-analysis',
               scope: INTERNAL_PROCEDURES.prepareSession.scope,
             }),
           },
         });
         expect(response.status).toBe(403);
-        expect(await response.json()).toMatchObject({
-          error: { message: 'A pinned GitHub repository requires Security Agent attestation' },
+        expect(log).toHaveBeenCalledWith({
+          event: 'security_agent_prepare_attestation_refused',
+          reason: 'balance_bypass',
         });
         expect(createCliSessionMock).not.toHaveBeenCalled();
+        expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
       } finally {
+        log.mockRestore();
         vi.unstubAllGlobals();
       }
     });

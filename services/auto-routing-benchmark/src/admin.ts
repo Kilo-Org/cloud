@@ -128,7 +128,14 @@ import { loadRunModelTotals, loadRunTotals } from './run-totals';
 import { loadRoutingTableResponse } from './routing-table-response';
 import { getSchedulerOverrides, resolveSchedulerConfig, saveSchedulerOverrides } from './scheduler';
 import type { HonoEnv } from './hono-env';
-import { fetchBenchmarkUserToken, UNSPLIT_CLI_TOKEN } from './benchmark-token';
+import {
+  benchmarkDebugCliTokenMode,
+  DEBUG_CLI_API_DESTINATION,
+  DEBUG_CLI_GATEWAY_DESTINATION,
+  fetchBenchmarkDestinationToken,
+  fetchBenchmarkUserToken,
+  UNSPLIT_CLI_TOKEN,
+} from './benchmark-token';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import {
   catalogCandidatePrices,
@@ -838,19 +845,65 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
         if (error instanceof BenchmarkRunConfigError) return c.json({ error: error.message }, 400);
         throw error;
       }
-      // No case proxy here: the CLI sends this one key to every route it calls, so it
-      // keeps the unsplit mint (see UNSPLIT_CLI_TOKEN).
-      const kiloToken = await fetchBenchmarkUserToken(
-        c.env,
-        benchmarkIdentity.benchmarkUserId,
-        benchmarkIdentity.benchmarkOrgId,
-        UNSPLIT_CLI_TOKEN,
-        fetch,
-        requestContext(c)
-      );
+      // The split debug proxy holds a different credential for each route class.
+      const tokenMode = benchmarkDebugCliTokenMode(c.env);
+      if (tokenMode === 'uts-source-required') {
+        return c.json({ error: 'Split debug CLI requires BENCHMARK_BOT_TOKEN_SOURCE=uts' }, 503);
+      }
+      let kiloToken: string;
+      let kiloApiToken: string | undefined;
+      let debugCatalogToken: string | undefined;
+      let debugOrganizationCatalogToken: string | undefined;
+      if (tokenMode === 'split') {
+        const ctx = requestContext(c);
+        kiloToken = await fetchBenchmarkDestinationToken(
+          c.env,
+          benchmarkIdentity.benchmarkUserId,
+          benchmarkIdentity.benchmarkOrgId,
+          DEBUG_CLI_GATEWAY_DESTINATION,
+          fetch,
+          ctx
+        );
+        kiloApiToken = await fetchBenchmarkDestinationToken(
+          c.env,
+          benchmarkIdentity.benchmarkUserId,
+          benchmarkIdentity.benchmarkOrgId,
+          DEBUG_CLI_API_DESTINATION,
+          fetch,
+          ctx
+        );
+        debugCatalogToken = await fetchBenchmarkUserToken(
+          c.env,
+          benchmarkIdentity.benchmarkUserId,
+          benchmarkIdentity.benchmarkOrgId,
+          DEBUG_CLI_GATEWAY_DESTINATION.audience,
+          fetch,
+          ctx
+        );
+        debugOrganizationCatalogToken = await fetchBenchmarkUserToken(
+          c.env,
+          benchmarkIdentity.benchmarkUserId,
+          benchmarkIdentity.benchmarkOrgId,
+          DEBUG_CLI_API_DESTINATION.audience,
+          fetch,
+          ctx
+        );
+      } else {
+        kiloToken = await fetchBenchmarkUserToken(
+          c.env,
+          benchmarkIdentity.benchmarkUserId,
+          benchmarkIdentity.benchmarkOrgId,
+          UNSPLIT_CLI_TOKEN,
+          fetch,
+          requestContext(c)
+        );
+      }
       const result = await debugRunCli(c.env, {
         ...c.req.valid('json'),
         kiloToken,
+        kiloApiToken,
+        debugCatalogToken,
+        debugOrganizationCatalogToken,
         kiloApiUrl: c.env.KILO_CLI_API_URL,
         orgId: benchmarkIdentity.benchmarkOrgId,
       });

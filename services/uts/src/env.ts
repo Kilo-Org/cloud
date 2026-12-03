@@ -183,6 +183,7 @@ export type Env = {
   UTS_WEB_AUTHORITY_CALLERS?: string;
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   UTS_WORK_SOURCES?: string;
+  UTS_GITHUB_USER_FORGE_RETIREMENTS?: string;
   UTS_SECURITY_WORK_GRANTS?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;

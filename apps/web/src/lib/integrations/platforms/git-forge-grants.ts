@@ -107,7 +107,7 @@ export async function createGitForgeGrant(
 }
 
 /** The issuer and STS token source of this deployment's UTS environment, or null. */
-async function workflowMintConnection() {
+export async function gitForgeUtsConnection() {
   const environment = utsBrowserSessionServingEnvironment();
   if (environment === null) return null;
   const deployment = await webStsDeployment();
@@ -141,7 +141,7 @@ export async function mintGitForgeToken(input: {
   org: string | null;
   destination: string;
 }): Promise<GitForgeTokenMint> {
-  const connection = await workflowMintConnection();
+  const connection = await gitForgeUtsConnection();
   if (connection === null) return { kind: 'unavailable' };
   const audience = audienceOfScope(input.scope);
   const destination = URL.parse(input.destination);

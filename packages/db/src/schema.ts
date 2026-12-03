@@ -5299,6 +5299,7 @@ export const user_github_app_tokens = pgTable(
     refresh_token_encrypted: text(),
     refresh_token_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
     credential_version: integer().notNull().default(1),
+    connection_generation: uuid(),
     revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
     revocation_reason: text(),
     last_used_at: timestamp({ withTimezone: true, mode: 'string' }),
@@ -5335,20 +5336,26 @@ export const user_github_app_tokens = pgTable(
 export type UserGitHubAppToken = typeof user_github_app_tokens.$inferSelect;
 export type NewUserGitHubAppToken = typeof user_github_app_tokens.$inferInsert;
 
-/**
- * The `git-forge` UTS workflow grant the user gave when connecting this GitHub authorization. The
- * git token service releases the authorization's credential to a UTS token only when the token's
- * grant is the one bound here, so a disconnect (the row cascades) or a reconnect (the web app
- * replaces the binding) ends the grant's authority. Read and written only while
- * `GITHUB_USER_TOKEN_ISSUER` enrols grants.
- */
-export const user_github_forge_grants = pgTable('user_github_forge_grants', {
-  authorization_id: uuid()
-    .primaryKey()
-    .references(() => user_github_app_tokens.id, { onDelete: 'cascade' }),
-  grant_id: uuid().notNull().unique('UQ_user_github_forge_grants_grant_id'),
-  created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-});
+// Keep retired bindings until UTS acknowledges revocation. A reconnect always advances the
+// connection generation; an OAuth refresh changes only credential_version.
+export const user_github_forge_grants = pgTable(
+  'user_github_forge_grants',
+  {
+    grant_id: uuid().primaryKey(),
+    authorization_id: uuid().notNull(),
+    connection_generation: uuid().notNull().unique('UQ_user_github_forge_grants_generation'),
+    environment: text().notNull(),
+    next_retire_attempt_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    index('idx_user_github_forge_grants_retirement').on(
+      table.environment,
+      table.next_retire_attempt_at,
+      table.grant_id
+    ),
+    index('idx_user_github_forge_grants_authorization').on(table.authorization_id),
+  ]
+);
 
 export const platform_oauth_credentials = pgTable(
   'platform_oauth_credentials',

@@ -1833,12 +1833,22 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
   .output(CreateWorktreeChatOutput)
   .mutation(async ({ input, ctx }) => {
     const admission = ctx.worktreeChatAdmission;
-    if (
-      admission !== undefined &&
-      (admission.userId !== ctx.userId ||
-        (admission.organizationId ?? null) !== (input.kilocodeOrganizationId ?? null))
-    ) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    if (admission !== undefined) {
+      if (
+        admission.userId !== ctx.userId ||
+        (admission.organizationId ?? null) !== (input.kilocodeOrganizationId ?? null)
+      ) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
+      // Re-read the account before the first write: a block or pepper rotation after admission
+      // must refuse here instead of leaving a session without its runtime authorization.
+      try {
+        await admission.assertStillAdmitted({
+          connectionString: ctx.env.HYPERDRIVE.connectionString,
+        });
+      } catch {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+      }
     }
     const db = getPgDb(ctx.env);
     const source = await loadWorktreeSource(db, ctx, input);

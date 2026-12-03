@@ -134,8 +134,10 @@ function isBlocked(principal: RuntimeAuthorizationPrincipal): boolean {
   return principal.blockedAt !== null || principal.blockedReason !== null;
 }
 
+type PrincipalLookup = Pick<CommonInput, 'connectionString' | 'adapters'>;
+
 async function getPrincipal(
-  input: CommonInput,
+  input: PrincipalLookup,
   userId: string
 ): Promise<RuntimeAuthorizationPrincipal | null> {
   if (input.adapters?.getPrincipal) {
@@ -407,6 +409,32 @@ export type VerifiedRuntimeAdmission = {
  * and the named organization must be the one the admission proved. Nothing here is a credential:
  * a captured admission string cannot be replayed against any other procedure.
  */
+async function requireAdmittedPrincipal(
+  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
+): Promise<RuntimeAuthorizationPrincipal> {
+  const user = await getPrincipal(input, input.admission.userId);
+  if (
+    user === null ||
+    isBlocked(user) ||
+    input.admission.pepper === null ||
+    user.apiTokenPepper !== input.admission.pepper
+  ) {
+    throw new Error('Invalid runtime admission');
+  }
+  return user;
+}
+
+/**
+ * Re-read the account behind a verified admission before the first side effect of a create.
+ * A block or pepper rotation between admission and the write refuses the call there instead of
+ * after a session or ownership row already exists.
+ */
+export async function assertRuntimeAdmissionActive(
+  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
+): Promise<void> {
+  await requireAdmittedPrincipal(input);
+}
+
 export async function createRuntimeAuthorizationForAdmission(
   input: CommonInput &
     BindingDiagnostics & {
@@ -433,15 +461,7 @@ export async function createRuntimeAuthorizationForAdmission(
   if ((input.organizationId ?? undefined) !== (input.admission.organizationId ?? undefined)) {
     throw new Error('Invalid runtime admission');
   }
-  const user = await getPrincipal(input, input.admission.userId);
-  if (
-    user === null ||
-    isBlocked(user) ||
-    input.admission.pepper === null ||
-    user.apiTokenPepper !== input.admission.pepper
-  ) {
-    throw new Error('Invalid runtime admission');
-  }
+  const user = await requireAdmittedPrincipal(input);
   return await assembleRuntimeAuthorization({
     ...input,
     user,

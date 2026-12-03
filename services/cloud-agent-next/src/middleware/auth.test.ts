@@ -1596,6 +1596,35 @@ describe('scoped preview options over the real Worker HTTP route', () => {
     );
     expect(res.status).toBe(401);
   });
+
+  it('refuses a null live pepper on the worktree-chat route before any session write', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    const createSessionForCloudAgent = vi.fn();
+    const now = Math.floor(Date.now() / 1000);
+    const token = await (await fixture).mint({
+      aud: 'cloud-agent-next',
+      scope: WORKTREE_CHAT_SCOPE,
+      sub: 'current-app-user',
+      client_id: 'kilo-web',
+      iat: now,
+      exp: now + 240,
+    });
+    const res = await (
+      await app()
+    ).fetch(
+      new Request('https://worker.test/trpc/createWorktreeChat', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+      await env({
+        UTS_WORKTREE_CHAT_ACCEPT: 'true',
+        SESSION_INGEST: { createSessionForCloudAgent },
+      })
+    );
+    expect(res.status).toBe(401);
+    expect(createSessionForCloudAgent).not.toHaveBeenCalled();
+  });
 });
 
 describe('UTS worktree-chat browser admission', () => {
@@ -1718,6 +1747,23 @@ describe('UTS worktree-chat browser admission', () => {
       expect(findKiloUserPepper).not.toHaveBeenCalled();
     }
     expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses a token past its expiry even inside the verifier clock skew', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await mint({ iat: now - 240, exp: now - 30 });
+    const { response, body } = await request(token);
+    expect(response.status).toBe(401);
+    expect(body.admission).toBeUndefined();
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('refuses a null live pepper before creating an admission', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    const { response, body } = await request(await mint());
+    expect(response.status).toBe(401);
+    expect(body.admission).toBeUndefined();
+    expect(body.userId).toBeUndefined();
   });
 
   it('admits only the exact unbatched POST procedure while the flag is on', async () => {

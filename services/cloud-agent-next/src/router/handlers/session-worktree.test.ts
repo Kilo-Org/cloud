@@ -540,10 +540,12 @@ describe('createWorktreeChat request validation and authorization', () => {
       },
       expiresAt: '2030-01-01T00:00:00.000Z',
     });
+    const assertStillAdmitted = vi.fn().mockResolvedValue(undefined);
     const admission: WorktreeChatAdmission = {
       kind: 'worktree-chat-browser',
       userId: USER_ID,
       organizationId: null,
+      assertStillAdmitted,
       sealRuntimeAuthorization: sealAdmission,
     };
     const { caller, input, destinationStub } = fixture({
@@ -555,6 +557,9 @@ describe('createWorktreeChat request validation and authorization', () => {
       cloudAgentSessionId: DESTINATION_WORKSPACE_ID,
       kiloSessionId: DESTINATION_KILO_SESSION_ID,
       worktreeId: WORKTREE_ID,
+    });
+    expect(assertStillAdmitted).toHaveBeenCalledWith({
+      connectionString: 'postgres://worktree-handler-test',
     });
     expect(sealAdmission).toHaveBeenCalledTimes(1);
     expect(sealAdmission).toHaveBeenCalledWith(
@@ -583,6 +588,7 @@ describe('createWorktreeChat request validation and authorization', () => {
       kind: 'worktree-chat-browser',
       userId: USER_ID,
       organizationId: null,
+      assertStillAdmitted: vi.fn(),
       sealRuntimeAuthorization: vi.fn(),
     };
     const { caller, input } = fixture({
@@ -593,6 +599,26 @@ describe('createWorktreeChat request validation and authorization', () => {
 
     await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(getPgDbMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses an account blocked after admission before any session write', async () => {
+    const admission: WorktreeChatAdmission = {
+      kind: 'worktree-chat-browser',
+      userId: USER_ID,
+      organizationId: null,
+      assertStillAdmitted: vi
+        .fn()
+        .mockRejectedValue(new Error('Invalid runtime admission')),
+      sealRuntimeAuthorization: vi.fn(),
+    };
+    const { caller, input } = fixture({
+      worktreeChatAdmission: admission,
+      omitAuthToken: true,
+    });
+
+    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(getPgDbMock).not.toHaveBeenCalled();
+    expect(createSessionForCloudAgentMock).not.toHaveBeenCalled();
   });
 
   it('rejects another owner or a same-organization member without source ownership', async () => {

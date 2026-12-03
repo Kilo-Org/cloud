@@ -477,9 +477,20 @@ export const authMiddleware = createMiddleware<HonoContext>(
             procedureName ?? undefined
           );
         }
+        // The shared verifier tolerates a 60 s clock skew, so refuse an already-expired token
+        // here: a worktree create must not run on a credential past its own `exp`.
+        if (decision.claims.exp <= Math.floor(Date.now() / 1000)) {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
         const { userId, org } = decision.caller;
         const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
-        if (!account || account.blocked) {
+        // A null pepper cannot seal the destination authority; refuse it before the handler so no
+        // session or ownership row is written first.
+        if (!account || account.blocked || account.pepper === null) {
           return buildTrpcErrorResponse(
             401,
             'Invalid or expired token',

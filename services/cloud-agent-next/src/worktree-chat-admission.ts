@@ -1,6 +1,8 @@
 import {
+  assertRuntimeAdmissionActive,
   createRuntimeAuthorizationForAdmission,
   type RuntimeAuthorization,
+  type VerifiedRuntimeAdmission,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type {
   RuntimeEnvironment,
@@ -18,6 +20,8 @@ export type WorktreeChatAdmission = {
   readonly kind: 'worktree-chat-browser';
   readonly userId: string;
   readonly organizationId: string | null;
+  /** Re-read the account before the create writes anything; a block after admission refuses. */
+  assertStillAdmitted(input: { connectionString: string }): Promise<void>;
   sealRuntimeAuthorization(input: {
     secret: string;
     connectionString: string;
@@ -35,10 +39,22 @@ export function createWorktreeChatAdmission(input: {
   pepper: string | null;
   organizationId: string | null;
 }): WorktreeChatAdmission {
+  const admitted: VerifiedRuntimeAdmission = {
+    userId: input.userId,
+    pepper: input.pepper,
+    ...(input.organizationId === null ? {} : { organizationId: input.organizationId }),
+    tokenSource: 'cloud-agent',
+  };
   return {
     kind: 'worktree-chat-browser',
     userId: input.userId,
     organizationId: input.organizationId,
+    async assertStillAdmitted(lookup) {
+      await assertRuntimeAdmissionActive({
+        connectionString: lookup.connectionString,
+        admission: admitted,
+      });
+    },
     async sealRuntimeAuthorization(seal) {
       return await createRuntimeAuthorizationForAdmission({
         secret: seal.secret,
@@ -50,12 +66,7 @@ export function createWorktreeChatAdmission(input: {
         lifetimeMs: seal.lifetimeMs,
         audienceMode: seal.audienceMode,
         now: seal.now,
-        admission: {
-          userId: input.userId,
-          pepper: input.pepper,
-          ...(input.organizationId === null ? {} : { organizationId: input.organizationId }),
-          tokenSource: 'cloud-agent',
-        },
+        admission: admitted,
       });
     },
   };

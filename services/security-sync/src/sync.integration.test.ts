@@ -1433,6 +1433,84 @@ describe('security sync owner lease in PostgreSQL', () => {
       }
     });
 
+    it('lets two concurrent syncs adopt the same older finding without a skip', async () => {
+      const repo = `acme/provenance-adopt-race-${randomUUID()}`;
+      const { integrationId, installationId } = await seedLegacyFinding(repo, 1301);
+      const firstClient = createDrizzleClient({ connectionString, ssl: false });
+      const holderClient = createDrizzleClient({ connectionString, ssl: false });
+      const lockKey = randomInt(1, 2 ** 31 - 1);
+      // The first sync's adoption stays uncommitted until the test releases an advisory lock.
+      await client.db.execute(
+        sql.raw(`CREATE OR REPLACE FUNCTION provenance_adopt_hold() RETURNS trigger AS $$
+          BEGIN PERFORM pg_advisory_xact_lock(${lockKey}); RETURN NEW; END $$ LANGUAGE plpgsql`)
+      );
+      await client.db.execute(
+        sql.raw(`CREATE TRIGGER provenance_adopt_hold AFTER UPDATE ON security_findings
+          FOR EACH ROW WHEN (OLD.provider_repository_id IS NULL AND NEW.provider_repository_id IS NOT NULL
+            AND NEW.repo_full_name = '${repo}') EXECUTE FUNCTION provenance_adopt_hold()`)
+      );
+      const until = async (condition: string) => {
+        for (let i = 0; i < 10_000; i++) {
+          const { rows } = await client.db.execute<{ ok: boolean }>(
+            sql.raw(`SELECT EXISTS (${condition}) AS ok`)
+          );
+          if (rows[0]?.ok) return;
+        }
+        throw new Error(`Condition never held: ${condition}`);
+      };
+      const locked = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const holder = holderClient.db.transaction(async tx => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
+        locked.resolve();
+        await release.promise;
+      });
+      try {
+        await locked.promise;
+        stubProvider({
+          grants: { [installationId]: [1301] },
+          alertsById: {
+            1301: [{ ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' }],
+          },
+        });
+        const first = syncOwner({
+          ...syncDeps(),
+          db: firstClient.db as never,
+          runId: 'provenance-adopt-first',
+        }).catch(() => null);
+        await until(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`);
+
+        // The first run's lease expires while its adoption is still open.
+        await resetRuntimeState({
+          sync_lease: {
+            runId: 'provenance-adopt-first',
+            chunkIndex: 0,
+            expiresAt: '2000-01-01T00:00:00.000Z',
+          },
+        });
+        const second = syncOwner({ ...syncDeps(), runId: 'provenance-adopt-second' });
+        await until(`SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted`);
+        release.resolve();
+        await holder;
+        await first;
+
+        expect(await second).toMatchObject({ errors: 0, skipped: 0, synced: 1 });
+        const rows = await findingsFor(repo);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ provider_repository_id: '1301', status: 'fixed' });
+      } finally {
+        release.resolve();
+        await holder.catch(() => null);
+        await client.db.execute(
+          sql`DROP TRIGGER IF EXISTS provenance_adopt_hold ON security_findings`
+        );
+        await client.db.execute(sql`DROP FUNCTION IF EXISTS provenance_adopt_hold()`);
+        await firstClient.pool.end();
+        await holderClient.pool.end();
+        await cleanupRelink(repo, [integrationId]);
+      }
+    });
+
     it('skips an alert from a replacement repository and leaves the older finding untouched', async () => {
       const repo = `acme/provenance-replaced-${randomUUID()}`;
       const { integrationId, installationId } = await seedLegacyFinding(repo, 1201);

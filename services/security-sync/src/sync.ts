@@ -1295,7 +1295,16 @@ async function upsertSecurityFinding(
   const { adopted, legacyPresent } = z
     .object({ adopted: z.boolean(), legacyPresent: z.boolean() })
     .parse(adoption.rows[0]);
-  if (legacyPresent && !adopted) throw new LegacyFindingMismatchError();
+  if (legacyPresent && !adopted) {
+    // A concurrent sync may have adopted the row first; this statement's snapshot still saw it
+    // without an ID. Re-read once: only a row still lacking this ID is a real field mismatch.
+    const reread = await db.execute<Record<string, unknown>>(sql`
+      SELECT EXISTS (SELECT 1 FROM ${security_findings} WHERE ${proven} AND ${sameAlert}) AS "adopted"
+    `);
+    if (!z.object({ adopted: z.boolean() }).parse(reread.rows[0]).adopted) {
+      throw new LegacyFindingMismatchError();
+    }
+  }
   const rowKey = proven;
 
   // A concurrent first insert of the same ID-keyed row makes this statement's ON CONFLICT

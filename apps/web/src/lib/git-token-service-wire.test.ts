@@ -829,10 +829,7 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
     mints.push({ authorization: request.headers.get('authorization'), body: await request.json() });
     return mintAnswer();
   });
-  const fetchCredential = async (user = userId) => {
-    await __resetGitHubUserAccessTokenClientForTests();
-    return getGitHubUserAccessToken(user, { op: 'fetch' });
-  };
+  const fetchCredential = (user = userId) => getGitHubUserAccessToken(user, { op: 'fetch' });
   const credential = {
     connected: true,
     token: 'fixture-github-credential',

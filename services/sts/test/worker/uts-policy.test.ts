@@ -76,13 +76,20 @@ describe('the uts policy', () => {
     'grants exactly the UTS runtime secrets over a worker binding in %s, from /workloads/uts',
     environment => {
       const policy = policyFor(environment, 'uts');
+      const production = environment === 'production';
       expect(policy).toEqual({
         workload: 'uts',
         environments: ['staging', 'production'],
         identity: { kind: 'worker-binding' },
-        secrets: environment === 'production' ? [...UTS_SECRETS, RUNTIME_PEPPER] : UTS_SECRETS,
-        audiences: [],
-        scopes: [],
+        secrets: production ? [...UTS_SECRETS, RUNTIME_PEPPER] : UTS_SECRETS,
+        audiences: production ? ['web'] : [],
+        scopes: production
+          ? [
+              'web:security-analysis.principal.resolve',
+              'web:work-grant-link.validate',
+              'web:bot-link.validate',
+            ]
+          : [],
         dynamic: [],
         environmentGrants: {},
       });

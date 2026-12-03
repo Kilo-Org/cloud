@@ -26,5 +26,11 @@ secrets:
   - ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
 environmentGrants:
   production:
+    audiences:
+      - web
+    scopes:
+      - web:security-analysis.principal.resolve
+      - web:work-grant-link.validate
+      - web:bot-link.validate
     secrets:
       - UTS_RUNTIME_DELEGATION_PEPPER

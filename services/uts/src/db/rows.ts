@@ -66,6 +66,7 @@ export const SsoConnectionRowSchema = z.strictObject({
   created_at: timestamp,
   updated_at: timestamp,
   workos_organization_id: z.string().nullable(),
+  selected_sso_activation: uuid,
 });
 
 export const SsoDomainRowSchema = z.strictObject({
@@ -156,6 +157,7 @@ export const BrowserSessionRowSchema = z.strictObject({
   handle_amr: amr.nullable(),
   sso_connection_id: z.string().nullable(),
   sso_organization_id: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const DeviceSessionRowSchema = z.strictObject({
@@ -225,6 +227,9 @@ export const RefreshGrantRowSchema = z.strictObject({
   audit_environment: z.enum(['development', 'staging', 'production']).nullable(),
   /** The widget grant's issuer revision, allocated at insert (migration 0041). */
   widget_revision: z.bigint().nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const ThirdPartyClientRowSchema = z.strictObject({
@@ -301,6 +306,9 @@ export const AuthorizationCodeRowSchema = z.strictObject({
   consumed_at: timestamp.nullable(),
   consent_id: uuid.nullable(),
   grant_id: uuid.nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const DeviceCodeRowSchema = z.strictObject({
@@ -402,6 +410,7 @@ export const SignInFlowRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.CODE_STATUSES),
   consumed_at: timestamp.nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 const GuidedProviderAttemptRowSchema = z.strictObject({
@@ -756,6 +765,23 @@ export const IDENTITY_STORE_TABLES = {
     generation: z.number().int().positive(),
   }),
   runtime_delegation_revoked_keys: z.strictObject({ kid: z.string() }),
+  bot_runtime_delegations: z.strictObject({
+    id: uuid,
+    environment: z.enum(['production', 'development']),
+    work_grant_id: uuid,
+    launch_scope: z.string(),
+    launch_issued_at: timestamp,
+    launch_kid: z.string(),
+    deadline: timestamp,
+    pepper_generation: z.number().int().positive(),
+    pepper_tag: sha256,
+    revoked_at: timestamp.nullable(),
+  }),
+  bot_runtime_stops: z.strictObject({
+    environment: z.enum(['production', 'development']),
+    id: uuid,
+    expires_at: timestamp,
+  }),
   runtime_delegations: z.strictObject({
     id: uuid,
     actor: z.literal('cloud-agent-next'),
@@ -815,6 +841,18 @@ export const IDENTITY_STORE_TABLES = {
   }),
   session_ingest_runtime_parents: SessionIngestRuntimeParentRowSchema,
   workflow_grants: WorkflowGrantRowSchema,
+  work_sources: z.strictObject({
+    grant_id: uuid,
+    environment: UtsEnvironmentSchema,
+    kind: z.enum(['run', 'installation', 'sandbox', 'root']),
+    audience: z.string(),
+    target: z.string(),
+    principal: z.enum(['session', 'security_actor', 'webhook_bot']),
+    sso_connection_id: z.string().nullable(),
+    sso_organization_id: z.string().nullable(),
+    parent_grant_id: uuid.nullable(),
+    derivation_scope: z.string().nullable(),
+  }),
   revocations: RevocationRowSchema,
   dpop_proofs: DpopProofRowSchema,
   notices: NoticeRowSchema,

@@ -195,7 +195,12 @@ describe('Cloud Agent Next Web sender', () => {
       prepare(
         new CloudAgentNextClient(userBearer, { skipBalanceCheck: true, delegatedAuthority: true })
       )
-    ).rejects.toThrow('No STS service token');
+    ).rejects.toMatchObject({
+      cause: {
+        name: 'ServiceSenderCredentialError',
+        failure: { kind: 'unavailable', reason: 'mint_failed' },
+      },
+    });
     expect(mint).toHaveBeenCalledTimes(2);
     expect(legacyRead).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();

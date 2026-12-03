@@ -2,6 +2,8 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
+  STS_WEB_BOT_SESSION_CALLBACK,
+  STS_WEB_SECURITY_ANALYSIS_CALLBACK,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
@@ -297,6 +299,16 @@ const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-be
 const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
 
 const RECEIVER_EDGES = {
+  bot_session_callback: {
+    switch: 'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-bot-callback-token'],
+    grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
+  security_analysis_callback: {
+    switch: 'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+  },
   code_review_status: {
     switch: 'CODE_REVIEW_STATUS_RECEIVER_AUTH',
     legacyHeaders: ['x-callback-token'],
@@ -503,7 +515,15 @@ export async function authorizeInternalServiceRequest(
 ): Promise<NextResponse | InternalServiceCaller> {
   const config: ReceiverEdge = RECEIVER_EDGES[edge];
   const mode = receiverMode(config);
-  if (mode === 'legacy') return legacyResult(legacy);
+  if (mode === 'legacy') {
+    if (
+      (edge === 'bot_session_callback' || edge === 'security_analysis_callback') &&
+      request.headers.has('authorization')
+    ) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return legacyResult(legacy);
+  }
   if (mode === null) {
     log('internal_service_auth_misconfigured', { route });
     return serviceUnavailable();

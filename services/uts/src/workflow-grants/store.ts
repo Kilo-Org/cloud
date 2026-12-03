@@ -4,7 +4,7 @@ import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/cli
 import type { JtiUse } from '../bff/client-auth';
 
 /**
- * The durable workflow grant statements (migration `0043_workflow_grants.sql`): one SECURITY
+ * The durable workflow grant statements (migration `0044_workflow_grants.sql`): one SECURITY
  * DEFINER function each for the consent (`uts.create_workflow_grant`) and the mint
  * (`uts.mint_workflow_token`), which also records the audit row. Results arrive as one row whose
  * `outcome` column picks the shape.

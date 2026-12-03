@@ -77,7 +77,7 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
   const outsider = `bb-forge-outsider-${randomUUID()}`;
   const organizationId = randomUUID();
   const otherOrganizationId = randomUUID();
-  const workspace = { uuid: `{${randomUUID()}}`, slug: 'acme-forge' };
+  const workspace = { uuid: randomUUID(), slug: 'acme-forge' };
   const credential = 'synthetic-workspace-credential-for-local-tests';
   const rsa = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -306,7 +306,7 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
     const token = await workflowToken(connector, grantId);
     for (const body of [
       { integrationId, workspaceUuid: workspace.uuid, workspaceSlug: 'other-slug' },
-      { integrationId, workspaceUuid: `{${randomUUID()}}`, workspaceSlug: workspace.slug },
+      { integrationId, workspaceUuid: randomUUID(), workspaceSlug: workspace.slug },
       { integrationId: randomUUID(), workspaceUuid: workspace.uuid, workspaceSlug: workspace.slug },
     ]) {
       expect((await release(token, body)).body).toEqual({ status: 'reconnect_required' });

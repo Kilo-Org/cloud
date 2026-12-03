@@ -202,9 +202,7 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
   active = { session, epoch, renewals: new Map() };
 }
 
-export function hasPublishedGrant(): boolean {
-  return active !== undefined;
-}
+export const hasPublishedGrant = (): boolean => active !== undefined;
 
 export async function retireMobileGrant(): Promise<void> {
   const record = await readRecord().catch((error: unknown) => {

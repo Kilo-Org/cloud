@@ -301,6 +301,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,
   }),
+  'kilo-api:permission-policy.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
   // The browser extension's model picker: the user's last-selected model and favorites.
   'kilo-api:model-preferences.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
@@ -389,12 +393,20 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // The caller's own personal environment's build status and logs.
+  'cloud-agent-next:environment-build.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   // The sandbox allocation offers one tenant is shown before saving a choice. The grant names
   // that tenant: it is a preview read only, so it never reaches a build or a cost operation.
   'cloud-agent-next:allocation-offers.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
+  'cloud-agent-next:org-message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
   }),

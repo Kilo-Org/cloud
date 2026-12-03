@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import { clearSecretCacheForTest, signModernKiloToken } from '@kilocode/worker-utils';
@@ -39,9 +40,6 @@ const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
 const sessionAccess = vi.fn();
 const invalidateOrganization = vi.fn();
 const secretRead = vi.fn(async () => fixtureKey);
-const serviceSecretRead = vi.fn(async () => {
-  throw new Error('unexpected shared-secret read');
-});
 
 let signer: TestSigner;
 let userBearer: string;
@@ -148,8 +146,7 @@ function env(mode?: string, extra: object = {}) {
     SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: mode,
     STS_ENVIRONMENT: 'production',
     HYPERDRIVE: { connectionString: 'postgres://fixture.invalid' },
-    NEXTAUTH_SECRET_PROD: { get: secretRead },
-    INTERNAL_API_SECRET_PROD: { get: serviceSecretRead },
+    STS: testSts({ NEXTAUTH_SECRET: secretRead }),
     ...extra,
   };
 }
@@ -344,7 +341,6 @@ describe.each(routes)('$method $path', route => {
     }
     expect(secretRead).not.toHaveBeenCalled();
     expect(getUserConnectionDO).not.toHaveBeenCalled();
-    expect(serviceSecretRead).not.toHaveBeenCalled();
   });
 
   it('requires the same admitted user when STS succeeds', async () => {
@@ -458,7 +454,6 @@ it('grants no access to adjacent routes or to invalidation', async () => {
         method: 'POST',
         bearer: service,
         body: '{}',
-        env: { SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only' },
       })
     ).status
   ).toBe(403);
@@ -480,8 +475,17 @@ it('advertises exactly the two web service scopes on separate, opt-in metadata',
     bearer_methods_supported: ['header'],
     scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE],
   });
-  expect(
-    (await request('/.well-known/oauth-protected-resource', { mode: 'legacy-and-sts' })).status
-  ).toBe(404);
+  // The invalidation route no longer has a credential mode: its document is served whenever
+  // STS_ENVIRONMENT is configured, alongside the web routes' own opt-in document.
+  const invalidation = await request('/.well-known/oauth-protected-resource', {
+    mode: 'legacy-and-sts',
+  });
+  expect(invalidation.status).toBe(200);
+  expect(await invalidation.json()).toEqual({
+    resource: 'https://ingest.kilosessions.ai',
+    authorization_servers: [ISSUER],
+    bearer_methods_supported: ['header'],
+    scopes_supported: [INVALIDATE_SCOPE],
+  });
   expect(jwksFetch).not.toHaveBeenCalled();
 });

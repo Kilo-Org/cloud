@@ -329,6 +329,7 @@ describe('STS scope registry', () => {
       'session-ingest': {
         scopes: [
           'session-ingest:session-access.invalidate',
+          'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
           'session-ingest:security-analysis.result.read',

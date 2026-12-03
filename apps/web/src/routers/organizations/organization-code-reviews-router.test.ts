@@ -709,7 +709,7 @@ describe('organization review agent router: patchReviewConfig', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -1169,7 +1169,7 @@ describe('organization review agent router: repository_selection_mode', () => {
     // even though the client asked for 'all'.
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [303],
       [],
       {},

@@ -116,8 +116,9 @@ export type SandboxTokenResponse = z.infer<typeof SandboxTokenResponseSchema>;
  * * `session_conflict`: the session already holds a grant with another binding, or an ended or
  *   expired one, or its key was retired, so a retry can never rewrite or extend the authority one
  *   launch recorded.
- * * `subject_reset`: the account's tokens were reset after this request arrived; the launch it
- *   carries predates the reset.
+ * * `subject_reset`: the account's tokens were reset after this request arrived, less a fixed
+ *   10-second clock-skew bound; the launch it carries predates the reset. A launch within 10
+ *   seconds after a reset is refused this way too, and a retry after the window succeeds.
  *
  * A scope outside the sandbox destination allowlist, or one the organization role does not admit,
  * answers `400 invalid_scope`.

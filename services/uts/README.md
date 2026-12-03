@@ -813,7 +813,9 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
   pair. A different, ended or expired binding for the session, or a retired session key, is
   `session_conflict`. Only approved
   sandbox destinations are eligible. Organization scopes also require a live membership and
-  the destination's required role.
+  the destination's required role. A subject reset at or after the request's arrival, less a
+  fixed 10-second clock-skew bound, is `subject_reset`; a launch in the 10 seconds after a reset
+  is therefore refused and retried.
 - **Broker mint.** `{ "grant_id", "scope" }` with `Authorization: Bearer <STS token>` for
   `uts:sandbox-token.mint`. The grant must be active and unexpired, its account active, its
   organization membership current, and the scope allowed both by the grant and by the current

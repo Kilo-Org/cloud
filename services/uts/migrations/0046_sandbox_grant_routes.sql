@@ -190,7 +190,8 @@ CREATE TRIGGER sandbox_grants_feed_end
 --   launch step answers the same grant id and expiry and writes nothing.
 -- * `account_inactive`: the account is missing or blocked.
 -- * `subject_reset`: the account's tokens were reset at or after `p_requested_at`, the instant
---   the Worker received the request, before it verified the caller or read the body.
+--   the Worker received the request (less its 10-second clock-skew bound), before it verified
+--   the caller or read the body.
 -- * `membership_denied`: the body names an organization the account is not an active member of.
 -- * `scope_denied`: a scope is outside the sandbox destination allowlist or the member's role.
 -- * `session_conflict`: the session already holds a grant with another binding, or an ended or

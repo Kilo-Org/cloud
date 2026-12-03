@@ -612,62 +612,66 @@ describe('uts.mint_sandbox_token', () => {
     }
   });
 
-  it('refuses an issue whose request arrived before a reset that landed while its caller was verified', async () => {
-    const accountId = await freshAccount();
-    const sessionId = `session-${randomUUID()}:0`;
-    const response = await handleSandboxRequest(
-      new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_SANDBOX_GRANT_PATH}`, {
-        method: 'POST',
-        body: JSON.stringify({
-          sub: accountId,
-          session_id: sessionId,
-          authorization_id: `auth-${randomUUID()}`,
-          allocation_id: `alloc-${randomUUID()}`,
-          scopes: SCOPES,
-          ttl: 600,
+  // A Worker clock ahead of the store, within the 10-second bound, must not let the launch through.
+  it.each([0, 9_000])(
+    'refuses an issue whose request arrived before a reset that landed while its caller was verified (Worker clock %i ms ahead)',
+    async workerAheadMs => {
+      const accountId = await freshAccount();
+      const sessionId = `session-${randomUUID()}:0`;
+      const response = await handleSandboxRequest(
+        new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_SANDBOX_GRANT_PATH}`, {
+          method: 'POST',
+          body: JSON.stringify({
+            sub: accountId,
+            session_id: sessionId,
+            authorization_id: `auth-${randomUUID()}`,
+            allocation_id: `alloc-${randomUUID()}`,
+            scopes: SCOPES,
+            ttl: 600,
+          }),
         }),
-      }),
-      UTS_SANDBOX_GRANT_PATH,
-      {
-        status: 'on',
-        deps: {
-          config: {
-            environment: 'development',
-            endpoints: UTS_ENDPOINTS.development,
-            jurisdiction: 'none',
-            relyingParty: { rpId: 'localhost', origins: ['http://localhost:3000'] },
-            extensionReleaseClient: false,
-            managerBaseUrl: null,
-            loginRotation: { status: 'off' },
+        UTS_SANDBOX_GRANT_PATH,
+        {
+          status: 'on',
+          deps: {
+            config: {
+              environment: 'development',
+              endpoints: UTS_ENDPOINTS.development,
+              jurisdiction: 'none',
+              relyingParty: { rpId: 'localhost', origins: ['http://localhost:3000'] },
+              extensionReleaseClient: false,
+              managerBaseUrl: null,
+              loginRotation: { status: 'off' },
+            },
+            // The reset commits while the route is still verifying the caller, before any statement.
+            callers: async (_authorization, scope) => {
+              await owner.query(
+                "SELECT uts.revoke_everything_of($1, 'account_reset', interval '70 minutes')",
+                [accountId]
+              );
+              return scope === UTS_SANDBOX_GRANT_ISSUE_SCOPE
+                ? { status: 'verified', workload: 'cloud-agent-next' }
+                : { status: 'insufficient_scope' };
+            },
+            sign: async () => ({ status: 'unavailable' }),
+            grants: async work => await work(store),
+            publish: async () => 'published',
+            now: () => Date.now() + workerAheadMs,
           },
-          // The reset commits while the route is still verifying the caller, before any statement.
-          callers: async (_authorization, scope) => {
-            await owner.query(
-              "SELECT uts.revoke_everything_of($1, 'account_reset', interval '70 minutes')",
-              [accountId]
-            );
-            return scope === UTS_SANDBOX_GRANT_ISSUE_SCOPE
-              ? { status: 'verified', workload: 'cloud-agent-next' }
-              : { status: 'insufficient_scope' };
-          },
-          sign: async () => ({ status: 'unavailable' }),
-          grants: async work => await work(store),
-          publish: async () => 'published',
-          now: () => Date.now(),
-        },
-      }
-    );
-    expect(response?.status).toBe(403);
-    expect(await response?.json()).toEqual({
-      error: 'access_denied',
-      error_description: 'subject_reset',
-    });
-    const rows = await owner.query(
-      'SELECT count(*)::int AS count FROM uts.sandbox_grants WHERE sandbox_session_id = $1',
-      [sessionId]
-    );
-    expect(rows.rows).toEqual([{ count: 0 }]);
-  });
+        }
+      );
+      expect(response?.status).toBe(403);
+      expect(await response?.json()).toEqual({
+        error: 'access_denied',
+        error_description: 'subject_reset',
+      });
+      const rows = await owner.query(
+        'SELECT count(*)::int AS count FROM uts.sandbox_grants WHERE sandbox_session_id = $1',
+        [sessionId]
+      );
+      expect(rows.rows).toEqual([{ count: 0 }]);
+    }
+  );
 
   it('grants EXECUTE on exactly the issue signature that takes the request start', async () => {
     const { rows } = await owner.query(

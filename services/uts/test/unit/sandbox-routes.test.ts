@@ -199,7 +199,7 @@ describe('the sandbox grant routes', () => {
         allocationId: 'alloc-1',
         scopes: ['kilo-api:auto-routing.read', PERSONAL],
         ttlSeconds: 3600,
-        requestedAt: new Date(NOW * 1000),
+        requestedAt: new Date(NOW * 1000 - 10_000),
       },
     ]);
 
@@ -231,7 +231,7 @@ describe('the sandbox grant routes', () => {
       { status: 'on', deps: value }
     );
     expect(response?.status).toBe(200);
-    expect(issues.map(issue => issue.requestedAt)).toEqual([new Date(NOW * 1000)]);
+    expect(issues.map(issue => issue.requestedAt)).toEqual([new Date(NOW * 1000 - 10_000)]);
   });
 
   it('pass the organization the body names', async () => {

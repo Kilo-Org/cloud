@@ -543,10 +543,10 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   // binding; a different binding on the same grant id cannot ride on it.
   const renewed = await signIn('2 seconds');
   const fresh = await admit(renewed, issueAt);
-  expect(
-    (await call({ action: 'register', parent: { ...parent, deadline: issueAt + 600 }, admission: fresh }))
-      .status
-  ).toBe(403);
+  const mismatched = { ...parent, deadline: issueAt + 600 };
+  const refused = await call({ action: 'register', parent: mismatched, admission: fresh });
+  expect(refused.status).toBe(403);
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(403);
   expect((await call({ action: 'register', parent, admission: fresh })).status).toBe(204);
   expect((await call({ action: 'derive', parent, operation })).status).toBe(200);
   const stored = await owner.query<{ browser_session_id: string; expires_at: Date }>(
@@ -557,6 +557,23 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   expect(stored.rows[0]?.expires_at.getTime()).toBeLessThanOrEqual(parent.deadline * 1000);
   // The old admission cannot move the source back.
   expect((await call({ action: 'register', parent, admission })).status).toBe(403);
+  const shortened = await owner.query<{ expires_at: Date }>(
+    `UPDATE uts.workspace_sidebar_grants SET expires_at = expires_at - interval '1 minute'
+     WHERE id=$1 RETURNING expires_at`,
+    [parent.grantId]
+  );
+  expect((await call({ action: 'register', parent, admission: fresh })).status).toBe(204);
+  const replayed = await owner.query<{ expires_at: Date }>(
+    'SELECT expires_at FROM uts.workspace_sidebar_grants WHERE id=$1',
+    [parent.grantId]
+  );
+  expect(replayed.rows[0]?.expires_at).toEqual(shortened.rows[0]?.expires_at);
+  await owner.query(
+    "UPDATE uts.browser_sessions SET status='revoked', revoked_at=now(), revoke_reason='sign_out' WHERE id=$1",
+    [renewed]
+  );
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(403);
+  expect((await call({ action: 'register', parent, admission: fresh })).status).toBe(403);
   expect((await call({ action: 'revoke', parent })).status).toBe(204);
   expect((await call(request)).status).toBe(403);
   expect((await call({ action: 'derive', parent, operation })).status).toBe(403);

@@ -4398,6 +4398,73 @@ describe('guided same-account reconnect', () => {
     expect(mounted.getCtx().utsUserId).toBeUndefined();
   });
 
+  it('keeps the account signed in when sign-out cannot record its delivery obligation', async () => {
+    const storage = mockUtsCredentialStore();
+    fixtureIdentity(incumbentUserId);
+    mockUtsAuthorization(incumbentUserId);
+    const write = hoisted.secureStore.setItemAsync.getMockImplementation();
+    hoisted.secureStore.setItemAsync.mockImplementation(async (name: string, value: string) => {
+      if (name === deliveryJournalKey) {
+        throw new Error('Fixture keychain failure');
+      }
+      await write?.(name, value);
+    });
+    const mounted = await mountAndGetContext();
+    onTestFinished(mounted.unmount);
+    await act(async () => {
+      await mounted.ctx.signInWithUts(new AbortController().signal);
+      await mounted.getCtx().signOut();
+    });
+    expect(identityWire).not.toHaveBeenCalled();
+    expect(uts.revoke).not.toHaveBeenCalled();
+    expect(mounted.getCtx().utsUserId).toBe(incumbentUserId);
+    expect(storage.records.get(utsStorageKey)).toBeDefined();
+  });
+
+  it('owes the delivery cleanup of an account signed out from an offline start', async () => {
+    const storage = mockUtsCredentialStore();
+    mockUtsAuthorization(incumbentUserId);
+    const first = await mountAndGetContext();
+    await act(async () => {
+      await first.ctx.signInWithUts(new AbortController().signal);
+    });
+    first.unmount();
+    const module = await loadAuthModule();
+    const { MobileUtsError: RestoreError } = await import('./uts-error');
+    uts.renew.mockRejectedValueOnce(new RestoreError('network_unavailable'));
+    const restored = await mountAndGetContext(module);
+    onTestFinished(restored.unmount);
+    expect(restored.getCtx().offlineUtsUserId).toBe(incumbentUserId);
+    await act(async () => {
+      await restored.getCtx().signOut();
+    });
+    expect(JSON.parse(storage.records.get(deliveryJournalKey) ?? '{}')).toMatchObject({
+      [incumbentUserId]: { expoLookup: true, activityLookup: true },
+    });
+    expect(restored.getCtx().utsUserId).toBeUndefined();
+  });
+
+  it('resolves what an earlier sign-out still owes when the account signs in again', async () => {
+    const storage = mockUtsCredentialStore();
+    fixtureIdentity(incumbentUserId);
+    mockUtsAuthorization(incumbentUserId);
+    storage.records.set(
+      deliveryJournalKey,
+      JSON.stringify({ [incumbentUserId]: { expoLookup: true, expo: [], activity: [] } })
+    );
+    const mounted = await mountAndGetContext();
+    onTestFinished(mounted.unmount);
+    await act(async () => {
+      await mounted.ctx.signInWithUts(new AbortController().signal);
+    });
+    expect(mounted.getCtx().utsUserId).toBe(incumbentUserId);
+    expect(identityWire.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
+      '/api/trpc/user.lookupDeliveryRegistrations',
+      '/api/trpc/user.unregisterPushToken',
+    ]);
+    expect(storage.records.has(deliveryJournalKey)).toBe(false);
+  });
+
   it('opens the managed navigator offline using the durable owner, without publishing an account for delivery', async () => {
     mockUtsCredentialStore();
     mockUtsAuthorization(incumbentUserId);

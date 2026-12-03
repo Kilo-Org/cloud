@@ -40,6 +40,7 @@ import {
   readSessionTokenIdentitiesForScope,
   rememberSessionTokenIdentity,
   retireSessionTokenIdentities,
+  scopeIdentityKey,
   type SessionTokenAccount,
 } from './session-token-identity';
 import {
@@ -131,9 +132,10 @@ async function registerToken(target: Registration, token: string): Promise<void>
         return;
       }
       target.tokens.add(token);
-      if (MOBILE_USES_UTS && target.kind === 'ios_push_to_start' && target.userId !== null) {
+      if (MOBILE_USES_UTS && target.userId !== null) {
+        // A restarted process knows the scope's row only by this durable record.
         rememberSessionTokenIdentity(
-          'scope:ios_push_to_start',
+          scopeIdentityKey(target.kind),
           { userId: target.userId, organizationId: target.organizationId },
           token
         );

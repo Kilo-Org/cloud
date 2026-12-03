@@ -10,14 +10,15 @@ import { chainSave } from '@/lib/hooks/save-chain';
 import { getDevicePushTokenOutcome } from '@/lib/notifications';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
+import { type DeliveryVersion, journalDeliveryVersions } from './delivery-journal';
 import {
+  type ActivityRegistration,
   currentDeliveryOwner,
   type DeliveryOwner,
-  retireOwnedActivityTokens,
-  retireOwnedPushToken,
+  readActivityRegistrations,
+  retireJournaledVersions,
 } from './delivery-versions';
 import { MOBILE_USES_UTS } from './token-issuer';
-import { MobileUtsError } from './uts-error';
 
 /**
  * Reconciliation for remote cleanup that failed at logout ("next authenticated
@@ -25,7 +26,9 @@ import { MobileUtsError } from './uts-error';
  * resolved and on each AppState return to `active` while authenticated.
  *
  * Each account owns its record, so an attempt reconciles only the records that
- * can belong to the signed-in account: its own and the identity-unknown one.
+ * can belong to the signed-in account: its own and, outside a managed session,
+ * the identity-unknown one. A managed session converts its own record into
+ * exact journal entries and drops an identity-unknown one.
  * Records of other known accounts need their auth, which this session does not
  * have; they are left untouched and purged once older than the refresh-token
  * lifetime (30 days), which also bounds how long an id and device token are
@@ -149,6 +152,27 @@ export async function hasPendingActivityUnregister(userId: string | null): Promi
   );
 }
 
+/**
+ * True while a managed push registration must wait for this account's record:
+ * a record that still owes a push unregister is converted by an owned lookup,
+ * and a registration made before that lookup would hand it a newer row than the
+ * one the record meant. An unreadable store answers as parked, like the
+ * activity check above.
+ */
+export async function hasPendingPushUnregister(userId: string): Promise<boolean> {
+  const read = await readLogoutCleanupStore();
+  if (read.status === 'unreadable') {
+    return true;
+  }
+  return (
+    read.status === 'records' &&
+    read.records.some(
+      record =>
+        record.userId === userId && (record.pushLookupPending || record.pushTokens.length > 0)
+    )
+  );
+}
+
 async function runReconciliation(
   userId: string,
   epoch: number,
@@ -167,29 +191,44 @@ async function runReconciliation(
   const live = records.filter(record => now - record.failedAt <= TOMBSTONE_MAX_AGE_MS);
   const expiredPurged = live.length !== records.length;
 
-  const owned = live.filter(record => record.userId === null || record.userId === userId);
+  // A managed session applies only its own record. One of no known account is
+  // never applied under an account: nothing proves which account's rows it
+  // meant, so it is dropped.
+  const owned = live.filter(record =>
+    MOBILE_USES_UTS
+      ? owner !== null && record.userId === owner.userId
+      : record.userId === null || record.userId === userId
+  );
+  const kept = live.filter(
+    record =>
+      !owned.includes(record) && !(MOBILE_USES_UTS && owner !== null && record.userId === null)
+  );
   if (owned.length === 0) {
-    if (!expiredPurged && !corrupt) {
+    if (!expiredPurged && !corrupt && kept.length === live.length) {
       return live.length > 0 ? { kind: 'different-user-retained' } : { kind: 'no-tombstone' };
     }
-    const persisted = await persistRecords(epoch, live);
+    const persisted = await persistRecords(epoch, kept);
     if (corrupt) {
       return { kind: persisted ? 'corrupt-repaired' : 'corrupt-retained' };
     }
+    if (kept.length !== live.length) {
+      return { kind: 'attempted', tombstoneDeleted: persisted };
+    }
     return { kind: persisted ? 'expired-discarded' : 'expired-retained' };
+  }
+  if (MOBILE_USES_UTS && owner !== null) {
+    return convertManagedRecords(epoch, owned, kept, owner);
   }
 
   const outcomes = await Promise.all(
     owned.map(async record => {
-      const reconciled = await reconcileRecord(record, owner);
+      const reconciled = await reconcileRecord(record);
       return reconciled;
     })
   );
   const next: LogoutCleanupRecord[] = [];
-  for (const record of live) {
-    if (!owned.includes(record)) {
-      next.push(record);
-    }
+  for (const record of kept) {
+    next.push(record);
   }
   for (const record of outcomes) {
     if (record !== null) {
@@ -202,16 +241,81 @@ async function runReconciliation(
 }
 
 /**
+ * Converts the account's records into exact journal entries once: one owned
+ * lookup of their tokens, the versions it observed journaled, and the records
+ * deleted in the same queued run, all before any retire is sent. The retire
+ * then names only those versions, and a journaled version that does not land
+ * is retried from the journal, never from a raw token. Until the records are
+ * deleted the account's registrations stay parked, so a retried lookup
+ * observes the same rows.
+ */
+async function convertManagedRecords(
+  epoch: number,
+  owned: readonly LogoutCleanupRecord[],
+  kept: LogoutCleanupRecord[],
+  owner: DeliveryOwner
+): Promise<ReconciliationAttemptOutcome> {
+  let versions: { expo: DeliveryVersion[]; activity: ActivityRegistration[] };
+  try {
+    versions = await observeRecords(owned, owner);
+    owner.assertCurrent();
+    await journalDeliveryVersions(owner.userId, versions);
+  } catch {
+    // Nothing was journaled or sent: the records stay for the next attempt.
+    return { kind: 'attempted', tombstoneDeleted: false };
+  }
+  const persisted = await persistRecords(epoch, kept);
+  if (persisted) {
+    await retireJournaledVersions(trpcClient.user, owner, versions).catch(() => undefined);
+  }
+  return { kind: 'attempted', tombstoneDeleted: persisted };
+}
+
+/**
+ * The owner's rows that the records' tokens name now, as one owned lookup
+ * observes them. Rejects when that cannot be known yet.
+ */
+async function observeRecords(
+  records: readonly LogoutCleanupRecord[],
+  owner: DeliveryOwner
+): Promise<{ expo: DeliveryVersion[]; activity: ActivityRegistration[] }> {
+  const pushTokens = new Set(records.flatMap(record => record.pushTokens));
+  if (records.some(record => record.pushLookupPending)) {
+    const outcome = await getDevicePushTokenOutcome();
+    if (outcome.kind === 'lookup-failed') {
+      throw new Error('The device push token could not be read');
+    }
+    if (outcome.kind === 'token') {
+      pushTokens.add(outcome.token);
+    }
+  }
+  const activityTokens = [
+    ...new Set(
+      records.flatMap(record => (record.needsActivityUnregister ? record.activityTokens : []))
+    ),
+  ];
+  const client = trpcClient.user;
+  owner.assertCurrent();
+  const [expo, activity] = await Promise.all([
+    Promise.all(
+      [...pushTokens].map(async expoToken => {
+        const found = await client.lookupDeliveryRegistrations.query({ expoToken });
+        return found.expo;
+      })
+    ),
+    activityTokens.length === 0 ? [] : readActivityRegistrations(client, activityTokens),
+  ]);
+  return { expo: expo.filter(row => row !== null), activity };
+}
+
+/**
  * Attempts every outstanding part of one record. Returns the record with its
  * remaining obligations, or null when nothing is left to retry.
  */
-async function reconcileRecord(
-  record: LogoutCleanupRecord,
-  owner: DeliveryOwner | null
-): Promise<LogoutCleanupRecord | null> {
+async function reconcileRecord(record: LogoutCleanupRecord): Promise<LogoutCleanupRecord | null> {
   const [push, activityDone] = await Promise.all([
-    reconcilePushUnregister(record, owner),
-    reconcileActivityUnregister(record, owner),
+    reconcilePushUnregister(record),
+    reconcileActivityUnregister(record),
   ]);
   const next: LogoutCleanupRecord = {
     ...record,
@@ -244,19 +348,8 @@ async function persistRecords(epoch: number, records: LogoutCleanupRecord[]): Pr
   }
 }
 
-/**
- * Unregisters one push token. A managed session journals the row an owned
- * lookup observed before it retires that version, so the token is owed here
- * only while no version is journaled. Throws on a retryable failure.
- */
-async function unregisterPushToken(token: string, owner: DeliveryOwner | null): Promise<boolean> {
-  if (MOBILE_USES_UTS) {
-    if (owner === null) {
-      throw new MobileUtsError('superseded');
-    }
-    await retireOwnedPushToken(trpcClient.user, owner, token);
-    return true;
-  }
+/** Unregisters one push token. Throws on a retryable failure. */
+async function unregisterPushToken(token: string): Promise<boolean> {
   await trpcClient.user.unregisterPushToken.mutate({ token });
   return true;
 }
@@ -265,10 +358,7 @@ async function unregisterPushToken(token: string, owner: DeliveryOwner | null): 
  * Attempts the outstanding push unregisters. A retryable failure (network,
  * 5xx, deadline) keeps the token or the pending lookup for the next attempt.
  */
-async function reconcilePushUnregister(
-  record: LogoutCleanupRecord,
-  owner: DeliveryOwner | null
-): Promise<{
+async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   lookupPending: boolean;
   outstandingTokens: string[];
 }> {
@@ -278,7 +368,7 @@ async function reconcilePushUnregister(
       const outcome = await getDevicePushTokenOutcome();
       if (outcome.kind === 'token') {
         try {
-          lookupPending = !(await unregisterPushToken(outcome.token, owner));
+          lookupPending = !(await unregisterPushToken(outcome.token));
         } catch {
           // Retryable failure keeps the lookup pending.
         }
@@ -296,7 +386,7 @@ async function reconcilePushUnregister(
   const settled = await Promise.all(
     record.pushTokens.map(async token => {
       try {
-        const ok = await unregisterPushToken(token, owner);
+        const ok = await unregisterPushToken(token);
         return { token, ok };
       } catch {
         return { token, ok: false };
@@ -316,23 +406,11 @@ async function reconcilePushUnregister(
  * which a later sign-in re-registers under its own ownership. A retryable
  * failure keeps the part and the record.
  */
-async function reconcileActivityUnregister(
-  record: LogoutCleanupRecord,
-  owner: DeliveryOwner | null
-): Promise<boolean> {
+async function reconcileActivityUnregister(record: LogoutCleanupRecord): Promise<boolean> {
   if (!record.needsActivityUnregister || record.activityTokens.length === 0) {
     return true;
   }
   try {
-    if (MOBILE_USES_UTS) {
-      if (owner === null) {
-        return false;
-      }
-      await retireOwnedActivityTokens(trpcClient.user, owner, {
-        tokens: record.activityTokens,
-      });
-      return true;
-    }
     await Promise.all(
       record.activityTokens.map(async token => {
         await trpcClient.user.unregisterActivityToken.mutate({ token });

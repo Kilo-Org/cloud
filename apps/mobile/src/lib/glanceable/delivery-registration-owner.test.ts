@@ -51,9 +51,13 @@ import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 // Import side effect: registers the real delivery under the mocks above.
-import './delivery-registration';
+import {
+  _resetDeliveryRegistrationForTests,
+  _setGetDevicePushTokenForTests,
+} from './delivery-registration';
 import { _setSessionTokenIdentityStoreForTests } from './session-token-identity';
 import { getGlanceableDelivery } from './sink-registry';
+import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
 /* eslint-enable import/first */
 
 const TOKEN = 'ExponentPushToken[device]';
@@ -69,18 +73,20 @@ async function flush(): Promise<void> {
   });
 }
 
+const stored = new Map<string, string>();
+const identityStore = {
+  getItemAsync: (key: string) => Promise.resolve(stored.get(key) ?? null),
+  setItemAsync: (key: string, value: string) => {
+    stored.set(key, value);
+    return Promise.resolve();
+  },
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
-  const stored = new Map<string, string>([
-    [WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value],
-  ]);
-  _setSessionTokenIdentityStoreForTests({
-    getItemAsync: (key: string) => Promise.resolve(stored.get(key) ?? null),
-    setItemAsync: (key: string, value: string) => {
-      stored.set(key, value);
-      return Promise.resolve();
-    },
-  });
+  stored.clear();
+  stored.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
+  _setSessionTokenIdentityStoreForTests(identityStore);
   mocks.lookup.mockResolvedValue({
     expo: null,
     activity: [{ id: 'row', updatedAt: 'row-v1', token: TOKEN, sessionId: null }],
@@ -114,5 +120,25 @@ describe('a managed scope cleanup', () => {
 
     expect(mocks.lookup).not.toHaveBeenCalled();
     expect(mocks.unregister).not.toHaveBeenCalled();
+  });
+
+  it('finds the aggregate row a previous process registered on Android', async () => {
+    _setGetDevicePushTokenForTests(() => Promise.resolve(TOKEN));
+    getGlanceableDelivery().registerScopeTokens(null, 'u1');
+    await vi.waitFor(() => {
+      expect(stored.get(SESSION_TOKEN_IDENTITY_KEY)).toContain(TOKEN);
+    });
+    // A cold process: nothing of the previous process is in memory, only its stores.
+    _resetDeliveryRegistrationForTests();
+    _setGetDevicePushTokenForTests(() => Promise.resolve(null));
+    _setSessionTokenIdentityStoreForTests(identityStore);
+
+    await getGlanceableDelivery().unregisterTokens('scope', Promise.resolve(null));
+
+    expect(mocks.lookup).toHaveBeenCalledWith({ activityTokens: [TOKEN] }, { signal: undefined });
+    expect(mocks.unregister).toHaveBeenCalledWith(
+      { registrations: [{ id: 'row', updatedAt: 'row-v1' }] },
+      { signal: undefined }
+    );
   });
 });

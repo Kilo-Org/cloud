@@ -130,7 +130,11 @@ import { clearTelemetryDecision } from '@/lib/telemetry/controller';
 import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 import { AppState, Platform } from 'react-native';
-import { beginAuthenticatedOwner, markRestoredAuthenticatedOwner } from '@/lib/context-scope';
+import {
+  beginAuthenticatedOwner,
+  getAuthenticatedOwner,
+  markRestoredAuthenticatedOwner,
+} from '@/lib/context-scope';
 
 // Pre-load tokens at module level so they're available before React mounts.
 // The raw throwing read is deliberate: a rejection here must reach the
@@ -688,9 +692,19 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (credential.kind === 'legacy') {
           await Promise.allSettled([releaseChatsForAccountSwitch()]);
         }
+        if (credential.kind === 'uts' && utsStore) {
+          // Resolve what an earlier sign-out of this account still owes before
+          // this session registers anything a lookup could observe.
+          utsStore.publishMobileGrant(credential.session, epoch);
+          await resumeDeliveryCleanup({
+            epoch,
+            userId: credential.session.subject.userId,
+            getToken: () => utsStore.mobileDeliveryRetirementToken(epoch),
+            lookups: true,
+          });
+        }
         queryClient.clear();
         if (credential.kind === 'uts') {
-          utsStore?.publishMobileGrant(credential.session, epoch);
           setOfflineUtsUserId(undefined);
           setCurrentDeepLinkUserId(credential.session.subject.userId);
           setUtsUserId(credential.session.subject.userId);
@@ -913,15 +927,23 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (MOBILE_USES_UTS) {
         const managedOwner = getManagedAuthOwner();
         const signOutEpoch = currentAuthEpoch();
+        // An offline start names its account without resolving it; its rows are owed too.
+        const retiringUserId =
+          managedOwner.kind === 'account'
+            ? managedOwner.userId
+            : managedOwner.kind === 'unresolved'
+              ? getAuthenticatedOwner().offlineUserId
+              : undefined;
         setManagedAuthOwner({ kind: 'unresolved' });
         try {
           const store = await import('@/lib/auth/uts-session');
-          if (managedOwner.kind === 'account' && !ended) {
+          if (retiringUserId !== undefined && !ended) {
             const release = pauseActivityUpserts(signOutEpoch);
             try {
-              // Journaled first, so the account's next start retries what this leaves.
+              // Journaled first, so the account's next start retries what this
+              // leaves; a journal that cannot record it fails the sign-out.
               await retireSignedOutDelivery({
-                userId: managedOwner.userId,
+                userId: retiringUserId,
                 getToken: () => store.mobileDeliveryRetirementToken(signOutEpoch),
                 assertCurrent: () => {
                   if (!isCurrentAuthEpoch(signOutEpoch)) {

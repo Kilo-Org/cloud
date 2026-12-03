@@ -131,4 +131,18 @@ describe('a managed Android unfollow', () => {
     expect(mocks.lookup).not.toHaveBeenCalled();
     expect(stored.get(SESSION_TOKEN_IDENTITY_KEY)).toContain('session-1');
   });
+
+  it('retries as the account it started for, never one that signed in during its reads', async () => {
+    await releaseAndroidSessionToken('session-1', null);
+
+    const retry = retryUnfollowedSessionReleases(CTX, () => false);
+    // Another account signs in while the retry reads the recorded identities.
+    signIn('user-2');
+    setAndroidSessionScope({ userId: 'user-2', organizationId: null });
+    await retry;
+
+    expect(mocks.lookup).not.toHaveBeenCalled();
+    expect(mocks.unregister).not.toHaveBeenCalled();
+    expect(stored.get(SESSION_TOKEN_IDENTITY_KEY)).toContain('session-1');
+  });
 });

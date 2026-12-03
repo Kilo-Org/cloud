@@ -177,10 +177,10 @@ describe('retireSignedOutDelivery', () => {
     expect(mocks.order).toEqual(expect.arrayContaining(['lookup', 'push', 'activity']));
   });
 
-  it('sends nothing and never rejects when the journal cannot be written', async () => {
+  it('rejects, having sent nothing, when the journal cannot record the obligation', async () => {
     mocks.open.mockRejectedValue(new Error('keychain locked'));
 
-    await expect(retireSignedOutDelivery(owner)).resolves.toBeUndefined();
+    await expect(retireSignedOutDelivery(owner)).rejects.toThrow('keychain locked');
     expect(mocks.lookup).not.toHaveBeenCalled();
     expect(mocks.unregisterPush).not.toHaveBeenCalled();
   });

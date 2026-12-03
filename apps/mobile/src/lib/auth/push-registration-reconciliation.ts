@@ -8,7 +8,9 @@ import { registerPushAtEpoch } from './push-registration-queue';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
+  hasPendingPushUnregister,
 } from '@/lib/auth/logout-reconciliation';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { getResolvedLanguage } from '@/lib/hooks/use-language-preference';
 import {
   emitNotificationTokenUpdated,
@@ -55,7 +57,9 @@ export type PushRegistrationOutcome =
   | { kind: 'lookup-failed' }
   | { kind: 'already-registered' }
   | { kind: 'registered' }
-  | { kind: 'register-failed' };
+  | { kind: 'register-failed' }
+  /** A managed account's logout record still owes its push unregister. */
+  | { kind: 'cleanup-pending' };
 
 /** Test-only: clears the single-flight and spacing state between tests. */
 export function resetPushRegistrationReconciliationForTests(): void {
@@ -85,6 +89,11 @@ export async function attemptPushRegistrationReconciliation(
   // nothing is pending.
   void attemptLogoutReconciliation(userId);
   await awaitLogoutReconciliationSettled();
+  // The record's owned lookup must observe the row it meant, never one this
+  // registration wrote, so a managed registration waits until it is converted.
+  if (MOBILE_USES_UTS && (await hasPendingPushUnregister(userId))) {
+    return { kind: 'cleanup-pending' };
+  }
 
   const locale = getResolvedLanguage();
   const localeChanged = lastAttemptLocale !== locale;

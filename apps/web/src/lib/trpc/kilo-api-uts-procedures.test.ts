@@ -107,6 +107,37 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 });
 
+describe('managed personal Agent history over UTS', () => {
+  const personalHistoryReads = [
+    'activeSessions.list',
+    'activeSessions.listInstances',
+    'cliSessionsV2.list',
+    'cliSessionsV2.search',
+    'cliSessionsV2.get',
+    'cliSessionsV2.getWithRuntimeState',
+    'cliSessionsV2.getSessionMessagesPage',
+    'cloudAgentNext.getSession',
+    'cloudAgentNext.getSessionMessagesPage',
+  ] as const;
+
+  test('every personal history read takes the Cloud Agent read scope', () => {
+    for (const path of personalHistoryReads) {
+      expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      });
+    }
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['cloudAgentNext.getSessionMessagesPage']).toBe(
+      'kilo-api:cloud-agent.sessions.read'
+    );
+  });
+
+  test('the organization transcript read stays unlisted', () => {
+    expect(
+      KILO_API_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']
+    ).toBeUndefined();
+  });
+});
+
 describe('hosted CLI GitHub inventory authorization', () => {
   test.each([
     'cloudAgentNext.listGitHubRepositories',

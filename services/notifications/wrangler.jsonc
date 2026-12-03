@@ -34,6 +34,7 @@
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     "GLANCEABLE_SNAPSHOT_SENDER_AUTH": "sts",
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://notifications.kiloapps.io",
     // APNs auth for Live Activity push. The topic is the iOS bundle id; the

@@ -9,6 +9,7 @@ import {
   UTS_FEED_READS_ENTRYPOINT,
   UTS_MINT_DEPLOYMENTS,
   UTS_SIGNER_KEYS_ENTRYPOINT,
+  UTS_WIDGET_GRANT_READS_ENTRYPOINT,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -57,6 +58,7 @@ export const UTS_DURABLE_OBJECT_CLASSES: ReadonlyMap<string, ReadonlySet<string>
 export const MINT_ENTRYPOINTS: readonly string[] = [
   UTS_SIGNER_KEYS_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  UTS_WIDGET_GRANT_READS_ENTRYPOINT,
 ];
 
 /** The one mint entrypoint a ticket-taking service binds; it answers `redeem` and nothing else. */

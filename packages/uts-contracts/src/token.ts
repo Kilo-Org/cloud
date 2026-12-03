@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
 import {
+  BotRuntimeClaimFields,
+  isValidBotRuntimeBinding,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
+import {
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
 } from './session-ingest-runtime';
@@ -78,6 +83,9 @@ export const UtsAccessTokenClaimsSchema = z
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
     sid: z.uuid().optional(),
+    /** The widget grant's deadline and immutable revision (see `accessTokenClaims`). */
+    grant_exp: NumericDateSchema.optional(),
+    grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     cloud_session: z.string().min(1).max(255).optional(),
     auth_time: NumericDateSchema.optional(),
     amr: z.array(z.string().min(1)).min(1).max(8).optional(),
@@ -86,11 +94,23 @@ export const UtsAccessTokenClaimsSchema = z
     sandbox_grant: z.literal(true).optional(),
     root_session_id: SessionIngestRootSessionIdSchema.optional(),
     workflow_grant: z.literal(true).optional(),
+    workflow_root: z.uuid().optional(),
+    target: UtsWorkGrantTargetSchema.optional(),
+    ...BotRuntimeClaimFields,
   })
   .refine(
     claims => audienceOfScope(claims.scope) === claims.aud,
     'scope must belong to the audience'
   )
+  .refine(
+    claims =>
+      claims.workflow_root === undefined ||
+      (claims.workflow_grant === true &&
+        claims.sid !== undefined &&
+        claims.sid !== claims.workflow_root),
+    'a workflow root must accompany a distinct child SID'
+  )
+  .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
   .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token');
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;

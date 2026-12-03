@@ -37,6 +37,8 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://ingest.kilosessions.ai",
     "SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT": "sts-only",
+    "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "legacy-only",
+    "SESSION_INGEST_LIVE_ROSTER": "on",
   },
   "observability": {
     "enabled": true,
@@ -83,6 +85,10 @@
         "name": "CONNECTION_TICKET_DO",
         "class_name": "ConnectionTicketDO",
       },
+      {
+        "name": "TENANT_CONNECTION_DO",
+        "class_name": "TenantConnectionDO",
+      },
     ],
   },
   "migrations": [
@@ -97,6 +103,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["ConnectionTicketDO"],
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["TenantConnectionDO"],
     },
   ],
   "r2_buckets": [

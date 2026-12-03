@@ -1,5 +1,6 @@
 import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
   RuntimeAuthorizationExpiredError,
@@ -8,6 +9,7 @@ import {
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -16,6 +18,7 @@ import type {
   ControlPlaneSessionRegistration,
   SandboxSessionV2,
 } from '../../src/control-plane/session/session-do.js';
+import { controlPlaneMessages, events } from '../../src/control-plane/session/sqlite-schema.js';
 import type {
   ProviderAdapter,
   ProviderCreateIntent,
@@ -30,6 +33,9 @@ import {
   type SessionMetadata,
 } from '../../src/persistence/session-metadata.js';
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
+import { withStackedWorkspaceInstruction } from '../../src/session/stacked-workspace-instruction.js';
+import { createWithInitialAdmissionReplay } from '../../src/session/initial-admission-rpc.js';
+import { readReportAnchor } from '../../src/sandbox-session/report-outbox.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type {
   PublishCloudAgentSessionStatusParams,
@@ -380,6 +386,174 @@ afterEach(async () => {
 });
 
 describe('SandboxSessionV2 worker RPC surface', () => {
+  it.each(['before commit', 'after message persistence', 'after admission commit', 'after commit'])(
+    'replays grouped initial admission after an RPC fault %s',
+    async faultPhase => {
+      const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
+        await setupGeneratedTitleSession();
+      peer.prepareView = peer.view('ready');
+      const firstMessageId = messageId();
+      const input = {
+        metadata: sessionMetadata,
+        sandboxSelection,
+        message: promptPayload(firstMessageId),
+      };
+      const queuedEvents = () =>
+        runInDurableObject(stub, (_instance, state) =>
+          drizzle(state.storage)
+            .select({
+              entity: events.entity_id,
+              cursor: events.mutation_cursor,
+              timestamp: events.timestamp,
+            })
+            .from(events)
+            .where(eq(events.stream_event_type, 'cloud.message.queued'))
+            .all()
+        );
+      const resetError = new Error('Durable Object reset because its code was updated.');
+      const storedMessageIds = (storage: DurableObjectStorage) =>
+        drizzle(storage)
+          .select({ id: controlPlaneMessages.message_id })
+          .from(controlPlaneMessages)
+          .all()
+          .map(row => row.id);
+      const readStoredMessageIds = () =>
+        runInDurableObject(stub, (_instance, state) => storedMessageIds(state.storage));
+      let interruptedMessageIds: string[] | undefined;
+      const reports: CloudAgentQueueReport[] = [];
+      if (faultPhase === 'after admission commit') {
+        await runInDurableObject(stub, (_instance, state) => {
+          const transaction = state.storage.transaction.bind(state.storage);
+          const intercept = vi
+            .spyOn(state.storage, 'transaction')
+            .mockImplementation(async callback => {
+              const result = await transaction(callback);
+              if (typeof result === 'object' && result !== null && 'queuedEvents' in result) {
+                intercept.mockRestore();
+                throw new Error('Interrupted after admission commit');
+              }
+              return result;
+            });
+        });
+      }
+      if (faultPhase === 'after message persistence') {
+        await runInDurableObject(stub, (instance, state) => {
+          const queries = instance['eventQueries'];
+          const upsert = queries.upsert;
+          const intercept = vi.spyOn(queries, 'upsert').mockImplementation(event => {
+            if (event.streamEventType !== 'cloud.message.queued') return upsert(event);
+            intercept.mockRestore();
+            interruptedMessageIds = storedMessageIds(state.storage);
+            expect(readReportAnchor(state.storage)).toMatchObject({
+              kiloSessionId: kiloId,
+              initialMessageId: firstMessageId,
+              createdAt: event.timestamp,
+            });
+            throw new Error('Interrupted before queue event write');
+          });
+        });
+      }
+      let committedEvents: Awaited<ReturnType<typeof queuedEvents>> | undefined;
+      const getStub = vi
+        .fn<Parameters<typeof createWithInitialAdmissionReplay>[0]>(() =>
+          sessions.getByName(sessionId)
+        )
+        .mockImplementationOnce(() => {
+          const firstStub = sessions.getByName(sessionId);
+          return {
+            createSessionWithInitialAdmission: async firstInput => {
+              if (
+                faultPhase === 'after message persistence' ||
+                faultPhase === 'after admission commit'
+              ) {
+                const failure = await runInDurableObject(firstStub, async instance => {
+                  try {
+                    await instance.createSessionWithInitialAdmission(firstInput);
+                  } catch (error) {
+                    return error instanceof Error ? error.message : undefined;
+                  }
+                });
+                if (faultPhase === 'after message persistence') {
+                  expect(failure).toBe('Interrupted before queue event write');
+                  expect(interruptedMessageIds).toEqual([firstMessageId]);
+                  expect(await readStoredMessageIds()).toEqual([]);
+                  expect(await queuedEvents()).toEqual([]);
+                  await expect(
+                    runInDurableObject(firstStub, (_instance, state) =>
+                      readReportAnchor(state.storage)
+                    )
+                  ).resolves.toBeUndefined();
+                } else {
+                  expect(failure).toBe('Interrupted after admission commit');
+                  expect(await readStoredMessageIds()).toEqual([firstMessageId]);
+                  committedEvents = await queuedEvents();
+                  expect(committedEvents).toHaveLength(1);
+                  expect(peer.deliverCalls).toHaveLength(0);
+                  await evictAllDurableObjects();
+                  await installGeneratedTitleFakes(stub);
+                  await runInDurableObject(stub, instance => {
+                    instance.sandboxPeerFor = () => peer;
+                    instance.env.CLOUD_AGENT_REPORT_QUEUE = {
+                      async send(report: CloudAgentQueueReport) {
+                        reports.push(report);
+                      },
+                    } as typeof instance.env.CLOUD_AGENT_REPORT_QUEUE;
+                  });
+                }
+              }
+              if (faultPhase === 'after commit') {
+                const result = await firstStub.createSessionWithInitialAdmission(firstInput);
+                expect(result).toMatchObject({
+                  success: true,
+                  messageId: firstMessageId,
+                  compatibilityDelivery: 'sent',
+                });
+                committedEvents = await queuedEvents();
+              }
+              throw resetError;
+            },
+          };
+        });
+
+      await expect(createWithInitialAdmissionReplay(getStub, input)).resolves.toEqual({
+        success: true,
+        outcome: 'queued',
+        messageId: firstMessageId,
+        compatibilityDelivery: 'sent',
+      });
+      expect(getStub).toHaveBeenCalledTimes(2);
+      expect(await readStoredMessageIds()).toEqual([firstMessageId]);
+      await expect(stub.getSession()).resolves.toMatchObject({
+        type: 'found',
+        messages: [{ messageId: firstMessageId, state: 'accepted' }],
+      });
+      expect(peer.deliverCalls).toHaveLength(1);
+      expect(peer.deliverCalls[0]?.messages.map(message => message.messageId)).toEqual([
+        firstMessageId,
+      ]);
+      const storedEvents = await queuedEvents();
+      expect(storedEvents).toEqual([
+        {
+          entity: `cloud-message/queued/${firstMessageId}`,
+          cursor: expect.any(Number),
+          timestamp: expect.any(Number),
+        },
+      ]);
+      if (committedEvents !== undefined) expect(storedEvents).toEqual(committedEvents);
+      if (faultPhase === 'after admission commit') {
+        const originalEvent = committedEvents?.[0];
+        if (originalEvent === undefined) throw new Error('Missing committed queue event');
+        await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: firstMessageId });
+        expect(reports).toHaveLength(1);
+        expect(reports[0]?.session).toMatchObject({
+          kiloSessionId: kiloId,
+          initialMessageId: firstMessageId,
+          reportingCreatedAt: new Date(originalEvent.timestamp).toISOString(),
+        });
+      }
+    }
+  );
+
   it('publishes background status for preparation, input waits, answers, completion, and failure without a chat socket', async () => {
     const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
       await setupGeneratedTitleSession();
@@ -1238,20 +1412,21 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           workspace: { ...registered.workspace, egressAudit: changed },
         };
         const changedSelection = { ...input.sandboxSelection, egressAudit: changed };
-        const expected =
-          (changed ?? false) === (egressAudit ?? false)
-            ? { success: true }
-            : {
-                success: false,
-                code: 'BAD_REQUEST',
-                failureBoundary: 'registration',
-                rejectionReason: 'intent_mismatch',
-              };
         for (const replay of [
           { metadata: changedMetadata, sandboxSelection: changedSelection },
           { metadata: registered, sandboxSelection: changedSelection },
           { metadata: changedMetadata, sandboxSelection: input.sandboxSelection },
         ]) {
+          const expected =
+            (changed ?? false) === (egressAudit ?? false) &&
+            replay.sandboxSelection.egressAudit === egressAudit
+              ? { success: true }
+              : {
+                  success: false,
+                  code: 'BAD_REQUEST',
+                  failureBoundary: 'registration',
+                  rejectionReason: 'intent_mismatch',
+                };
           await expect(stub.registerSessionFromMetadata(replay)).resolves.toMatchObject(expected);
         }
       }
@@ -1764,7 +1939,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       for (const changed of [undefined, ['other.example.com']]) {
         const changedSelection = { ...input.sandboxSelection, egressAllowlist: changed };
         const expected =
-          (egressAllowlist?.length ?? 0) === 0 && changed === undefined
+          egressAllowlist === undefined && changed === undefined
             ? { success: true }
             : { success: false, code: 'BAD_REQUEST', failureBoundary: 'registration' };
         const result = await stub.registerSessionFromMetadata({
@@ -1788,7 +1963,11 @@ describe('SandboxSessionV2 worker RPC surface', () => {
             },
             sandboxSelection: { ...input.sandboxSelection, egressAllowlist: [] },
           })
-        ).resolves.toEqual({ success: true });
+        ).resolves.toMatchObject(
+          egressAllowlist === undefined
+            ? { success: false, rejectionReason: 'intent_mismatch' }
+            : { success: true }
+        );
       }
       for (const egressMode of [undefined, 'unrestricted'] as const) {
         const changedMetadata = {
@@ -1891,7 +2070,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     ).resolves.toMatchObject({ success: false, code: 'BAD_REQUEST' });
   });
 
-  it('accepts explicit unrestricted on a non-container provider and equivalent omitted replays', async () => {
+  it('accepts explicit unrestricted on a non-container provider and rejects an omitted selection', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = sessions.getByName(sessionId);
@@ -1916,7 +2095,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         metadata: { ...registered, workspace: { ...registered.workspace, egressMode: undefined } },
         sandboxSelection: { provider: 'cloudflare' },
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: false, rejectionReason: 'intent_mismatch' });
   });
 
   it('records the Worker selection, carries it to the sandbox pin, and admits the turn', async () => {
@@ -2424,6 +2603,230 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       rejectionReason: 'authorization_already_installed',
     });
     expect(await reloaded.getMetadata()).toBeNull();
+  });
+
+  it('replays a committed split registration on a fresh stub without admitting the initial turn', async () => {
+    const sessionId = newSessionId();
+    const stub = sessions.getByName(sessionId);
+    type RegisterInput = Parameters<typeof stub.registerSessionFromMetadata>[0];
+    const authorization = authorizationFor(sessionId);
+    const secret = 'test-nextauth-secret';
+    await runInDurableObject(stub, instance => {
+      instance.env.NEXTAUTH_SECRET = secret;
+    });
+    const initialMessage = {
+      id: messageId(),
+      prompt: 'Initial prompt',
+      turn: { type: 'prompt' as const, prompt: 'Initial prompt' },
+    };
+    const suppliedPrompt = 'Keep the examples short.';
+    const agent = {
+      mode: 'code',
+      model: 'test/model',
+      variant: 'low',
+      appendSystemPrompt: withStackedWorkspaceInstruction(
+        suppliedPrompt,
+        'main',
+        'kilo/test-branch'
+      ),
+    };
+    const environment = {
+      environmentId: crypto.randomUUID(),
+      owner: { type: 'organization', id: ORG_ID },
+      repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      configurationRevision: 1,
+    } as const;
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const sandboxId = await generateSandboxId(sessionId);
+    const billing = {
+      sandboxId,
+      subject: { type: 'org', id: ORG_ID },
+      actor: { type: 'user', id: USER_ID },
+      metadata: { origin: 'fixture', route: 'fixture' },
+    } as const;
+    const input = {
+      metadata: {
+        ...metadata({
+          sessionId,
+          kiloSessionId: kiloSessionId(),
+          sandboxId,
+          worktreeId,
+          workspacePath: getWorktreeWorkspacePath(ORG_ID, USER_ID, worktreeId),
+          repository: { type: 'github', repo: 'acme/widgets', baseBranch: 'main' },
+        }),
+        initialMessage,
+        agent,
+        environment,
+        finalization: { autoCommit: false, condenseOnComplete: true },
+        profile: {
+          builtinAgents: { code: { model: 'test/model' } },
+          envVars: { FIXTURE: 'example-1' },
+        },
+      },
+      sandboxSelection: {
+        provider: 'cloudflare-containers' as const,
+        configuration: {
+          provider: 'cloudflare-containers' as const,
+          instance: 'standard-3' as const,
+        },
+        billing,
+      },
+      runtimeAuthorizationSeal: await sealRuntimeAuthorization(authorization, secret),
+    } satisfies RegisterInput;
+
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    const registration = await readStoredRegistration(stub);
+    expect(registration).toMatchObject({
+      sandboxId: input.metadata.workspace?.sandboxId,
+      environment,
+    });
+    await evictAllDurableObjects();
+    const freshStub = sessions.getByName(sessionId);
+    const assertReplay = async (
+      stub: typeof freshStub,
+      name: string,
+      replay: RegisterInput,
+      accepted: boolean
+    ) => {
+      const storedRegistration = await readStoredRegistration(stub);
+      const storedMetadata = await stub.getMetadata();
+      expect(storedRegistration).toBeDefined();
+      expect(storedMetadata).not.toBeNull();
+      await expect(stub.registerSessionFromMetadata(replay), name).resolves.toMatchObject(
+        accepted ? { success: true } : { success: false, rejectionReason: 'intent_mismatch' }
+      );
+      await expect(readStoredRegistration(stub)).resolves.toEqual(storedRegistration);
+      await expect(stub.getMetadata()).resolves.toEqual(storedMetadata);
+      await expect(
+        runInDurableObject(stub, (_instance, state) => state.storage.get('runtime_authorization'))
+      ).resolves.toEqual(authorization);
+      await expect(stub.getSession()).resolves.toMatchObject({ type: 'found', messages: [] });
+    };
+    await assertReplay(freshStub, 'exact input', input, true);
+    await assertReplay(
+      freshStub,
+      'rebuilt authorization, lifecycle and commands',
+      {
+        ...input,
+        metadata: {
+          ...input.metadata,
+          auth: { ...input.metadata.auth, kilocodeToken: 'fixture-refreshed-token' },
+          lifecycle: { version: 2, timestamp: 2 },
+        },
+        runtimeAuthorizationSeal: 'unused-replay-seal',
+        initialCommands: { commands: [] },
+      },
+      true
+    );
+    await assertReplay(
+      freshStub,
+      'rebuilt profile',
+      {
+        ...input,
+        metadata: {
+          ...input.metadata,
+          profile: {
+            builtinAgents: { code: { model: 'test/other-model' } },
+            envVars: { FIXTURE: 'example-2' },
+          },
+        },
+      },
+      true
+    );
+    await assertReplay(
+      freshStub,
+      'reordered billing fields',
+      {
+        ...input,
+        sandboxSelection: {
+          ...input.sandboxSelection,
+          billing: { ...billing, metadata: { route: 'fixture', origin: 'fixture' } },
+        },
+      },
+      true
+    );
+
+    const changedSettings = {
+      initialMessageId: { initialMessage: { ...initialMessage, id: messageId() } },
+      prompt: {
+        initialMessage: {
+          ...initialMessage,
+          prompt: 'Changed prompt',
+          turn: { type: 'prompt', prompt: 'Changed prompt' },
+        },
+      },
+      model: { agent: { ...agent, model: 'test/other-model' } },
+      variant: { agent: { ...agent, variant: 'high' } },
+      mode: { agent: { ...agent, mode: 'ask' } },
+      appendSystemPrompt: { agent: { ...agent, appendSystemPrompt: 'Additional instruction' } },
+      finalization: { finalization: { autoCommit: true } },
+      environment: { environment: { ...environment, configurationRevision: 2 } },
+    } satisfies Record<string, Partial<SessionMetadata>>;
+    for (const [setting, change] of Object.entries(changedSettings)) {
+      await assertReplay(
+        freshStub,
+        setting,
+        { ...input, metadata: { ...input.metadata, ...change } },
+        false
+      );
+    }
+    const changedSelections = {
+      provider: { provider: 'cloudflare' },
+      configuration: {
+        ...input.sandboxSelection,
+        configuration: { provider: 'cloudflare-containers', instance: 'standard-4' },
+      },
+      billing: { ...input.sandboxSelection, billing: { ...billing, enforcementRequested: true } },
+    } satisfies Record<string, RegisterInput['sandboxSelection']>;
+    for (const [setting, sandboxSelection] of Object.entries(changedSelections)) {
+      await assertReplay(freshStub, setting, { ...input, sandboxSelection }, false);
+    }
+
+    const adoptedBase = { baseBranch: 'release', baseSha: 'a'.repeat(40) };
+    await expect(
+      freshStub.adoptWorktreeBase({ expectedWorktreeId: worktreeId, ...adoptedBase })
+    ).resolves.toEqual({ ok: true });
+    const adoptedMetadata = await freshStub.getMetadata();
+    expect(adoptedMetadata).toMatchObject({ repository: adoptedBase });
+    expect(adoptedMetadata?.agent?.appendSystemPrompt).toContain('stacked on `release`');
+    await assertReplay(freshStub, 'original input after base adoption', input, true);
+    if (!adoptedMetadata) throw new Error('Expected adopted metadata');
+    await assertReplay(
+      freshStub,
+      'rebuilt input after base adoption',
+      { ...input, metadata: adoptedMetadata },
+      true
+    );
+
+    const callbackTarget = { url: 'https://example.com/updated-callback' };
+    await expect(freshStub.tryUpdate({ callbackTarget })).resolves.toEqual({ success: true });
+    await expect(freshStub.getMetadata()).resolves.toMatchObject({
+      callback: { target: callbackTarget },
+    });
+    await assertReplay(freshStub, 'original input after callback update', input, true);
+    await assertReplay(
+      freshStub,
+      'different callback in replay',
+      {
+        ...input,
+        metadata: {
+          ...input.metadata,
+          callback: { target: { url: 'https://example.com/other-callback' } },
+        },
+      },
+      true
+    );
+
+    const adoptedRegistration = await readStoredRegistration(freshStub);
+    await runInDurableObject(freshStub, (_instance, state) =>
+      state.storage.put('control_plane_session', {
+        ...adoptedRegistration,
+        sandboxSelection: undefined,
+        environment: undefined,
+      })
+    );
+    await evictAllDurableObjects();
+    await assertReplay(sessions.getByName(sessionId), 'legacy registration', input, true);
   });
 
   it('stores a runtime authorization seal and resolves unknown handles to null (H4)', async () => {

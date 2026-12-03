@@ -91,7 +91,9 @@ internal object HomeWidgetStore {
         check(edit.commit())
       }
     }
-    return succeeded
+    // An entry enqueued while this drain ran must schedule another pass, not be stranded.
+    val remaining = synchronized(this) { readProtected(context, "protectedRevocations") }
+    return succeeded && (remaining == null || remaining.length() == 0)
   }
 
   @Synchronized fun prepareUtsGrant(context: Context, key: String, scope: String): String {
@@ -165,17 +167,15 @@ internal object HomeWidgetStore {
   }
   @Synchronized fun clear(context: Context, cancel: Boolean = true, refused: JSONObject? = null, unregister: Boolean = true) {
     val stored = config(context)?.optJSONObject("uts")
-    // Detach the credential and fence publication first: a failed revocation
-    // queue write must not leave the old generation eligible to fetch.
-    check(prefs(context).edit().remove("protectedContext").remove("data").remove("terminalFence")
-      .remove("refreshAt").remove("refreshDelay").remove("pendingReplacement").rotateGeneration().commit())
-    if (refused != null) check(prefs(context).edit().putString("refusedUts", refused.toString()).commit())
-    if (cancel) WorkManager.getInstance(context).cancelUniqueWork(WORK)
-    if (!unregister) return
-    val edit = prefs(context).edit()
-    queueRevocation(context, edit, stored)
+    // Detach the credential, fence publication and queue its revocation in one commit: process
+    // death can never keep the deletion without the revocation obligation.
+    val edit = prefs(context).edit().remove("protectedContext").remove("data").remove("terminalFence")
+      .remove("refreshAt").remove("refreshDelay").remove("pendingReplacement").rotateGeneration()
+    if (refused != null) edit.putString("refusedUts", refused.toString())
+    if (unregister) queueRevocation(context, edit, stored)
     check(edit.commit())
-    scheduleRevocations(context)
+    if (cancel) WorkManager.getInstance(context).cancelUniqueWork(WORK)
+    if (unregister) scheduleRevocations(context)
   }
   @Synchronized fun disableBackground(context: Context) {
     // Drop the credential and fence publication, keeping the frame the app last wrote.

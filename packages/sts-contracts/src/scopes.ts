@@ -229,8 +229,8 @@ export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
 } as const;
 
 /**
- * The AI gateway in the US region reads a Claude payer state from the Frankfurt web app's primary
- * (`/api/internal/claude-billing/payer-state`). Only the `ai-gateway` workload may send it.
+ * Authorizes the web app's `/api/internal/claude-billing/payer-state` route. Only the `ai-gateway`
+ * workload may send it.
  */
 export const STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ = {
   audience: 'web',
@@ -864,6 +864,26 @@ export const STS_UTS_SANDBOX_TOKEN_MINT = {
   scope: 'uts:sandbox-token.mint',
 } as const;
 
+export const STS_UTS_RUNTIME_HANDLE_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:runtime-handle.issue',
+} as const;
+
+export const STS_UTS_RUNTIME_HANDLE_VERIFY = {
+  audience: 'uts',
+  scope: 'uts:runtime-handle.verify',
+} as const;
+
+export const STS_UTS_PREVIEW_SESSION_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:preview-session.issue',
+} as const;
+
+export const STS_UTS_PREVIEW_SESSION_VERIFY = {
+  audience: 'uts',
+  scope: 'uts:preview-session.verify',
+} as const;
+
 /**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
@@ -914,7 +934,11 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_BYOC_CREDENTIALS_WRITE.scope,
       STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope,
       STS_WEB_BOT_SESSION_CALLBACK.scope,
+      'web:cloud-agent-bot.authorize',
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
+      'web:security-analysis.principal.resolve',
+      'web:work-grant-link.validate',
+      'web:bot-link.validate',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
@@ -933,8 +957,13 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:browser-sessions.end',
       'uts:api-credentials.revoke',
       'uts:token-exchange',
+      'uts:delegation-renew',
       'uts:bot-token.mint',
+      'uts:ci-bot-account.provision',
       'uts:workflow-token.mint',
+      'uts:work-grant.revoke',
+      'uts:work-grant.derive',
+      'uts:work-grant.runtime',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
       STS_UTS_ACCOUNTS_GUIDED_START.scope,
@@ -943,6 +972,10 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_GRANTS_LIVE_READ.scope,
       STS_UTS_SANDBOX_GRANT_ISSUE.scope,
       STS_UTS_SANDBOX_TOKEN_MINT.scope,
+      STS_UTS_RUNTIME_HANDLE_ISSUE.scope,
+      STS_UTS_RUNTIME_HANDLE_VERIFY.scope,
+      STS_UTS_PREVIEW_SESSION_ISSUE.scope,
+      STS_UTS_PREVIEW_SESSION_VERIFY.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },

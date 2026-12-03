@@ -12,8 +12,10 @@
 # audience and the host every request goes to.
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
-# By default mint is one attempt. The runtime publisher uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1
-# to wait for a confirmed active-slot refusal to clear. Needs bash, curl and jq.
+# By default mint is one attempt, except that a rate-limited refusal (the hourly run-attempt cap)
+# with a retry time of at most 300 s is waited out once and retried once. The runtime publisher
+# uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1 to wait for a confirmed active-slot refusal to
+# clear. Needs bash, curl and jq.
 #
 # Requests go over HTTPS. Only local tests can point STS and Cloudflare at the same HTTP stub;
 # the script refuses test mode inside GitHub Actions. The OIDC audience never changes.
@@ -39,6 +41,10 @@ readonly TOKEN_ID_JQ='^[0-9a-f]{32}\z'
 readonly TOKEN_JQ='^[!-~]+\z'
 readonly ACTIVE_SLOT_WAIT_SECONDS=600
 readonly ACTIVE_SLOT_POLL_SECONDS=30
+# The hourly run-attempt cap frees a slot when enough earlier creations leave the trailing hour.
+# A refusal within this retry time is waited out once; STS's own answer stays the source of truth.
+readonly RATE_LIMIT_RETRY_AFTER_SECONDS=300
+readonly RATE_LIMIT_RETRY_MARGIN_SECONDS=5
 readonly OIDC_TIMEOUT_SECONDS=30
 readonly STS_POST_TIMEOUT_SECONDS=60
 readonly MINT_ATTEMPT_SECONDS=$((OIDC_TIMEOUT_SECONDS + STS_POST_TIMEOUT_SECONDS))
@@ -175,9 +181,29 @@ mint_with_active_slot_wait() {
   done
 }
 
+# A rate-limited refusal names when enough earlier run attempts leave the trailing hour. Waits that
+# time out once, with a margin, then mints once more through the normal path: a second refusal is
+# final. Longer retry times and every other refusal fail at once, unchanged.
+retry_rate_limited_mint() {
+  if [[ $HTTP_STATUS != 429 ]] || ! jq -e --argjson limit "$RATE_LIMIT_RETRY_AFTER_SECONDS" '
+    type == "object" and .status == "limited" and .reason == "rate_limited"
+    and .tokenId == null and .token == null
+    and (.retryAfterSeconds | type == "number" and . > 0 and floor == . and . <= $limit)
+  ' <<<"$BODY" >/dev/null; then
+    return 0
+  fi
+  local wait_seconds
+  wait_seconds=$(printf '%s' "$BODY" |
+    jq -r --argjson margin "$RATE_LIMIT_RETRY_MARGIN_SECONDS" '.retryAfterSeconds + $margin')
+  printf 'STS deploy token rate is limited; waiting %s s, then retrying once\n' "$wait_seconds"
+  sleep "$wait_seconds"
+  mint_with_active_slot_wait
+}
+
 mint() {
   [[ -n ${GITHUB_OUTPUT:-} ]] || fail "GITHUB_OUTPUT is not set"
   mint_with_active_slot_wait
+  retry_rate_limited_mint
   local token token_id
   # Any one-line token is masked first, whatever the rest of the answer: a minted token whose id
   # is unusable cannot be revoked and stays valid until STS deletes it at its expiry.

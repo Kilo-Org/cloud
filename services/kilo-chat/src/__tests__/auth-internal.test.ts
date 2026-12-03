@@ -49,14 +49,23 @@ function stubFetch(): string[] {
   return urls;
 }
 
-/** An env whose `INTERNAL_API_SECRET` records every read. */
+/** An env whose STS bundle records every fetch. */
 function makeEnv(vars: Record<string, string> = {}) {
   let reads = 0;
   const env = {
-    INTERNAL_API_SECRET: {
-      async get() {
+    STS: {
+      getBundle: async () => {
         reads += 1;
-        return SECRET;
+        return {
+          status: 'ok',
+          workload: 'kilo-chat',
+          environment: 'production',
+          etag: '"test-bundle-fixture"',
+          stale: false,
+          fetchedAt: '2026-12-02T00:00:00.000Z',
+          secrets: { INTERNAL_API_SECRET: { value: SECRET, version: 1 } },
+          missing: [],
+        };
       },
     },
     ...vars,

@@ -1805,7 +1805,6 @@ describe('production command receiver configuration', () => {
     expect(vars).toMatchObject({
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: productionOrigin,
-      SECRETS_SOURCE: 'sts',
     });
     const { env, getBundle, storeGet } = routeEnv(vars);
     const request = new Request(`${productionOrigin}/.well-known/oauth-protected-resource`);

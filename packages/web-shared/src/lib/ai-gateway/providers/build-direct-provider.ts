@@ -17,7 +17,7 @@ import { applyMistralDefaultReasoningEffort } from '@kilocode/web-shared/lib/ai-
 
 export type DirectUpstreamAuth =
   | { type: 'api_key'; apiKey: string; apiKeyHeader: 'x-api-key' | null }
-  | { type: 'secure_proxy'; credentials: Pick<CustomLlmSecureProxyCredentials, 'type' | 'config'> }
+  | { type: 'secure_proxy'; credentials: CustomLlmSecureProxyCredentials }
   | { type: 'aws_bedrock'; credentials: CustomLlmAwsBedrockCredentials };
 
 function resolveRouting(

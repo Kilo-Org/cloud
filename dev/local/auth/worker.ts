@@ -64,6 +64,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
       CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
+      CODE_REVIEW_STATUS_CALLBACK_AUTH: 'legacy',
     },
   },
   'event-service': { feed: true },
@@ -76,7 +77,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'kilo-chat-local',
     profile: 'local',
     feed: true,
-    vars: { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: {
+      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only',
+      KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false',
+    },
   },
   'kilo-mcp': {
     caller: 'kilo-mcp',
@@ -228,6 +232,10 @@ export function renderLocalWorker(
   if (service === 'uts') {
     const { d: _private, ...publicKey } = localWebJwk();
     vars.KILO_WEB_CLIENT_JWKS = JSON.stringify({ keys: [publicKey] });
+    // The local proof extension's callback. Set after the hosted-URL rewrite, which drops any
+    // other https value it cannot map to a local service.
+    vars.UTS_EXTENSION_REDIRECT_URIS =
+      'https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.chromiumapp.org/kilo-account';
   }
   if (service === 'git-token-service') Object.assign(vars, localGitEnvelopeVars(false));
   if (!isAuthWorker) {

@@ -1187,10 +1187,13 @@ export const user_deletion_provider_credentials = pgTable(
   {
     provider_scope: text().$type<UserDeletionProviderScope>().primaryKey().notNull(),
     encrypted_material: text().notNull(),
+    /** Bumped by any write, including an automatic session-cookie refresh. */
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
       .notNull()
       .$onUpdateFn(() => sql`now()`),
+    /** Set only when a user replaces the credential; automatic refreshes leave it unchanged. */
+    saved_at: timestamp({ withTimezone: true, mode: 'string' }),
     updated_by_kilo_user_id: text().references(() => kilocode_users.id, { onDelete: 'set null' }),
   },
   table => [
@@ -4945,6 +4948,29 @@ export const source_embeddings = pgTable(
 
 export type SourceEmbedding = typeof source_embeddings.$inferSelect;
 
+export const platform_bot_grants = pgTable(
+  'platform_bot_grants',
+  {
+    grant_id: uuid().primaryKey(),
+    environment: text().notNull(),
+    platform_integration_id: uuid().notNull(),
+    platform: text().notNull(),
+    provider_installation_id: text().notNull(),
+    provider_account_id: text(),
+    kilo_user_id: text().references(() => kilocode_users.id, { onDelete: 'set null' }),
+    organization_id: uuid(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  t => [
+    uniqueIndex('platform_bot_grants_active_actor_idx')
+      .on(t.environment, t.platform_integration_id, t.provider_account_id)
+      .where(sql`${t.revoked_at} IS NULL`),
+    index('platform_bot_grants_integration_idx').on(t.platform_integration_id),
+    index('platform_bot_grants_user_idx').on(t.kilo_user_id),
+  ]
+);
+
 export const platform_integrations = pgTable(
   'platform_integrations',
   {
@@ -5714,6 +5740,16 @@ export const agent_configs = pgTable(
     ),
     check('agent_configs_config_revision_check', sql`${table.config_revision} >= 1`),
   ]
+);
+
+export const work_grant_root_retirements = pgTable(
+  'work_grant_root_retirements',
+  {
+    grant_id: uuid().primaryKey(),
+    target: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [index('idx_work_grant_root_retirements_created').on(table.created_at, table.grant_id)]
 );
 
 // Per-organization dismissals of adoption recommendations. The recommendation
@@ -7448,6 +7484,26 @@ export const cli_sessions_v2 = pgTable(
     live_summary: jsonb().$type<SessionLiveSummary>(),
     briefing_excerpt: jsonb().$type<{ messageId: string; completedAt: string; text: string }>(),
     briefing_excerpt_scope_changed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Writer-owned live-roster fence. The row's authoritative writer re-mints it
+    // (trigger `cli_sessions_v2_live_roster_fence`) whenever the owner, tenant or
+    // lineage changes, so a claim recorded against an older fence is never live
+    // ownership evidence: A -> B -> A re-mints twice and cannot revive the first
+    // claim. A recreated row gets a fresh default. Never derived from a timestamp,
+    // `xmin` or whole-row equality.
+    //
+    // Nullable: a volatile default cannot be added to a large table without a
+    // rewrite, so the migration adds the column with no default and then sets
+    // it (metadata-only). A legacy row keeps NULL until its first verified claim
+    // initializes it under that claim's own row lock. NULL is never a live
+    // credential: the reader requires both the fence and the claim fence.
+    live_roster_fence: uuid().default(sql`pg_catalog.gen_random_uuid()`),
+    // Server-issued incarnation of the socket that most recently claimed the
+    // session. A client-supplied connection id is never used for fencing.
+    live_roster_claim_incarnation: text(),
+    // The fence observed when the claim was written. The row is live ownership
+    // evidence only while this still equals `live_roster_fence`.
+    live_roster_claim_fence: uuid(),
+    live_roster_lease_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -11733,6 +11789,10 @@ export const user_push_tokens = pgTable(
     app_version: text(),
     // Locale tag (e.g. "es") captured at token registration. Null means English.
     locale: text('locale'),
+    // The `sid` (UTS refresh grant id) of the verified `kilo-mobile` delivery grant that wrote
+    // this row. Null for a legacy-bearer row, which delivers as before. A stamped row is sent to
+    // only while UTS answers its (user_id, uts_sid) pair live.
+    uts_sid: text(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -11742,6 +11802,10 @@ export const user_push_tokens = pgTable(
   table => [
     uniqueIndex('UQ_user_push_tokens_token').on(table.token),
     index('IDX_user_push_tokens_user_id').on(table.user_id),
+    index('IDX_user_push_tokens_uts_sid')
+      .on(table.uts_sid)
+      .concurrently()
+      .where(sql`${table.uts_sid} IS NOT NULL`),
   ]
 );
 
@@ -11786,6 +11850,28 @@ export const user_activity_tokens = pgTable(
     // `android_session_ongoing` notification; null for every other kind.
     // Server-only lookup key; never sent in an aggregate payload.
     session_id: text(),
+    // The UTS grant (session id) that registered this row, for widget rows that
+    // hold a scoped grant. Null on rows registered through the legacy widget
+    // credential. A registration by a newer grant replaces the installation's
+    // rows bound to any other grant.
+    grant_id: text(),
+    // The verified grant's `grant_exp` and `grant_rev` claims. `grant_revision` is the
+    // installation's ownership order (the grant's immutable creation time);
+    // `grant_expires_at` bounds delivery. Both are null for legacy rows.
+    grant_revision: bigint({ mode: 'number' }),
+    grant_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Set when a registration was removed. The row is a tombstone that keeps the ownership order
+    // and the sequence of the operation that retired it, so a delayed older operation cannot
+    // re-enable the binding.
+    retired_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // The client's per-installation operation counter: it orders a re-add after a retirement and
+    // keeps a delayed enable from undoing one.
+    operation_sequence: bigint({ mode: 'number' }).notNull().default(0),
+    // The `sid` (UTS refresh grant id) of the verified `kilo-mobile` delivery grant that wrote
+    // this row; not the followed session above. Null for legacy-bearer and WidgetKit rows, which
+    // deliver as before. A stamped row is sent to only while UTS answers its (user_id, uts_sid)
+    // pair live.
+    uts_sid: text(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -11819,6 +11905,10 @@ export const user_activity_tokens = pgTable(
       .where(
         sql`${table.kind} IN ('ios_session_activity', 'android_session_ongoing') AND ${table.superseded_at} IS NULL`
       ),
+    index('IDX_user_activity_tokens_uts_sid')
+      .on(table.uts_sid)
+      .concurrently()
+      .where(sql`${table.uts_sid} IS NOT NULL`),
   ]
 );
 

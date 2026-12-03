@@ -4,7 +4,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import type { SessionCredentialGrant } from '../../sandbox-control/session-credentials.js';
 import type {
-  RuntimeProxyAuthorizationDenial,
+  RuntimeProxyGrantDenial,
   RuntimeProxyGrantIssuance,
 } from '../../runtime-credential-proxy-rpc.js';
 
@@ -219,7 +219,11 @@ export class CanonicalHandleMinter<TPeer, TFence> {
   private readonly inFlight = new Map<string, Promise<CanonicalHandleMint | null>>();
 
   constructor(
-    private readonly mint: (peer: TPeer, fence: TFence) => Promise<RuntimeProxyGrantIssuance>,
+    private readonly mint: (
+      peer: TPeer,
+      fence: TFence,
+      attemptId: string
+    ) => Promise<RuntimeProxyGrantIssuance>,
     private readonly claimsFor: (
       handle: string
     ) => Promise<{ exp: number; sessionId: string } | null>
@@ -232,9 +236,10 @@ export class CanonicalHandleMinter<TPeer, TFence> {
   /** Mints one handle through `peer` and reads its signed JWT facts. */
   async direct(
     peer: TPeer,
-    fence: TFence
-  ): Promise<CanonicalHandleMint | RuntimeProxyAuthorizationDenial | null> {
-    const handle = await this.mint(peer, fence);
+    fence: TFence,
+    attemptId: string
+  ): Promise<CanonicalHandleMint | RuntimeProxyGrantDenial | null> {
+    const handle = await this.mint(peer, fence, attemptId);
     if (typeof handle !== 'string') return handle;
     const claims = await this.claimsFor(handle);
     if (claims === null) return null;
@@ -242,10 +247,15 @@ export class CanonicalHandleMinter<TPeer, TFence> {
   }
 
   /** Deduplicates concurrent preparers onto one mint for `key`. */
-  async shared(key: string, peer: TPeer, fence: TFence): Promise<CanonicalHandleMint | null> {
+  async shared(
+    key: string,
+    peer: TPeer,
+    fence: TFence,
+    attemptId: string
+  ): Promise<CanonicalHandleMint | null> {
     const inFlight = this.inFlight.get(key);
     if (inFlight !== undefined) return inFlight;
-    const mint = this.direct(peer, fence).then(result =>
+    const mint = this.direct(peer, fence, attemptId).then(result =>
       result !== null && 'handle' in result ? result : null
     );
     this.inFlight.set(key, mint);

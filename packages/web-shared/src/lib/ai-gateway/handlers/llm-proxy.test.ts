@@ -23,6 +23,10 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
+  issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
+import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
 } from '@kilocode/web-shared/lib/tokens';
@@ -31,6 +35,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import {
   getBalanceAndOrgSettings,
   type BalancePayer,
@@ -177,7 +182,6 @@ import {
   UTS_FEED_READ_SCOPE,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import { isGatewayAccountRateLimited } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import type * as GatewayAccountRateLimitModule from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
@@ -192,6 +196,10 @@ import {
   emptyRevocationList,
   type UtsFixture,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
+import { validateGatewayBotLink } from './gateway-bot-link';
+
+jest.mock('./gateway-bot-link', () => ({ validateGatewayBotLink: jest.fn() }));
 
 jest.mock('next/server', () => {
   return {
@@ -768,6 +776,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     const model = 'test/free-model:free';
     const feedAccess = { audience: UTS_FEED_AUDIENCE, scope: UTS_FEED_READ_SCOPE };
     const target = { aud: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
+    const revokedGrantId = randomUUID();
     const issuedAt = Math.floor(Date.now() / 1000) * 1000;
     const renewAt = issuedAt + SERVICE_TOKEN_LIFETIME_SECONDS * SERVICE_TOKEN_RENEW_FRACTION * 1000;
     const feedReads: Promise<string>[] = [];
@@ -818,7 +827,10 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       await readFeedToken();
       expect(mint).toHaveBeenCalledTimes(1);
       jest.setSystemTime(renewAt - 1);
-      const transport = fixture.transport({ available: true, list: emptyRevocationList() });
+      const transport = fixture.transport({
+        available: true,
+        list: { ...emptyRevocationList(), revoked_sids: [revokedGrantId] },
+      });
       jest.mocked(utsEnvironmentTransport).mockReturnValue({
         status: 'configured',
         transport: {
@@ -1052,6 +1064,436 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
+    it.each([
+      ['slack-bot', 'kilo-gateway:slack.inference', false],
+      ['github-bot', 'kilo-gateway:github-bot.inference', true],
+    ] as const)(
+      'bills a live %s grant only to its signed payer',
+      async (purpose, scope, orgOwned) => {
+        const organizationId = orgOwned ? randomUUID() : null;
+        const installation = `installation:${randomUUID()}`;
+        const grantId = randomUUID();
+        const live = jest.mocked(validateGatewayBotLink);
+        live.mockClear();
+        let active = true;
+        live.mockImplementation(
+          async link =>
+            active &&
+            link.purpose === purpose &&
+            link.subject === user.id &&
+            link.organizationId === organizationId &&
+            link.target === installation &&
+            link.grantId === grantId
+        );
+        const claims = {
+          ...target,
+          sub: user.id,
+          scope,
+          client_id: 'kilo-web',
+          req: 'web',
+          act: { sub: 'web' },
+          workflow_grant: true,
+          target: installation,
+          sid: grantId,
+          ...(organizationId === null ? {} : { org: organizationId }),
+        };
+        const infer = async (
+          override: Record<string, unknown> = {},
+          payer = organizationId,
+          feature = 'bot',
+          path = '/chat/completions',
+          sign = fixture.token
+        ) =>
+          handleLlmProxyRequest(
+            makeRequest(
+              makeBody(),
+              {
+                authorization: `Bearer ${await sign({
+                  ...claims,
+                  exp: Math.floor(Date.now() / 1000) + 300,
+                  ...override,
+                })}`,
+                [FEATURE_HEADER]: feature,
+                ...(payer === null ? {} : { 'x-kilocode-organizationid': payer }),
+              },
+              path
+            )
+          );
+
+        await runWithDualMode(
+          async () => {
+            expect((await infer()).status).toBe(403);
+            expect(live).not.toHaveBeenCalled();
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'false' }
+        );
+
+        await runWithDualMode(
+          async () => {
+            mockedGetProvider.mockResolvedValue(
+              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+            );
+            expect((await infer({}, randomUUID())).status).toBe(403);
+            expect((await infer({}, organizationId, 'bot', '/messages')).status).toBe(403);
+            expect((await infer({}, organizationId, 'vscode')).status).toBe(403);
+            expect((await infer({ act: { sub: 'cloud-agent-next' } })).status).toBe(403);
+            expect((await infer({ act: { sub: 'web', act: { sub: 'web' } } })).status).toBe(403);
+            expect((await infer({ aud: 'kilo-api' })).status).toBe(403);
+            expect((await infer({ scope: 'kilo-gateway:inference' })).status).toBe(403);
+            expect((await infer({ target: 'installation:not-a-uuid' })).status).toBe(403);
+            expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
+            expect((await infer({ exp: Math.floor(Date.now() / 1000) + 301 })).status).toBe(403);
+            expect((await infer({ sid: revokedGrantId })).status).toBe(401);
+            expect(
+              (await infer({}, organizationId, 'bot', '/chat/completions', fixture.foreignToken))
+                .status
+            ).toBe(401);
+            expect(live).not.toHaveBeenCalled();
+            expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
+            expect((await infer({ sid: randomUUID() })).status).toBe(403);
+            expect((await infer({ sub: 'different-linked-account' })).status).toBe(403);
+            if (orgOwned) {
+              await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
+                async () => false,
+                async () => {
+                  expect((await infer()).status).toBe(403);
+                }
+              );
+            }
+            expect(mockedGetProvider).not.toHaveBeenCalled();
+            expect((await infer()).status).toBe(200);
+            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+              kiloUserId: user.id,
+              organizationId: organizationId ?? undefined,
+              is_free: false,
+            });
+            active = false;
+            expect((await infer()).status).toBe(403);
+            live.mockResolvedValue(null);
+            expect((await infer()).status).toBe(503);
+            expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+        );
+      }
+    );
+
+    it.each([true, false])(
+      'bills a bot runtime lease only to its signed tenant (org-owned: %s)',
+      async orgOwned => {
+        const organizationId = orgOwned ? randomUUID() : null;
+        const grantId = randomUUID();
+        const leaseId = randomUUID();
+        const claims = {
+          ...target,
+          sub: user.id,
+          client_id: 'kilo-web',
+          req: 'cloud-agent-next',
+          act: { sub: 'cloud-agent-next' },
+          workflow_grant: true,
+          workflow_root: grantId,
+          sid: leaseId,
+          target: `workspace_${leaseId}`,
+          ...(organizationId === null ? {} : { org: organizationId }),
+        };
+        // The real proxy shape: no bot feature header, the lease bearer, and the
+        // runtime proxy attestation binding that bearer to the lease workspace.
+        const infer = async (
+          override: Record<string, unknown> = {},
+          payer: string | null = organizationId,
+          path = '/chat/completions',
+          attestation: 'match' | 'none' | 'wrong-workspace' | 'wrong-bearer' = 'match'
+        ) => {
+          const finalClaims = { ...claims, ...override };
+          const token = await fixture.token(finalClaims);
+          const proof =
+            attestation === 'none'
+              ? undefined
+              : await issueRuntimeProxyAttestation({
+                  secret: getEnvVariable('NEXTAUTH_SECRET'),
+                  audience: 'kilo-gateway',
+                  userId: user.id,
+                  authorizationId: String(finalClaims.sid),
+                  resourceId:
+                    attestation === 'wrong-workspace'
+                      ? `workspace_${randomUUID()}`
+                      : String(finalClaims.target),
+                  bearer: attestation === 'wrong-bearer' ? 'a-different-bearer' : token,
+                });
+          const body =
+            path === '/responses'
+              ? { model: 'openai/gpt-4o', input: 'hello' }
+              : path === '/messages'
+                ? { ...makeBody(), max_tokens: 100 }
+                : makeBody();
+          return handleLlmProxyRequest(
+            makeRequest(
+              body,
+              {
+                authorization: `Bearer ${token}`,
+                ...(proof === undefined ? {} : { [RUNTIME_PROXY_ATTESTATION_HEADER]: proof }),
+                ...(payer === null ? {} : { 'x-kilocode-organizationid': payer }),
+              },
+              path
+            )
+          );
+        };
+
+        await runWithDualMode(
+          async () => {
+            expect((await infer()).status).toBe(403);
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'false' }
+        );
+
+        await runWithDualMode(
+          async () => {
+            mockedGetProvider.mockResolvedValue(
+              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+            );
+            expect((await infer({}, randomUUID())).status).toBe(403);
+            if (orgOwned) expect((await infer({}, null)).status).toBe(403);
+            expect((await infer({}, organizationId, '/chat/completions', 'none')).status).toBe(403);
+            expect(
+              (await infer({}, organizationId, '/chat/completions', 'wrong-workspace')).status
+            ).toBe(403);
+            expect(
+              (await infer({}, organizationId, '/chat/completions', 'wrong-bearer')).status
+            ).toBe(403);
+            expect((await infer({ target: `workspace_${randomUUID()}` })).status).toBe(403);
+            expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
+            expect((await infer({ workflow_root: leaseId })).status).not.toBe(200);
+            expect((await infer({ act: { sub: 'web' } })).status).toBe(403);
+            expect((await infer({ req: 'web' })).status).toBe(403);
+            expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
+            expect(mockedGetProvider).not.toHaveBeenCalled();
+            expect((await infer()).status).toBe(200);
+            expect((await infer({}, organizationId, '/messages')).status).toBe(200);
+            expect((await infer({}, organizationId, '/responses')).status).toBe(200);
+            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+              kiloUserId: user.id,
+              organizationId: organizationId ?? undefined,
+              is_free: false,
+            });
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+        );
+      }
+    );
+
+    it('charges a revoked bot link to the source address, not the linked account', async () => {
+      const live = jest.mocked(validateGatewayBotLink);
+      live.mockClear();
+      live.mockResolvedValue(false);
+      await runWithDualMode(
+        async () => {
+          jest.mocked(isGatewayAccountRateLimited).mockClear();
+          const token = await fixture.token({
+            ...target,
+            sub: user.id,
+            scope: 'kilo-gateway:github-bot.inference',
+            client_id: 'kilo-web',
+            req: 'web',
+            act: { sub: 'web' },
+            workflow_grant: true,
+            target: `installation:${randomUUID()}`,
+            sid: randomUUID(),
+            exp: Math.floor(Date.now() / 1000) + 300,
+          });
+          const request = makeRequest(makeBody(), {
+            authorization: `Bearer ${token}`,
+            [FEATURE_HEADER]: 'bot',
+          });
+          expect((await handleLlmProxyRequest(request)).status).toBe(403);
+          expect(live).toHaveBeenCalledTimes(1);
+          const chargedKeys = jest
+            .mocked(isGatewayAccountRateLimited)
+            .mock.calls.map(([, key]) => key);
+          expect(chargedKeys).toEqual(['anon:127.0.0.1']);
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        },
+        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+      );
+    });
+
+    it('refuses an over-cap bot lease before funding or guardrail work', async () => {
+      await runWithDualMode(
+        async () => {
+          mockedGetProvider.mockResolvedValue(
+            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+          );
+          const capped = jest.mocked(isGatewayAccountRateLimited);
+          const leaseId = randomUUID();
+          const token = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'kilo-web',
+            req: 'cloud-agent-next',
+            act: { sub: 'cloud-agent-next' },
+            workflow_grant: true,
+            workflow_root: randomUUID(),
+            sid: leaseId,
+            target: `workspace_${leaseId}`,
+          });
+          const proof = await issueRuntimeProxyAttestation({
+            secret: getEnvVariable('NEXTAUTH_SECRET'),
+            audience: 'kilo-gateway',
+            userId: user.id,
+            authorizationId: leaseId,
+            resourceId: `workspace_${leaseId}`,
+            bearer: token,
+          });
+          capped.mockReset().mockImplementation(async (_request, key) => key === user.id);
+          mockedGetBalanceAndOrgSettings.mockClear();
+          jest.mocked(recordEnkryptUsage).mockClear();
+          try {
+            const request = makeRequest(makeBody(), {
+              authorization: `Bearer ${token}`,
+              [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
+            });
+            expect((await handleLlmProxyRequest(request)).status).toBe(429);
+            expect(capped.mock.calls.map(([, key]) => key)).toEqual(['anon:127.0.0.1', user.id]);
+            expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+            expect(recordEnkryptUsage).not.toHaveBeenCalled();
+            expect(mockedGetProvider).not.toHaveBeenCalled();
+            expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+          } finally {
+            capped.mockReset().mockResolvedValue(false);
+          }
+        },
+        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+      );
+    });
+
+    it('gives an attested lease stream the runtime proxy first-byte behavior against a stalled upstream', async () => {
+      await runWithDualMode(
+        async () => {
+          mockedGetProvider.mockResolvedValue(
+            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+          );
+          const leaseId = randomUUID();
+          const token = await fixture.token({
+            ...target,
+            sub: user.id,
+            client_id: 'kilo-web',
+            req: 'cloud-agent-next',
+            act: { sub: 'cloud-agent-next' },
+            workflow_grant: true,
+            workflow_root: randomUUID(),
+            sid: leaseId,
+            target: `workspace_${leaseId}`,
+          });
+          const proof = await issueRuntimeProxyAttestation({
+            secret: getEnvVariable('NEXTAUTH_SECRET'),
+            audience: 'kilo-gateway',
+            userId: user.id,
+            authorizationId: leaseId,
+            resourceId: `workspace_${leaseId}`,
+            bearer: token,
+          });
+          const streamed = { ...makeBody(model), stream: true };
+
+          const bare = await handleLlmProxyRequest(
+            makeRequest(streamed, { authorization: `Bearer ${token}` })
+          );
+          expect(bare.status).toBe(403);
+          expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+          expect(mockedRewriteModelResponse).not.toHaveBeenCalled();
+
+          // The upstream accepts the request and then never sends a first byte.
+          mockedUpstreamRequest.mockImplementation(async () => ({
+            type: 'success',
+            response: new Response(new ReadableStream({ start: () => {} }), {
+              headers: { 'content-type': 'text/event-stream' },
+            }),
+          }));
+          const response = await handleLlmProxyRequest(
+            makeRequest(streamed, {
+              authorization: `Bearer ${token}`,
+              [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
+            })
+          );
+          expect(response.status).toBe(200);
+          expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
+            expect.objectContaining({ keepAliveUntilFirstByte: true })
+          );
+        },
+        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+      );
+    });
+
+    it('projects the Discord service identity only from an attested signed discord lease', async () => {
+      const organizationId = randomUUID();
+      await runWithDualMode(
+        async () => {
+          mockedGetProvider.mockResolvedValue(
+            providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+          );
+          const infer = async (pair?: { bot_purpose: string; bot_provider: string }) => {
+            const leaseId = randomUUID();
+            const token = await fixture.token({
+              ...target,
+              sub: user.id,
+              client_id: 'kilo-web',
+              req: 'cloud-agent-next',
+              act: { sub: 'cloud-agent-next' },
+              workflow_grant: true,
+              workflow_root: randomUUID(),
+              sid: leaseId,
+              target: `workspace_${leaseId}`,
+              org: organizationId,
+              ...pair,
+            });
+            const proof = await issueRuntimeProxyAttestation({
+              secret: getEnvVariable('NEXTAUTH_SECRET'),
+              audience: 'kilo-gateway',
+              userId: user.id,
+              authorizationId: leaseId,
+              resourceId: `workspace_${leaseId}`,
+              bearer: token,
+            });
+            mockedGetProvider.mockClear();
+            return handleLlmProxyRequest(
+              makeRequest(makeBody(), {
+                authorization: `Bearer ${token}`,
+                [RUNTIME_PROXY_ATTESTATION_HEADER]: proof,
+                'x-kilocode-organizationid': organizationId,
+              })
+            );
+          };
+
+          expect((await infer({ bot_purpose: 'discord-bot', bot_provider: 'slack' })).status).toBe(
+            403
+          );
+          expect(mockedGetProvider).not.toHaveBeenCalled();
+
+          expect((await infer({ bot_purpose: 'slack-bot', bot_provider: 'slack' })).status).toBe(
+            200
+          );
+          expect(mockedGetProvider).toHaveBeenCalledWith(
+            expect.objectContaining({ organizationId, botId: undefined })
+          );
+
+          expect((await infer()).status).toBe(200);
+          expect(mockedGetProvider).toHaveBeenCalledWith(
+            expect.objectContaining({ organizationId, botId: undefined })
+          );
+
+          expect(
+            (await infer({ bot_purpose: 'discord-bot', bot_provider: 'discord' })).status
+          ).toBe(200);
+          expect(mockedGetProvider).toHaveBeenCalledWith(
+            expect.objectContaining({ organizationId, botId: 'discord-bot' })
+          );
+          expect(mockedAccountForMicrodollarUsage.mock.calls.at(-1)?.[1]).toMatchObject({
+            kiloUserId: user.id,
+            organizationId,
+          });
+        },
+        { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+      );
+    });
+
     it('bills a signed CI grant to its configured organization and refuses any other', async () => {
       const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
       const payer = JSON.stringify({
@@ -1125,6 +1567,90 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         },
         { KILO_GATEWAY_CI_INFERENCE: payer }
       );
+    });
+
+    it('uses the signed CI bot payer and live membership only for chat', async () => {
+      const organizationId = randomUUID();
+      const botId = `bot-ci-${organizationId}`;
+      const bot = { ...user, id: botId, is_bot: true };
+      const workload = 'ci-kilocode-landing-review-bot';
+      await runWithDualMode(async () => {
+        const member = jest.mocked(hasEffectiveOrganizationAccess);
+        jest.mocked(findUserById).mockResolvedValue(bot);
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const grant = {
+          ...target,
+          sub: botId,
+          client_id: workload,
+          req: workload,
+          bot_user: true,
+          org: organizationId,
+        };
+        const token = await fixture.token(grant);
+        const request = makeRequest(makeBody(), { authorization: `Bearer ${token}` });
+        expect((await handleLlmProxyRequest(request)).status).toBe(200);
+        expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, botId);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: botId,
+          organizationId,
+        });
+
+        const upstreamCalls = mockedUpstreamRequest.mock.calls.length;
+        member.mockResolvedValueOnce(false);
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+            )
+          ).status
+        ).toBe(403);
+        jest.mocked(findUserById).mockResolvedValueOnce({ ...bot, is_bot: false });
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+            )
+          ).status
+        ).toBe(403);
+        for (const change of [
+          { req: 'ci-kilocode-docs-sync' },
+          { sub: user.id },
+          { org: randomUUID() },
+        ]) {
+          const wrong = await fixture.token({ ...grant, ...change });
+          expect(
+            (
+              await handleLlmProxyRequest(
+                makeRequest(makeBody(), { authorization: `Bearer ${wrong}` })
+              )
+            ).status
+          ).toBe(403);
+        }
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), {
+                authorization: `Bearer ${token}`,
+                'x-kilocode-organizationid': randomUUID(),
+              })
+            )
+          ).status
+        ).toBe(403);
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(
+                { model: 'openai/gpt-4o', input: 'hello' },
+                { authorization: `Bearer ${token}` },
+                '/responses'
+              )
+            )
+          ).status
+        ).toBe(403);
+        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls);
+      });
     });
 
     it('refuses a signed CI grant on chat when the mapping is unset', async () => {
@@ -6698,6 +7224,53 @@ describe('custom LLM requests', () => {
     expect(mockedGetProvider).toHaveBeenCalledWith(
       expect.objectContaining({ user: expect.objectContaining({ isAnonymous: true }) })
     );
+  });
+
+  function authenticatedCustomLlm(publicId: string): CustomLlm {
+    const base = customLlm(publicId, true);
+    return {
+      ...base,
+      definition: {
+        ...base.definition,
+        public: {
+          inference_providers: ['acme'],
+          description: 'Public model',
+          require_authentication: true,
+        },
+      },
+    };
+  }
+
+  it('requires an anonymous caller to sign in for a free public custom LLM that requires authentication', async () => {
+    setAnonymousAuth();
+    mockedIsFreeModelRateLimited.mockClear();
+    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({
+      error_type: 'paid_model_auth_required',
+    });
+    expect(mockedIsFreeModelRateLimited).not.toHaveBeenCalled();
+    expect(mockedGetProvider).not.toHaveBeenCalled();
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('serves a free public custom LLM that requires authentication to a signed-in caller under free model rate limits', async () => {
+    mockedIsFreeModelRateLimited.mockResolvedValue(false);
+    mockedIsFreeModelRateLimited.mockClear();
+    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedIsFreeModelRateLimited).toHaveBeenCalled();
+    expect(mockedGetProvider).toHaveBeenCalled();
   });
 
   it('requires an anonymous caller to sign in for an unpriced public custom LLM without a free id', async () => {

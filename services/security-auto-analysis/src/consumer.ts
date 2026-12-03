@@ -5,6 +5,7 @@ import {
 } from './repository-identity.js';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { decideAutoAnalysisEligibility } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   claimRowsForOwner,
   clearOwnerActorResolutionFailure,
@@ -566,6 +567,36 @@ async function processOwnerMessage(params: {
           counters.completed += 1;
         } else {
           counters.launched += 1;
+        }
+        continue;
+      }
+
+      if (startResult.registrationUnconfirmed) {
+        const settle = () =>
+          transitionAnalysisStartLifecycle(db, {
+            claim: {
+              source: 'scheduled',
+              findingId: row.finding_id,
+              queueRowId: row.id,
+              claimToken: row.claim_token,
+            },
+            outcome: {
+              type: 'start-failed',
+              errorMessage: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+              queueStatus: 'failed',
+              failureCode: 'START_CALL_AMBIGUOUS',
+              incrementAttempt: true,
+              nextRetryAt: null,
+            },
+          });
+        try {
+          await settle().catch(settle);
+          counters.failed += 1;
+        } catch (error) {
+          logger.warn('Unconfirmed analysis registration settlement left for stale recovery', {
+            queue_id: row.id,
+            exception_name: sanitizedExceptionName(error),
+          });
         }
         continue;
       }

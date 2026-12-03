@@ -18,6 +18,7 @@ import { byocVercelOwnerFields } from '../byoc/vercel-owner.js';
  * carry an explicit token.
  */
 import { TRPCError } from '@trpc/server';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
@@ -95,13 +96,14 @@ import {
 import { logger } from '../logger.js';
 import { withDORetry } from '../utils/do-retry.js';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
-import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
+import type { ControlPlaneSessionRegisterResult } from '../control-plane/session/session-do.js';
 import { buildSignedPromptAttachments } from '../execution/attachment-prompt-parts.js';
 import {
   buildControlPlaneCreateInput,
   buildControlPlaneRegisterInput,
   ControlPlaneRegistrationError,
 } from './control-plane-session-input.js';
+import { createWithInitialAdmissionReplay } from './initial-admission-rpc.js';
 import type { GroupedRegisterSessionInput } from './session-registration-metadata.js';
 import { getPgDb } from '../db/pg.js';
 import { generateSessionId, isControlSession } from '../session-identity.js';
@@ -251,6 +253,7 @@ export type SessionRegistrationContext = {
   env: Env;
   /** The invocation's context, for a secret read's bundle revalidation. */
   executionCtx?: SecretsExecutionContext;
+  signal?: AbortSignal;
   userId: string;
   authToken: string;
   botWorkGrant?: BotWorkGrant;
@@ -1803,15 +1806,72 @@ function buildSessionRegistrationCommand(
   };
 }
 
-/**
- * Registers a control-plane session without an initial turn through the V2
- * `registerSessionFromMetadata` RPC. A metadata rejection maps to the split
- * registration rejection shape so the retry/idempotency handling is unchanged.
- */
+const SPLIT_REGISTRATION_RETRY_BUDGET_MS = 500;
+type RegisterSessionRpc = (stub: SessionStub) => Promise<ControlPlaneSessionRegisterResult>;
+
+function canReplaySplitRegistration(error: unknown): boolean {
+  if (!(error instanceof Error) || ('overloaded' in error && error.overloaded === true)) {
+    return false;
+  }
+  const message = error.message.replace(/^remote exception: /, '');
+  return (
+    /^Durable Object reset because its code was updated\.?$/.test(message) ||
+    ('retryable' in error &&
+      error.retryable === true &&
+      /^internal error; reference = \S+$/.test(message))
+  );
+}
+
+function unconfirmedSplitRegistration(cause: unknown): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+    cause: { error: 'SERVICE_UNAVAILABLE', retryable: false, cause },
+  });
+}
+
+async function registerSplitSessionWithReplay(
+  getStub: () => SessionStub,
+  register: RegisterSessionRpc,
+  signal?: AbortSignal
+): Promise<ControlPlaneSessionRegisterResult> {
+  try {
+    return await register(getStub());
+  } catch (firstError) {
+    if (!canReplaySplitRegistration(firstError) || signal?.aborted) {
+      throw unconfirmedSplitRegistration(firstError);
+    }
+    const deadlineAt = Date.now() + SPLIT_REGISTRATION_RETRY_BUDGET_MS;
+    try {
+      const replay = await withDORetry(
+        getStub,
+        async stub => {
+          await new Promise(resolve => setTimeout(resolve, 25 + Math.random() * 75));
+          signal?.throwIfAborted();
+          if (Date.now() >= deadlineAt)
+            throw new Error('Split registration replay deadline exceeded');
+          return register(stub);
+        },
+        'registerSessionFromMetadata replay',
+        { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0, scope: { deadlineAt, signal } }
+      );
+      if (replay.success) return replay;
+    } catch (replayError) {
+      throw unconfirmedSplitRegistration(replayError);
+    }
+    // A replay rejection cannot prove that the first call did not commit.
+    throw unconfirmedSplitRegistration(firstError);
+  }
+}
+
 async function registerControlPlaneSession(
   command: GroupedRegisterSessionInput,
   ctx: SessionRegistrationContext,
   allocation: NewSessionAllocation,
+  invoke: (
+    getStub: () => SessionStub,
+    register: RegisterSessionRpc
+  ) => Promise<ControlPlaneSessionRegisterResult>,
   botOwnership?: CreateSessionForCloudAgentParams
 ): Promise<{ success: true } | { success: false; error: string }> {
   let input: Awaited<ReturnType<typeof buildControlPlaneRegisterInput>>;
@@ -1821,31 +1881,25 @@ async function registerControlPlaneSession(
     if (!(error instanceof ControlPlaneRegistrationError)) throw error;
     return { success: false, error: error.detail };
   }
-  const result = await withDORetry<
-    DurableObjectStub<SandboxSessionV2>,
-    { success: true } | { success: false; error: string }
-  >(
+  return invoke(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
     stub =>
       botOwnership === undefined
         ? stub.registerSessionFromMetadata(input)
-        : stub.registerSessionFromMetadata(input, botOwnership),
-    'registerSessionFromMetadata'
+        : stub.registerSessionFromMetadata(input, botOwnership)
   );
-  return result.success ? { success: true } : { success: false, error: result.error };
 }
 
 /**
  * Register a new cloud-agent session for a retained split preparation flow.
  * No initial turn is admitted until a subsequent initiation request queues it.
- * This non-idempotent RPC is issued once: explicit rejection triggers best-effort
- * empty ownership-row compensation, while thrown/unknown outcomes retain the
- * ownership row because the metadata write may have committed.
+ * Only a definitive first-attempt rejection permits empty ownership-row cleanup.
+ * A replay uses the same allocation and input, never a second prepare request.
  */
 export async function registerNewSession(
   rawInput: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
-  options?: { billingOrigin?: string }
+  options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
   assertSupportedSandboxAllocation(rawInput, options);
   const input = rawInput;
@@ -1856,6 +1910,9 @@ export async function registerNewSession(
       buildSessionRegistrationCommand(input, ctx, allocation, options),
       ctx,
       allocation,
+      ctx.botWorkGrant !== undefined
+        ? (getStub, register) => withDORetry(getStub, register, 'registerSessionFromMetadata')
+        : (getStub, register) => registerSplitSessionWithReplay(getStub, register, options?.signal),
       ctx.botWorkGrant ? ownershipRequestForCreate(input, ctx, allocation) : undefined
     );
   } catch (error) {
@@ -1939,17 +1996,17 @@ async function admitInitialTurn(
       failureBoundary: 'registration',
     };
   }
-  return await withDORetry<DurableObjectStub<SandboxSessionV2>, SessionMessageAdmissionResult>(
+  return createWithInitialAdmissionReplay(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub => stub.createSessionWithInitialAdmission(v2Input),
-    'createSessionWithInitialAdmission'
+    v2Input,
+    ctx.signal
   );
 }
 
 /**
  * Register the allocated session in its Durable Object and durably admit the
  * canonical initial turn through one grouped operation. The ownership row is an
- * external prerequisite; an explicit Durable Object rejection triggers
+ * external prerequisite; an explicit first-attempt rejection triggers
  * best-effort deletion of that row. RPC retries use the same DO key and
  * canonical message identity; an unrecovered transport error leaves the row in
  * place because the Durable Object commit outcome is unknown and may require
@@ -2081,7 +2138,12 @@ async function registerAllocatedSession(
   const command = buildSessionRegistrationCommand(input, ctx, allocation, options);
   let registerResult: { success: boolean; error?: string };
   try {
-    registerResult = await registerControlPlaneSession(command, ctx, allocation);
+    registerResult = await registerControlPlaneSession(
+      command,
+      ctx,
+      allocation,
+      (getStub, register) => withDORetry(getStub, register, 'registerSessionFromMetadata')
+    );
   } catch (error) {
     await recordPostSetupFailure(() =>
       recordCloudAgentSessionFailure(

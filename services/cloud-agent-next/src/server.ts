@@ -66,6 +66,8 @@ import {
   runtimeCredentialProxyUpstream,
   type RuntimeProxyHandleClaims,
   verifyRuntimeCredentialProxyHandle,
+  isUtsRuntimeHandle,
+  RuntimeHandleVerificationUnavailable,
 } from './runtime-credential-proxy.js';
 import {
   parseRuntimeProxyOriginProof,
@@ -362,7 +364,8 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
   if (path.startsWith('/api/runtime-credential-proxy/')) return next();
   const handle = runtimeProxyAuthorization(c.req.raw);
   if (!handle) return next();
-  const claims = await verifyRuntimeCredentialProxyHandle(c.env, handle, requestContext(c));
+  const claims = await verifyRuntimeProxyIngress(c, handle, facadeBase);
+  if (claims instanceof Response) return claims;
   if (!claims) return next();
   const route = inferRuntimeCredentialProxyRoute(path);
   if (!route) return c.text('Not found', 404);
@@ -652,10 +655,35 @@ function sanitizeRuntimeProxyResponse(response: Response): Response {
   });
 }
 
+async function verifyRuntimeProxyIngress(
+  c: Context<HonoContext>,
+  handle: string,
+  facadeBase: string | null
+) {
+  if (
+    c.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
+    isUtsRuntimeHandle(handle) &&
+    (!facadeBase || new URL(c.req.url).origin !== new URL(facadeBase).origin)
+  ) {
+    return c.text('Unauthorized', 401);
+  }
+  try {
+    return await verifyRuntimeCredentialProxyHandle(c.env, handle, requestContext(c));
+  } catch (error) {
+    if (!(error instanceof RuntimeHandleVerificationUnavailable)) throw error;
+    return c.text('Runtime credential proxy unavailable', 503, { 'Retry-After': '1' });
+  }
+}
+
 async function routeRuntimeCredentialProxy(c: Context<HonoContext>): Promise<Response> {
   const handle = runtimeProxyAuthorization(c.req.raw);
   if (!handle) return c.text('Unauthorized', 401);
-  const claims = await verifyRuntimeCredentialProxyHandle(c.env, handle, requestContext(c));
+  const claims = await verifyRuntimeProxyIngress(
+    c,
+    handle,
+    c.env.WORKER_URL ? runtimeCredentialProxyFacadeBaseUrl(c.env.WORKER_URL) : null
+  );
+  if (claims instanceof Response) return claims;
   if (!claims) return c.text('Unauthorized', 401);
   const route = c.req.param('route');
   const prefix = `/api/runtime-credential-proxy/${route}/`;

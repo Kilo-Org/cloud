@@ -7,6 +7,7 @@ import {
   createCloudAgentNextClientForModel,
   rethrowCloudAgentError,
   rethrowCloudAgentInterruptError,
+  type CloudAgentNextClient,
   type GetSessionOutput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
@@ -16,6 +17,11 @@ import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
+import {
+  createNativeUtsSessionClient,
+  readNativeUtsSession,
+  usesNativeUtsRuntimeRead,
+} from '@/lib/cloud-agent-next/personal-session-read';
 import {
   readPersonalUtsSession,
   readPersonalUtsStackedWorkspaceSource,
@@ -114,9 +120,8 @@ import {
 } from '@/lib/r2/cloud-agent-pending-uploads';
 import * as z from 'zod';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import { signPreviewTicket } from '@/lib/cloud-agent/stream-ticket';
 import { mintTerminalTicket } from '@/lib/cloud-agent/uts-entry-ticket';
-import { buildPreviewOpenUrl, buildPreviewUrlTemplate } from '@/lib/cloud-agent/preview-open-url';
+import { issuePreviewOpen, buildPreviewUrlTemplate } from '@/lib/cloud-agent/preview-open-url';
 import { verifyUserOwnsPreviewWorktree } from '@/lib/cloud-agent-next/preview-worktree-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { verifyUserOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
@@ -780,12 +785,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         await assertUserOwnsSession(ctx.user.id, target.cloudAgentSessionId);
       }
 
-      const { ticket, expiresAt } = await signPreviewTicket({
-        userId: ctx.user.id,
-        port: input.port,
-        ...target,
-      });
-      return { url: buildPreviewOpenUrl(ticket, input.path), expiresAt };
+      return issuePreviewOpen({ userId: ctx.user.id, port: input.port, ...target }, input.path);
     }),
 
   /**
@@ -1125,14 +1125,24 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(baseGetSessionNextSchema)
     .output(baseGetSessionNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      const ownership = assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
       let read: (signal: AbortSignal) => Promise<GetSessionOutput>;
-      if (usesPersonalUtsRuntimeRead(ctx, null)) {
-        await ownership;
+      // A verified native UTS request decides by family before any selector and never enters
+      // the legacy control-token mint.
+      if (ctx.userBearerFamily === 'uts') {
+        if (!usesNativeUtsRuntimeRead(ctx, null)) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          });
+        }
+        await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+        read = () => readNativeUtsSession(ctx, input.cloudAgentSessionId);
+      } else if (usesPersonalUtsRuntimeRead(ctx, null)) {
+        await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
         read = signal => readPersonalUtsSession(ctx, input.cloudAgentSessionId, signal);
       } else {
         const [, authToken] = await Promise.all([
-          ownership,
+          assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId),
           createCloudAgentControlToken(ctx.user, ctx.headersList),
         ]);
         const client = createCloudAgentNextClient(authToken);
@@ -1181,9 +1191,27 @@ export const cloudAgentNextRouter = createTRPCRouter({
         ctx.scopedUtsBrowserSession === true &&
         ctx.cloudAgentAuthority === undefined &&
         (input.kiloSessionId === undefined || input.kiloSessionId === rootKiloSessionId);
-      const client = scoped
-        ? null
-        : createCloudAgentNextClient(await createCloudAgentControlToken(ctx.user, ctx.headersList));
+      // A native UTS bearer forwards its own hydration-scoped token; with the selector off it
+      // is refused here and never falls back to the legacy control token.
+      let client: Pick<CloudAgentNextClient, 'getSessionMessagesPage'> | null;
+      if (ctx.userBearerFamily === 'uts') {
+        if (
+          process.env.CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER !== 'uts' ||
+          ctx.cloudAgentAuthority !== undefined
+        ) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+          });
+        }
+        client = createNativeUtsSessionClient(ctx);
+      } else {
+        client = scoped
+          ? null
+          : createCloudAgentNextClient(
+              await createCloudAgentControlToken(ctx.user, ctx.headersList)
+            );
+      }
 
       try {
         return await withControlPlaneReadBudget({

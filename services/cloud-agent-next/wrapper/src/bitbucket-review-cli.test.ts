@@ -201,7 +201,7 @@ function providerFetch(options: {
       pullRequestIndex += 1;
       return Response.json(response);
     }
-    if (url === `${pullRequestUrl}/diff` && method === 'GET') {
+    if (url === `${pullRequestUrl}/diff?binary=false` && method === 'GET') {
       return new Response(options.diff ?? 'diff --git a/widget.ts b/widget.ts\n', {
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       });
@@ -578,7 +578,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('diff --git');
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff`]);
+    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff?binary=false`]);
   });
 
   it('lists changed file paths from pull request diffstat', async () => {
@@ -612,10 +612,10 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
-      if (url === `${pullRequestUrl}/diff`) {
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
-      if (url === redirect) {
+      if (url === `${redirect}&binary=false`) {
         return new Response('diff --git a/widget.ts b/widget.ts\n', {
           headers: { 'Content-Type': 'text/plain' },
         });
@@ -626,7 +626,10 @@ describe('bb', () => {
     const result = await execute(['pr', 'diff', '42'], fetch);
 
     expect(result.exitCode).toBe(0);
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff`, redirect]);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      `${redirect}&binary=false`,
+    ]);
   });
 
   it('allows provider-added query parameters on same-PR diff redirects', async () => {
@@ -634,10 +637,10 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true&context=3`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
-      if (url === `${pullRequestUrl}/diff`) {
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
-      if (url === redirect) {
+      if (url === `${redirect}&binary=false`) {
         return new Response('diff --git a/widget.ts b/widget.ts\n', {
           headers: { 'Content-Type': 'text/plain' },
         });
@@ -648,7 +651,10 @@ describe('bb', () => {
     const result = await execute(['pr', 'diff', '42'], fetch);
 
     expect(result.exitCode).toBe(0);
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff`, redirect]);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      `${redirect}&binary=false`,
+    ]);
   });
 
   it('follows Bitbucket diff redirects that use carriage return between commit hashes', async () => {
@@ -656,7 +662,32 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/acme-workspace/widgets:b2baee27adc2%0D50c3b1607dd8`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
-      if (url === `${pullRequestUrl}/diff`) {
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
+        return new Response(null, { status: 302, headers: { Location: redirect } });
+      }
+      if (url === `${redirect}?binary=false`) {
+        return new Response('diff --git a/widget.ts b/widget.ts\n', {
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    };
+
+    const result = await execute(['pr', 'diff', '42'], fetch);
+
+    expect(result.exitCode).toBe(0);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      `${redirect}?binary=false`,
+    ]);
+  });
+
+  it('sets one binary filter on a redirect that already carries one', async () => {
+    const requests: RecordedRequest[] = [];
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=false`;
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      requests.push({ url, init });
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
       if (url === redirect) {
@@ -670,7 +701,36 @@ describe('bb', () => {
     const result = await execute(['pr', 'diff', '42'], fetch);
 
     expect(result.exitCode).toBe(0);
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff`, redirect]);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      redirect,
+    ]);
+  });
+
+  it('replaces conflicting binary filters on a diff redirect', async () => {
+    const requests: RecordedRequest[] = [];
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=true&binary=false`;
+    const binaryExcluded = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=false`;
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      requests.push({ url, init });
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
+        return new Response(null, { status: 302, headers: { Location: redirect } });
+      }
+      if (url === binaryExcluded) {
+        return new Response('diff --git a/widget.ts b/widget.ts\n', {
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    };
+
+    const result = await execute(['pr', 'diff', '42'], fetch);
+
+    expect(result.exitCode).toBe(0);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      binaryExcluded,
+    ]);
   });
 
   it('rejects a diff redirect targeting a different pull request', async () => {
@@ -819,6 +879,34 @@ describe('bb', () => {
     expect(result.stdout).toBe('');
     expect(result.stderr).toBe('bb: provider_response_too_large\n');
     expect(result.stderr).not.toContain('secret-access-token');
+  });
+
+  it('maps a Bitbucket too-large diff response to provider_response_too_large', async () => {
+    const result = await execute(
+      ['pr', 'diff', '42'],
+      async () => new Response(null, { status: 555 })
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('bb: provider_response_too_large\n');
+  });
+
+  it('maps a Bitbucket too-large diff response after a redirect', async () => {
+    const requests: string[] = [];
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true`;
+    const result = await execute(['pr', 'diff', '42'], async url => {
+      requests.push(url);
+      if (requests.length === 1) {
+        return new Response(null, { status: 302, headers: { Location: redirect } });
+      }
+      return new Response(null, { status: 555 });
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('bb: provider_response_too_large\n');
+    expect(requests).toEqual([`${pullRequestUrl}/diff?binary=false`, `${redirect}&binary=false`]);
   });
 
   it('creates a comment after one immediate open and non-draft PR reread', async () => {

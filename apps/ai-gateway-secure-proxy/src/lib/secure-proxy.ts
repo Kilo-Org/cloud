@@ -3,9 +3,8 @@ import {
   SecureProxyRequestBodySchema,
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import type { WaitUntil } from '@kilocode/verify';
-import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { NextResponse, after } from 'next/server';
-import { SECURE_PROXY_SENDER, createServiceTokenAdmission } from './credential-admission';
+import { createServiceTokenAdmission } from './credential-admission';
 
 function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();
@@ -63,9 +62,7 @@ export function createSecureProxyHandler({ waitUntil = after }: SecureProxyHandl
 
   return async request => {
     const refused = await admitServiceToken(request);
-    if (refused !== null) return refused;
-    observeInternalAuth('ai-gateway-secure-proxy', 'forward', 'sts', SECURE_PROXY_SENDER);
-    return forward(request);
+    return refused ?? forward(request);
   };
 }
 
@@ -140,7 +137,6 @@ async function forward(request: Request): Promise<Response> {
     upstreamHost,
     status: response.status,
     headersAfterMs,
-    credential: 'sts',
   });
 
   return wrapInSafeNextResponse(response);

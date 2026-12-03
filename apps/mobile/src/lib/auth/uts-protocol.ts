@@ -107,21 +107,29 @@ export async function exchangeHomeWidgetGrant(input: {
   if (input.organizationId !== null) {
     form.set('org', input.organizationId);
   }
-  const response = await requestUtsToken(input.key, form, body =>
-    HomeWidgetGrantResponseSchema.parse(body)
+  const result = await requestUtsToken(input.key, form, body =>
+    HomeWidgetGrantResponseSchema.safeParse(body)
   );
+  if (!result.success) {
+    throw new MobileUtsError('invalid_response');
+  }
+  const response = result.data;
   const refreshToken = FirstPartyRefreshTokenSchema.parse(response.refresh_token);
   const claims = accessTokenClaims(response.access_token);
-  const id = refreshToken
-    .slice(UTS_REFRESH_TOKEN_PREFIX.length, UTS_REFRESH_TOKEN_PREFIX.length + 22)
-    .replaceAll('-', '+')
-    .replaceAll('_', '/');
-  const refreshId = Array.from(atob(`${id}==`), byte =>
+  const idBytes = atob(
+    `${refreshToken
+      .slice(UTS_REFRESH_TOKEN_PREFIX.length, UTS_REFRESH_TOKEN_PREFIX.length + 22)
+      .replaceAll('-', '+')
+      .replaceAll('_', '/')}==`
+  );
+  const refreshId = Array.from(idBytes, byte =>
     byte.codePointAt(0)?.toString(16).padStart(2, '0')
   ).join('');
   const { issuer, environment } = mobileUtsConfig();
   const now = Date.now();
   const accessExpiresAt = Math.min(claims.exp * 1000, now + response.expires_in * 1000);
+  const grantExp = claims.grant_exp;
+  const grantRev = claims.grant_rev;
   if (
     claims.iss !== issuer ||
     claims.env !== environment ||
@@ -138,18 +146,23 @@ export async function exchangeHomeWidgetGrant(input: {
     claims.act !== undefined ||
     claims.bot_user ||
     claims.req !== undefined ||
+    grantExp === undefined ||
+    grantRev === undefined ||
+    grantExp * 1000 <= now ||
     accessExpiresAt <= now
   ) {
     throw new MobileUtsError('invalid_response');
   }
+  // The signed grant deadline, not the response's receipt time, bounds the local grant.
+  const grantExpiresAt = grantExp * 1000;
   return {
     refreshToken,
     token: response.access_token,
     grantId: claims.sid,
     userId: input.userId,
     accessExpiresAt,
-    refreshExpiresAt: now + response.refresh_token_expires_in * 1000,
-    refreshLimited: response.refresh_token_expires_in < 7 * 86_400,
+    refreshExpiresAt: grantExpiresAt,
+    refreshLimited: grantExpiresAt - now < 7 * 86_400_000,
   };
 }
 

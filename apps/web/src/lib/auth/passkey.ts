@@ -704,6 +704,22 @@ export async function verifyGuidedPasskey(
   return credential.credential_id;
 }
 
+export async function verifyPreviousGuidedPasskey(
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  appOrigin: string
+) {
+  const { credential, newCounter } = await verifyAuthenticationAssertion(
+    challengeId,
+    response,
+    undefined,
+    appOrigin,
+    true
+  );
+  await commitAuthenticationCounter(credential, newCounter, db);
+  return { userId: credential.kilo_user_id, credentialId: credential.credential_id };
+}
+
 /**
  * Derive the stored digest of a sign-in ticket. The ticket itself is never
  * stored: issuance writes this digest and redemption looks the row up by it,

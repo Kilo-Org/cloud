@@ -25,6 +25,16 @@ export type CloudAgentErrorFields = {
   answeredByServer: boolean;
 };
 
+export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
+  'Session registration could not be confirmed.';
+
+export const UNCONFIRMED_INITIAL_ADMISSION_MESSAGE =
+  'Initial session admission could not be confirmed';
+
+export function isUnconfirmedInitialAdmission(code: string | undefined, message: string): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === UNCONFIRMED_INITIAL_ADMISSION_MESSAGE;
+}
+
 type ErrorField = 'data' | 'shape' | 'code' | 'httpStatus';
 
 /** One field of a value that may be any error shape; `unknown` when absent. */

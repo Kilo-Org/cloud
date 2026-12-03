@@ -66,6 +66,7 @@ export const SsoConnectionRowSchema = z.strictObject({
   created_at: timestamp,
   updated_at: timestamp,
   workos_organization_id: z.string().nullable(),
+  selected_sso_activation: uuid,
 });
 
 export const SsoDomainRowSchema = z.strictObject({
@@ -156,6 +157,7 @@ export const BrowserSessionRowSchema = z.strictObject({
   handle_amr: amr.nullable(),
   sso_connection_id: z.string().nullable(),
   sso_organization_id: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const DeviceSessionRowSchema = z.strictObject({
@@ -223,6 +225,11 @@ export const RefreshGrantRowSchema = z.strictObject({
   parent_grant_id: uuid.nullable(),
   /** The environment a widget grant's audit rows name (migration 0024); null for any other grant. */
   audit_environment: z.enum(['development', 'staging', 'production']).nullable(),
+  /** The widget grant's issuer revision, allocated at insert (migration 0041). */
+  widget_revision: z.bigint().nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const ThirdPartyClientRowSchema = z.strictObject({
@@ -299,6 +306,9 @@ export const AuthorizationCodeRowSchema = z.strictObject({
   consumed_at: timestamp.nullable(),
   consent_id: uuid.nullable(),
   grant_id: uuid.nullable(),
+  selected_sso_connection: z.string().nullable(),
+  selected_sso_organization: z.string().nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 export const DeviceCodeRowSchema = z.strictObject({
@@ -400,6 +410,7 @@ export const SignInFlowRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.CODE_STATUSES),
   consumed_at: timestamp.nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 const GuidedProviderAttemptRowSchema = z.strictObject({
@@ -749,6 +760,45 @@ export const IDENTITY_STORE_TABLES = {
   gate_passes: GatePassRowSchema,
   step_ups: StepUpRowSchema,
   refresh_grants: RefreshGrantRowSchema,
+  runtime_delegation_pepper_generations: z.strictObject({
+    environment: z.enum(['production', 'development']),
+    generation: z.number().int().positive(),
+  }),
+  runtime_delegation_revoked_keys: z.strictObject({ kid: z.string() }),
+  bot_runtime_delegations: z.strictObject({
+    id: uuid,
+    environment: z.enum(['production', 'development']),
+    work_grant_id: uuid,
+    launch_scope: z.string(),
+    launch_issued_at: timestamp,
+    launch_kid: z.string(),
+    deadline: timestamp,
+    pepper_generation: z.number().int().positive(),
+    pepper_tag: sha256,
+    revoked_at: timestamp.nullable(),
+  }),
+  bot_runtime_stops: z.strictObject({
+    environment: z.enum(['production', 'development']),
+    id: uuid,
+    expires_at: timestamp,
+  }),
+  runtime_delegations: z.strictObject({
+    id: uuid,
+    actor: z.literal('cloud-agent-next'),
+    environment: z.string(),
+    account_id: z.string(),
+    grant_id: uuid,
+    client_id: z.string(),
+    org_id: uuid.nullable(),
+    subject_scope: z.string(),
+    subject_issued_at: timestamp,
+    subject_token_id: uuid,
+    subject_kid: z.string(),
+    scope: z.literal('kilo-gateway:inference'),
+    deadline: timestamp,
+    pepper_generation: z.number().int().positive(),
+    pepper_tag: sha256,
+  }),
   third_party_clients: ThirdPartyClientRowSchema,
   third_party_consents: ThirdPartyConsentRowSchema,
   third_party_grant_families: ThirdPartyGrantFamilyRowSchema,
@@ -759,6 +809,12 @@ export const IDENTITY_STORE_TABLES = {
   email_codes: EmailCodeRowSchema,
   email_code_limits: EmailCodeLimitRowSchema,
   tickets: TicketRowSchema,
+  preview_sessions: z.strictObject({
+    ticket_hash: sha256,
+    credential_hash: sha256,
+    binding: jsonObject,
+    expires_at: timestamp,
+  }),
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
   guided_provider_attempts: GuidedProviderAttemptRowSchema,
@@ -777,8 +833,26 @@ export const IDENTITY_STORE_TABLES = {
     allocation_id: z.string(),
     retired_at: timestamp,
   }),
+  runtime_handles: z.strictObject({
+    sandbox_grant_id: uuid,
+    credential_hash: sha256,
+    binding: jsonObject,
+    expires_at: timestamp,
+  }),
   session_ingest_runtime_parents: SessionIngestRuntimeParentRowSchema,
   workflow_grants: WorkflowGrantRowSchema,
+  work_sources: z.strictObject({
+    grant_id: uuid,
+    environment: UtsEnvironmentSchema,
+    kind: z.enum(['run', 'installation', 'sandbox', 'root']),
+    audience: z.string(),
+    target: z.string(),
+    principal: z.enum(['session', 'security_actor', 'webhook_bot']),
+    sso_connection_id: z.string().nullable(),
+    sso_organization_id: z.string().nullable(),
+    parent_grant_id: uuid.nullable(),
+    derivation_scope: z.string().nullable(),
+  }),
   revocations: RevocationRowSchema,
   dpop_proofs: DpopProofRowSchema,
   notices: NoticeRowSchema,

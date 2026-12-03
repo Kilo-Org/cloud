@@ -2,17 +2,9 @@ import 'server-only';
 
 import { z } from 'zod';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import {
-  BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
-} from '@kilocode/worker-utils/internal-service-token-audiences';
+import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  BITBUCKET_REPOSITORY_LIST_AUDIENCE,
-  generateBoundedInternalServiceToken,
-  TOKEN_EXPIRY,
-} from '@/lib/auth/kilo-token-signing';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
 import {
   forgeTokenServiceOrigin,
   mintForgeAccountToken,
@@ -49,13 +41,15 @@ export type BitbucketRepositoryListResult = z.infer<typeof BitbucketRepositoryLi
 
 /**
  * A listing answer with its provenance: `refusal` is true only when the UTS arm refused the call
- * itself (the browser session, the mint, or an HTTP 400/401/403). A 200 body that merely reports
- * `not_connected`/`invalid_request` is the provider's state, not a refusal.
+ * itself (the browser session, the mint, the sender, or an HTTP 400/401/403). A 200 body that
+ * merely reports `not_connected`/`invalid_request` is the provider's state, not a refusal.
  */
 export type BitbucketRepositoryListOutcome = {
   result: BitbucketRepositoryListResult;
   refusal: boolean;
 };
+
+const REPOSITORIES_PATH = '/internal/bitbucket/repositories';
 
 async function fetchBitbucketRepositoriesOutcome(
   kiloUserId: string,
@@ -66,14 +60,17 @@ async function fetchBitbucketRepositoriesOutcome(
     result: { status: 'temporarily_unavailable' },
     refusal: false,
   };
+  const refusedWith = (
+    status: 'not_connected' | 'invalid_request'
+  ): BitbucketRepositoryListOutcome => ({ result: { status }, refusal: true });
   // Only a request that arrived through a UTS browser session switches. The background cache
-  // prime has no browser context, so it stays on the legacy arm until its own grant is decided.
+  // prime has no browser context, so it keeps the current sender until its own grant is decided.
   const utsArm = mint !== undefined && process.env.GIT_FORGE_TOKEN_ISSUER === 'uts';
-  if (!GIT_TOKEN_SERVICE_API_URL) {
-    return utsArm ? { result: { status: 'not_connected' }, refusal: true } : unavailable;
-  }
+  if (!GIT_TOKEN_SERVICE_API_URL) return utsArm ? refusedWith('not_connected') : unavailable;
+
+  let utsBearer: string | undefined;
   if (utsArm) {
-    // The org-scoped UTS bearer goes only to the origin the mint environment registers for this
+    // The org-scoped UTS proof goes only to the origin the mint environment registers for this
     // service: a missing, malformed or different target refuses before minting or sending.
     let targetOrigin: string | null = null;
     try {
@@ -83,36 +80,38 @@ async function fetchBitbucketRepositoriesOutcome(
     }
     const registeredOrigin = forgeTokenServiceOrigin();
     if (registeredOrigin === null || targetOrigin !== registeredOrigin) {
-      return { result: { status: 'not_connected' }, refusal: true };
+      return refusedWith('not_connected');
     }
-  }
-  let serviceToken: string;
-  if (utsArm) {
     // The scope requires the organization; refuse before minting rather than mint an unbounded
     // token the service would refuse anyway.
-    if (!organizationId) return { result: { status: 'invalid_request' }, refusal: true };
+    if (!organizationId) return refusedWith('invalid_request');
     const issued = await mintForgeAccountToken(mint, organizationId);
     if (issued.kind === 'retryable') return unavailable;
-    // An authentication refusal is final in this arm: no HS256 token is minted afterwards.
-    if (issued.kind === 'refused') return { result: { status: 'not_connected' }, refusal: true };
-    serviceToken = issued.token;
-  } else {
-    serviceToken = await generateBoundedInternalServiceToken(kiloUserId, {
-      expiresIn: TOKEN_EXPIRY.fiveMinutes,
-      audience: BITBUCKET_REPOSITORY_LIST_AUDIENCE,
+    if (issued.kind === 'refused') return refusedWith('not_connected');
+    utsBearer = issued.token;
+  }
+
+  let auth: Awaited<ReturnType<typeof gitTokenServiceAuth>>;
+  try {
+    // The UTS proof rides only beside the Web STS caller token: a sender that is not STS refuses
+    // here, so a selected UTS call never downgrades to the legacy or signed-user credential.
+    auth = await gitTokenServiceAuth(
+      REPOSITORIES_PATH,
+      kiloUserId,
       organizationId,
-    });
+      undefined,
+      utsBearer
+    );
+  } catch {
+    return utsArm ? refusedWith('not_connected') : unavailable;
   }
 
   let response: Response;
   try {
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}/internal/bitbucket/repositories`, {
+    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${REPOSITORIES_PATH}`, {
       method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${serviceToken}`,
-      },
-      redirect: 'manual',
+      headers: { Accept: 'application/json', ...auth.headers },
+      redirect: auth.redirect ?? 'manual',
       signal: AbortSignal.timeout(30_000),
     });
   } catch {
@@ -121,13 +120,13 @@ async function fetchBitbucketRepositoriesOutcome(
   if (!response.ok || response.redirected) {
     if (utsArm && !response.redirected && response.status === 400) {
       // The receiver rejected the request itself; retrying the same call cannot succeed.
-      return { result: { status: 'invalid_request' }, refusal: true };
+      return refusedWith('invalid_request');
     }
     // In the UTS arm only transport and service unavailability stay retryable; the service's
     // authentication refusal ends the session-backed call instead of looking like an outage.
     const refused =
       utsArm && !response.redirected && (response.status === 401 || response.status === 403);
-    return refused ? { result: { status: 'not_connected' }, refusal: true } : unavailable;
+    return refused ? refusedWith('not_connected') : unavailable;
   }
 
   try {
@@ -279,16 +278,10 @@ export type BitbucketCodeReviewRepositoryIdentity = {
   repositoryFullName: string;
 };
 
-type BitbucketCodeReviewAudience =
-  | typeof BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE
-  | typeof BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE
-  | typeof BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE;
-
 type TokenServiceCallOptions<Result> = {
   actorUserId: string;
   organizationId: string;
-  audience: BitbucketCodeReviewAudience;
-  path: string;
+  path: GitTokenRoute;
   requestBody: object;
   resultSchema: z.ZodType<Result>;
   fallback: Result;
@@ -343,28 +336,24 @@ async function callBitbucketCodeReviewTokenService<Result>(
   if (new TextEncoder().encode(requestBody).byteLength > BITBUCKET_CODE_REVIEW_REQUEST_MAX_BYTES) {
     return options.fallback;
   }
-  let serviceToken: string;
-  try {
-    serviceToken = await generateBoundedInternalServiceToken(options.actorUserId, {
-      expiresIn: TOKEN_EXPIRY.fiveMinutes,
-      audience: options.audience,
-      organizationId: options.organizationId,
-    });
-  } catch {
-    return options.fallback;
-  }
 
   let response: Response;
   try {
+    const { headers, redirect } = await gitTokenServiceAuth(
+      options.path,
+      options.actorUserId,
+      options.organizationId,
+      requestBody
+    );
     response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${options.path}`, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
-        Authorization: `Bearer ${serviceToken}`,
+        ...headers,
         'Content-Type': 'application/json',
       },
       body: requestBody,
-      redirect: 'manual',
+      redirect: redirect ?? 'manual',
       signal: AbortSignal.timeout(30_000),
     });
   } catch {
@@ -392,7 +381,6 @@ export async function fetchBitbucketPullRequestFromTokenService(params: {
   return callBitbucketCodeReviewTokenService({
     actorUserId: params.botUserId,
     organizationId: params.organizationId,
-    audience: BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
     path: '/internal/bitbucket/code-review/pull-request',
     requestBody: { ...params.workspace, ...params.repository, pullRequestId: params.pullRequestId },
     resultSchema: BitbucketPullRequestResultSchema,
@@ -410,7 +398,6 @@ export async function ensureBitbucketWorkspaceWebhookFromTokenService(params: {
   return callBitbucketCodeReviewTokenService({
     actorUserId: params.managerUserId,
     organizationId: params.organizationId,
-    audience: BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
     path: '/internal/bitbucket/code-review/webhooks/ensure',
     requestBody: {
       ...params.workspace,
@@ -431,7 +418,6 @@ export async function deleteBitbucketWorkspaceWebhooksFromTokenService(params: {
   return callBitbucketCodeReviewTokenService({
     actorUserId: params.managerUserId,
     organizationId: params.organizationId,
-    audience: BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
     path: '/internal/bitbucket/code-review/webhooks/delete',
     requestBody: { ...params.workspace, callbackUrl: params.callbackUrl },
     resultSchema: BitbucketDeleteWebhookResultSchema,

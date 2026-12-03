@@ -20,6 +20,11 @@
     "GITHUB_APP_BOT_USER_ID": "240665456",
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
+    // E003: deploy the receiver in legacy-only; enable legacy-and-sts only after supplying the
+    // environment's STS_ENVIRONMENT, STS_RESOURCE_ORIGIN and GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS
+    // (public Ed25519 keys only). Roll back the Web sender to legacy before dropping dual acceptance.
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-only",
+    "WORKER_ENV": "production",
     // Where every runtime secret read goes: `sts` (the bundle over the `STS` binding) or
     // `secrets-store` (the Secrets Store bindings and plain Worker secrets below). An absent value
     // means `secrets-store`; any other value refuses every read. The `sts` source never falls back
@@ -59,6 +64,12 @@
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "git-token-service" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "git-token-service" },
     },
   ],

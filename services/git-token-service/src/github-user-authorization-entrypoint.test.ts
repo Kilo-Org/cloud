@@ -12,6 +12,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
+import { STS_GIT_TOKEN_SERVICE_ROUTES } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
 import type * as InstallationLookupModule from './installation-lookup-service.js';
@@ -403,6 +404,49 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     });
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
   });
+});
+
+describe('Git broker HTTP route boundaries', () => {
+  const origin = 'https://git-token-service.example.test';
+  const secret = 'fixture-git-token-route-signing';
+  const env = { NEXTAUTH_SECRET: { get: async () => secret } } as CloudflareEnv;
+
+  it.each(Object.keys(STS_GIT_TOKEN_SERVICE_ROUTES))('%s refuses non-POST requests', async path => {
+    const response = await handler.fetch(new Request(`${origin}${path}`), env);
+    expect(response.status).toBe(405);
+  });
+
+  it.each(Object.keys(STS_GIT_TOKEN_SERVICE_ROUTES))(
+    '%s refuses the broad service audience as user authority',
+    async path => {
+      const { token } = await signKiloToken({
+        userId: 'fixture-user',
+        secret,
+        audience: 'git-token-service',
+        expiresInSeconds: 300,
+      });
+      const response = await handler.fetch(
+        new Request(`${origin}${path}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: 'other-user', organizationId: 'other-org' }),
+        }),
+        env
+      );
+      expect(response.status).toBe(401);
+    }
+  );
+
+  it.each(['/internal/gitlab/credentials/extra', '/internal/bitbucket', '/constructor'])(
+    '%s is not an HTTP broker route',
+    async path => {
+      const response = await handler.fetch(
+        new Request(`${origin}${path}`, { method: 'POST' }),
+        env
+      );
+      expect(response.status).toBe(404);
+    }
+  );
 });
 
 describe('Cloud Agent create authorization after an installation lookup miss', () => {

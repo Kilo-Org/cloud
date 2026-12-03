@@ -18,13 +18,12 @@ jest.mock('./forge-token-mint', () => ({
   mintForgeAccountToken: jest.fn(),
   forgeTokenServiceOrigin: jest.fn(),
 }));
-jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  ...jest.requireActual('@/lib/auth/kilo-token-signing'),
-  generateBoundedInternalServiceToken: jest.fn(async () => 'legacy-bounded-token'),
+jest.mock('../git-token-service-auth', () => ({
+  gitTokenServiceAuth: jest.fn(),
 }));
 
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
 import {
   BitbucketRepositoryListResultSchema,
   fetchBitbucketRepositoriesFromTokenService,
@@ -88,6 +87,23 @@ function pendingStreamBody(): ReadableStream<Uint8Array> {
 function mockFetchResponse(response: Response) {
   return jest.spyOn(globalThis, 'fetch').mockImplementation(async () => response);
 }
+
+beforeEach(() => {
+  // The sender chosen by the current modes: the STS caller token with the browser UTS proof, or
+  // the legacy credential when no proof rides along.
+  jest.mocked(gitTokenServiceAuth).mockImplementation(async (...args) => {
+    const utsBearer = args[4];
+    return utsBearer === undefined
+      ? { headers: { 'x-test-sender': 'legacy' } }
+      : {
+          headers: {
+            'x-kilo-service-authorization': 'sts-caller-fixture',
+            'x-kilo-git-user-assertion': utsBearer,
+          },
+          redirect: 'error',
+        };
+  });
+});
 
 describe('BitbucketRepositoryListResultSchema', () => {
   it.each(['insufficient_permissions', 'invalid_request'] as const)(
@@ -205,7 +221,7 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
   const originalIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
   const mint = jest.mocked(mintForgeAccountToken);
   const origin = jest.mocked(forgeTokenServiceOrigin);
-  const signLegacy = jest.mocked(generateBoundedInternalServiceToken);
+  const auth = jest.mocked(gitTokenServiceAuth);
   const ORG = '123e4567-e89b-12d3-a456-426614174030';
   const session = {
     userId: 'repository-list-user',
@@ -219,7 +235,7 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
     mint.mockReset();
     origin.mockReset().mockReturnValue('https://git-token-service.example.test');
-    signLegacy.mockClear();
+    auth.mockClear();
   });
 
   afterEach(() => {
@@ -238,9 +254,31 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
       fetchBitbucketRepositoriesFromTokenService('repository-list-user', ORG, session)
     ).resolves.toEqual({ status: 'available', repositories: repositories(1) });
     expect(mint).toHaveBeenCalledWith(session, ORG);
-    expect(signLegacy).not.toHaveBeenCalled();
+    expect(auth).toHaveBeenCalledWith(
+      '/internal/bitbucket/repositories',
+      'repository-list-user',
+      ORG,
+      undefined,
+      'uts-token'
+    );
     const [, init] = fetchMock.mock.calls[0] ?? [];
-    expect(init?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer uts-token' }));
+    expect(init?.headers).toEqual({
+      Accept: 'application/json',
+      'x-kilo-service-authorization': 'sts-caller-fixture',
+      'x-kilo-git-user-assertion': 'uts-token',
+    });
+    expect(init?.redirect).toBe('error');
+  });
+
+  it('refuses a selected UTS call whose sender is not STS instead of downgrading', async () => {
+    mint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
+    auth.mockRejectedValueOnce(new Error('browser issuer requires STS'));
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+
+    await expect(
+      fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome('repository-list-user', ORG, session)
+    ).resolves.toEqual({ result: { status: 'not_connected' }, refusal: true });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('refuses before minting when the organization is missing', async () => {
@@ -261,7 +299,7 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
       fetchBitbucketRepositoriesFromTokenService('repository-list-user', ORG, session)
     ).resolves.toEqual({ status: 'not_connected' });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(signLegacy).not.toHaveBeenCalled();
+    expect(auth).not.toHaveBeenCalled();
   });
 
   it('keeps UTS unavailability retryable', async () => {
@@ -270,7 +308,7 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     await expect(
       fetchBitbucketRepositoriesFromTokenService('repository-list-user', ORG, session)
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
-    expect(signLegacy).not.toHaveBeenCalled();
+    expect(auth).not.toHaveBeenCalled();
   });
 
   it('maps a service authentication refusal to not_connected and keeps 503 retryable', async () => {
@@ -351,6 +389,7 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     await fetchBitbucketRepositoriesFromTokenService('repository-list-user', ORG, session);
 
     expect(mint).not.toHaveBeenCalled();
-    expect(signLegacy).toHaveBeenCalledTimes(2);
+    expect(auth).toHaveBeenCalledTimes(2);
+    expect(auth.mock.calls.every(call => call[4] === undefined)).toBe(true);
   });
 });

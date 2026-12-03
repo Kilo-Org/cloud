@@ -1,5 +1,5 @@
 import { signKiloToken } from '@kilocode/worker-utils';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-broker-handler.js';
 import type * as GitLabLookupServiceModule from './gitlab-lookup-service.js';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
@@ -121,11 +121,6 @@ import gitTokenServiceWorker, {
   type RedeemGitHubSessionCapabilityParams,
   type RedeemGitLabSessionCapabilityParams,
 } from './index.js';
-import {
-  FIXTURE_REVOKED_SESSION,
-  createUtsFixture,
-  type UtsFixture,
-} from '@kilocode/worker-uts-auth/testing';
 import { GitHubTokenGenerationError } from './github-token-service.js';
 import { GitHubInstallationAccessDeniedError } from './installation-lookup-service.js';
 import { DrizzleQueryError } from 'drizzle-orm';
@@ -3794,163 +3789,5 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
       })
     ).resolves.toEqual({ success: false, reason: 'identity_mismatch' });
     expect(serviceMocks.getGitLabToken).toHaveBeenCalledOnce();
-  });
-});
-
-describe('Bitbucket repository-list UTS receiver', () => {
-  const signingBytes = 'receiver-test-signing-material';
-  const organizationId = '123e4567-e89b-12d3-a456-426614174030';
-  const scope = 'git-token-service:bitbucket.repositories.read';
-  let fixture: UtsFixture;
-
-  beforeAll(async () => {
-    fixture = await createUtsFixture('development');
-  });
-
-  beforeEach(() => {
-    serviceMocks.listBitbucketRepositories.mockReset().mockResolvedValue({
-      status: 'available',
-      repositories: [],
-    });
-  });
-
-  function utsToken(overrides: Record<string, unknown> = {}): Promise<string> {
-    return fixture.mint({
-      sub: 'member-1',
-      client_id: 'kilo-web',
-      aud: 'git-token-service',
-      scope,
-      org: organizationId,
-      ...overrides,
-    });
-  }
-
-  function utsEnv(mode: string | undefined): CloudflareEnv {
-    return {
-      NEXTAUTH_SECRET: signingBytes,
-      USER_BEARER_ACCEPT: mode,
-      WORKER_ENV: 'development',
-      UTS_FEED: fixture.feed,
-    } as unknown as CloudflareEnv;
-  }
-
-  async function listRepositories(token: string, env: CloudflareEnv): Promise<Response> {
-    return gitTokenServiceWorker.fetch(
-      new Request('https://git-token-service.test/internal/bitbucket/repositories', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }),
-      env
-    );
-  }
-
-  it('admits an organization-bound UTS token and takes the organization from the claims', async () => {
-    const executionCtx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
-    const response = await gitTokenServiceWorker.fetch(
-      new Request('https://git-token-service.test/internal/bitbucket/repositories', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${await utsToken()}` },
-      }),
-      utsEnv('legacy-and-uts'),
-      executionCtx
-    );
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ status: 'available', repositories: [] });
-    expect(serviceMocks.listBitbucketRepositories).toHaveBeenCalledWith(
-      expect.anything(),
-      { userId: 'member-1', orgId: organizationId },
-      undefined,
-      executionCtx
-    );
-  });
-
-  it('refuses a UTS token without an organization claim', async () => {
-    const response = await listRepositories(
-      await utsToken({ org: undefined }),
-      utsEnv('legacy-and-uts')
-    );
-
-    expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
-    expect(serviceMocks.listBitbucketRepositories).not.toHaveBeenCalled();
-  });
-
-  it('refuses a revoked UTS session through the feed', async () => {
-    const response = await listRepositories(
-      await utsToken({ sid: FIXTURE_REVOKED_SESSION }),
-      utsEnv('legacy-and-uts')
-    );
-
-    expect(response.status).toBe(401);
-    expect(serviceMocks.listBitbucketRepositories).not.toHaveBeenCalled();
-  });
-
-  it('keeps the legacy-only default: a UTS token is not admitted before activation', async () => {
-    const response = await listRepositories(await utsToken(), utsEnv(undefined));
-
-    expect(response.status).toBe(401);
-    expect(serviceMocks.listBitbucketRepositories).not.toHaveBeenCalled();
-  });
-
-  it('refuses a UTS bearer on a route that is not in the gate', async () => {
-    const response = await gitTokenServiceWorker.fetch(
-      new Request('https://git-token-service.test/internal/bitbucket/workspace-access-token', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${await utsToken()}` },
-      }),
-      utsEnv('legacy-and-uts')
-    );
-
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'unauthorized' });
-  });
-
-  it('refuses every bearer while the listing route is disabled', async () => {
-    const { token } = await signKiloToken({
-      userId: 'member-1',
-      pepper: null,
-      secret: signingBytes,
-      expiresInSeconds: 5 * 60,
-      audience: 'git-token-service:bitbucket-repositories',
-      extra: { organizationId },
-    });
-    const response = await listRepositories(token, utsEnv('disabled'));
-
-    expect(response.status).toBe(401);
-    expect(serviceMocks.listBitbucketRepositories).not.toHaveBeenCalled();
-  });
-
-  it('refuses the listing route on an unknown accept mode', async () => {
-    const { token } = await signKiloToken({
-      userId: 'member-1',
-      pepper: null,
-      secret: signingBytes,
-      expiresInSeconds: 5 * 60,
-      audience: 'git-token-service:bitbucket-repositories',
-      extra: { organizationId },
-    });
-    const response = await listRepositories(token, utsEnv('sometimes'));
-
-    expect(response.status).toBe(500);
-    expect(serviceMocks.listBitbucketRepositories).not.toHaveBeenCalled();
-  });
-
-  it('serves RFC 9728 metadata only while UTS tokens are accepted', async () => {
-    const enabled = await gitTokenServiceWorker.fetch(
-      new Request('https://git-token-service.test/.well-known/oauth-protected-resource'),
-      utsEnv('legacy-and-uts')
-    );
-    expect(enabled.status).toBe(200);
-    await expect(enabled.json()).resolves.toMatchObject({
-      resource: 'http://localhost:8802',
-      scopes_supported: [scope],
-    });
-
-    const off = await gitTokenServiceWorker.fetch(
-      new Request('https://git-token-service.test/.well-known/oauth-protected-resource'),
-      utsEnv(undefined)
-    );
-    expect(off.status).toBe(404);
   });
 });

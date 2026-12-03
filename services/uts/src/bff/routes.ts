@@ -171,9 +171,11 @@ async function mintSessionToken(
 }
 
 /**
- * A one-time ticket from the live browser session (contract C3): the scope's fixed mapping picks
- * the purpose and audience, the resource must be that audience, and the scope's service must run
- * in this environment. The ticket names the session, so ending it fails the redemption.
+ * A one-time ticket from the live browser session (contract C3). `UTS_TICKET_SCOPE_MAPPING` alone
+ * admits the scope and picks the purpose and audience; the scope registry is not consulted, so no
+ * bearer scope mints a ticket and no ticket scope mints a bearer. The resource must be that
+ * audience and the scope's service must run in this environment. The organization, SSO and role
+ * checks are the statement's. The ticket names the session, so ending it fails the redemption.
  */
 async function mintSessionTicket(
   params: Params,
@@ -190,17 +192,9 @@ async function mintSessionTicket(
   ) {
     return oauthError('invalid_request', 400, 'scope, resource and purpose are required once');
   }
-  const scope = UtsScopeSchema.safeParse(scopeParam.value);
-  const client = WEB_MINT_CLIENT;
-  const entry = scope.success ? deps.scopes(scope.data) : null;
-  if (
-    !scope.success ||
-    entry === null ||
-    clientScopeRefusal([scope.data], client, deps.scopes) !== null
-  ) {
-    return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
-  }
-  const mapping = ticketMappingOfScope(scope.data);
+  const mapping = UtsScopeSchema.safeParse(scopeParam.value).success
+    ? ticketMappingOfScope(scopeParam.value)
+    : null;
   if (mapping === null) return oauthError('invalid_scope', 400, 'the scope mints no ticket');
   const purpose = UtsTicketPurposeSchema.safeParse(purposeParam.value);
   if (!purpose.success || purpose.data !== mapping.purpose) {
@@ -209,15 +203,11 @@ async function mintSessionTicket(
   if (resourceParam.value !== mapping.audience) {
     return oauthError('invalid_target', 400, "resource is not the scope's ticket audience");
   }
-  if (resourceOriginOf(deps.config.environment, entry.audience) === null) {
+  if (resourceOriginOf(deps.config.environment, mapping.service) === null) {
     return oauthError('invalid_target', 400, "the scope's service is not in this environment");
   }
   const org = orgOf(params);
   if (!org.ok) return oauthError('invalid_request', 400, 'org must be one organization id');
-  // Without an organization no scope that needs one can mint (design 5.8).
-  if (entry.requiresOrgClaim && org.orgId === null) {
-    return oauthError('invalid_scope', 400, 'this scope needs an organization');
-  }
   const resourceIdParam = params.one('resource_id');
   if (resourceIdParam.status === 'repeated') {
     return oauthError('invalid_request', 400, 'resource_id repeats');
@@ -238,7 +228,7 @@ async function mintSessionTicket(
       purpose: mapping.purpose,
       audience: mapping.audience,
       resource: resource?.data ?? null,
-      scope: scope.data,
+      scope: scopeParam.value,
       orgId: org.orgId,
     })
   );

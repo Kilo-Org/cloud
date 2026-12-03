@@ -13,6 +13,7 @@ import {
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_JWT_TOKEN_TYPE,
   type UtsScopeEntry,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import {
@@ -1010,6 +1011,57 @@ describe('browser-session API', () => {
       )
     ).toBe('invalid_target');
     expect(sessions.calls).toEqual([]);
+  });
+
+  it('mints every ticket scope under the production scope registry, which admits none as a bearer', async () => {
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const production = webDeps(sessions, { scopes: utsScopeEntry });
+    for (const [scope, purpose, audience] of [
+      ['cloud-agent-next:stream', 'stream', 'cloud-agent-stream'],
+      ['cloud-agent-next:terminal', 'terminal', 'cloud-agent-terminal'],
+      ['cloud-agent-next:preview', 'preview', 'cloud-agent-preview'],
+    ] as const) {
+      const ok = await call(
+        formRequest(
+          path('tickets'),
+          await fields('tickets', { scope, purpose, resource: audience })
+        ),
+        production
+      );
+      expect(ok.status).toBe(200);
+      expect(BrowserSessionTicketSchema.parse(await ok.json())).toMatchObject({
+        purpose,
+        audience,
+      });
+      const bearer = await call(
+        formRequest(
+          path('token'),
+          await fields('token', { scope, resource: 'http://localhost:8794' })
+        ),
+        production
+      );
+      expect(await errorOf(bearer)).toBe('invalid_scope');
+    }
+    // A registered bearer scope of the same service mints no ticket.
+    const registered = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:sessions.terminal',
+          purpose: 'terminal',
+          resource: 'cloud-agent-terminal',
+        })
+      ),
+      production
+    );
+    expect(await errorOf(registered)).toBe('invalid_scope');
+    expect(sessions.calls.map(recorded => recorded.method)).toEqual([
+      'issueTicket',
+      'issueTicket',
+      'issueTicket',
+    ]);
   });
 
   it('passes the organization and maps a ticket statement’s refusals', async () => {

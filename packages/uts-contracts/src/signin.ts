@@ -64,34 +64,55 @@ export const UtsTicketPurposeSchema = z.enum(UTS_TICKET_PURPOSES);
 export type UtsTicketPurpose = z.infer<typeof UtsTicketPurposeSchema>;
 
 /**
- * The one purpose and audience each browser-session ticket scope mints (contract C3). A ticket's
- * audience is the service route that redeems it, which is not always the scope's audience: a
- * `cloud-agent-next:stream` scope mints a `cloud-agent-stream` ticket. A scope that is not listed
- * here mints no ticket.
+ * What one browser-session ticket scope mints: the ticket's purpose and audience, and `service`,
+ * the deployed service that must run in the environment. `grant`, when present, lets a
+ * first-party grant of one of `clients` mint the same ticket at `POST /tickets`, while the grant
+ * holds `scope`, an ordinary registered scope that already reads the object the ticket opens.
  */
-export const UTS_TICKET_SCOPE_MAPPING = {
-  'cloud-agent-next:stream': { purpose: 'stream', audience: 'cloud-agent-stream' },
-  'cloud-agent-next:terminal': { purpose: 'terminal', audience: 'cloud-agent-terminal' },
-  'cloud-agent-next:preview': { purpose: 'preview', audience: 'cloud-agent-preview' },
-} as const satisfies Readonly<Record<string, { purpose: UtsTicketPurpose; audience: string }>>;
-
-/** The purpose and audience `scope` mints, or null when it mints no browser-session ticket. */
-export function ticketMappingOfScope(
-  scope: string
-): { purpose: UtsTicketPurpose; audience: string } | null {
-  if (!Object.hasOwn(UTS_TICKET_SCOPE_MAPPING, scope)) return null;
-  return UTS_TICKET_SCOPE_MAPPING[scope as keyof typeof UTS_TICKET_SCOPE_MAPPING];
-}
+export type UtsTicketScopeMapping = {
+  purpose: UtsTicketPurpose;
+  audience: string;
+  service: string;
+  grant?: { clients: readonly string[]; scope: string };
+};
 
 /**
- * The ticket scope whose mapping mints `audience` tickets, or null when no mapping names it. A
- * grant mints such a ticket only when it holds this scope.
+ * The browser-session ticket scopes (contract C3), the one authority for them. A ticket's audience
+ * is the service route that redeems it, which is not the service itself: a
+ * `cloud-agent-next:stream` scope mints a `cloud-agent-stream` ticket. These scopes are not in
+ * `UTS_SCOPE_REGISTRY`, so no bearer token ever carries them; a scope that is not listed here
+ * mints no ticket. The mobile app's grant mints a stream ticket while it holds the session read
+ * scope it reads that session with.
  */
-export function ticketScopeOfAudience(audience: string): string | null {
-  const found = Object.entries(UTS_TICKET_SCOPE_MAPPING).find(
-    ([, mapping]) => mapping.audience === audience
+export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMapping>> = {
+  'cloud-agent-next:stream': {
+    purpose: 'stream',
+    audience: 'cloud-agent-stream',
+    service: 'cloud-agent-next',
+    grant: { clients: ['kilo-mobile'], scope: 'kilo-api:cloud-agent.sessions.read' },
+  },
+  'cloud-agent-next:terminal': {
+    purpose: 'terminal',
+    audience: 'cloud-agent-terminal',
+    service: 'cloud-agent-next',
+  },
+  'cloud-agent-next:preview': {
+    purpose: 'preview',
+    audience: 'cloud-agent-preview',
+    service: 'cloud-agent-next',
+  },
+};
+
+/** What `scope` mints, or null when it mints no browser-session ticket. */
+export function ticketMappingOfScope(scope: string): UtsTicketScopeMapping | null {
+  return Object.hasOwn(UTS_TICKET_SCOPE_MAPPING, scope) ? UTS_TICKET_SCOPE_MAPPING[scope] : null;
+}
+
+/** The mapping whose tickets open `audience`, or null when no mapping names it. */
+export function ticketMappingOfAudience(audience: string): UtsTicketScopeMapping | null {
+  return (
+    Object.values(UTS_TICKET_SCOPE_MAPPING).find(mapping => mapping.audience === audience) ?? null
   );
-  return found === undefined ? null : found[0];
 }
 
 /**

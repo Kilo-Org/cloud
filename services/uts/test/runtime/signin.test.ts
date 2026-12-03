@@ -1201,12 +1201,13 @@ describe('one-time tickets', () => {
     }
   });
 
-  it('mint a mapped audience ticket for the mapping scope and organization, capped at the stored expiry', async () => {
+  it('mint a stream ticket for a listed client under its session read scope and organization, capped at the stored expiry', async () => {
     const orgId = crypto.randomUUID();
     const store = fakeTickets({
       issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 20_500) }),
     });
     const stream = {
+      client_id: 'kilo-mobile',
       resource: 'urn:kilo:service:cloud-agent-stream',
       resource_id: 'stream:session-1',
     };
@@ -1226,7 +1227,8 @@ describe('one-time tickets', () => {
       audience: 'cloud-agent-stream',
       purpose: 'stream',
       resource: 'stream:session-1',
-      scope: 'cloud-agent-next:stream',
+      clientId: 'kilo-mobile',
+      scope: 'kilo-api:cloud-agent.sessions.read',
       orgId,
     });
 
@@ -1244,6 +1246,18 @@ describe('one-time tickets', () => {
     for (const fields of refused) {
       expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
         'invalid_request'
+      );
+    }
+    // A client the mapping does not list, and a terminal or preview ticket, mint nothing from a
+    // grant: no statement runs.
+    const unlisted: Record<string, string>[] = [
+      { ...stream, client_id: 'kilo-cli' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-terminal', purpose: 'terminal' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-preview', purpose: 'preview' },
+    ];
+    for (const fields of unlisted) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_target'
       );
     }
     expect(none.calls).toEqual([]);

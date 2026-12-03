@@ -8,8 +8,7 @@ import {
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
   audienceOfResource,
-  ticketMappingOfScope,
-  ticketScopeOfAudience,
+  ticketMappingOfAudience,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -82,18 +81,22 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
   if (ticketResource !== null && !ticketResource.success) {
     return oauthError('invalid_request', 400, 'resource_id is malformed');
   }
-  // An audience a ticket scope mapping names (a Cloud Agent stream, say) is no scope audience: the
-  // grant must hold the mapping's exact scope, the purpose must be the mapping's, and `org`
-  // names the organization the ticket opens. Any other audience takes no `org`.
-  const mappedScope = ticketScopeOfAudience(audience);
-  const mapping = mappedScope === null ? null : ticketMappingOfScope(mappedScope);
+  // An audience the ticket mapping names (a Cloud Agent stream, say) is no scope audience. Only a
+  // client its `grant` entry lists mints one, the purpose must be the mapping's, the grant must
+  // hold the entry's registered scope, and `org` names the organization the ticket opens. Any
+  // other audience takes no `org`.
+  const mapping = ticketMappingOfAudience(audience);
+  if (mapping !== null && !mapping.grant?.clients.includes(client.clientId)) {
+    return grantError('invalid_target');
+  }
+  const grantScope = mapping?.grant?.scope ?? null;
   if (mapping !== null && mapping.purpose !== purpose.data) {
     return oauthError('invalid_request', 400, 'purpose is not the audience ticket purpose');
   }
   const orgParam = params.one('org');
   if (orgParam.status === 'repeated') return oauthError('invalid_request', 400, 'org repeats');
   const org = orgParam.status === 'present' ? z.uuid().safeParse(orgParam.value) : null;
-  if (org !== null && (!org.success || mappedScope === null)) {
+  if (org !== null && (!org.success || grantScope === null)) {
     return oauthError('invalid_request', 400, 'org is malformed or not accepted');
   }
   const grantId = grantIdOfFirstPartyRefreshToken(token);
@@ -115,9 +118,9 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
       resource: ticketResource?.data ?? null,
     };
     const result = await deps.tickets(async store =>
-      mappedScope === null
+      grantScope === null
         ? store.issue(input)
-        : store.issueForScope({ ...input, scope: mappedScope, orgId: org?.data ?? null })
+        : store.issueForScope({ ...input, scope: grantScope, orgId: org?.data ?? null })
     );
     if (result.outcome === 'dpop_replay') return replayedDpopProof();
     if (result.outcome === 'org_denied') {
@@ -127,7 +130,7 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
     // A mapped ticket may expire before 60 seconds when its grant ends sooner. No full second
     // remaining: the stored ticket is unusable, and a retry mints a fresh one.
     const expiresIn =
-      mappedScope === null
+      grantScope === null
         ? UTS_TICKET_LIFETIME_SECONDS
         : Math.floor((result.expiresAt.getTime() - Date.now()) / 1000);
     if (expiresIn < 1) return temporarilyUnavailable();

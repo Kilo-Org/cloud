@@ -308,7 +308,7 @@ describe('mobile stream tickets', () => {
     expect(deps.requestUtsTicket).toHaveBeenCalledTimes(1);
   });
 
-  it('asks for a fresh sign-in when the grant ended or lacks the stream scope', async () => {
+  it('asks for a fresh sign-in when the grant ended or lacks the session read scope', async () => {
     for (const code of ['invalid_grant', 'invalid_target']) {
       const epoch = currentAuthEpoch();
       const refused = vi.fn(async () => undefined);

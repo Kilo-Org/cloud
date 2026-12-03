@@ -1244,9 +1244,9 @@ describe('one-time tickets', () => {
   });
 
   it('mint a mapped audience ticket only from a grant holding its scope, under the organization rule', async () => {
-    const STREAM_SCOPE = 'cloud-agent-next:stream';
+    const STREAM_SCOPE = 'kilo-api:cloud-agent.sessions.read';
     const accountId = await insertAccount(owner);
-    const grant = await firstPartyGrant(accountId, [STREAM_SCOPE, 'gateway:models.read']);
+    const grant = await firstPartyGrant(accountId, ['gateway:models.read', STREAM_SCOPE]);
     const issue = (
       overrides: Partial<Parameters<TicketStore['issueForScope']>[0]> = {},
       from = grant

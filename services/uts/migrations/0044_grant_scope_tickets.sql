@@ -1,7 +1,8 @@
--- A one-time ticket minted from a first-party refresh grant for an audience that a ticket scope
--- mapping names (`UTS_TICKET_SCOPE_MAPPING`), such as `cloud-agent-stream`. Such an audience is
--- not a scope audience, so `uts.issue_ticket` refuses it; this function instead requires the
--- grant to hold the exact scope that mints it.
+-- A one-time ticket minted from a first-party refresh grant for an audience that the ticket
+-- mapping (`UTS_TICKET_SCOPE_MAPPING`) names, such as `cloud-agent-stream`. Such an audience is
+-- not a scope audience, so `uts.issue_ticket` refuses it. The Worker admits only a client the
+-- mapping's `grant` entry lists, and this function requires the grant to hold that entry's
+-- ordinary registered scope (`p_scope`), which already reads the object the ticket opens.
 --
 -- * The grant, its device session and the account must be live, the DPoP key must be the grant's
 --   and the proof's `jti` new, exactly as in `uts.issue_ticket`. A widget grant mints nothing.

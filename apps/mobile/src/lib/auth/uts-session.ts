@@ -4,7 +4,7 @@ import {
   resourceOfAudience,
   resourceOriginOf,
   UTS_GRANT_TYPES,
-  UTS_TICKET_SCOPE_MAPPING,
+  ticketMappingOfScope,
 } from '@kilocode/uts-contracts';
 import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
@@ -269,7 +269,7 @@ export async function mobileAccessToken(
 
 /**
  * A one-use ticket for one Cloud Agent session's event stream, minted from this grant with its
- * DPoP key. UTS mints it only while the grant holds the stream scope and, for `organizationId`,
+ * DPoP key. UTS mints it only while the grant holds the session read scope and, for `organizationId`,
  * while the account meets that organization's membership and SSO rule; the Cloud Agent Worker
  * redeems it once for exactly this session. A grant that ended or lacks the scope needs a fresh
  * sign-in, as a refused renewal does. `expiresAt` is in Unix seconds.
@@ -283,7 +283,11 @@ export async function mobileStreamTicket(
   if (!owner || owner.epoch !== epoch || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
     throw new MobileUtsError('resource_not_available');
   }
-  const { audience, purpose } = UTS_TICKET_SCOPE_MAPPING[STREAM_TICKET_SCOPE];
+  const purpose = 'stream';
+  const audience = ticketMappingOfScope(STREAM_TICKET_SCOPE)?.audience;
+  if (audience === undefined) {
+    throw new MobileUtsError('resource_not_available');
+  }
   const params = new URLSearchParams({
     refresh_token: owner.session.refreshToken,
     purpose,

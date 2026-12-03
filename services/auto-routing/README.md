@@ -53,6 +53,13 @@ For loopback, unset `NODE_USE_ENV_PROXY` and the HTTP, HTTPS, and all-proxy envi
 
 The decision ID HMAC (`AUTO_ROUTING_DECISION_SECRET`) is separate and unchanged.
 
+## Secret reader rollback
+
+The Worker reads its secrets from STS. If the reader needs to roll back, restore the Secrets
+Store reader from before this cutover and redeploy against the bindings listed in `src/secrets.ts`.
+The old reader selector no longer takes effect. Keep the scoped STS route authentication in
+`src/auth.ts`; rolling back the secret source does not roll back who can call these routes.
+
 ## Custom-router user authentication
 
 The CLI calls these Worker routes directly. Web router management and the internal gateway

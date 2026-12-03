@@ -1,6 +1,7 @@
 import type { Env, ValidatedSessionAccess } from './types.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { BotWorkGrant } from './bot-work-grant.js';
+import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
 import type { HostedTenant } from './hosted-tenant.js';
 
 export type HonoContext = {
@@ -17,6 +18,7 @@ export type HonoContext = {
     utsAllocationOffersUserId?: string;
     utsAllocationOffersOrganizationId?: string;
     utsSoleWorktreeDeleteUserId?: string;
+    personalRuntimeControl?: PersonalRuntimeControlAuthority;
     utsSessionDeleteUserId?: string;
     utsHostedWorkspaceDeleteUserId?: string;
     userId?: string;

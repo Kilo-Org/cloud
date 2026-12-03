@@ -483,7 +483,10 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId: ctx.cloudAgentAuthority?.organizationId,
+            expectedOrganizationId: ctx.personalRuntimeControl
+              ? null
+              : ctx.cloudAgentAuthority?.organizationId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
           try {

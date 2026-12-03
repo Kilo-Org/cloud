@@ -190,13 +190,24 @@ export function isUtsRuntimeHandle(value: string): boolean {
   }
 }
 
+/**
+ * The verifier a presented handle needs. With UTS handles selected, a UTS handle verifies at UTS
+ * and any other only with this Worker's key: that is the handle a bot runtime holds. Either way
+ * the signature is checked, and the owning session admits a handle only from the issuer its own
+ * runtime kind uses.
+ */
+function handleVerifier(env: UtsLocalCredentialsEnv, value: string): 'legacy' | 'uts' | null {
+  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
+  return issuer === 'uts' && !isUtsRuntimeHandle(value) ? 'legacy' : issuer;
+}
+
 export async function verifyRuntimeCredentialProxyHandle(
   env: UtsLocalCredentialsEnv,
   value: string,
   ctx?: SecretsExecutionContext,
   onSecretReadStart?: () => void
 ): Promise<RuntimeProxyHandleClaims | null> {
-  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
+  const issuer = handleVerifier(env, value);
   if (issuer === 'uts') return verifyUtsRuntimeHandle(env, value, ctx);
   if (issuer === null) return null;
   return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () => {
@@ -269,7 +280,7 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAt(
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<number | null> {
-  const issuer = localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER);
+  const issuer = handleVerifier(env, value);
   if (issuer === 'uts') {
     const claims = await verifyUtsRuntimeHandle(env, value, ctx, true);
     return claims === null ? null : claims.exp * 1000;

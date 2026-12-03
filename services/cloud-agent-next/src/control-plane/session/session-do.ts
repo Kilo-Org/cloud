@@ -100,6 +100,7 @@ import {
   sandboxGrantScope,
   sandboxGrantSelected,
 } from '../../uts-sandbox-grant.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
 import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
 import {
   SCOPE_BACKING_DENIED,
@@ -1804,7 +1805,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
     // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
     let sandboxSessionKey: string | undefined;
-    if (this.sandboxGrantSelected()) {
+    const issuer = await this.runtimeHandleIssuer();
+    if (await this.sandboxGrantSelected()) {
       const attemptId = issuance?.attemptId;
       if (attemptId === undefined) return null;
       const admission = await this.enqueue(async () => {
@@ -1848,6 +1850,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       token,
       mode: 'contained',
       ...(sandboxSessionKey === undefined ? {} : { sandboxSessionKey }),
+      issuer,
     });
   }
 
@@ -1907,7 +1910,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           return result?.fence ?? null;
         },
         token: (secret, beforeRenew) => this.getStoredRuntimeToken(secret, target, beforeRenew),
-        mintsPerRequest: this.sandboxGrantScope(target) !== null,
+        mintsPerRequest: (await this.sandboxGrantScope(target)) !== null,
+        issuer: await this.runtimeHandleIssuer(),
       });
     } catch (error) {
       const fenceOutcome = classifyRuntimeProxyFenceError(error);
@@ -1951,6 +1955,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!localDenial) return null;
     return confirmRuntimeProxyAuthorizationDenial({
       ...readers,
+      issuer: await this.runtimeHandleIssuer(),
       denial: localDenial,
       admittedSandboxId,
       allocation: sandboxId =>
@@ -2076,7 +2081,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination: RuntimeTokenDestination | undefined,
     beforeRenew?: () => Promise<boolean>
   ) {
-    const grantScope = this.sandboxGrantScope(destination);
+    const grantScope = await this.sandboxGrantScope(destination);
     if (grantScope !== null) {
       // A selected destination is served only from the grant: no backing token, no fallback.
       const [authorization, proxyGrant] = await Promise.all([
@@ -2606,13 +2611,41 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return true;
   }
 
-  /** C5 serves user sessions; a bot runtime has no runtime authorization and keeps its own path. */
-  private sandboxGrantSelected(): boolean {
-    return sandboxGrantSelected(this.env) && this.metadata?.auth.botRuntime !== true;
+  /**
+   * The session is a bot runtime only when its stored reservation and lease match its
+   * registration, as registration itself checks; the metadata flag alone establishes nothing.
+   */
+  private async isReservedBot(): Promise<boolean> {
+    const metadata = this.metadata;
+    if (metadata?.auth.botRuntime !== true) return false;
+    const bot = await this.botRuntime.read();
+    return (
+      bot !== null &&
+      metadata.identity.sessionId === this.sessionId &&
+      bot.reservation.binding.subject === metadata.identity.userId &&
+      bot.reservation.binding.organizationId === (metadata.identity.orgId ?? null) &&
+      bot.reservation.kiloSessionId === metadata.auth.kiloSessionId &&
+      bot.reservation.initialMessageId === metadata.initialMessage?.id
+    );
   }
 
-  private sandboxGrantScope(destination: RuntimeTokenDestination | undefined) {
-    return this.sandboxGrantSelected() ? sandboxGrantScope(this.env, destination) : null;
+  /**
+   * The handle issuer by runtime kind, never as a fallback: the selected UTS issuer serves user
+   * runtimes through their sandbox grant, and a reserved bot keeps its lease-backed handle.
+   */
+  private async runtimeHandleIssuer(): Promise<'legacy' | 'uts' | null> {
+    return (await this.isReservedBot())
+      ? 'legacy'
+      : localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+  }
+
+  /** C5 serves user runtimes; a reserved bot has no runtime authorization and keeps its lease. */
+  private async sandboxGrantSelected(): Promise<boolean> {
+    return sandboxGrantSelected(this.env) && !(await this.isReservedBot());
+  }
+
+  private async sandboxGrantScope(destination: RuntimeTokenDestination | undefined) {
+    return (await this.sandboxGrantSelected()) ? sandboxGrantScope(this.env, destination) : null;
   }
 
   /** Ends superseded (or with `all`, every) sandbox grant; pending ends retry from the alarm. */
@@ -5908,7 +5941,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // runtime: a stale interaction id must not be answerable on the new one.
       await this.clearPendingInteractions();
     }
-    if (view.state !== 'unknown' && this.sandboxGrantSelected()) {
+    if (view.state !== 'unknown' && (await this.sandboxGrantSelected())) {
       await recordSandboxAttempt(this.ctx.storage, view.attemptId);
     }
     await this.ctx.storage.put(ROUTE_KEY, view);

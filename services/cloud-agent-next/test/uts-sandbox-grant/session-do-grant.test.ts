@@ -20,6 +20,11 @@ import { openMessages } from '../../src/control-plane/session/messages.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { recordSandboxAttempt, UTS_SANDBOX_GRANT_KEY } from '../../src/uts-sandbox-grant.js';
+import {
+  isUtsRuntimeHandle,
+  verifyRuntimeCredentialProxyHandle,
+  verifyRuntimeCredentialProxyHandleExpiresAt,
+} from '../../src/runtime-credential-proxy.js';
 import { FakeSandboxPeer } from '../integration/helpers/fake-sandbox-peer.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
@@ -186,6 +191,94 @@ async function launch(owner = GRANT_OWNER, worktreeId?: string) {
       storage.storage.get<GrantState>(UTS_SANDBOX_GRANT_KEY)
     );
   return { stub, peer, state };
+}
+
+/**
+ * Registers a #13631 bot runtime: its reservation and lease are stored first, as the launch does,
+ * and the registration matches them. UTS runtime handles are selected.
+ */
+async function launchBot() {
+  const sessionId = `workspace_${crypto.randomUUID()}`;
+  const sandboxId = await generateSandboxId(sessionId);
+  const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+  const initialMessageId = `msg_${crypto.randomUUID().replaceAll('-', '')}`;
+  const now = Math.floor(Date.now() / 1000);
+  const kiloToken = `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(
+    JSON.stringify({ aud: ['kilo-gateway'], exp: now + 30 * 60 })
+  )}.sig`;
+  const stub = sessions.getByName(sessionDoName(GRANT_OWNER, sessionId));
+  const peer = new FakeSandboxPeer();
+  await runInDurableObject(stub, async (instance, state) => {
+    Object.assign(instance.env, {
+      NEXTAUTH_SECRET: SECRET,
+      ENVIRONMENT: 'development',
+      SANDBOX_GRANT_ISSUER: 'uts',
+      RUNTIME_HANDLE_ISSUER: 'uts',
+      STS: sts,
+      SESSION_INGEST: {
+        async createSessionForCloudAgent() {
+          return { status: 'ready', clone: { sessionId: kiloSessionId, copiedItemCount: 0 } };
+        },
+      },
+    });
+    instance.sandboxPeerFor = () => peer;
+    Reflect.set(instance, 'sandboxPeer', () => peer);
+    await state.storage.put('bot_runtime_reservation', {
+      binding: {
+        grantId: crypto.randomUUID(),
+        subject: GRANT_OWNER,
+        target: `installation:${crypto.randomUUID()}`,
+        organizationId: GRANT_ORG,
+        purpose: 'slack-bot',
+      },
+      sessionId,
+      deadline: now + 86_400,
+      kiloSessionId,
+      initialMessageId,
+      intentFingerprint: 'a'.repeat(64),
+    });
+    await state.storage.put('bot_runtime_lease', {
+      delegationId: crypto.randomUUID(),
+      token: kiloToken,
+      expiresAt: now + 30 * 60,
+      state: 'active',
+    });
+    await expect(
+      instance.registerSessionFromMetadata(
+        {
+          metadata: parseSessionMetadata({
+            metadataSchemaVersion: 2,
+            identity: {
+              sessionId,
+              userId: GRANT_OWNER,
+              orgId: GRANT_ORG,
+              createdOnPlatform: 'slack',
+            },
+            auth: { kiloSessionId, kilocodeToken: kiloToken, botRuntime: true },
+            agent: { mode: 'code', model: 'test/model' },
+            repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'main' },
+            workspace: {
+              branchName: 'kilo/test-branch',
+              sandboxId,
+              sandboxProvider: 'cloudflare-containers',
+            },
+            initialMessage: { id: initialMessageId, turn: { type: 'prompt', prompt: 'Run' } },
+            lifecycle: { version: 1, timestamp: 1 },
+          }),
+          sandboxSelection: { provider: 'cloudflare-containers' },
+        },
+        {
+          sessionId: kiloSessionId,
+          cloudAgentSessionId: sessionId,
+          kiloUserId: GRANT_OWNER,
+          organizationId: GRANT_ORG,
+          createdOnPlatform: 'slack',
+        }
+      )
+    ).resolves.toEqual({ success: true });
+  });
+  await becomeCurrent(stub, ATTEMPT.attemptId);
+  return { stub, peer, kiloToken };
 }
 
 /**
@@ -1177,5 +1270,86 @@ describe('C5 sandbox grant through the Session DO', () => {
     if (!served || !('token' in served)) throw new Error('expected the gateway token');
     expect(decodeJwt(served.token)).toMatchObject({ sid: grant, aud: 'kilo-gateway' });
     expect(await utsMints(grant)).toBe(200);
+  });
+
+  describe('with UTS runtime handles selected', () => {
+    // The workers share one env: put the default handle issuer back after each case.
+    afterEach(() => {
+      Object.assign(env, { RUNTIME_HANDLE_ISSUER: 'legacy' });
+    });
+
+    it('serves a reserved bot runtime its lease-backed handle through verified use', async () => {
+      const { stub, peer, kiloToken } = await launchBot();
+      const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
+      if (typeof handle !== 'string') throw new Error('expected the bot handle');
+      expect(isUtsRuntimeHandle(handle)).toBe(false);
+      // The bot reserves no sandbox grant.
+      const grant = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.get(UTS_SANDBOX_GRANT_KEY)
+      );
+      expect((grant as GrantState | undefined)?.current ?? null).toBeNull();
+
+      // Ingress verifies it, reads its expiry, and the session serves its gateway from the lease.
+      const verifierEnv = await runInDurableObject(stub, instance => instance.env);
+      expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toMatchObject({
+        userId: GRANT_OWNER,
+      });
+      expect(await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)).toBeGreaterThan(
+        Date.now()
+      );
+      peer.runtimeCredentialProxyFence = fence('alloc_bot');
+      const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
+      expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
+      // A replay at the same fence reuses the handle.
+      expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(handle);
+    });
+
+    it('refuses a user runtime a handle without its sandbox grant', async () => {
+      const { stub } = await launch();
+      await runInDurableObject(stub, instance => {
+        Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'uts', SANDBOX_GRANT_ISSUER: 'legacy' });
+      });
+      try {
+        const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
+        expect(typeof handle).not.toBe('string');
+      } finally {
+        await runInDurableObject(stub, instance => {
+          Object.assign(instance.env, { SANDBOX_GRANT_ISSUER: 'uts', RUNTIME_HANDLE_ISSUER: 'legacy' });
+        });
+      }
+    });
+
+    it('refuses a user runtime the Worker-signed handle a bot would use', async () => {
+      const { stub, peer } = await launch();
+      // Minted while Worker-signed handles were selected, then presented once UTS handles are.
+      const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
+      if (typeof handle !== 'string') throw new Error('expected a handle');
+      await runInDurableObject(stub, instance => {
+        Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'uts' });
+      });
+      try {
+        peer.runtimeCredentialProxyFence = fence('alloc_1');
+        await expect(
+          stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
+        ).resolves.toBeNull();
+      } finally {
+        await runInDurableObject(stub, instance => {
+          Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'legacy' });
+        });
+      }
+    });
+
+    it('takes the bot flag without its matching reservation as no bot', async () => {
+      const { stub } = await launchBot();
+      await runInDurableObject(stub, async (_instance, state) => {
+        const saved = await state.storage.get<Record<string, unknown>>('bot_runtime_reservation');
+        await state.storage.put('bot_runtime_reservation', {
+          ...saved,
+          initialMessageId: 'msg_another',
+        });
+      });
+      const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
+      expect(typeof handle).not.toBe('string');
+    });
   });
 });

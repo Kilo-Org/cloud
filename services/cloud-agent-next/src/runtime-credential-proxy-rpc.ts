@@ -100,8 +100,13 @@ export async function confirmRuntimeProxyAuthorizationDenial(input: {
   authorization: () => Promise<Pick<RuntimeAuthorization, 'id'> | null>;
   allocation: (sandboxId: string) => Promise<AllocationView | null>;
   route: (sandboxId: string) => Promise<ControlPlaneRouteView['state']>;
+  /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
+  issuer?: 'legacy' | 'uts' | null;
 }): Promise<RuntimeProxyAuthorizationDenial | null> {
-  const issuer = localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER);
+  const issuer =
+    input.issuer === undefined
+      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
+      : input.issuer;
   let claims;
   if (issuer === 'uts') {
     claims = await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx);
@@ -225,6 +230,8 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   mode: RuntimeProxyGrant['mode'];
   /** The UTS sandbox grant's reserved session key; UTS refuses a handle without it. */
   sandboxSessionKey?: string;
+  /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
+  issuer?: 'legacy' | 'uts' | null;
   now?: number;
 }): Promise<RuntimeProxyGrantIssuance> {
   const now = input.now ?? Date.now();
@@ -241,7 +248,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     delegationExpiresAt <= now
   )
     return null;
-  const issuer = localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER);
+  const issuer =
+    input.issuer === undefined
+      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
+      : input.issuer;
   if (issuer === null) return null;
   const persistUtsHandle = async (grant: RuntimeProxyGrant, issuedAt: number) => {
     const { allocationId, ...fence } = current.fence;
@@ -368,6 +378,8 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
    * before it, and the request mints exactly once and reuses that token.
    */
   mintsPerRequest?: boolean;
+  /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
+  issuer?: 'legacy' | 'uts' | null;
   now?: number;
 }): Promise<RuntimeProxyCredential | null> {
   const now = input.now ?? Date.now();
@@ -375,7 +387,10 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx).catch(
     () => null
   );
-  const issuer = localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER);
+  const issuer =
+    input.issuer === undefined
+      ? localCredentialIssuer(input.env.RUNTIME_HANDLE_ISSUER)
+      : input.issuer;
   const claims =
     issuer === 'uts'
       ? await verifyRuntimeCredentialProxyHandle(input.env, input.handle, input.ctx)

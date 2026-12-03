@@ -877,6 +877,7 @@ const cleanupRoots = drizzleSql`
  * Leaves the database as `TRUNCATE <every public table> RESTART IDENTITY CASCADE`
  * would: every table and partition empty, every owned identity/serial sequence
  * restarted. Sequence restarts roll back with the deletes if cleanup fails.
+ * Migration-seeded runtime controls are restored to their initial state.
  * TRUNCATE recreates the files of all ~250 tables and their indexes on every
  * call; this only deletes from tables whose heap has pages. A table without
  * pages holds no tuples, so the set never misses rows.
@@ -944,6 +945,7 @@ export async function cleanupDbForTest(): Promise<void> {
     }
     statements.push(...sequenceResets);
     if (statements.length > 0) await tx.execute(drizzleSql.raw(statements.join(';\n')));
+    await tx.insert(schema.legacy_device_auth_issuance).values({ id: 1, retired: false });
     return tables;
   });
 

@@ -42,7 +42,6 @@ import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts
 import {
   resolveWebInternalCredential,
   webInternalAuthMode,
-  type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
@@ -890,9 +889,8 @@ async function assignmentHeaders(
 export type CaseInferenceBindings = {
   BENCH_DB: D1Database;
   KILO_WEB_API_BASE_URL: string;
-  INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
   BENCHMARK_CASE_GATEWAY_AUTH?: string;
-  STS?: WebInternalAuthEnv['STS'];
+  STS?: NonNullable<Env['STS']>;
 };
 
 function selectedModelRequest(

@@ -1090,6 +1090,13 @@ Persisted in-flight reservations become conservative `unsettledCostUsd` charges
 on resume because their actual spend may be unknown; they are not discarded.
 A report with indeterminate grader spend cannot resume safely.
 
+## Secret reader rollback
+
+The Worker reads its secrets from STS. If the reader needs to roll back, restore the Secrets
+Store reader from before this cutover and redeploy against the bindings listed in `src/secrets.ts`.
+The old reader selector no longer takes effect. Keep the scoped STS route authentication in
+`src/auth.ts`; rolling back the secret source does not roll back who can call these routes.
+
 ## Admin endpoints
 
 All `/admin` routes (including paid benchmark requests under `/admin/custom-router-benchmark`),
@@ -1869,11 +1876,12 @@ the local database before `wrangler dev` starts, so a fresh stack has every tabl
   (`http://localhost:3000`) and `KILO_CLI_API_URL`
   (`http://host.docker.internal:3000` under OrbStack — containers can't reach
   `localhost`).
-- **Secrets store** (seeded via `pnpm dev:env -y auto-routing-benchmark`, not
-  `.dev.vars`): `INTERNAL_API_SECRET_PROD` (same value as the gateway's
-  `INTERNAL_API_SECRET`), `BOT_TOKEN_MINT_SECRET` (same value as the gateway's
-  `BOT_TOKEN_MINT_SECRET`; it authenticates only the decider CLI token mint)
-  and `OPENROUTER_API_KEY`.
+- **Local STS**: Put `OPENROUTER_API_KEY` in `apps/web/.env.local` if that file exists, otherwise
+  use the repository root's `.env.local`. An exported key or a key in `.env.development.local`
+  (same file precedence) overrides it. The local secrets manager serves the key through STS and
+  skips the example placeholder; without a key the Worker fails closed before contacting
+  OpenRouter. The manager also reads the local app's `INTERNAL_API_SECRET` and
+  `BOT_TOKEN_MINT_SECRET`. Restart the local stack after changing a key.
 
 ### Hitting it locally
 

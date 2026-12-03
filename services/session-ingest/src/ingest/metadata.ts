@@ -15,6 +15,7 @@ import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { SessionStatusSchema } from '../types/user-connection-protocol';
 import { isDefaultSessionTitle } from './default-session-title';
 import { isWorktreeDeleting } from '../services/worktree-deletion';
+import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import { recordWorkspaceCheckout } from '../services/workspace-checkout';
 import { lockScopedUploadAccess } from './scoped-upload';
 
@@ -224,6 +225,14 @@ export async function applyMetadataChanges(
       !(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))
     )
       return null;
+    if (mergedChanges.has('orgId') || parentSessionId !== undefined) {
+      const retirement = await sessionRetirementForCreation(tx, {
+        kiloUserId,
+        sessionId,
+        parentSessionId,
+      });
+      if (retirement.kind === 'retired') return null;
+    }
     const selectCurrentRow = () =>
       tx
         .select({

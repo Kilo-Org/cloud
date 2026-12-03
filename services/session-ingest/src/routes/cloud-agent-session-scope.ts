@@ -111,10 +111,12 @@ async function handleV1Create(
 
   const kiloUserId = c.get('user_id');
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const parentSessionId = body.parentSessionId ?? assertion.rootKiloSessionId;
   const result = await db.transaction(async tx => {
     const retirement = await sessionRetirementForCreation(tx, {
       kiloUserId,
       sessionId: body.sessionId,
+      parentSessionId,
     });
     if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
@@ -170,7 +172,6 @@ async function handleV1Create(
         );
     }
 
-    const parentSessionId = body.parentSessionId ?? assertion.rootKiloSessionId;
     if (parentSessionId === body.sessionId) return { status: 'conflict' } as const;
     if (parentSessionId !== assertion.rootKiloSessionId) {
       const [parent] = await tx
@@ -321,6 +322,7 @@ async function handleV2Create(
     const retirement = await sessionRetirementForCreation(tx, {
       kiloUserId,
       sessionId: body.sessionId,
+      parentSessionId,
     });
     if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {

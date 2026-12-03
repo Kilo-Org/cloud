@@ -18,6 +18,7 @@ import {
   MINT_TEST_CONFIG,
   parseWorkerConfig,
   repoRoot,
+  TICKET_REDEEMER_BINDINGS,
   utsConfigProblems,
   workerConfigPaths,
   workerConfigProblems,
@@ -27,6 +28,7 @@ import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
 import { ciPolicies } from '../../src/ci/policy';
 import { HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
 /**
  * Reads a config with Wrangler's own JSON, JSONC and TOML parser, the one a deploy uses. It lives
@@ -293,6 +295,157 @@ describe('the FeedReader entrypoint', () => {
     });
     expect(workerConfigProblems([reading])).toEqual([
       expect.stringContaining('binds the feed Worker; a UTS Worker does not'),
+    ]);
+  });
+});
+
+describe('the TicketRedeemer entrypoint', () => {
+  const CLOUD_AGENT = 'services/cloud-agent-next/wrangler.jsonc';
+  const redeemer = (service: string, props: unknown = { caller: 'cloud-agent-next' }) => ({
+    binding: 'UTS_TICKET_REDEEMER',
+    service,
+    entrypoint: 'TicketRedeemer',
+    props,
+  });
+  const cloudAgent = (top: unknown, dev: unknown, path = CLOUD_AGENT) =>
+    consumer(
+      {
+        name: 'cloud-agent-next',
+        services: [top],
+        env: { dev: { name: 'cloud-agent-next-dev', services: [dev] } },
+      },
+      path
+    );
+
+  it('names only callers UTS lets redeem in the same environment', () => {
+    const environments: Record<string, UtsEnvironment> = {
+      [UTS_MINT_DEPLOYMENTS.production]: 'production',
+      [UTS_MINT_DEPLOYMENTS.development]: 'development',
+    };
+    for (const blocks of TICKET_REDEEMER_BINDINGS.values()) {
+      for (const { service, caller } of blocks.values()) {
+        expect(Object.keys(TICKET_REDEEMERS[environments[service]])).toContain(caller);
+      }
+    }
+  });
+
+  it('lets Cloud Agent Next bind it as itself, at the mint deployment of each block', () => {
+    expect(workerConfigProblems([cloudAgent(redeemer('uts'), redeemer('uts-local'))])).toEqual([]);
+  });
+
+  it('fails another config, a preview, a wrong deployment, a wrong caller or extra props', () => {
+    expect(
+      workerConfigProblems([
+        cloudAgent(redeemer('uts'), redeemer('uts-local'), 'services/other/wrangler.jsonc'),
+      ])
+    ).toEqual([
+      expect.stringContaining('only the feed Worker may'),
+      expect.stringContaining('only the feed Worker may'),
+    ]);
+    const withPreview = cloudAgent(redeemer('uts'), redeemer('uts-local'));
+    expect(
+      workerConfigProblems([
+        parseWorkerConfig(CLOUD_AGENT, {
+          ...withPreview.config,
+          previews: { services: [redeemer('uts')] },
+        }),
+      ])
+    ).toEqual([expect.stringContaining('previews: UTS_TICKET_REDEEMER binds the UTS mint Worker')]);
+    expect(workerConfigProblems([cloudAgent(redeemer('uts-local'), redeemer('uts'))])).toEqual([
+      expect.stringContaining('binds uts-local; this block must bind uts'),
+      expect.stringContaining('binds uts; this block must bind uts-local'),
+    ]);
+    expect(
+      workerConfigProblems([
+        cloudAgent(
+          redeemer('uts', { caller: 'session-ingest' }),
+          redeemer('uts-local', { caller: 'cloud-agent-next', policy: 'x' })
+        ),
+      ])
+    ).toEqual([
+      expect.stringContaining('expected exactly {"caller":"cloud-agent-next"}'),
+      expect.stringContaining('expected exactly {"caller":"cloud-agent-next"}'),
+    ]);
+  });
+
+  it('does not open the other mint entrypoints to the same caller', () => {
+    expect(
+      workerConfigProblems([
+        cloudAgent(
+          { ...redeemer('uts'), entrypoint: 'SignerKeys' },
+          { ...redeemer('uts-local'), entrypoint: undefined }
+        ),
+      ])
+    ).toEqual([
+      expect.stringContaining('only the feed Worker may'),
+      expect.stringContaining('only the feed Worker may'),
+    ]);
+  });
+
+  it('fails Cloud Agent Next when a block renames, drops or repeats the redeemer binding', () => {
+    expect(
+      workerConfigProblems([
+        cloudAgent({ ...redeemer('uts'), binding: 'UTS_REDEEMER' }, redeemer('uts-local')),
+      ])
+    ).toEqual([
+      expect.stringContaining('(top level): binds UTS_TICKET_REDEEMER 0 times'),
+      expect.stringContaining(
+        'UTS_REDEEMER binds TicketRedeemer; name the binding UTS_TICKET_REDEEMER'
+      ),
+    ]);
+    expect(
+      workerConfigProblems([
+        consumer(
+          {
+            name: 'cloud-agent-next',
+            services: [redeemer('uts')],
+            env: { dev: { name: 'cloud-agent-next-dev', services: [] } },
+          },
+          CLOUD_AGENT
+        ),
+      ])
+    ).toEqual([expect.stringContaining('(env.dev): binds UTS_TICKET_REDEEMER 0 times')]);
+    expect(
+      workerConfigProblems([
+        consumer({ name: 'cloud-agent-next', services: [redeemer('uts')] }, CLOUD_AGENT),
+      ])
+    ).toEqual([expect.stringContaining('(env.dev): binds UTS_TICKET_REDEEMER 0 times')]);
+    expect(
+      workerConfigProblems([
+        consumer(
+          {
+            name: 'cloud-agent-next',
+            services: [redeemer('uts'), redeemer('uts')],
+            env: { dev: { name: 'cloud-agent-next-dev', services: [redeemer('uts-local')] } },
+          },
+          CLOUD_AGENT
+        ),
+      ])
+    ).toEqual([expect.stringContaining('(top level): binds UTS_TICKET_REDEEMER 2 times')]);
+  });
+
+  it('fails Cloud Agent Next when the redeemer binding names a service that is not the UTS mint Worker', () => {
+    expect(
+      workerConfigProblems([cloudAgent(redeemer('other-worker'), redeemer('uts-local'))])
+    ).toEqual([
+      expect.stringContaining(
+        '(top level): UTS_TICKET_REDEEMER binds other-worker; bind uts at TicketRedeemer'
+      ),
+    ]);
+    expect(
+      workerConfigProblems([
+        cloudAgent(redeemer('uts'), {
+          ...redeemer('uts-feed-local', { caller: 'cloud-agent-next-dev' }),
+          entrypoint: 'FeedReader',
+        }),
+      ])
+    ).toEqual([
+      expect.stringContaining(
+        '(env.dev): UTS_TICKET_REDEEMER binds uts-feed-local; bind uts-local at TicketRedeemer'
+      ),
+    ]);
+    expect(workerConfigProblems([cloudAgent(redeemer('uts'), redeemer('uts-staging'))])).toEqual([
+      expect.stringContaining('binds uts-staging; this block must bind uts-local'),
     ]);
   });
 });

@@ -378,6 +378,44 @@ export const STS_USER_DATA_EXPORT_DOWNLOAD = {
   scope: 'user-data-export:internal.download',
 } as const;
 
+/** These scopes authenticate Web as the caller, not the user or organization it acts for. */
+export const STS_GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
+
+export const STS_GIT_TOKEN_SERVICE_ROUTES = {
+  '/internal/github-user-authorizations/disconnect': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:github-user-authorizations.disconnect',
+  },
+  '/internal/github-user-authorizations/token': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:github-user-authorizations.token',
+  },
+  '/internal/gitlab/credentials': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:gitlab-credentials.resolve',
+  },
+  '/internal/bitbucket/repositories': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.repositories.read',
+  },
+  '/internal/bitbucket/workspace-access-token': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.workspace-access-token',
+  },
+  '/internal/bitbucket/code-review/pull-request': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.pull-request.read',
+  },
+  '/internal/bitbucket/code-review/webhooks/ensure': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.webhooks.ensure',
+  },
+  '/internal/bitbucket/code-review/webhooks/delete': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.webhooks.delete',
+  },
+} as const;
+
 /**
  * The web app invalidates a user's session access at Session Ingest's service-only
  * `POST /internal/session-access/invalidate`. Only the `web` workload may send it. UTS's user
@@ -865,6 +903,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:api-credentials.revoke',
       'uts:token-exchange',
       'uts:bot-token.mint',
+      'uts:workflow-token.mint',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
       STS_UTS_ACCOUNTS_GUIDED_START.scope,
@@ -926,6 +965,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   },
   'user-data-export': {
     scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
+  },
+  [STS_GIT_TOKEN_SERVICE_AUDIENCE]: {
+    scopes: Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope),
   },
   'session-ingest': {
     scopes: [

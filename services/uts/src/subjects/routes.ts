@@ -270,7 +270,14 @@ function eventsResponse(result: AppEventsResult): Response {
 
 type RoutedRoute = Exclude<
   Route,
-  { kind: 'import' | 'import_continuity' | 'readiness' | 'organization_hold' }
+  {
+    kind:
+      | 'import'
+      | 'import_continuity'
+      | 'readiness'
+      | 'organization_hold'
+      | 'selected_org_mobile_current';
+  }
 >;
 
 async function routeResponse(
@@ -385,7 +392,8 @@ export async function handleInternalRequest(
     if (check.workload !== 'web') return workloadRefused(scope, check.workload);
     const parsed = SelectedOrganizationMobileCurrentRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
-    if (deps.selectedOrganizationMobileCurrent === undefined) return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    if (deps.selectedOrganizationMobileCurrent === undefined)
+      return unavailable(NO_VERIFIER_RETRY_SECONDS);
     try {
       return jsonResponse(await deps.selectedOrganizationMobileCurrent(parsed.data), 200, {
         'Cache-Control': 'no-store',

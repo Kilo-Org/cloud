@@ -31,7 +31,9 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
   const store: SignInStore = {
     readSession: recorded('readSession', calls, implementation.readSession),
     selectedOrganizationSsoIsCurrent: recorded(
-      'selectedOrganizationSsoIsCurrent', calls, implementation.selectedOrganizationSsoIsCurrent
+      'selectedOrganizationSsoIsCurrent',
+      calls,
+      implementation.selectedOrganizationSsoIsCurrent
     ),
     endSession: recorded('endSession', calls, implementation.endSession),
     createChallenge: recorded('createChallenge', calls, implementation.createChallenge),

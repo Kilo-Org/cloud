@@ -345,8 +345,14 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       'request organization pending interactions separately for one organization'
     );
   }
-  if (scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) && (orgHint === null || scopes.length !== 1)) {
-    return refuse('invalid_scope', 'this scope requires one selected organization and no other scope');
+  if (
+    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    (orgHint === null || scopes.length !== 1)
+  ) {
+    return refuse(
+      'invalid_scope',
+      'this scope requires one selected organization and no other scope'
+    );
   }
 
   let recoveryRequest: string | undefined;

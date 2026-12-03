@@ -1638,36 +1638,48 @@ async function resolveKiloApiBearer(
   if (uts.refuseVerified === true) {
     return utsInsufficientScope('procedure_not_allowed', verifierState.resource, null);
   }
-  const { subject, org, sessionId } = verified.caller;
+  const { subject, org } = verified.caller;
+  // A PAT carries no live session, client identity or signed claims: the verifier bounds each
+  // claim itself, and a PAT is admitted only for a registry scope that marks it eligible.
+  const sessionId = verified.caller.kind === 'user' ? verified.caller.sessionId : null;
+  const clientId = verified.caller.kind === 'user' ? verified.caller.clientId : null;
+  const claims = verified.credential === 'access_token' ? verified.claims : null;
   const actor = verified.caller.kind === 'user' ? verified.caller.actor : null;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
   const actorAllowed =
-    uts.runtimeActor !== undefined
-      ? actor?.sub === uts.runtimeActor &&
-        actor.act === undefined &&
-        verified.caller.clientId === uts.runtimeActor &&
-        verified.claims.req === uts.runtimeActor &&
-        verified.claims.workflow_grant === true &&
-        verified.claims.workflow_root !== undefined
-      : mcpRead
-        ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
-          actor.client_id === undefined &&
+    claims === null
+      ? true
+      : uts.runtimeActor !== undefined
+        ? actor?.sub === uts.runtimeActor &&
           actor.act === undefined &&
-          verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
-        : actor === null;
+          clientId === uts.runtimeActor &&
+          claims.req === uts.runtimeActor &&
+          claims.workflow_grant === true &&
+          claims.workflow_root !== undefined
+        : mcpRead
+          ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
+            actor.client_id === undefined &&
+            actor.act === undefined &&
+            claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+          : actor === null;
   if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
   const benchmarkGrant =
+    claims !== null &&
     uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
-    (verified.claims.req !== undefined || verified.claims.bot_user !== undefined);
-  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(verified.claims) : benchmarkGrant) {
+    (claims.req !== undefined || claims.bot_user !== undefined);
+  if (uts.benchmarkBotOnly ? claims === null || !isBenchmarkBotGrant(claims) : benchmarkGrant) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
   // registry clients do not bound every receiver (the Gateway applies its own CI policy).
-  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
+  if (
+    uts.allowedClients !== undefined &&
+    clientId !== null &&
+    !uts.allowedClients.includes(clientId)
+  ) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
   // A signed `org` must equal the request's organization, so an org-bound token never reaches a
@@ -1746,13 +1758,14 @@ async function resolveKiloApiBearer(
     },
     userBearerFamily: 'uts',
     ...(sessionId !== null && { userBearerSid: sessionId }),
-    ...(typeof verified.claims.sid === 'string' && {
-      utsGrant: {
-        sid: verified.claims.sid,
-        issuedAt: verified.claims.iat,
-        expiresAt: verified.claims.exp,
-      },
-    }),
+    ...(verified.credential === 'access_token' &&
+      typeof verified.claims.sid === 'string' && {
+        utsGrant: {
+          sid: verified.claims.sid,
+          issuedAt: verified.claims.iat,
+          expiresAt: verified.claims.exp,
+        },
+      }),
   };
 }
 

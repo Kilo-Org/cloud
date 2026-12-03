@@ -1297,7 +1297,6 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-
   it('admits a write grant on each write procedure and a read grant on none', async () => {
     const write = await mint(writeClaims);
     for (const path of [

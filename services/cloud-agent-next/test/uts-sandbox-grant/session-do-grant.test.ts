@@ -197,14 +197,40 @@ async function launch(owner = GRANT_OWNER, worktreeId?: string) {
  * Registers a #13631 bot runtime: its reservation and lease are stored first, as the launch does,
  * and the registration matches them. UTS runtime handles are selected.
  */
+async function userSeal(sessionId: string, authorizationId: string): Promise<string> {
+  const now = Date.now();
+  return sealRuntimeAuthorization(
+    {
+      version: 1,
+      id: authorizationId,
+      resourceKind: 'cloud-agent-next',
+      resourceId: sessionId,
+      userId: GRANT_OWNER,
+      authorizationUserId: GRANT_OWNER,
+      organizationId: GRANT_ORG,
+      issuedAt: new Date(now).toISOString(),
+      delegationExpiresAt: new Date(now + 60 * 60_000).toISOString(),
+      state: 'active',
+      bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
+      source: { admissionSource: 'user' },
+    },
+    SECRET
+  );
+}
+
 async function launchBot(flag = true) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const sandboxId = await generateSandboxId(sessionId);
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
   const initialMessageId = `msg_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}AbCdEfGhIjKlMn`;
   const now = Math.floor(Date.now() / 1000);
+  const authorizationId = crypto.randomUUID();
   const kiloToken = `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(
-    JSON.stringify({ aud: ['kilo-gateway'], exp: now + 30 * 60 })
+    JSON.stringify({
+      ...(flag ? {} : { runtimeAuthorization: { id: authorizationId } }),
+      aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
+      exp: now + 30 * 60,
+    })
   )}.sig`;
   const stub = sessions.getByName(sessionDoName(GRANT_OWNER, sessionId));
   const peer = new FakeSandboxPeer();
@@ -266,6 +292,8 @@ async function launchBot(flag = true) {
             lifecycle: { version: 1, timestamp: 1 },
           }),
           sandboxSelection: { provider: 'cloudflare-containers' },
+          // Without the flag the registration is a user's and carries its sealed authorization.
+          ...(flag ? {} : { runtimeAuthorizationSeal: await userSeal(sessionId, authorizationId) }),
         },
         {
           sessionId: kiloSessionId,

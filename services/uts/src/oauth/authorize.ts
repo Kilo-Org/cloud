@@ -334,6 +334,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_request', 'org must be one organization id');
   }
   const isExtension = client.clientId === KILO_EXTENSION_CLIENT_ID;
+  if (isExtension && orgHint !== null && (state === null || state.length === 0)) {
+    return refuse('invalid_request', 'organization authorization requires state');
+  }
   if (
     isExtension && orgHint !== null &&
     (scopes.length !== KILO_EXTENSION_ORG_AGENT_SCOPES.length ||

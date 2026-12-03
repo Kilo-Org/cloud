@@ -54,7 +54,8 @@ BEGIN
   IF result.outcome = 'issued' AND selected THEN
     UPDATE uts.authorization_codes AS code SET
       selected_sso_connection = source.selected_sso_connection,
-      selected_sso_organization = source.selected_sso_organization
+      selected_sso_organization = source.selected_sso_organization,
+      selected_sso_activation = source.selected_sso_activation
     WHERE code.code_hash = p_code_hash;
   END IF;
   RETURN QUERY SELECT result.outcome, result.org_role;
@@ -100,7 +101,8 @@ BEGIN
     WHERE code.code_hash = p_code_hash AND code.client_id = p_client_id AND code.org_id IS NOT NULL
     FOR UPDATE;
     IF FOUND AND NOT uts.selected_org_sso_is_current(
-      source.account_id, source.org_id, source.selected_sso_connection, source.selected_sso_organization
+      source.account_id, source.org_id, source.selected_sso_connection,
+      source.selected_sso_organization, source.selected_sso_activation
     ) THEN
       outcome := 'invalid_grant';
       RETURN NEXT;
@@ -116,7 +118,8 @@ BEGIN
   IF result.outcome = 'issued' AND source.code_hash IS NOT NULL THEN
     UPDATE uts.refresh_grants AS stored SET
       selected_sso_connection = source.selected_sso_connection,
-      selected_sso_organization = source.selected_sso_organization
+      selected_sso_organization = source.selected_sso_organization,
+      selected_sso_activation = source.selected_sso_activation
     WHERE stored.id = p_grant_id AND stored.selected_sso_connection IS NULL;
   END IF;
   RETURN QUERY SELECT result.outcome, result.subject_id, result.bound_org_id, result.signed_in_at,
@@ -156,7 +159,8 @@ BEGIN
       AND stored.client_id = p_client_id AND stored.org_id IS NOT NULL
     FOR NO KEY UPDATE;
     IF FOUND AND NOT uts.selected_org_sso_is_current(
-      source.account_id, source.org_id, source.selected_sso_connection, source.selected_sso_organization
+      source.account_id, source.org_id, source.selected_sso_connection,
+      source.selected_sso_organization, source.selected_sso_activation
     ) THEN
       outcome := 'invalid_grant';
       RETURN NEXT;
@@ -198,7 +202,8 @@ BEGIN
     WHERE stored.id = p_grant_id AND stored.account_id = p_account_id
       AND stored.client_id = p_client_id AND stored.org_id = p_org_id;
     IF NOT FOUND OR NOT uts.selected_org_sso_is_current(
-      p_account_id, p_org_id, source.selected_sso_connection, source.selected_sso_organization
+      p_account_id, p_org_id, source.selected_sso_connection,
+      source.selected_sso_organization, source.selected_sso_activation
     ) THEN
       RETURN QUERY SELECT 'invalid_grant'::text, NULL::uuid;
       RETURN;

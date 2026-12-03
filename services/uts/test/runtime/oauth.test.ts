@@ -956,6 +956,8 @@ describe('authorization endpoint', () => {
       }),
       config: { ...config, environment: 'production' as const, extensionReleaseClient: true },
     });
+    const uncorrelated = redirectOf(await call(authorizeUrl({ ...inputs, state: '' }), depsFor(orgId)));
+    expect(uncorrelated.searchParams.get('error')).toBe('invalid_request');
     for (const other of [null, crypto.randomUUID()]) {
       const refused = redirectOf(await call(authorizeUrl(inputs), depsFor(other)));
       expect(refused.searchParams.get('error')).toBe('access_denied');

@@ -1083,8 +1083,15 @@ describe('C5 sandbox grant through the Session DO', () => {
     });
     if (attemptB === undefined) throw new Error('expected attempt B');
 
-    // A Stop naming B settles while B's announcement is held.
-    await session.onWorkspaceStopped({ stopEpoch: 1, requestedAt: Date.now(), attemptId: attemptB });
+    // The user stops the workspace while B's announcement is held: the Sandbox DO retires B and
+    // the Session DO settles that Stop, naming B.
+    await session.stop();
+    await waitFor(async () => {
+      const settled = await runInDurableObject(session, instance =>
+        Reflect.get(instance, 'workspaceStop')
+      );
+      expect((settled as { epoch: number }).epoch).toBeGreaterThan(0);
+    });
     // Every reservation for B would be a grant POST made under B's admission: record its outcome.
     const forB: unknown[] = [];
     const issue = SandboxSessionV2.prototype.issueRuntimeCredentialProxyGrant;

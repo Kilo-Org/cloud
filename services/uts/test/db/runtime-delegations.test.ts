@@ -611,7 +611,17 @@ it.each([
   await invalidGrant(await act(id, { botRuntime }));
   valid = true;
   expect((await act(id, { botRuntime })).status).toBe(200);
-  expect((await act(id, { botRuntime, operation: 'revoke' })).status).toBe(204);
+  const disabledSigner = vi.fn(sign);
+  const disabledAutomation: BotRuntime = {
+    config,
+    sign: disabledSigner,
+    publish: botRuntime.publish,
+    store: botRuntimeDelegations(db.url('uts_app_a'), context),
+    validateLink: async () => 'valid',
+  };
+  await invalidGrant(await act(id, { botRuntime: disabledAutomation }));
+  expect(disabledSigner).not.toHaveBeenCalled();
+  expect((await act(id, { botRuntime: disabledAutomation, operation: 'revoke' })).status).toBe(204);
   await invalidGrant(await register());
   await invalidGrant(await act(id, { botRuntime }));
 });

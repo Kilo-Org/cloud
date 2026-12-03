@@ -73,7 +73,7 @@ export type BotRuntimeStore = {
   register(input: Register): Promise<z.infer<typeof Registered> | null>;
   read(input: Lease): Promise<RuntimeLink | null>;
   issue(
-    input: Lease & { pepper: PepperProof; issuedAt: Date }
+    input: Lease & { pepper: PepperProof; issuedAt: Date; automation: boolean }
   ): Promise<z.infer<typeof IssueResult> | null>;
   revoke(input: Lease): Promise<z.infer<typeof Revoked> | null>;
 };
@@ -127,9 +127,11 @@ export function botRuntimeDelegations(connection: string, context: WaitUntil, au
         z.object({ link: z.union([BotRuntimeLinkSchema, AutomationRuntimeSourceSchema]).nullable() })
       ).then(row => row?.link ?? null);
     },
-    issue({ environment, id, pepper, issuedAt }: Lease & { pepper: PepperProof; issuedAt: Date }) {
+    issue({ environment, id, pepper, issuedAt, automation }) {
       return statement(
-        'SELECT * FROM uts.renew_bot_runtime_delegation($1, $2, $3, $4, $5)',
+        automation
+          ? 'SELECT * FROM uts.renew_automation_runtime_delegation($1, $2, $3, $4, $5)'
+          : 'SELECT * FROM uts.renew_bot_runtime_delegation($1, $2, $3, $4, $5)',
         [environment, id, pepper.generation, pepper.tag, issuedAt],
         IssueResult
       );
@@ -172,6 +174,7 @@ async function botRuntimeToken(
     id,
     pepper,
     issuedAt: new Date(now * 1000),
+    automation: 'scope' in link,
   });
   if (row === null) return invalidGrant();
   if (row.outcome === 'pepper_unavailable') return temporarilyUnavailable();

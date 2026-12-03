@@ -2,7 +2,11 @@ import { testSts } from '../sts-test-fixture';
 import { Hono } from 'hono';
 import { SignJWT } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createUtsFixture, FIXTURE_REVOKED_SESSION } from '@kilocode/worker-uts-auth/testing';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SESSION,
+  type UtsFixture,
+} from '@kilocode/worker-uts-auth/testing';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import {
   clearSecretCacheForTest,
@@ -397,64 +401,65 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(legacySecret).not.toHaveBeenCalled();
   });
 
+  // The Worker's gate holds the first feed it reads for the isolate, so both mints share one.
+  let connectFixture: Promise<UtsFixture> | undefined;
   it.each(['/api/user/web-ticket', '/api/user/web-subscription-ticket'])(
     'admits only a live.connect grant on the %s relay ticket mint, and the legacy arm beside it',
     async path => {
-    const fixture = await createUtsFixture('production');
-    const env = {
-      ...makeEnv(TEST_JWT_SECRET),
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      WORKER_ENV: 'production',
-      UTS_FEED: fixture.feed,
-    };
-    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+      const fixture = await (connectFixture ??= createUtsFixture('production'));
+      const env = {
+        ...makeEnv(TEST_JWT_SECRET),
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        WORKER_ENV: 'production',
+        UTS_FEED: fixture.feed,
+      };
+      userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
 
-    const liveConnect = await fixture.mint({
-      aud: SESSION_INGEST_AUDIENCE,
-      sub: 'usr_123',
-      client_id: 'kilo-web',
-      scope: 'session-ingest:live.connect',
-    });
-    const minted = await request(liveConnect, {
-      env,
-      path,
-      method: 'POST',
-    }).response;
-    expect(minted.status).toBe(200);
-    expect(await minted.json()).toMatchObject({
-      user_id: 'usr_123',
-      utsSession: { sid: expect.any(String) },
-    });
+      const liveConnect = await fixture.mint({
+        aud: SESSION_INGEST_AUDIENCE,
+        sub: 'usr_123',
+        client_id: 'kilo-web',
+        scope: 'session-ingest:live.connect',
+      });
+      const minted = await request(liveConnect, {
+        env,
+        path,
+        method: 'POST',
+      }).response;
+      expect(minted.status).toBe(200);
+      expect(await minted.json()).toMatchObject({
+        user_id: 'usr_123',
+        utsSession: { sid: expect.any(String) },
+      });
 
-    const cliConnect = await fixture.mint({
-      aud: SESSION_INGEST_AUDIENCE,
-      sub: 'usr_123',
-      scope: 'session-ingest:live.connect',
-    });
-    const cliTicket = await request(cliConnect, {
-      env,
-      path,
-      method: 'POST',
-    }).response;
-    expect(cliTicket.status).toBe(403);
+      const cliConnect = await fixture.mint({
+        aud: SESSION_INGEST_AUDIENCE,
+        sub: 'usr_123',
+        scope: 'session-ingest:live.connect',
+      });
+      const cliTicket = await request(cliConnect, {
+        env,
+        path,
+        method: 'POST',
+      }).response;
+      expect(cliTicket.status).toBe(403);
 
-    // Another session-ingest scope is not this route, and a legacy bearer keeps its arm.
-    const other = await fixture.mint({
-      aud: SESSION_INGEST_AUDIENCE,
-      sub: 'usr_123',
-      client_id: 'kilo-web',
-      scope: 'session-ingest:sessions.read',
-    });
-    const wrongScope = await request(other, { env, path, method: 'POST' })
-      .response;
-    expect(wrongScope.status).toBe(403);
-    const legacy = await signUserToken('pepper-current');
-    const legacyTicket = await request(legacy, {
-      env,
-      path,
-      method: 'POST',
-    }).response;
-    expect(legacyTicket.status).toBe(200);
+      // Another session-ingest scope is not this route, and a legacy bearer keeps its arm.
+      const other = await fixture.mint({
+        aud: SESSION_INGEST_AUDIENCE,
+        sub: 'usr_123',
+        client_id: 'kilo-web',
+        scope: 'session-ingest:sessions.read',
+      });
+      const wrongScope = await request(other, { env, path, method: 'POST' }).response;
+      expect(wrongScope.status).toBe(403);
+      const legacy = await signUserToken('pepper-current');
+      const legacyTicket = await request(legacy, {
+        env,
+        path,
+        method: 'POST',
+      }).response;
+      expect(legacyTicket.status).toBe(200);
     }
   );
 

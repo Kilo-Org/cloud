@@ -470,42 +470,46 @@ describe('/api/trpc with a UTS token', () => {
   test.each([
     [KILO_API_UTS_SCOPES.cloudAgentSessionsRead, 'web-subscription-ticket'],
     [KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, 'web-ticket'],
-  ])('carries the verified %s grant into the signed %s mint and checks its binding', async (scope, ticketPath) => {
-    const user = await insertTestUser();
-    const sid = crypto.randomUUID();
-    const token = await fixture.token({ sub: user.id, scope, sid });
-    const { iat, exp } = jwt.decode(token) as { iat: number; exp: number };
-    const ticketExpiresAt = Math.floor(Date.now() / 1000) + 30;
-    const fetch = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        Response.json({ ticket: 'fixture', expiresAt: ticketExpiresAt, scope: 'account', sid })
-      )
-      .mockResolvedValueOnce(
-        Response.json({
-          ticket: 'fixture',
-          expiresAt: ticketExpiresAt,
-          scope: 'account',
-          sid: crypto.randomUUID(),
-        })
-      );
-    try {
-      const response = await trpcMutation('activeSessions.createWebTicket', token);
-      expect(response.status).toBe(200);
-      const [url, init] = fetch.mock.calls[0] ?? [];
-      expect(url).toBe(`http://127.0.0.1:8800/api/user/${ticketPath}`);
-      const bearer = new Headers(init?.headers).get('authorization')?.slice('Bearer '.length) ?? '';
-      expect(jwt.decode(bearer)).toMatchObject({
-        aud: 'session-ingest',
-        tokenPurpose: 'internal-service',
-        relayGrant: { sid, issuedAt: iat, expiresAt: exp },
-      });
-      // A ticket bound to another grant is never handed to the caller.
-      expect((await trpcMutation('activeSessions.createWebTicket', token)).status).toBe(502);
-    } finally {
-      fetch.mockRestore();
+  ])(
+    'carries the verified %s grant into the signed %s mint and checks its binding',
+    async (scope, ticketPath) => {
+      const user = await insertTestUser();
+      const sid = crypto.randomUUID();
+      const token = await fixture.token({ sub: user.id, scope, sid });
+      const { iat, exp } = jwt.decode(token) as { iat: number; exp: number };
+      const ticketExpiresAt = Math.floor(Date.now() / 1000) + 30;
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(
+          Response.json({ ticket: 'fixture', expiresAt: ticketExpiresAt, scope: 'account', sid })
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ticket: 'fixture',
+            expiresAt: ticketExpiresAt,
+            scope: 'account',
+            sid: crypto.randomUUID(),
+          })
+        );
+      try {
+        const response = await trpcMutation('activeSessions.createWebTicket', token);
+        expect(response.status).toBe(200);
+        const [url, init] = fetch.mock.calls[0] ?? [];
+        expect(url).toBe(`http://127.0.0.1:8800/api/user/${ticketPath}`);
+        const bearer =
+          new Headers(init?.headers).get('authorization')?.slice('Bearer '.length) ?? '';
+        expect(jwt.decode(bearer)).toMatchObject({
+          aud: 'session-ingest',
+          tokenPurpose: 'internal-service',
+          relayGrant: { sid, issuedAt: iat, expiresAt: exp },
+        });
+        // A ticket bound to another grant is never handed to the caller.
+        expect((await trpcMutation('activeSessions.createWebTicket', token)).status).toBe(502);
+      } finally {
+        fetch.mockRestore();
+      }
     }
-  });
+  );
 
   test('an unreachable feed answers 503 with Retry-After and no sign-out', async () => {
     const user = await insertTestUser();

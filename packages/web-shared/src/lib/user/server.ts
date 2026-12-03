@@ -817,6 +817,7 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      utsGrant?: undefined;
     }
   | {
       user: User;

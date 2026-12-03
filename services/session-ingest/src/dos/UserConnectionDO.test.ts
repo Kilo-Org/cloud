@@ -676,7 +676,12 @@ describe('UserConnectionDO', () => {
         UTS_FEED: fixture.feed,
       });
       const now = Math.floor(Date.now() / 1000);
-      const subscription = (connectionId: string, sid: string, expiresAt: number, checkBy?: number) =>
+      const subscription = (
+        connectionId: string,
+        sid: string,
+        expiresAt: number,
+        checkBy?: number
+      ) =>
         createMockWs(['web'], {
           role: 'web',
           connectionId,
@@ -700,7 +705,9 @@ describe('UserConnectionDO', () => {
       expect(live.send).toHaveBeenCalled();
       cli.send.mockClear();
       await sendSubscribe(doInstance, live, 's1');
-      expect(allSent(cli)).toContainEqual(expect.objectContaining({ type: 'subscribe', sessionId: 's1' }));
+      expect(allSent(cli)).toContainEqual(
+        expect.objectContaining({ type: 'subscribe', sessionId: 's1' })
+      );
       live.send.mockClear();
       await doInstance.webSocketMessage(
         cli as never,
@@ -711,7 +718,11 @@ describe('UserConnectionDO', () => {
 
       live.send.mockClear();
       cli.send.mockClear();
-      await sendCommand(doInstance, live, { id: 'cmd-1', command: 'send_message', sessionId: 's1' });
+      await sendCommand(doInstance, live, {
+        id: 'cmd-1',
+        command: 'send_message',
+        sessionId: 's1',
+      });
       expect(parseSent(live)).toMatchObject({
         type: 'response',
         id: 'cmd-1',

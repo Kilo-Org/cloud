@@ -383,7 +383,11 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   // Web's signed internal mint credential may name the verified UTS grant of its caller. Only the
   // relay ticket mints read it, so the ticket records the grant and its redemption and socket
   // recheck revocation exactly as for a `live.connect` ticket.
-  if (!deletionAudience && RELAY_TICKET_MINT_PATHS.includes(c.req.path) && c.req.method === 'POST') {
+  if (
+    !deletionAudience &&
+    RELAY_TICKET_MINT_PATHS.includes(c.req.path) &&
+    c.req.method === 'POST'
+  ) {
     const claims = decodeJwt(token);
     const relayGrant = RelayGrantClaimSchema.safeParse(claims.relayGrant);
     if (claims.tokenPurpose === 'internal-service' && relayGrant.success) {

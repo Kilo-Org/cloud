@@ -1446,7 +1446,7 @@ async function runMcpSelected(
   admin: pg.Client,
   callerToken: (workload: string) => Promise<string>
 ) {
-  const { organizationId, otherOrganizationId, subject, signInWithSso } =
+  const { organizationId, otherOrganizationId, subject, browserSessionId, email, signInWithSso } =
     await createSelectedOrganizationSession(admin);
   const clientId = 'https://mcp-client.example.com/oauth/client.json';
   const redirectUri = 'https://mcp-client.example.com/oauth/callback';
@@ -1483,11 +1483,35 @@ async function runMcpSelected(
       headers: authorization === undefined ? {} : { Authorization: `Bearer ${authorization}` },
       body: new URLSearchParams(fields),
     });
+  const readConsent = async (url: string, selected: boolean) => {
+    const response = await browse(url);
+    const html = await response.text();
+    check(
+      response.status === 200 && html.includes('id="consent-form"'),
+      'explicit consent required'
+    );
+    const confirmation = /name="confirmation" value="([A-Za-z0-9_-]+)"/.exec(html)?.[1];
+    check((confirmation !== undefined) === selected, 'selected organization consent is bound');
+    return confirmation === undefined ? {} : { confirmation };
+  };
+  const refuseConsent = async (url: string, consentFields: { confirmation?: string }) => {
+    const response = await browse(url, formPost({ decision: 'allow', consent, ...consentFields }));
+    const location = new URL(response.headers.get('Location') ?? 'about:blank');
+    check(
+      response.status === 302 &&
+        location.searchParams.get('error') === 'access_denied' &&
+        !location.searchParams.has('code'),
+      'unbound or stale consent form cannot approve the request'
+    );
+    await readConsent(url, true);
+  };
   const authorizeAndRedeem = async (requestedScope: string) => {
     const { url, verifier } = authorize(requestedScope, organizationId);
-    const before = await browse(url);
-    check(before.status === 200 && !before.headers.has('Location'), 'explicit consent required');
-    const approved = await browse(url, formPost({ decision: 'allow', consent: requestedScope }));
+    const consentFields = await readConsent(url, requestedScope === consent);
+    const approved = await browse(
+      url,
+      formPost({ decision: 'allow', consent: requestedScope, ...consentFields })
+    );
     const location = new URL(approved.headers.get('Location') ?? 'about:blank');
     const code = location.searchParams.get('code');
     if (approved.status !== 302 || code === null) {
@@ -1510,6 +1534,18 @@ async function runMcpSelected(
     authorize(`${consent} ${KILO_MCP_CATALOG_INVOKE_SCOPE}`, organizationId).url
   );
   check(mixed.status === 400, 'dedicated and ordinary consents cannot be combined');
+  const firstRequest = authorize(consent, organizationId);
+  const firstForm = await readConsent(firstRequest.url, true);
+  await refuseConsent(firstRequest.url, {});
+  await refuseConsent(authorize(consent, organizationId).url, firstForm);
+  await signInWithSso(firstRequest.url);
+  check(
+    (await sessionOf(email)).session_id !== browserSessionId,
+    'SSO replaced the browser session'
+  );
+  await refuseConsent(firstRequest.url, firstForm);
+  const lateRequest = authorize(consent, organizationId);
+  const lateForm = await readConsent(lateRequest.url, true);
   const grant = await authorizeAndRedeem(consent);
 
   const exchange = async (accessToken: string, workload = 'kilo-mcp') =>
@@ -1579,7 +1615,11 @@ async function runMcpSelected(
     organizationId,
   ]);
   check(!(await current(organizationId)), 'reactivation does not revive the previous grant');
-  await signInWithSso(authorize(consent, organizationId).url);
+  await signInWithSso(lateRequest.url);
+  await refuseConsent(lateRequest.url, lateForm);
+  console.log(
+    'Selected MCP consent refuses missing, changed-request, replaced-session and stale-activation forms'
+  );
   const freshGrant = await authorizeAndRedeem(consent);
   const freshSubjectToken = keep(freshGrant.issued_tokens[0].access_token);
   const freshDelegated = await exchange(freshSubjectToken);

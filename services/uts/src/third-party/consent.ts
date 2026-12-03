@@ -19,7 +19,7 @@ import {
   signInPage,
   unavailablePage,
 } from '../signin/pages';
-import { isSameOriginPost } from '../signin/requests';
+import { authorizationFormBinding, isSameOriginPost } from '../signin/requests';
 import { sessionCookieValue } from '../signin/session';
 import type { BrowserSession } from '../signin/store';
 import { sha256 } from '../token/credentials';
@@ -79,6 +79,13 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return { status: 'denied' };
     }
     const client = pending.client;
+    const selected =
+      pending.orgHint !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+        ? {
+            organizationId: pending.orgHint,
+            binding: await authorizationFormBinding(session.sessionId, request),
+          }
+        : undefined;
     const view = (state: ConsentView['state']): HandoffResult =>
       interaction(
         consentPage({
@@ -88,6 +95,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           orgId: pending.orgHint,
           redirectUri: pending.redirectUri,
           rpId: deps.config.relyingParty.rpId,
+          confirmation: selected?.binding,
           state,
         })
       );
@@ -101,7 +109,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           clientId: client.clientId,
           orgId: pending.orgHint,
           scopes: pending.scopes,
-          ...(pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) && {
+          ...(selected !== undefined && {
             selectedOrganizationBrowser: {
               sessionId: session.sessionId,
               authTime: session.authTime,
@@ -122,7 +130,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       // can listen on a loopback port, so a request that returns to either completes only from
       // the confirm page's same-origin POST, never a GET.
       if (client.redirectKind !== 'https') {
-        return interaction(confirmAppPage(client.name, pending.redirectUri));
+        return interaction(confirmAppPage(client.name, pending.redirectUri, undefined, selected));
       }
       return approved(session, pending, consentId);
     }
@@ -133,6 +141,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const form = await readForm(request);
     if (form.status === 'invalid') {
       return interaction(messagePage('Allow an app', 'Open this page again.', 400, null));
+    }
+    if (selected !== undefined) {
+      const confirmation = form.params.one('confirmation');
+      if (confirmation.status !== 'present' || confirmation.value !== selected.binding) {
+        return { status: 'denied' };
+      }
     }
     const decision = form.params.one('decision');
     if (decision.status === 'present' && decision.value === 'deny') return { status: 'denied' };

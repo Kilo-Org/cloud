@@ -7,11 +7,11 @@ import {
 import type { AuthorizationHandoff } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
-import { base64url, sha256 } from '../token/credentials';
+import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
 import { returnPathOf, signInChoices } from './flows';
 import { confirmAppPage, messagePage, signInPage, unavailablePage } from './pages';
-import { isSameOriginPost } from './requests';
+import { authorizationFormBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import type { BrowserSession } from './store';
 
@@ -107,7 +107,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         ? undefined
         : {
             organizationId: selectedOrganization,
-            binding: base64url(await sha256(JSON.stringify([session.sessionId, request.url]))),
+            binding: await authorizationFormBinding(session.sessionId, request),
           };
     if (!isSameOriginPost(request)) {
       return {

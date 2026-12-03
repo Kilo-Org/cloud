@@ -24,5 +24,7 @@
     "CALLBACK_TOKEN_SECRET": "test-callback-token-secret",
     "CLOUD_AGENT_NEXT_URL": "https://cloud-agent-next.example.test",
     "BACKEND_AUTH_TOKEN": "test-backend-token",
+    "STS_ENVIRONMENT": "staging",
+    "STS_ISSUER": "http://localhost:8825",
   },
 }

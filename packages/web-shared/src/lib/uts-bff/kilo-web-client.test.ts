@@ -305,3 +305,22 @@ it.each([
   ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+it.each([
+  'cloud-agent-next:allocation-offers.read',
+  'cloud-agent-next:org-message-result.read',
+] as const)('requests the Cloud Agent resource and tenant for %s', async scope => {
+  const org = '11111111-1111-4111-8111-111111111111';
+  const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+    expect(body).toBeInstanceOf(URLSearchParams);
+    if (body instanceof URLSearchParams) {
+      expect(body.get('scope')).toBe(scope);
+      expect(body.get('org')).toBe(org);
+      expect(body.get('resource')).toBe('http://localhost:8794');
+    }
+    return answer(scope);
+  });
+  await expect(
+    clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope, org })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+});

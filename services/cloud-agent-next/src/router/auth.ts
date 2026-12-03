@@ -45,6 +45,7 @@ export const publicProcedure = t.procedure.use(opts => {
 type UtsCustomerPath =
   | 'getPreparationAttempts'
   | 'getSandboxSelectionOptions'
+  | 'getPreviewOptions'
   | 'deleteWorktree'
   | 'environment-build';
 
@@ -91,6 +92,7 @@ export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWo
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
 );
+export const cloudAgentPreviewOptionsReadProcedure = customerProcedure('getPreviewOptions');
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority
@@ -98,7 +100,7 @@ export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
  * current canonical parent authorization, and the target child's lineage before
  * the handler runs.
  */
-function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
+function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult') {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
@@ -124,6 +126,7 @@ function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
 
 export const cloudAgentManagedProcedure = managedProcedure();
 export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
+export const cloudAgentMessageResultReadProcedure = managedProcedure('getMessageResult');
 export const cloudAgentPendingInteractionsReadProcedure =
   managedProcedure('getPendingInteractions');
 

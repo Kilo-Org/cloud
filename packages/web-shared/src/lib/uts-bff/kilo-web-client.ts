@@ -18,6 +18,7 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
+  SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
@@ -120,18 +121,23 @@ type AccountTokenTarget =
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
   | { scope: CloudAgentControlScope; org?: string }
   | { scope: 'cloud-agent-next:pending-interactions.read'; org?: never }
+  | { scope: 'cloud-agent-next:preview-options.read'; org?: never }
   | {
       scope:
         | 'cloud-agent-next:worktrees.delete-sole-session'
         | 'cloud-agent-next:environment-build.read'
         | 'session-ingest:sessions.read'
-        | 'session-ingest:sessions.share';
+        | 'session-ingest:sessions.share'
+        | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE;
       org?: never;
     }
   | { scope: 'session-sync:grants.exchange'; org?: string }
   | { scope: typeof KILO_API_DEV_FIXTURES_WRITE_SCOPE; org?: never }
-  /** One tenant's allocation offers; the grant names that organization and only that one. */
-  | { scope: 'cloud-agent-next:allocation-offers.read'; org: string }
+  /** Exact organization-bound Cloud Agent reads. */
+  | {
+      scope: 'cloud-agent-next:allocation-offers.read' | 'cloud-agent-next:org-message-result.read';
+      org: string;
+    }
   | {
       scope:
         | 'cloud-agent-next:worktrees.chat.create'
@@ -407,8 +413,10 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:sessions.preview':
         case 'cloud-agent-next:sessions.delete':
         case 'cloud-agent-next:pending-interactions.read':
+        case 'cloud-agent-next:preview-options.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':
+        case 'cloud-agent-next:org-message-result.read':
         case 'cloud-agent-next:environment-build.read':
         case 'cloud-agent-next:worktrees.chat.create':
         case 'cloud-agent-next:workspaces.parent.register':
@@ -416,6 +424,7 @@ export function createKiloWebClient(config: {
           break;
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
+        case SESSION_INGEST_LIVE_CONNECT_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
         case 'session-sync:grants.exchange':

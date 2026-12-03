@@ -113,8 +113,9 @@ export function orgScopeRefusal(
  * The first of `scopes` a durable workflow grant (`workflow-grants.ts`) may not hold, or null when
  * it may hold every one: a scope the registry does not list; one that changes credentials, needs a
  * passkey step-up, is privileged, is staff-only or belongs to the UTS account API (an unattended
- * grant must never mint those); one that needs an organization when the grant names none; and one
- * that is neither `delegable` nor a first-party scope `kilo-web` may hold through a grant.
+ * grant must never mint those); one that needs an organization when the grant names none; one
+ * that is account-only when the grant names an organization; and one that is neither `delegable`
+ * nor a first-party scope `kilo-web` may hold through a grant.
  */
 export function workflowGrantScopeRefusal(
   scopes: readonly string[],
@@ -126,7 +127,8 @@ export function workflowGrantScopeRefusal(
     if (
       entry === null ||
       !workflowScopeEligible(scope, entry) ||
-      (entry.requiresOrgClaim && orgId === null)
+      (entry.requiresOrgClaim && orgId === null) ||
+      (entry.accountOnly === true && orgId !== null)
     ) {
       return scope;
     }

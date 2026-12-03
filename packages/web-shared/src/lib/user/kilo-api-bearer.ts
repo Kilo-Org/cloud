@@ -117,6 +117,8 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
+  benchmarkBotOnly?: true;
   /**
    * The client ids this receiver admits, enforced here after the UTS verification. The shared
    * verifier must not enforce a registry client list itself: the Gateway applies its own CI

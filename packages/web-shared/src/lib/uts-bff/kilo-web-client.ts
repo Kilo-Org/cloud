@@ -5,7 +5,9 @@ import {
   BrowserSessionEndSchema,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
+  BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
+  type BrowserSessionTicket,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
@@ -15,6 +17,7 @@ import {
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
+  UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
@@ -128,6 +131,7 @@ type AccountTokenTarget =
   | {
       scope:
         | 'cloud-agent-next:worktrees.delete-sole-session'
+        | 'cloud-agent-next:hosted-workspace-sessions.delete-personal'
         | 'cloud-agent-next:environment-build.read'
         | 'session-ingest:sessions.read'
         | 'session-ingest:sessions.share'
@@ -147,7 +151,8 @@ type AccountTokenTarget =
       org?: never;
     }
   /** The account-wide live instance roster, on the Session Ingest origin. */
-  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never };
+  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never }
+  | { scope: 'git-token-service:github-user-authorizations.disconnect'; org?: never };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -176,6 +181,20 @@ export type KiloWebClient = {
     target: AccountTokenTarget,
     signal?: AbortSignal
   ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
+  /**
+   * A 60-second single-use ticket for one service route. `resource` is the ticket's audience (the
+   * route that redeems it); `resource_id` is the exact service object it opens.
+   */
+  mintAccountTicket(
+    handle: string,
+    target: {
+      scope: string;
+      purpose: BrowserSessionTicket['purpose'];
+      resource: string;
+      resource_id?: string;
+      org?: string;
+    }
+  ): Promise<KiloWebOutcome<BrowserSessionTicket>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
@@ -418,6 +437,7 @@ export function createKiloWebClient(config: {
         case PERSONAL_RUNTIME_CONTROL_SCOPES.answerPermission:
         case 'cloud-agent-next:preview-options.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
+        case 'cloud-agent-next:hosted-workspace-sessions.delete-personal':
         case 'cloud-agent-next:allocation-offers.read':
         case 'cloud-agent-next:org-message-result.read':
         case 'cloud-agent-next:environment-build.read':
@@ -447,6 +467,9 @@ export function createKiloWebClient(config: {
           break;
         case SESSION_INGEST_INSTANCES_READ_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+          break;
+        case 'git-token-service:github-user-authorizations.disconnect':
+          resource = resourceOriginOf(config.environment, 'git-token-service');
           break;
       }
       if (resource === null) {
@@ -557,6 +580,26 @@ export function createKiloWebClient(config: {
     },
 
     mintAccountTokenWithDeadline,
+
+    mintAccountTicket: (handle, target) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_BROWSER_SESSION_TICKET_PATH,
+          {
+            session_handle: handle,
+            scope: target.scope,
+            purpose: target.purpose,
+            resource: target.resource,
+            ...(target.resource_id === undefined ? {} : { resource_id: target.resource_id }),
+            ...(target.org === undefined ? {} : { org: target.org }),
+          },
+          BrowserSessionTicketSchema
+        );
+        if (answer.kind !== 'ok') return answer;
+        return answer.value.purpose === target.purpose && answer.value.audience === target.resource
+          ? answer
+          : malformed();
+      }),
 
     endSession: handle =>
       onHandle(handle, async () => {

@@ -66,6 +66,8 @@ export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
  */
 const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
+  workflow_grant: z.literal(true).optional(),
+  sandbox_grant: z.literal(true).optional(),
 });
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 
@@ -557,7 +559,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
 
     // Rows 10, 11 and 13 against the feed, with the head-age limit for this token's lifetime.
-    const read = await issuer.feed.read(maxHeadAgeForLifetime(claims.exp - claims.iat), scope);
+    const lifetimeHeadAge = maxHeadAgeForLifetime(claims.exp - claims.iat);
+    const read = await issuer.feed.read(
+      claims.workflow_grant || claims.sandbox_grant
+        ? Math.min(lifetimeHeadAge, FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS)
+        : lifetimeHeadAge,
+      scope
+    );
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }

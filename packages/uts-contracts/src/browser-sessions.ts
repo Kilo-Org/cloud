@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
 import { IssuedTokenSchema } from './oauth';
+import { TicketResponseSchema } from './signin';
 
 /**
  * The web BFF's browser-session API (design 5.1, 5.3 and 5.5). The BFF is the confidential
@@ -28,6 +29,15 @@ export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
  * `access_denied`. The token's `sub` is always the session's subject.
  */
 export const UTS_BROWSER_SESSION_TOKEN_PATH = '/account/browser-sessions/token';
+/**
+ * `POST <issuer>/account/browser-sessions/tickets`: one 60-second single-use ticket for the one
+ * purpose and audience the scope's mapping fixes (contract C3).
+ */
+export const UTS_BROWSER_SESSION_TICKET_PATH = '/account/browser-sessions/tickets';
+/** `tickets` (200): the ticket and the purpose and audience it opens. */
+export const BrowserSessionTicketSchema = TicketResponseSchema;
+export type BrowserSessionTicket = z.infer<typeof BrowserSessionTicketSchema>;
+
 export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 
 /** The recent-sign-in window of the Tier B credential gate. */

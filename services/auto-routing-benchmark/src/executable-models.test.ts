@@ -2,6 +2,7 @@ import { BenchmarkConfigSchema, resolveBenchmarkIdentity } from '@kilocode/auto-
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
+import { stsBinding } from './test-support/sts-bundle';
 
 const config = BenchmarkConfigSchema.parse({
   classifierModels: ['classifier/model'],
@@ -15,6 +16,7 @@ const config = BenchmarkConfigSchema.parse({
 const secretGet = vi.fn(async () => 'mint-secret');
 const env = {
   BOT_TOKEN_MINT_SECRET: { get: secretGet },
+  STS: stsBinding({ BOT_TOKEN_MINT_SECRET: 'mint-secret' }),
   KILO_WEB_API_BASE_URL: 'https://internal.test',
   KILO_CLI_API_URL: 'https://cli.test',
 } as unknown as Env;

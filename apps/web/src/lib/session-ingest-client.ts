@@ -881,19 +881,25 @@ export async function invalidateOrganizationSessionAccess(
  */
 export async function deleteSession(
   sessionId: string,
-  credential: SessionIngestUserCredential
+  credential: SessionIngestUserCredential,
+  options?: { personalCloudSessionId: string }
 ): Promise<'complete' | 'pending'> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
   const { token, ...transport } = await sessionIngestUserBearer(credential);
-  const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
+  const sessionUrl = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
+  const url =
+    options === undefined
+      ? sessionUrl
+      : `${sessionUrl}/managed-personal?${new URLSearchParams({ cloudAgentSessionId: options.personalCloudSessionId })}`;
 
   const response = await fetchSessionIngest(url, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
     ...transport,
+    ...(options === undefined ? {} : { redirect: 'error' as const }),
   });
 
   if (response.status === 404) {

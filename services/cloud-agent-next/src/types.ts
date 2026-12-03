@@ -32,6 +32,7 @@ import type { SecretBinding } from './auth.js';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
@@ -519,7 +520,13 @@ export type Env = {
   UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT?: string;
+  UTS_SESSION_DELETE_ACCEPT?: string;
+  UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
+  /** `true` redeems UTS one-use stream and terminal tickets beside the legacy ones; unset is off. */
+  UTS_ENTRY_TICKET_ACCEPT?: string;
+  /** UTS `TicketRedeemer` entrypoint, `props.caller` = this Worker's name. */
+  UTS_TICKET_REDEEMER?: UtsTicketRedeemerBinding;
   /**
    * Where every runtime secret read goes outside production: `secrets-store` (the bindings below)
    * or `sts` (the bundle over the `STS` binding). Absent means `secrets-store`. Production ignores
@@ -738,6 +745,8 @@ export type TRPCContext = {
   utsAllocationOffersOrganizationId?: string;
   utsSoleWorktreeDeleteUserId?: string;
   personalRuntimeControl?: PersonalRuntimeControlAuthority;
+  utsSessionDeleteUserId?: string;
+  utsHostedWorkspaceDeleteUserId?: string;
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`

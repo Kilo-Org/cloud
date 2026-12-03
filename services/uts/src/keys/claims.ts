@@ -59,6 +59,7 @@ export const SignableClaimsSchema = z
     env: UtsEnvironmentSchema,
     /** Design 5.3: `true` on a bot token, absent on every other token. */
     bot_user: z.literal(true).optional(),
+    workflow_grant: z.literal(true).optional(),
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
   .refine(

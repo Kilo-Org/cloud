@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import { resolveEffectivePolicy, type AutoRouter } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { saveBenchmarkConfig } from './config';
@@ -98,6 +99,7 @@ describe('decider queue admission (production migrations and real SQLite)', () =
       KILO_WEB_API_BASE_URL: 'https://app.test',
       KILO_CLI_API_URL: 'https://api.test',
       BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-test-secret' },
+      STS: stsBinding({ BOT_TOKEN_MINT_SECRET: 'mint-test-secret' }),
     } as unknown as Env;
     for (const router of ['efficient', 'frontier'] as const) {
       const saved = await saveBenchmarkConfig(

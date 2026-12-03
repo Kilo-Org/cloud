@@ -22,9 +22,10 @@ The issuer, key set URL and local ports of each environment live in
   (`src/signin/`), the device grant (`src/signin/device/`) and ticket minting (`src/tickets/`) run
   in this fetch handler. Staging and production bind no identity store yet, so they serve none of
   them. Tickets are redeemed only through the `TicketRedeemer` entrypoint, by a caller listed in
-  `TICKET_REDEEMERS` (empty in staging and production). The caller names the audience, the
-  purpose and the resource (or none) it opens, and only a ticket minted for all three redeems; a
-  mismatch leaves the ticket usable (migration 0020).
+  `TICKET_REDEEMERS` (in production and staging, only the Cloud Agent Worker, for the cloud-agent
+  audiences; no producer mints those tickets until its switch is on). The caller names the
+  audience, the purpose and the resource (or none) it opens, and only a ticket minted for all
+  three redeems; a mismatch leaves the ticket usable (migration 0020).
 - The mobile app (`kilo-mobile`) needs device attestation (design 5.5), which UTS does not verify
   yet, so the authorization endpoint serves it in development only.
 - Placement runs the fetch handler next to the identity store's primary in Frankfurt:
@@ -1964,6 +1965,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 | `migrations/` | Ordered SQL migrations, `NNNN_name.sql` |
 | `scripts/migrator.ts` | Applies the migrations and records each file's SHA-256 |
 | `scripts/migrate.sh` | Production migration launcher |
+| `scripts/ci-migrate.sh`, `production-migration-target.json` | The production launcher run of the `UTS production migrations` workflow and its pinned target |
 | `scripts/connection.ts` | Connection rules for the admin login: plaintext to loopback only, otherwise verified TLS |
 | `scripts/platform-access.ts`, `scripts/check-platform-access.ts` | Deploy-time check of the platform roles |
 | `scripts/local-db.sh` | Local Postgres 17 container for development and tests |
@@ -2494,19 +2496,24 @@ administrator-managed path `/usr/local/libexec/kilo/uts-migration-node`, and ins
 locked dependencies before running. The secure runner injects `UTS_MIGRATION_DATABASE_URL` without
 printing it. The launcher starts Node with a fixed executable and a clean environment containing
 only the credential and a fixed `PATH`; do not invoke the TypeScript module or a package runner
-directly in production. The URL must use the direct identity-store endpoint on port 5432, with
-`sslmode=verify-full` and `sslrootcert=<Supabase Root 2021 CA file>`. Do not use a pooler or
-Hyperdrive.
+directly in production. The URL must use port 5432 with `sslmode=verify-full` and
+`sslrootcert=<Supabase Root 2021 CA file>`, and either the direct identity-store endpoint as
+`postgres`, or the project's session pooler (the target's `poolerHost`) as
+`postgres.<projectRef>`. The pooler is the IPv4 path; the direct host has only an IPv6 address.
+Do not use the transaction pooler (port 6543), another pooler host, or Hyperdrive. The session
+pooler drops startup options, so status and dry runs set `default_transaction_read_only` in the
+session and check it before reading.
 
 Run the launcher from a fresh login shell on the operator machine.
 
 Before running, provision `~/.config/kilo/uts-migration-target.json` in the OS account's home
 directory, outside the checkout. The account must own the file and its parent directories under
 the home directory, and they must not be group- or world-writable. Do not use symlinks. The
-command does not accept a policy path override. Store `projectRef` and `caSha256` in this JSON
-file. Obtain the production identity-store project reference and root CA file from the provider's
-project settings, and record the lowercase SHA-256 of the exact PEM file bytes. Provision these
-pins independently of the credential URL; never derive them from it.
+command does not accept a policy path override. Store `projectRef`, `caSha256` and, for the pooler,
+`poolerHost` in this JSON file. Obtain the production identity-store project reference, pooler
+host and root CA file from the provider's project settings, and record the lowercase SHA-256 of the
+exact PEM file bytes.
+Provision these pins independently of the credential URL; never derive them from it.
 
 First read the live ledger from the pinned database. `--status` is read-only, verifies the applied
 prefix against the release checkout, and prints each applied filename and SHA-256, then the ordered
@@ -2522,6 +2529,46 @@ reviewed release checkout ending at the approved migration, not one containing l
 The second command is a dry run. Dry run and apply both require the exact ordered pending list
 (`--expect=` for an empty list). Apply rechecks it under the migration lock and verifies the
 resulting ledger before printing applied names. Run `--status` again to record the final ledger.
+An apply can also take `--deadline=<YYYY-MM-DDTHH:MM[:SS]Z>`, which bounds the wait for the
+migration lock and refuses once that time has passed, and `--main-url=<repository>`, which refuses
+unless that repository's `main` is the checkout's commit. Both are checked again under the lock,
+right before the first write, so a refusal leaves the ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
+
+#### Production migrations from CI
+
+The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`) is
+the operator machine for production. It runs only by manual dispatch on `main`; no deploy or
+push workflow runs it.
+
+- `mode: status` prints each migration on `main` as `applied <name>` or `pending <name>`, read-only.
+- `mode: apply` with `expect_top: <NNNN_name>` and `window_end: <YYYY-MM-DDTHH:MMZ>` applies
+  exactly that migration, which must be a file in `migrations/` on `main` and the next pending one.
+  The run refuses before writing when `window_end` has passed or is more than 20 minutes after the
+  dispatch, when it is a rerun (a new window needs a new dispatch), or when `main` has moved past
+  the dispatched commit. The launcher waits for the migration lock only until `window_end`, and
+  checks the window and `main` again under the lock, right before it writes; any refusal leaves
+  the ledger unchanged. While the launcher applies, the later migrations are moved out of the
+  checkout, so it sees a release that ends at the approved migration; they are put back before the
+  run prints the whole ledger again.
+- CI does not limit a window to one apply. The operator dispatches one migration per recorded
+  window, in order.
+
+The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
+deployments from `main` only and has no required reviewers. The decision to run is the operator's
+dispatch inside an approved migration window, in place of the secret admin's approval of a manual
+break-glass read.
+The job installs the committed target (`production-migration-target.json`, pinning the project
+reference, the session pooler host and the SHA-256 of the Supabase Root 2021 CA file
+`services/migration-proxy/container/ca-bundle.pem`) as the runner's operator policy and copies the
+pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
+`scripts/ci-migrate.sh` builds the session-pooler URL from the target and the password and runs
+`scripts/migrate.sh`; it never prints either.
+
+The password comes from STS (workload `ci-uts-migrate`, `services/sts/policy/ci-uts-migrate.yaml`)
+as `UTS_MIGRATION_DB_PASSWORD`, a CI copy of the admin login's password kept only in the
+production secret manager folder `/ci/ci-uts-migrate`. Update that copy whenever the admin login's
+password changes. The runner must reach the session pooler on port 5432: the job checks this before
+it reads the password.

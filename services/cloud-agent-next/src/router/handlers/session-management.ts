@@ -17,6 +17,7 @@ import {
   cloudAgentMessageResultReadProcedure,
   cloudAgentSessionReadProcedure,
   cloudAgentPreparationReadProcedure,
+  cloudAgentPersonalSessionDeleteProcedure,
 } from '../auth.js';
 import {
   sessionIdSchema,
@@ -47,7 +48,9 @@ import {
 } from '@kilocode/worker-utils/organization-membership';
 import {
   WORKSPACE_DELETING,
+  WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
+  sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { and, eq } from 'drizzle-orm';
 import type { SandboxLifecycleStatus } from '../../shared/sandbox-status.js';
@@ -195,6 +198,64 @@ async function assertHostedRootSessionDeletable(
   }
 }
 
+async function deletePersonalSession(
+  env: TRPCContext['env'],
+  userId: string,
+  sessionId: SessionId,
+  kiloSessionId: string | undefined
+): Promise<{ success: true }> {
+  if (kiloSessionId === undefined) throw new TRPCError({ code: 'BAD_REQUEST' });
+  const getStub = () => getSandboxSessionStub(env, userId, sessionId);
+  const identity = { ownerId: userId, cloudAgentSessionId: sessionId, kiloSessionId };
+  const target = await withDORetry(
+    getStub,
+    async stub => stub.preparePersonalSessionDeletion(identity),
+    'preparePersonalSessionDeletion'
+  );
+  if (target === null)
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
+  const expectedRuntime = {
+    kiloUserId: userId,
+    sessionId: kiloSessionId,
+    cloudAgentSessionId: sessionId,
+    generation: target.receipt.generation,
+  };
+  if (target.kind !== 'deleted') {
+    await requireCurrentSessionAccess({
+      env,
+      kiloUserId: userId,
+      cloudAgentSessionId: sessionId,
+      expectedKiloSessionId: kiloSessionId,
+      expectedOrganizationId: null,
+    });
+  }
+  let generation: string | null;
+  try {
+    ({ generation } =
+      await env.SESSION_INGEST.prepareManagedPersonalSessionDelete(expectedRuntime));
+  } catch (error) {
+    const code = deletionErrorCode(error);
+    if (code.includes(WORKSPACE_IDENTITY_CONFLICT)) {
+      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+    }
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_deletion_unavailable' });
+  }
+  if (
+    !(await withDORetry(
+      getStub,
+      stub => stub.deletePersonalSessionIfCurrent({ ...target.receipt, generation }),
+      'deletePersonalSessionIfCurrent'
+    ))
+  ) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
+  }
+  await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown({
+    ...expectedRuntime,
+    generation,
+  });
+  return { success: true };
+}
+
 async function deleteSessionResources(
   sessionId: SessionId,
   userId: string,
@@ -260,14 +321,21 @@ export function createSessionManagementHandlers() {
      * - Returns success if session doesn't exist (already deleted or never created)
      * - Safe to call multiple times for the same session
      */
-    deleteSession: protectedProcedure
+    deleteSession: cloudAgentPersonalSessionDeleteProcedure
       .input(
         z.object({
           sessionId: sessionIdSchema.describe('Session ID to delete'),
+          kiloSessionId: kiloSessionIdSchema.optional(),
         })
       )
       .mutation(async ({ input, ctx }) => {
         const sessionId = input.sessionId as SessionId;
+        if (ctx.utsSessionDeleteUserId !== undefined) {
+          const userId = ctx.utsSessionDeleteUserId;
+          return withLogTags({ source: 'deleteSession' }, () =>
+            deletePersonalSession(ctx.env, userId, sessionId, input.kiloSessionId)
+          );
+        }
         return withLogTags({ source: 'deleteSession' }, () =>
           deleteSessionResources(sessionId, ctx.userId, ctx.env, async () => {
             await requireCurrentSessionAccess({

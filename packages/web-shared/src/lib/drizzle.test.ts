@@ -501,12 +501,17 @@ describe('drizzle', () => {
   });
 
   describe('cleanupDbForTest', () => {
+    // `cleanupDbForTest` restores migration-seeded runtime controls to their seeded value
+    // rather than leaving them empty, so the emptiness invariant skips those relations.
+    const SEEDED_CONFIG_RELATIONS = ['legacy_device_auth_issuance'];
+
     async function publicRelations() {
       const { rows } = await db.execute<{ name: string }>(sql`
         SELECT format('%I', c.relname) AS name
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
         ORDER BY c.relname
       `);
       return rows.map(row => row.name);
@@ -656,6 +661,7 @@ describe('drizzle', () => {
         WHERE n.nspname = 'public'
           AND c.relkind = 'r'
           AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
           AND pg_relation_size(c.oid) > 0
       `);
       expect(rows).toEqual([]);

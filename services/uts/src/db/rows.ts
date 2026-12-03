@@ -362,10 +362,11 @@ export const TicketRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.CODE_STATUSES),
   consumed_at: timestamp.nullable(),
-  grant_id: uuid,
+  grant_id: uuid.nullable(),
   client_id: z.string(),
   org_id: uuid.nullable(),
   denied_audited_at: timestamp.nullable(),
+  web_session_id: uuid.nullable(),
 });
 
 export const WebauthnChallengeRowSchema = z.strictObject({
@@ -529,6 +530,19 @@ export const SandboxGrantRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.SANDBOX_GRANT_STATUSES),
   ended_at: timestamp.nullable(),
+});
+
+export const WorkflowGrantRowSchema = z.strictObject({
+  id: uuid,
+  account_id: z.string(),
+  purpose: z.string(),
+  requesting_workload: z.string(),
+  client_id: z.string(),
+  allowed_scopes: z.array(z.string()),
+  org_id: uuid.nullable(),
+  created_at: timestamp,
+  status: z.enum(enums.GRANT_STATUSES),
+  revoked_at: timestamp.nullable(),
 });
 
 export const RevocationRowSchema = z.strictObject({
@@ -738,6 +752,7 @@ export const IDENTITY_STORE_TABLES = {
   org_bot_keys: OrgBotKeyRowSchema,
   ci_trust_policies: CiTrustPolicyRowSchema,
   sandbox_grants: SandboxGrantRowSchema,
+  workflow_grants: WorkflowGrantRowSchema,
   revocations: RevocationRowSchema,
   dpop_proofs: DpopProofRowSchema,
   notices: NoticeRowSchema,

@@ -240,7 +240,6 @@ import { agenticEligibilityView, pairsMissingProbeResults } from './probe/eligib
 import { pauseUnfundedPaidRequests } from './paid-benchmark';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
-import { secretsComparison } from './secrets-compare';
 
 /** One exact Pool entry identity used throughout a decider/classifier run. */
 export type RunModelEntry = {
@@ -2372,7 +2371,11 @@ async function recordDeciderOutput(
   }
 }
 
-async function recoverPendingOutputJob(env: Env, message: BenchmarkJobMessage): Promise<void> {
+async function recoverPendingOutputJob(
+  env: Env,
+  message: BenchmarkJobMessage,
+  ctx?: SecretsExecutionContext
+): Promise<void> {
   const caseId = message.caseIds?.[0];
   if (caseId === undefined || message.caseIds?.length !== 1 || message.rep === undefined) {
     throw new Error('Output recovery requires one case and a repetition.');
@@ -2461,7 +2464,9 @@ async function recoverPendingOutputJob(env: Env, message: BenchmarkJobMessage): 
     return;
   }
   const judge =
-    benchCase.check.kind === 'judged' ? createDeciderJudge(await createSystemOneClient(env)) : null;
+    benchCase.check.kind === 'judged'
+      ? createDeciderJudge(await createSystemOneClient(env, ctx))
+      : null;
   const graderCostUsd = await recordDeciderOutput(
     env,
     { runId: message.runId, model: message.model, variant, rep: message.rep, caseId },
@@ -2932,7 +2937,7 @@ export async function processJob(
   const message = parsed.data;
   if (message.kind === 'decider') {
     if (message.recoverOutput) {
-      await recoverPendingOutputJob(env, message);
+      await recoverPendingOutputJob(env, message, ctx);
       return;
     }
     if (message.schedulerWake) {
@@ -2989,7 +2994,7 @@ export async function processJob(
     }
 
     // Create the System One client inside processJob — no module-scope transport clients.
-    const client = await createSystemOneClient(env);
+    const client = await createSystemOneClient(env, ctx);
     const caseIds = new Set(message.caseIds);
     const rep = message.rep;
     const expandedItems = CLASSIFIER_CASES.filter(benchCase => caseIds.has(benchCase.id)).map(
@@ -3038,10 +3043,6 @@ export async function processJob(
             timed_out: 0,
             prompt_revision: state.measurementRevision,
           });
-          // OpenRouter answered 2xx with a valid classification for `client.apiKey`, the exact key
-          // it was sent with, and the result is stored. Starting only now keeps the comparison out
-          // of both the stored latency and a failed write's fallback row.
-          secretsComparison.accepted(env, ctx, client.apiKey);
         } catch (error) {
           await upsertCaseResult(
             env.BENCH_DB,
@@ -3533,7 +3534,7 @@ async function processDeciderJob(
     let judge: DeciderJudge | null = null;
     if (casesToRun.some(c => c.check.kind === 'judged')) {
       try {
-        judge = createDeciderJudge(await createSystemOneClient(env));
+        judge = createDeciderJudge(await createSystemOneClient(env, ctx));
       } catch {
         throw new DeciderGraderRetryError('Decider judge client initialization failed');
       }

@@ -882,8 +882,9 @@ describe('browser-session API', () => {
   });
 
   it('mints one ticket for the scope’s fixed purpose and audience, with its typed resource', async () => {
+    const mintedAt = Date.now();
     const sessions = fakeSessions({
-      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(mintedAt + 60_000) }),
     });
     const ok = await call(
       formRequest(
@@ -895,7 +896,7 @@ describe('browser-session API', () => {
           resource_id: 'stream:session-1',
         })
       ),
-      webDeps(sessions)
+      webDeps(sessions, { now: () => mintedAt })
     );
     expect(ok.status).toBe(200);
     const body = BrowserSessionTicketSchema.parse(await ok.json());

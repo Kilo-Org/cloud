@@ -1911,7 +1911,9 @@ export async function registerNewSession(
       buildSessionRegistrationCommand(input, ctx, allocation, options),
       ctx,
       allocation,
-      (getStub, register) => registerSplitSessionWithReplay(getStub, register, options?.signal),
+      ctx.botWorkGrant !== undefined
+        ? (getStub, register) => withDORetry(getStub, register, 'registerSessionFromMetadata')
+        : (getStub, register) => registerSplitSessionWithReplay(getStub, register, options?.signal),
       ctx.botWorkGrant ? ownershipRequestForCreate(input, ctx, allocation) : undefined
     );
   } catch (error) {

@@ -753,6 +753,7 @@ describe('functions', () => {
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'issue_authorization_code', grantee: 'uts_app' },
+      { routine: 'issue_grant_scope_ticket', grantee: 'uts_app' },
       { routine: 'issue_sandbox_grant', grantee: 'uts_app' },
       { routine: 'issue_ticket', grantee: 'uts_app' },
       { routine: 'issue_web_session_ticket', grantee: 'uts_app' },

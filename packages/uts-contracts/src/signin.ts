@@ -65,12 +65,15 @@ export type UtsTicketPurpose = z.infer<typeof UtsTicketPurposeSchema>;
 
 /**
  * What one browser-session ticket scope mints: the ticket's purpose and audience, and `service`,
- * the deployed service that must run in the environment.
+ * the deployed service that must run in the environment. `grant`, when present, lets a
+ * first-party grant of one of `clients` mint the same ticket at `POST /tickets`, while the grant
+ * holds `scope`, an ordinary registered scope that already reads the object the ticket opens.
  */
 export type UtsTicketScopeMapping = {
   purpose: UtsTicketPurpose;
   audience: string;
   service: string;
+  grant?: { clients: readonly string[]; scope: string };
 };
 
 /**
@@ -78,13 +81,15 @@ export type UtsTicketScopeMapping = {
  * is the service route that redeems it, which is not the service itself: a
  * `cloud-agent-next:stream` scope mints a `cloud-agent-stream` ticket. These scopes are not in
  * `UTS_SCOPE_REGISTRY`, so no bearer token ever carries them; a scope that is not listed here
- * mints no ticket.
+ * mints no ticket. The mobile app's grant mints a stream ticket while it holds the session read
+ * scope it reads that session with.
  */
 export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMapping>> = {
   'cloud-agent-next:stream': {
     purpose: 'stream',
     audience: 'cloud-agent-stream',
     service: 'cloud-agent-next',
+    grant: { clients: ['kilo-mobile'], scope: 'kilo-api:cloud-agent.sessions.read' },
   },
   'cloud-agent-next:terminal': {
     purpose: 'terminal',
@@ -103,6 +108,13 @@ export function ticketMappingOfScope(scope: string): UtsTicketScopeMapping | nul
   return Object.hasOwn(UTS_TICKET_SCOPE_MAPPING, scope)
     ? (UTS_TICKET_SCOPE_MAPPING[scope] ?? null)
     : null;
+}
+
+/** The mapping whose tickets open `audience`, or null when no mapping names it. */
+export function ticketMappingOfAudience(audience: string): UtsTicketScopeMapping | null {
+  return (
+    Object.values(UTS_TICKET_SCOPE_MAPPING).find(mapping => mapping.audience === audience) ?? null
+  );
 }
 
 /**

@@ -4,6 +4,8 @@ import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
 
 import type { Env } from '../env';
+import { checkCliRelayGrant } from '../middleware/kilo-jwt-auth';
+import { CLI_RELAY_GRANT_HEADER, cliRelayGrantSchema, type CliRelayGrant } from './cli-relay-grant';
 import { getSessionIngestDO } from './SessionIngestDO';
 import { hoistedAttentionChanges, hoistedChildAttention } from './child-attention';
 import { isNeedsInputStatus } from './session-ingest-attention';
@@ -11,6 +13,7 @@ import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
 } from '../services/session-access';
+import { readPersonalRelayLineage } from '../services/personal-relay-sessions';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import {
@@ -68,6 +71,8 @@ const cleanupAttachmentSchema = z.discriminatedUnion('role', [
 ]);
 const pendingSessionSchema = z.object({ sessionId: z.string().optional() });
 
+const relaySessionReferenceSchema = z.object({ sessionId: z.string() });
+
 type ConnectionCapabilities = {
   attachments?: boolean;
   // Old form is absent sessionClone; treat missing as incapable until
@@ -98,6 +103,7 @@ type WSAttachment =
       // Set from the authenticated /user/cli route; undefined on sockets
       // accepted before this field existed. Needed for the session-ready push.
       kiloUserId?: string;
+      grant?: CliRelayGrant;
       // Identity of the spawning CLI process (`kilo remote`). Undefined on
       // legacy CLIs (no spawner). Persisted in the attachment so the live
       // socket scan in `getConnectedInstances()` can read it without any
@@ -405,6 +411,7 @@ type PendingCommandEntry = {
   command: string;
   expectedOwnerConnectionId?: string;
   targetConnectionId: string;
+  targetGrantSid?: string;
   expiresAt: number;
   // The originating web socket's connectionId (from attachment).
   // Stable across hibernation; used to resolve the socket on wake.
@@ -517,6 +524,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private completedCorrelationIds = new Set<string>();
 
   private stateReconstructed = false;
+  private readonly latestPersonalHeartbeat = new WeakMap<WebSocket, object>();
 
   private ensureState(): void {
     if (this.stateReconstructed) return;
@@ -537,6 +545,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (!attachment) continue;
 
       if (attachment.role === 'cli') {
+        if (attachment.grant && !this.isLiveGrantSocket(ws, attachment.grant)) continue;
         if (ws.readyState !== WebSocket.OPEN && openCliConnectionIds.has(attachment.connectionId)) {
           continue;
         }
@@ -602,6 +611,23 @@ export class UserConnectionDO extends DurableObject<Env> {
     const connectionId = url.searchParams.get('connectionId') ?? crypto.randomUUID();
 
     if (role === 'cli') {
+      const rawGrant = request.headers.get(CLI_RELAY_GRANT_HEADER);
+      const grant = rawGrant === null ? undefined : cliRelayGrantSchema.parse(JSON.parse(rawGrant));
+      if (
+        grant &&
+        this.ctx.getWebSockets('cli').some(ws => {
+          const prior = ws.deserializeAttachment() as WSAttachment | null;
+          return (
+            prior?.role === 'cli' &&
+            prior.connectionId === connectionId &&
+            (prior.grant?.sid !== grant.sid || prior.grant.personal !== grant.personal)
+          );
+        })
+      ) {
+        server.accept();
+        server.close(4409, 'connection already in use');
+        return new Response(null, { status: 101, webSocket: client });
+      }
       // Close any stale socket from a previous connection with the same ID (CLI reconnect)
       const reconnect = this.closeStaleSocket(connectionId);
 
@@ -613,8 +639,9 @@ export class UserConnectionDO extends DurableObject<Env> {
         sessions: [],
         heartbeatAt: now,
         kiloUserId,
+        ...(grant ? { grant } : {}),
       };
-      this.ctx.acceptWebSocket(server, ['cli']);
+      this.ctx.acceptWebSocket(server, grant ? ['cli', 'uts-cli'] : ['cli']);
       server.serializeAttachment(attachment);
       this.lastHeartbeatAt.set(connectionId, now);
       this.scheduleNextAlarm(now);
@@ -723,7 +750,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     if (attachment.role === 'cli') {
-      this.handleCliMessage(ws, attachment, parsed, raw, binaryByteCount);
+      if (attachment.grant && !this.isLiveGrantSocket(ws, attachment.grant)) return;
+      await this.handleCliMessage(ws, attachment, parsed, raw, binaryByteCount);
     } else if (!attachment.replaced) {
       await this.handleWebMessage(ws, attachment, parsed);
     }
@@ -761,6 +789,10 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.ensureState();
 
     const now = Date.now();
+    for (const ws of this.ctx.getWebSockets('uts-cli')) {
+      const attachment = ws.deserializeAttachment() as CliAttachment;
+      if (attachment.grant) this.isLiveGrantSocket(ws, attachment.grant);
+    }
     this.expirePendingCommands(now);
     await this.recheckWebGrants(now);
     await this.fireReadyPushes(now);
@@ -790,13 +822,13 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.scheduleDurablePendingAlarm();
   }
 
-  private handleCliMessage(
+  private async handleCliMessage(
     ws: WebSocket,
     attachment: WSAttachment & { role: 'cli' },
     parsed: unknown,
     raw: string,
     binaryByteCount: number | undefined
-  ): void {
+  ): Promise<void> {
     const result = CLIOutboundMessageSchema.safeParse(parsed);
     if (!result.success) {
       // Report the frame's size beside the byte count so a frame outside the
@@ -818,18 +850,57 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     switch (msg.type) {
       case 'heartbeat':
+        if (attachment.grant?.personal) {
+          const marker = {};
+          this.latestPersonalHeartbeat.set(ws, marker);
+          if (!(await this.authorizeCliSocket(ws, attachment))) return;
+          const personal = await this.readPersonalRelaySessions(
+            attachment,
+            msg.sessions.map(s => s.id)
+          );
+          if (
+            !personal ||
+            !this.isCurrentCliSocket(ws, attachment) ||
+            this.latestPersonalHeartbeat.get(ws) !== marker
+          )
+            return;
+          const claims = msg.sessions.filter(
+            session =>
+              personal.get(session.id)?.parent === (session.parentSessionId ?? null) &&
+              !this.isSessionDeleted(session.id)
+          );
+          const claimed = new Set(claims.map(session => session.id));
+          msg.sessions = claims.filter(session => {
+            const lineage = personal.get(session.id);
+            return lineage && claimed.has(lineage.root);
+          });
+        } else if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) {
+          return;
+        }
         this.handleHeartbeat(
           ws,
           attachment,
           msg.sessions,
           msg.protocolVersion,
           msg.capabilities,
-          msg.instance
+          msg.instance,
+          msg.confirmationId
         );
         break;
-      case 'event':
-        this.handleCliEvent(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
+      case 'event': {
+        const parent = msg.parentSessionId;
+        if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) return;
+        if (attachment.grant?.personal) {
+          const lineage = (await this.readPersonalRelaySessions(attachment, [msg.sessionId]))?.get(
+            msg.sessionId
+          );
+          if (lineage?.root !== (parent ?? msg.sessionId)) return;
+        }
+        if (attachment.grant && !this.isCurrentCliSocket(ws, attachment, msg.sessionId, parent))
+          return;
+        this.handleCliEvent(msg.sessionId, parent, msg.event, msg.data);
         break;
+      }
       case 'response':
         // Extend the DO lifetime for the async durable write (fix: reply
         // must persist before hibernation, but the surrounding handler stays
@@ -854,7 +925,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     sessions: HeartbeatSession[],
     protocolVersion: string | undefined,
     capabilities: ConnectionCapabilities | undefined,
-    instance: Instance | undefined
+    instance: Instance | undefined,
+    confirmationId: string | undefined
   ): void {
     sessions = sessions.filter(session => !this.isSessionDeleted(session.id));
     // Per-session evidence gate: a heartbeat prLink whose URL names a repo other
@@ -952,6 +1024,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       protocolVersion,
       capabilities,
       kiloUserId: attachment.kiloUserId,
+      ...(attachment.grant ? { grant: attachment.grant } : {}),
       ...(instance ? { instance } : {}),
     };
     this.persistCliAttachment(ws, updatedAttachment, true);
@@ -1027,7 +1100,17 @@ export class UserConnectionDO extends DurableObject<Env> {
       });
     }
 
-    this.sendToCli(ws, { type: 'heartbeat_ack' });
+    this.sendToCli(ws, {
+      type: 'heartbeat_ack',
+      ...(confirmationId && attachment.grant?.personal
+        ? {
+            confirmationId,
+            confirmedSessionIds: sessions
+              .filter(s => this.sessionOwners.get(s.id) === connectionId)
+              .map(s => s.id),
+          }
+        : {}),
+    });
   }
 
   /**
@@ -1229,6 +1312,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     result: unknown,
     error: unknown
   ): Promise<void> {
+    const respondingAttachment = respondingWs.deserializeAttachment() as WSAttachment | null;
     let entry = this.pendingCommands.get(id);
     let rehydrated = false;
     // Captured at the first durable read so the catalog-too-large branch
@@ -1246,34 +1330,56 @@ export class UserConnectionDO extends DurableObject<Env> {
       ownsReservation = true;
 
       try {
-        const durable = await this.getDurablePendingCommand(id);
+        let durable = await this.getDurablePendingCommand(id);
         if (!durable || durable.state !== 'pending') {
           this.completedCorrelationIds.delete(id);
           ownsReservation = false;
           return;
         }
+        const key = `${PENDING_COMMAND_KEY_PREFIX}${id}`;
+        if (durable.expiresAt > Date.now()) {
+          if (
+            respondingAttachment?.role !== 'cli' ||
+            respondingAttachment.connectionId !== durable.targetConnectionId ||
+            respondingAttachment.grant?.sid !== durable.targetGrantSid ||
+            (respondingAttachment.grant !== undefined &&
+              !(await this.canRelayCliResponse(
+                respondingWs,
+                respondingAttachment,
+                durable.sessionId
+              )))
+          ) {
+            this.completedCorrelationIds.delete(id);
+            ownsReservation = false;
+            return;
+          }
+          if (respondingAttachment.grant) {
+            const latest = this.ctx.storage.kv.get<PendingCommandEntry>(key);
+            if (
+              latest?.state !== 'pending' ||
+              this.pendingCommands.has(id) ||
+              latest.targetConnectionId !== durable.targetConnectionId ||
+              latest.targetGrantSid !== durable.targetGrantSid ||
+              latest.expectedOwnerConnectionId !== durable.expectedOwnerConnectionId ||
+              latest.sessionId !== durable.sessionId ||
+              latest.command !== durable.command ||
+              latest.expiresAt !== durable.expiresAt
+            ) {
+              this.completedCorrelationIds.delete(id);
+              ownsReservation = false;
+              return;
+            }
+            durable = latest;
+          }
+        }
         rehydratedDurable = durable;
 
-        // Guard: a rehydrated entry that has already expired must not deliver
-        // or persist a late success outcome. Write the terminal expiry error
-        // durably and return without delivering.
         if (durable.expiresAt <= Date.now()) {
-          await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, {
+          await this.ctx.storage.put(key, {
             ...durable,
             state: 'done',
             error: COMMAND_EXPIRED_ERROR,
           });
-          // Reservation held through the terminal write; clear after success.
-          this.completedCorrelationIds.delete(id);
-          ownsReservation = false;
-          return;
-        }
-
-        const respondingAttachment = respondingWs.deserializeAttachment() as WSAttachment | null;
-        if (
-          respondingAttachment?.role !== 'cli' ||
-          respondingAttachment.connectionId !== durable.targetConnectionId
-        ) {
           this.completedCorrelationIds.delete(id);
           ownsReservation = false;
           return;
@@ -1335,6 +1441,15 @@ export class UserConnectionDO extends DurableObject<Env> {
     // a throw.
     try {
       if (entry.sessionId && this.isSessionDeleted(entry.sessionId)) return;
+      if (!rehydrated) {
+        if (
+          respondingAttachment?.role === 'cli' &&
+          respondingAttachment.grant &&
+          (!(await this.canRelayCliResponse(respondingWs, respondingAttachment, entry.sessionId)) ||
+            this.pendingCommands.get(id) !== entry)
+        )
+          return;
+      }
       if (CATALOG_DEDUPE_COMMANDS.has(entry.command) && result !== undefined) {
         const serializedResult = JSON.stringify(result);
         const resultBytes = new TextEncoder().encode(serializedResult).byteLength;
@@ -1399,6 +1514,12 @@ export class UserConnectionDO extends DurableObject<Env> {
           // state now guards against duplicate delivery.
           this.completedCorrelationIds.delete(id);
           ownsReservation = false;
+          if (
+            respondingAttachment?.role === 'cli' &&
+            respondingAttachment.grant &&
+            !this.isCurrentCliSocket(respondingWs, respondingAttachment, entry.sessionId)
+          )
+            return;
 
           if (!rehydrated) {
             this.sendToWeb(entry.ws, {
@@ -1514,6 +1635,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       // the durable 'done' state replaces it as the dedupe guard.
       this.completedCorrelationIds.delete(id);
       ownsReservation = false;
+      if (
+        respondingAttachment?.role === 'cli' &&
+        respondingAttachment.grant &&
+        !this.isCurrentCliSocket(respondingWs, respondingAttachment, entry.sessionId)
+      )
+        return;
 
       if (!rehydrated) {
         this.sendToWeb(entry.ws, {
@@ -1847,6 +1974,14 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     const targetAttachment = targetCli.deserializeAttachment() as WSAttachment | null;
     if (targetAttachment?.role !== 'cli') return;
+    if (
+      targetAttachment.grant?.personal &&
+      (orgClaim.kind === 'organization' ||
+        (accessibleSession !== null && accessibleSession.organizationId !== null))
+    ) {
+      this.sendToWeb(ws, { type: 'response', id: msg.id, error: ORGANIZATION_ACCESS_DENIED_ERROR });
+      return;
+    }
     const expectedOwnerConnectionId =
       msg.sessionId && msg.connectionId ? msg.connectionId : undefined;
     const targetConnectionId = targetAttachment.connectionId;
@@ -2037,6 +2172,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       command: msg.command,
       expectedOwnerConnectionId,
       targetConnectionId,
+      ...this.commandGrantBinding(targetCli),
       expiresAt: now + UserConnectionDO.PENDING_COMMAND_TTL_MS,
       webConnectionId,
       state: 'pending' as const,
@@ -2106,6 +2242,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           command: msg.command,
           expectedOwnerConnectionId,
           targetConnectionId,
+          ...this.commandGrantBinding(targetCli),
           expiresAt: now + UserConnectionDO.PENDING_COMMAND_TTL_MS,
           webConnectionId,
           state: 'pending' as const,
@@ -2483,6 +2620,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets('cli')) {
       const att = ws.deserializeAttachment() as WSAttachment | null;
       if (att?.role !== 'cli' || !att.instance || ws.readyState !== WebSocket.OPEN) continue;
+      if (att.grant && !this.isLiveGrantSocket(ws, att.grant)) continue;
       const heartbeatAt = this.lastHeartbeatAt.get(att.connectionId);
       if (heartbeatAt !== undefined && now - heartbeatAt >= UserConnectionDO.HEARTBEAT_TIMEOUT_MS) {
         continue;
@@ -2701,12 +2839,13 @@ export class UserConnectionDO extends DurableObject<Env> {
       return { delivered: false };
     }
 
-    this.sendToCli(cliWs, {
-      type: 'system',
-      event: 'session.renamed',
-      data: { sessionId, title },
-    });
-    return { delivered: true };
+    return {
+      delivered: await this.trySendToCli(cliWs, {
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId, title },
+      }),
+    };
   }
 
   hasActiveCliSession(sessionId: string): boolean {
@@ -2715,12 +2854,134 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   // Helpers
+  private isLiveGrantSocket(ws: WebSocket, grant: CliRelayGrant): boolean {
+    if (ws.readyState !== WebSocket.OPEN) return false;
+    if (Date.now() < grant.expiresAt) return true;
+    ws.close(4001, 'renew relay token');
+    return false;
+  }
+
+  private async authorizeCliSocket(ws: WebSocket, attachment: CliAttachment): Promise<boolean> {
+    const { grant, kiloUserId } = attachment;
+    if (!grant) return true;
+    if (!kiloUserId || !this.isLiveGrantSocket(ws, grant)) return false;
+    const result = await checkCliRelayGrant(this.env, kiloUserId, grant, p =>
+      this.ctx.waitUntil(p)
+    );
+    if (!this.isLiveGrantSocket(ws, grant)) return false;
+    if (!result.ok) {
+      ws.close(result.status === 401 ? 4401 : 1013, 'relay authorization failed');
+      return false;
+    }
+    return true;
+  }
+
+  private async readPersonalRelaySessions(attachment: CliAttachment, ids: string[]) {
+    if (!attachment.kiloUserId) return undefined;
+    try {
+      return await readPersonalRelayLineage(
+        getWorkerDb(this.env.HYPERDRIVE.connectionString),
+        attachment.kiloUserId,
+        ids
+      );
+    } catch (error) {
+      console.warn('Relay lineage lookup failed', { errorClass: errorClass(error) });
+      return undefined;
+    }
+  }
+
+  private ownsRelaySession(connectionId: string, sessionId: string): boolean {
+    return this.sessionOwners.get(sessionId) === connectionId && !this.isSessionDeleted(sessionId);
+  }
+
+  private isCurrentCliSocket(
+    ws: WebSocket,
+    attachment: CliAttachment,
+    sessionId?: string,
+    root?: string
+  ): boolean {
+    if (this.findCliByConnectionId(attachment.connectionId) !== ws) return false;
+    if (!attachment.grant?.personal) return true;
+    return (
+      (sessionId === undefined || this.ownsRelaySession(attachment.connectionId, sessionId)) &&
+      (root === undefined ||
+        root === sessionId ||
+        this.ownsRelaySession(attachment.connectionId, root))
+    );
+  }
+
+  private commandGrantBinding(ws: WebSocket) {
+    const attachment = ws.deserializeAttachment() as CliAttachment | null;
+    return attachment?.grant ? { targetGrantSid: attachment.grant.sid } : {};
+  }
+
+  private async canRelayCliResponse(
+    ws: WebSocket,
+    attachment: CliAttachment,
+    sessionId: string | undefined
+  ) {
+    if (!(await this.authorizeCliSocket(ws, attachment))) return false;
+    const lineage =
+      attachment.grant?.personal && sessionId !== undefined
+        ? (await this.readPersonalRelaySessions(attachment, [sessionId]))?.get(sessionId)
+        : undefined;
+    if (attachment.grant?.personal && sessionId !== undefined && !lineage) return false;
+    return this.isCurrentCliSocket(ws, attachment, sessionId, lineage?.root);
+  }
+
+  private async deliverToAuthorizedCli(
+    ws: WebSocket,
+    attachment: CliAttachment,
+    msg: CLIInboundMessage
+  ) {
+    const pending = msg.type === 'command' ? this.pendingCommands.get(msg.id) : undefined;
+    const sessionId =
+      msg.type === 'system'
+        ? relaySessionReferenceSchema.safeParse(msg.data).data?.sessionId
+        : msg.type === 'heartbeat_ack'
+          ? undefined
+          : msg.sessionId;
+    if (attachment.grant?.personal && msg.type === 'system' && sessionId === undefined)
+      return false;
+    if (!(await this.authorizeCliSocket(ws, attachment))) return false;
+    const lineage =
+      attachment.grant?.personal && sessionId !== undefined
+        ? (await this.readPersonalRelaySessions(attachment, [sessionId]))?.get(sessionId)
+        : undefined;
+    if (attachment.grant?.personal && sessionId !== undefined && !lineage) return false;
+    if (!this.isCurrentCliSocket(ws, attachment, sessionId, lineage?.root)) return false;
+    if (msg.type === 'command') {
+      if (
+        pending?.targetCliWs !== ws ||
+        pending.expiresAt <= Date.now() ||
+        this.pendingCommands.get(msg.id) !== pending
+      )
+        return false;
+    }
+    return this.writeCliFrame(ws, msg);
+  }
 
   private sendToCli(ws: WebSocket, msg: CLIInboundMessage): void {
+    const sent = this.trySendToCli(ws, msg);
+    if (typeof sent !== 'boolean') this.ctx.waitUntil(sent);
+  }
+
+  private trySendToCli(ws: WebSocket, msg: CLIInboundMessage): boolean | Promise<boolean> {
+    const attachment = ws.deserializeAttachment() as CliAttachment | null;
+    if (attachment?.grant && msg.type !== 'heartbeat_ack') {
+      return this.deliverToAuthorizedCli(ws, attachment, msg);
+    }
+    if (attachment?.grant && !this.isLiveGrantSocket(ws, attachment.grant)) return false;
+    return this.writeCliFrame(ws, msg);
+  }
+
+  private writeCliFrame(ws: WebSocket, msg: CLIInboundMessage): boolean {
     try {
       ws.send(JSON.stringify(msg));
+      return true;
     } catch (err) {
       console.warn('sendToCli failed:', err);
+      return false;
     }
   }
 
@@ -2928,6 +3189,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets('cli')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role === 'cli' && attachment.connectionId === connectionId) {
+        if (attachment.grant && !this.isLiveGrantSocket(ws, attachment.grant)) continue;
         return ws;
       }
     }
@@ -3621,6 +3883,13 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     let nextAlarmAt: number | undefined;
+    for (const ws of this.ctx.getWebSockets('uts-cli')) {
+      const attachment = ws.deserializeAttachment() as CliAttachment;
+      if (attachment.grant && this.isLiveGrantSocket(ws, attachment.grant)) {
+        const expiresAt = attachment.grant.expiresAt;
+        if (nextAlarmAt === undefined || expiresAt < nextAlarmAt) nextAlarmAt = expiresAt;
+      }
+    }
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
@@ -3682,7 +3951,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     const liveConnectionIds = new Set<string>();
     for (const ws of this.ctx.getWebSockets('cli')) {
       const att = ws.deserializeAttachment() as WSAttachment | null;
-      if (att?.role === 'cli') liveConnectionIds.add(att.connectionId);
+      if (att?.role === 'cli' && (!att.grant || this.isLiveGrantSocket(ws, att.grant)))
+        liveConnectionIds.add(att.connectionId);
     }
 
     const result: Array<

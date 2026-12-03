@@ -77,7 +77,10 @@ import {
   type RuntimeProxyGrantIssuance,
   type RuntimeProxyGrantResolution,
 } from '../../runtime-credential-proxy-rpc.js';
-import { RUNTIME_PROXY_GRANT_KEY, runtimeProxyGrantSchema } from '../../runtime-credential-proxy.js';
+import {
+  RUNTIME_PROXY_GRANT_KEY,
+  runtimeProxyGrantSchema,
+} from '../../runtime-credential-proxy.js';
 import {
   admitSandboxGrant,
   mintSandboxGrantToken,

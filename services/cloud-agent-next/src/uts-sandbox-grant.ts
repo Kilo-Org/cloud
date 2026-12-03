@@ -97,7 +97,10 @@ export async function admitSandboxGrant(input: {
   const now = input.now ?? Date.now();
   const { authorization } = input;
   // The grant acts for the owner alone; a delegated actor has no sandbox grant.
-  if (authorization.state !== 'active' || authorization.userId !== authorization.authorizationUserId)
+  if (
+    authorization.state !== 'active' ||
+    authorization.userId !== authorization.authorizationUserId
+  )
     return false;
   const ttl = Math.min(
     UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,

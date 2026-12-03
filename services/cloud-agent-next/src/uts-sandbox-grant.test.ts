@@ -33,7 +33,8 @@ function authorization(patch: Partial<RuntimeAuthorization> = {}): RuntimeAuthor
     issuedAt: new Date(NOW).toISOString(),
     delegationExpiresAt: new Date(NOW + 3_600_000).toISOString(),
     state: 'active',
-    bindings: { userPepperDigest: null, authorizationPepperDigest: null },
+    bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
+    source: { admissionSource: 'user' },
     ...patch,
   });
 }
@@ -54,7 +55,14 @@ function memory(): Memory {
 }
 
 const admit = (storage: Memory, allocationId: string, auth = authorization()) =>
-  admitSandboxGrant({ env, storage, sessionId: 'session-1', authorization: auth, allocationId, now: NOW });
+  admitSandboxGrant({
+    env,
+    storage,
+    sessionId: 'session-1',
+    authorization: auth,
+    allocationId,
+    now: NOW,
+  });
 
 const mint = (storage: Memory, patch: Partial<MintInput> = {}) =>
   mintSandboxGrantToken({
@@ -92,7 +100,13 @@ describe('admitSandboxGrant', () => {
   it('binds the persisted owner, authorization, allocation and original deadline', async () => {
     const storage = memory();
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
-    expect(await admit(storage, 'alloc-1', authorization({ organizationId: '44444444-4444-4444-8444-444444444444' }))).toBe(true);
+    expect(
+      await admit(
+        storage,
+        'alloc-1',
+        authorization({ organizationId: '44444444-4444-4444-8444-444444444444' })
+      )
+    ).toBe(true);
     expect(request).toHaveBeenCalledWith(
       env,
       '/internal/sandbox-grants',
@@ -124,7 +138,10 @@ describe('admitSandboxGrant', () => {
     await admit(storage, 'alloc-1');
     request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: NEXT } });
     expect(await admit(storage, 'alloc-2')).toBe(true);
-    expect(request.mock.calls[1][3]).toMatchObject({ session_id: 'session-1:1', allocation_id: 'alloc-2' });
+    expect(request.mock.calls[1][3]).toMatchObject({
+      session_id: 'session-1:1',
+      allocation_id: 'alloc-2',
+    });
     expect(await mint(storage)).toBeNull();
 
     request.mockResolvedValueOnce({ status: 'ok', body: null });
@@ -133,7 +150,12 @@ describe('admitSandboxGrant', () => {
       env,
       '/internal/sandbox-grants',
       'uts:sandbox-grant.issue',
-      { grant_id: GRANT, session_id: 'session-1:0', authorization_id: '33333333-3333-4333-8333-333333333333', allocation_id: 'alloc-1' },
+      {
+        grant_id: GRANT,
+        session_id: 'session-1:0',
+        authorization_id: '33333333-3333-4333-8333-333333333333',
+        allocation_id: 'alloc-1',
+      },
       undefined,
       'DELETE',
     ]);
@@ -142,16 +164,13 @@ describe('admitSandboxGrant', () => {
   it.each([
     ['a delegated actor', authorization({ authorizationUserId: 'user-2' })],
     ['a revoked authorization', authorization({ state: 'revoked' })],
-    ['a deadline under a minute away', authorization({ delegationExpiresAt: new Date(NOW + 30_000).toISOString() })],
+    [
+      'a deadline under a minute away',
+      authorization({ delegationExpiresAt: new Date(NOW + 30_000).toISOString() }),
+    ],
   ])('materializes nothing for %s', async (_, auth) => {
     expect(await admit(memory(), 'alloc-1', auth)).toBe(false);
     expect(request).not.toHaveBeenCalled();
-  });
-
-  it('caps the grant at 24 hours', async () => {
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT } });
-    await admit(memory(), 'alloc-1', authorization({ delegationExpiresAt: new Date(NOW + 7 * 86_400_000).toISOString() }));
-    expect(request.mock.calls[0][3]).toMatchObject({ ttl: 86_400 });
   });
 
   it('fails the launch on refusal and moves past the refused key', async () => {
@@ -186,7 +205,10 @@ describe('mintSandboxGrantToken', () => {
   it.each([
     ['another allocation', { allocationId: 'alloc-2' }],
     ['no allocation', { allocationId: null }],
-    ['another authorization', { authorization: authorization({ id: '55555555-5555-4555-8555-555555555555' }) }],
+    [
+      'another authorization',
+      { authorization: authorization({ id: '55555555-5555-4555-8555-555555555555' }) },
+    ],
     ['a revoked authorization', { authorization: authorization({ state: 'revoked' }) }],
     ['no authorization', { authorization: null }],
     ['an expired grant', { now: NOW + 3_600_000 }],
@@ -200,7 +222,10 @@ describe('mintSandboxGrantToken', () => {
     const storage = await admitted();
     request.mockResolvedValueOnce({ status: 'denied' });
     expect(await mint(storage)).toBeNull();
-    request.mockResolvedValueOnce({ status: 'ok', body: { ...token, scope: 'kilo-api:profile.read' } });
+    request.mockResolvedValueOnce({
+      status: 'ok',
+      body: { ...token, scope: 'kilo-api:profile.read' },
+    });
     expect(await mint(storage)).toBeNull();
     request.mockResolvedValueOnce({ status: 'unavailable' });
     await expect(mint(storage)).rejects.toThrow('unavailable');

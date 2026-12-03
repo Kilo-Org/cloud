@@ -227,7 +227,11 @@ type BotRegistration = {
   reservation?: 'match' | 'none' | 'mismatch';
 };
 
-async function launchBot({ flag = true, seal = false, reservation = 'match' }: BotRegistration = {}) {
+async function launchBot({
+  flag = true,
+  seal = false,
+  reservation = 'match',
+}: BotRegistration = {}) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const sandboxId = await generateSandboxId(sessionId);
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
@@ -258,62 +262,65 @@ async function launchBot({ flag = true, seal = false, reservation = 'match' }: B
     });
     instance.sandboxPeerFor = () => peer;
     Reflect.set(instance, 'sandboxPeer', () => peer);
-    if (reservation !== 'none') await state.storage.put('bot_runtime_reservation', {
-      binding: {
-        grantId: crypto.randomUUID(),
-        subject: GRANT_OWNER,
-        target: `installation:${crypto.randomUUID()}`,
-        organizationId: GRANT_ORG,
-        purpose: 'slack-bot',
-      },
-      sessionId,
-      deadline: now + 86_400,
-      kiloSessionId,
-      initialMessageId: reservation === 'mismatch' ? 'msg_0123456789abAbCdEfGhIjKlMn' : initialMessageId,
-      intentFingerprint: 'a'.repeat(64),
-    });
-    if (reservation !== 'none') await state.storage.put('bot_runtime_lease', {
-      delegationId: crypto.randomUUID(),
-      token: kiloToken,
-      expiresAt: now + 30 * 60,
-      state: 'active',
-    });
-    return instance.registerSessionFromMetadata(
-        {
-          metadata: parseSessionMetadata({
-            metadataSchemaVersion: 2,
-            identity: {
-              sessionId,
-              userId: GRANT_OWNER,
-              orgId: GRANT_ORG,
-              createdOnPlatform: 'slack',
-            },
-            auth: {
-              kiloSessionId,
-              kilocodeToken: kiloToken,
-              ...(flag ? { botRuntime: true } : {}),
-            },
-            agent: { mode: 'code', model: 'test/model' },
-            repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'main' },
-            workspace: {
-              branchName: 'kilo/test-branch',
-              sandboxId,
-              sandboxProvider: 'cloudflare-containers',
-            },
-            initialMessage: { id: initialMessageId, turn: { type: 'prompt', prompt: 'Run' } },
-            lifecycle: { version: 1, timestamp: 1 },
-          }),
-          sandboxSelection: { provider: 'cloudflare-containers' },
-          ...(seal ? { runtimeAuthorizationSeal: await userSeal(sessionId, authorizationId) } : {}),
-        },
-        {
-          sessionId: kiloSessionId,
-          cloudAgentSessionId: sessionId,
-          kiloUserId: GRANT_OWNER,
+    if (reservation !== 'none')
+      await state.storage.put('bot_runtime_reservation', {
+        binding: {
+          grantId: crypto.randomUUID(),
+          subject: GRANT_OWNER,
+          target: `installation:${crypto.randomUUID()}`,
           organizationId: GRANT_ORG,
-          createdOnPlatform: 'slack',
-        }
-      );
+          purpose: 'slack-bot',
+        },
+        sessionId,
+        deadline: now + 86_400,
+        kiloSessionId,
+        initialMessageId:
+          reservation === 'mismatch' ? 'msg_0123456789abAbCdEfGhIjKlMn' : initialMessageId,
+        intentFingerprint: 'a'.repeat(64),
+      });
+    if (reservation !== 'none')
+      await state.storage.put('bot_runtime_lease', {
+        delegationId: crypto.randomUUID(),
+        token: kiloToken,
+        expiresAt: now + 30 * 60,
+        state: 'active',
+      });
+    return instance.registerSessionFromMetadata(
+      {
+        metadata: parseSessionMetadata({
+          metadataSchemaVersion: 2,
+          identity: {
+            sessionId,
+            userId: GRANT_OWNER,
+            orgId: GRANT_ORG,
+            createdOnPlatform: 'slack',
+          },
+          auth: {
+            kiloSessionId,
+            kilocodeToken: kiloToken,
+            ...(flag ? { botRuntime: true } : {}),
+          },
+          agent: { mode: 'code', model: 'test/model' },
+          repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'main' },
+          workspace: {
+            branchName: 'kilo/test-branch',
+            sandboxId,
+            sandboxProvider: 'cloudflare-containers',
+          },
+          initialMessage: { id: initialMessageId, turn: { type: 'prompt', prompt: 'Run' } },
+          lifecycle: { version: 1, timestamp: 1 },
+        }),
+        sandboxSelection: { provider: 'cloudflare-containers' },
+        ...(seal ? { runtimeAuthorizationSeal: await userSeal(sessionId, authorizationId) } : {}),
+      },
+      {
+        sessionId: kiloSessionId,
+        cloudAgentSessionId: sessionId,
+        kiloUserId: GRANT_OWNER,
+        organizationId: GRANT_ORG,
+        createdOnPlatform: 'slack',
+      }
+    );
   });
   return { stub, peer, kiloToken, registered };
 }
@@ -1333,11 +1340,15 @@ describe('C5 sandbox grant through the Session DO', () => {
       expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toMatchObject({
         userId: GRANT_OWNER,
       });
-      expect(await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)).toBeGreaterThan(
-        Date.now()
-      );
+      expect(
+        await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)
+      ).toBeGreaterThan(Date.now());
       peer.runtimeCredentialProxyFence = fence('alloc_bot');
-      const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
+      const served = await stub.resolveRuntimeCredentialProxyGrant(
+        handle,
+        undefined,
+        'kilo-gateway'
+      );
       expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
       // A replay at the same fence reuses the handle.
       expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(handle);
@@ -1348,7 +1359,7 @@ describe('C5 sandbox grant through the Session DO', () => {
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const url = input instanceof Request ? input.url : String(input);
         if (url === `${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`) {
-          revokes.push(String(init?.body));
+          revokes.push(typeof init?.body === 'string' ? init.body : '');
           return new Response(null, { status: 204 });
         }
         return realFetch(input, init);
@@ -1372,7 +1383,12 @@ describe('C5 sandbox grant through the Session DO', () => {
       { case: 'no flag and no seal', flag: false, seal: false, reservation: 'match' },
       { case: 'the flag with a user seal', flag: true, seal: true, reservation: 'match' },
       { case: 'the flag with no stored reservation', flag: true, seal: false, reservation: 'none' },
-      { case: 'the flag with another reservation', flag: true, seal: false, reservation: 'mismatch' },
+      {
+        case: 'the flag with another reservation',
+        flag: true,
+        seal: false,
+        reservation: 'mismatch',
+      },
     ] as const)('refuses a registration with $case', async ({ flag, seal, reservation }) => {
       const { stub, registered } = await launchBot({ flag, seal, reservation });
       expect(registered).toMatchObject({ success: false });

@@ -9,6 +9,7 @@ import {
 import type { MintRequest } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { deliverCallbackJob } from '../../../cloud-agent-next/src/callbacks/delivery.js';
 import type { CallbackJob, CallbackTarget } from '../../../cloud-agent-next/src/callbacks/types.js';
 import { CALLBACK_OUTBOX_PREFIX } from '../../../cloud-agent-next/src/control-plane/session/callbacks.js';
 import type { SandboxSessionV2 } from '../../../cloud-agent-next/src/control-plane/session/session-do.js';
@@ -30,6 +31,12 @@ import {
 import type { WebhookDeliveryMessage } from '../../src/util/queue';
 import { serviceClaims, signToken, testSigner, type TestSigner } from '../unit/sts-token-fixture';
 import { observeCallbackQueue } from '../__tests__/callback-test-worker';
+
+declare global {
+  interface Env {
+    WEBHOOK_EXECUTION_FIXTURE: Fetcher;
+  }
+}
 
 const ownerId = 'callback-fixture-user';
 const namespace = `user/${ownerId}`;
@@ -205,6 +212,7 @@ async function dispatch(
     prior?: Prepared;
     expectRetry?: boolean;
     readFailure?: 'getRequest' | 'getConfig';
+    callbackOrigin?: string;
   } = {}
 ): Promise<Prepared> {
   let prepared: Prepared | undefined;
@@ -243,9 +251,8 @@ async function dispatch(
                 };
               },
             },
-      WEBHOOK_AGENT_URL: receiverOrigin,
+      WEBHOOK_AGENT_URL: options.callbackOrigin ?? receiverOrigin,
       ENVIRONMENT: 'development',
-      CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
       INTERNAL_API_SECRET: { get: async () => internalSecret },
       WEBHOOK_TOKEN_CACHE: {
         get: async () => FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
@@ -391,6 +398,44 @@ it('redelivers a persisted capability-only target through STS and settles once',
   expect(await rawRow(request)).toMatchObject({ process_status: 'success' });
   expect(await writeCount(request)).toBe(1);
 }, 20_000);
+
+it('settles a development target through the caller-bound service, not HTTP', async () => {
+  const request = await capture();
+  const prepared = await dispatch(request.requestId, { callbackOrigin: 'http://localhost:8793' });
+  const url = `http://localhost:8793${callbackPath}`;
+  expect(prepared.stored.url).toBe(url);
+  const payload = {
+    sessionId: prepared.sessionId,
+    cloudAgentSessionId: prepared.sessionId,
+    status: 'failed' as const,
+  };
+  await countSettlementWrites(request.trigger);
+  env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT = 'binding-only';
+  try {
+    const headers = new Headers(prepared.stored.headers);
+    headers.set('content-type', 'application/json');
+    headers.set('authorization', `Bearer ${await signCallback()}`);
+    const withoutProps = await SELF.fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    expect(withoutProps.status).toBe(401);
+    expect(await writeCount(request)).toBe(0);
+    await expect(
+      deliverCallbackJob(prepared.stored, payload, 1, {
+        env: {
+          CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'binding',
+          WEBHOOK_AGENT_INGEST: env.WEBHOOK_EXECUTION_FIXTURE,
+        },
+      })
+    ).resolves.toEqual({ type: 'success' });
+    expect(await rawRow(request)).toMatchObject({ process_status: 'failed' });
+    expect(await writeCount(request)).toBe(1);
+  } finally {
+    env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT = 'sts-only';
+  }
+});
 
 it.each(['legacy', 'sts'] as const)(
   'does not bypass the execution capability check for a persisted target in %s mode',

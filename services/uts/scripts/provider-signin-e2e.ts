@@ -1127,7 +1127,12 @@ async function runMobileSelected(admin: pg.Client) {
   const widgetResult = await widget(widgetParent, z.string().parse(widgetParentGrant.refreshToken));
   check(widgetResult.status === 200, `eligible personal widget exchange ${widgetResult.status}`);
   async function widgetProvenance(response: Response) {
-    const packet = TokenResponseSchema.parse(await response.json());
+    const packet = z
+      .looseObject({
+        issued_tokens: z.array(z.looseObject({ access_token: z.string() })),
+        refresh_token: z.string().optional(),
+      })
+      .parse(await response.json());
     check(response.status === 200 && packet.issued_tokens.length === 1, 'one widget access token');
     const { payload } = await jwtVerify(packet.issued_tokens[0].access_token, keySet, {
       issuer,
@@ -1143,7 +1148,12 @@ async function runMobileSelected(admin: pg.Client) {
         claims.grant_exp > Math.floor(Date.now() / 1000),
       'signed widget token carries grant_rev and grant_exp'
     );
-    return { rev: claims.grant_rev, exp: claims.grant_exp, sid: claims.sid, refresh: packet.refresh_token };
+    return {
+      rev: claims.grant_rev,
+      exp: claims.grant_exp,
+      sid: claims.sid,
+      refresh: packet.refresh_token,
+    };
   }
   const exchanged = await widgetProvenance(widgetResult);
   const widgetRefresh = await widgetProvenance(

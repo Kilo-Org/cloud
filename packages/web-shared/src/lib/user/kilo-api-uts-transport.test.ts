@@ -12,6 +12,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_JWKS_PATH,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_WEB_CLIENT_ID,
   utsScopeEntry,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -113,10 +114,14 @@ describe('UTS deployment selection', () => {
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {
     const entry = utsScopeEntry(scope);
     expect(entry?.audience).toBe('kilo-api');
-    // The CLI and the browser extension each hold Web-app scopes; no third-party client can.
+    // The CLI, the browser extension and the web BFF each hold Web-app scopes; no third-party
+    // client can. The five code-indexing operation scopes are minted by the web BFF only.
     expect(
       entry?.allowedClients.some(
-        client => client === 'kilo-cli' || client === KILO_EXTENSION_CLIENT_ID
+        client =>
+          client === 'kilo-cli' ||
+          client === KILO_EXTENSION_CLIENT_ID ||
+          client === KILO_WEB_CLIENT_ID
       )
     ).toBe(true);
     expect(entry?.delegable).toBe(false);

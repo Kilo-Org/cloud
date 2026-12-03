@@ -1302,7 +1302,11 @@ describe('a kilo-web scope that needs a step-up', () => {
     const response = await handleOAuthRequest(
       new Request(url),
       '/authorize',
-      oauthDeps(grants.access, { scopes, web: webDeps(fakeSessions(), { scopes }) })
+      oauthDeps(grants.access, {
+        config: { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } },
+        scopes,
+        web: webDeps(fakeSessions(), { scopes }),
+      })
     );
     const location = new URL(response?.headers.get('Location') ?? 'invalid:');
     expect(location.searchParams.get('error')).toBe('invalid_scope');

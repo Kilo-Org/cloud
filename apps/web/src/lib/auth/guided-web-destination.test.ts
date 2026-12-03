@@ -3,6 +3,8 @@ import { guidedLegacyReturn, guidedRefusalPath } from './guided-migration-config
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   utsBrowserSessionServingEnvironment: () => 'development',
+  utsBrowserSignInEnvironment: () =>
+    process.env.UTS_BROWSER_SESSIONS === 'on' ? 'development' : null,
 }));
 
 it.each([

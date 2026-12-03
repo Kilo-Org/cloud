@@ -156,8 +156,11 @@ export async function POST(request: NextRequest): Promise<Response> {
         attempt,
         flow: enrollment.flow,
       });
-      if (enrolled.status === 'unavailable') return unavailable();
-      if (enrolled.status === 'refused') return refused(409, 'fresh_sign_in_required', moveAccount);
+      if (enrolled.status !== 'completed') {
+        return enrolled.status === 'unavailable'
+          ? unavailable()
+          : refused(409, 'fresh_sign_in_required', moveAccount);
+      }
       if (enrolled.webAuthorizationState !== undefined) {
         // The resumed Web authorization may finish only as the new account: bind it to this
         // receipt's own binding and generation, or do not resume.

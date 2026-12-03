@@ -49,6 +49,11 @@
     // production UTS_ACCOUNT_IMPORT_CANARY_ID pin, unset here, so this admits at most that one
     // account (README, "Single-account canary"). Staging sets no mode.
     "UTS_AUTHORITY_SYNC_MODE": "on",
+    // The D206 readiness arm's removal and hold legs, each independently revertible. Credential
+    // removals and durable subject authority holds stay paused unless their gate is on, and the arm
+    // also requires UTS_WEB_AUTHORITY_CALLERS, so both stay dormant until the Web gate is enabled.
+    "UTS_CREDENTIAL_REMOVAL_SYNC_MODE": "on",
+    "UTS_AUTHORITY_HOLD_MODE": "on",
     // The Web authority gate: admits the signed Web caller on the subject operations that carry
     // the uts audience (browser-session end, bulk import readiness checks; src/subjects/routes.ts,
     // src/http.ts). Exact STS scopes and allowed reasons still bind every call. Enable only after

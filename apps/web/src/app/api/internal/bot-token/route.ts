@@ -35,6 +35,7 @@ import {
   INTERNAL_BOT_USER_ID_PREFIX,
 } from '@kilocode/auto-routing-contracts';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { BOUNCER_WATCH_BOT } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   INTERNAL_CALLER_HEADER,
@@ -75,9 +76,11 @@ const RequestSchema = IdentitySchema.extend({
 });
 
 const ONE_HOUR_IN_SECONDS = 60 * 60;
-const WATCH_CALLER = 'bouncer-watch';
-const WATCH_USER_ID = 'bot-internal-bouncer-watch';
-const WATCH_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+const {
+  workload: WATCH_CALLER,
+  userId: WATCH_USER_ID,
+  organizationId: WATCH_ORG_ID,
+} = BOUNCER_WATCH_BOT;
 const BENCHMARK_CALLER = 'auto-routing-benchmark';
 
 function authorizeBenchmarkIdentity(userId: string, organizationId: string): NextResponse | null {

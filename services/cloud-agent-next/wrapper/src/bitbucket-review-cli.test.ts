@@ -203,6 +203,7 @@ function providerFetch(options: {
   createResponse?: Record<string, unknown>;
   updateTarget?: Record<string, unknown>;
   updateResponse?: Record<string, unknown>;
+  commitHash?: string;
 }): (url: string, init: RequestInit) => Promise<Response> {
   let pullRequestIndex = 0;
   return async (url, init) => {
@@ -221,6 +222,12 @@ function providerFetch(options: {
     }
     if (url === diffstatUrl && method === 'GET') {
       return Response.json({ values: [{ new: { path: 'src/widget.ts' } }] });
+    }
+    if (
+      url.startsWith(`${API_ROOT}/repositories/acme-workspace/widgets/commit/`) &&
+      method === 'GET'
+    ) {
+      return Response.json({ hash: options.commitHash ?? firstHeadSha });
     }
     if (url === `${commentsUrl}?pagelen=100` && method === 'GET') {
       return Response.json({ values: options.comments ?? [] });
@@ -657,6 +664,18 @@ describe('bb', () => {
     expect(result.stdout.split('\n').filter(Boolean)).toHaveLength(149);
     expect(result.stdout).toContain('src/file-0.ts');
     expect(result.stdout).toContain('src/file-148.ts');
+  });
+
+  it('maps a diffstat 555 response to provider_response_too_large', async () => {
+    const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
+        return new Response(null, { status: 555 });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: provider_response_too_large\n');
   });
 
   it('follows diffstat pages up to the total file limit', async () => {
@@ -1369,12 +1388,14 @@ describe('bb', () => {
       providerFetch({
         requests,
         pullRequests: [pullRequestResponse({ headSha: firstHeadSha.slice(0, 12) })],
+        commitHash: firstHeadSha,
         createResponse: commentResponse(21, 'Potential issue'),
       }),
       { body: 'Potential issue' }
     );
 
     expect(result.exitCode).toBe(0);
+    expect(requests.some(request => request.url.includes('/commit/'))).toBe(true);
     expect(requests.at(-1)?.init.method).toBe('POST');
   });
 
@@ -1392,6 +1413,26 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toBe('bb: review_head_changed\n');
+    expect(requests.some(request => request.url.includes('/commit/'))).toBe(false);
+    expect(requests.some(request => request.init.method === 'POST')).toBe(false);
+  });
+
+  it('rejects a short source hash whose full commit differs from the launch head', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        pullRequests: [pullRequestResponse({ headSha: firstHeadSha.slice(0, 12) })],
+        commitHash: changedHeadSha,
+        createResponse: commentResponse(21, 'Potential issue'),
+      }),
+      { body: 'Potential issue' }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: review_head_changed\n');
+    expect(requests.some(request => request.url.includes('/commit/'))).toBe(true);
     expect(requests.some(request => request.init.method === 'POST')).toBe(false);
   });
 

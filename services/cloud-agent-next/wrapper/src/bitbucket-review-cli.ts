@@ -366,6 +366,7 @@ function assertSuccessfulResponse(response: Response): void {
   if (response.status === 403) throw new CliError('access_denied');
   if (response.status === 404) throw new CliError('resource_not_found');
   if (response.status === 429) throw new CliError('rate_limited');
+  if (response.status === 555) throw new CliError('provider_response_too_large');
   if (response.status >= 500) throw new CliError('provider_unavailable');
   if (!response.ok) throw new CliError('provider_request_failed');
 }
@@ -670,9 +671,41 @@ async function createPullRequest(
   });
 }
 
+function commitUrl(repository: TrustedRepository, commitHash: string): string {
+  return `${API_ROOT}/repositories/${encodeURIComponent(repository.workspaceSlug)}/${encodeURIComponent(repository.repositorySlug)}/commit/${encodeURIComponent(commitHash)}`;
+}
+
+const PROVIDER_COMMIT_HASH = /^[0-9a-f]{7,40}$/;
+
+async function assertExpectedHead(
+  fetchFunction: FetchFunction,
+  target: ReviewWriteTarget,
+  pullRequest: Record<string, unknown>,
+  verifiedShortHashes?: Set<string>
+): Promise<void> {
+  const sourceCommit = requiredRecord(requiredRecord(pullRequest, 'source'), 'commit');
+  const sourceHash = requiredString(sourceCommit, 'hash').toLowerCase();
+  if (!PROVIDER_COMMIT_HASH.test(sourceHash)) throw new CliError('invalid_provider_response');
+  if (!target.expectedHeadSha.startsWith(sourceHash)) throw new CliError('review_head_changed');
+  if (sourceHash.length === 40 || verifiedShortHashes?.has(sourceHash)) return;
+
+  const commit = await requestJson(fetchFunction, target, commitUrl(target, sourceHash), {
+    method: 'GET',
+    expectedStatus: 200,
+  });
+  if (!isRecord(commit) || typeof commit.hash !== 'string') {
+    throw new CliError('invalid_provider_response');
+  }
+  if (commit.hash.toLowerCase() !== target.expectedHeadSha) {
+    throw new CliError('review_head_changed');
+  }
+  verifiedShortHashes?.add(sourceHash);
+}
+
 async function assertWritablePullRequest(
   fetchFunction: FetchFunction,
-  target: ReviewWriteTarget
+  target: ReviewWriteTarget,
+  verifiedShortHashes?: Set<string>
 ): Promise<void> {
   const value = await requestJson(fetchFunction, target, pullRequestUrl(target));
   if (!isRecord(value)) throw new CliError('invalid_provider_response');
@@ -690,13 +723,7 @@ async function assertWritablePullRequest(
     target
   );
   if (state !== 'OPEN' || draft) throw new CliError('pull_request_not_writable');
-  const sourceCommit = requiredRecord(requiredRecord(value, 'source'), 'commit');
-  // Bitbucket returns a short source hash here; match it as a prefix of the
-  // full launch SHA rather than requiring an exact 40-character value.
-  const sourceHash = requiredString(sourceCommit, 'hash');
-  if (!/^[0-9a-f]{7,40}$/.test(sourceHash) || !target.expectedHeadSha.startsWith(sourceHash)) {
-    throw new CliError('review_head_changed');
-  }
+  await assertExpectedHead(fetchFunction, target, value, verifiedShortHashes);
 }
 
 function diffRequest(repository: TrustedRepository, accept = 'text/plain'): RequestInit {
@@ -900,7 +927,9 @@ async function listComments(
 
 function diffstatRequestUrl(url: string): string {
   const parsed = new URL(url);
-  parsed.searchParams.set('pagelen', String(DIFFSTAT_REQUEST_PAGE_SIZE));
+  if (!parsed.searchParams.has('pagelen')) {
+    parsed.searchParams.set('pagelen', String(DIFFSTAT_REQUEST_PAGE_SIZE));
+  }
   return parsed.toString();
 }
 
@@ -1245,8 +1274,9 @@ async function createCommentsBatch(
   await listChangedFilePaths(fetchFunction, target);
 
   const comments: unknown[] = [];
+  const verifiedShortHashes = new Set<string>();
   for (const comment of input) {
-    await assertWritablePullRequest(fetchFunction, target);
+    await assertWritablePullRequest(fetchFunction, target, verifiedShortHashes);
     comments.push(
       await requestJson(fetchFunction, target, commentsUrl(target), {
         method: 'POST',

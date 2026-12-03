@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { captureMessage } from '@sentry/nextjs';
 import { checkRateLimit } from '@vercel/firewall';
 import type { Organization, User } from '@kilocode/db/schema';
 import {
@@ -12,8 +13,10 @@ import { createPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-sear
 import { POST } from './route';
 
 jest.mock('@vercel/firewall');
+jest.mock('@sentry/nextjs');
 
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
+const mockCaptureMessage = jest.mocked(captureMessage);
 
 /** The retired production deployment; no longer a client. */
 const PAGES_RETIRED = 'pages';
@@ -23,7 +26,11 @@ const SECRET = 'p'.repeat(40);
 /** The configured pages-dev deployment secret. */
 const DEV_SECRET = 'd'.repeat(40);
 
-function call(body: unknown, secret: string | null = DEV_SECRET) {
+function call(
+  body: unknown,
+  secret: string | null = DEV_SECRET,
+  extraHeaders: Record<string, string> = {}
+) {
   return POST(
     new NextRequest('http://localhost:3000/api/pages-auth/organization-members', {
       method: 'POST',
@@ -31,6 +38,7 @@ function call(body: unknown, secret: string | null = DEV_SECRET) {
       headers: {
         'Content-Type': 'application/json',
         ...(secret === null ? {} : { Authorization: `Bearer ${secret}` }),
+        ...extraHeaders,
       },
     })
   );
@@ -245,6 +253,72 @@ describe('POST /api/pages-auth/organization-members', () => {
 
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+  });
+
+  test('passes only routing headers to checkRateLimit without authorization, cookie, or request', async () => {
+    const response = await call(await searchBody(), DEV_SECRET, {
+      host: 'app.kilo.ai',
+      'x-real-ip': '203.0.113.15',
+      'x-forwarded-for': '203.0.113.15, 10.0.0.2',
+      cookie: 'session=secret-cookie',
+    });
+
+    expect(response.status).toBe(200);
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(2);
+    for (const [, options] of mockCheckRateLimit.mock.calls) {
+      expect(options).not.toHaveProperty('request');
+      expect(options?.headers).toEqual({
+        host: 'app.kilo.ai',
+        'x-real-ip': '203.0.113.15',
+        'x-forwarded-for': '203.0.113.15, 10.0.0.2',
+      });
+      expect(options?.headers).not.toHaveProperty('authorization');
+      expect(options?.headers).not.toHaveProperty('cookie');
+    }
+  });
+
+  test('fails closed with 503 and reports to Sentry when checkRateLimit throws', async () => {
+    mockCheckRateLimit.mockRejectedValueOnce(
+      new Error("Unexpected rate-limit API response status 'pages-member-search-searcher': 500")
+    );
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBeNull();
+    expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'pages-member-search-searcher' request failed",
+      { level: 'error', tags: { source: 'pages_member_search_searcher' } }
+    );
+
+    mockCheckRateLimit
+      .mockResolvedValueOnce({ rateLimited: false })
+      .mockRejectedValueOnce(new Error('network error'));
+
+    const deploymentFailed = await call(await searchBody());
+
+    expect(deploymentFailed.status).toBe(503);
+    expect(deploymentFailed.headers.get('retry-after')).toBeNull();
+    expect(await deploymentFailed.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'pages-member-search-deployment' request failed",
+      { level: 'error', tags: { source: 'pages_member_search_deployment' } }
+    );
+  });
+
+  test('fails closed with 503 without Retry-After when the firewall responds blocked', async () => {
+    mockCheckRateLimit.mockResolvedValueOnce({ rateLimited: true, error: 'blocked' });
+
+    const response = await call(await searchBody());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBeNull();
+    expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'pages-member-search-searcher' could not be evaluated",
+      { level: 'error', tags: { source: 'pages_member_search_searcher' } }
+    );
   });
 
   test('spends no rate limit on an invalid proof', async () => {

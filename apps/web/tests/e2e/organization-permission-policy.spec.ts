@@ -405,6 +405,14 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await submit.click();
       await expect(dialog).toBeHidden();
       await expect(json).toHaveValue(original);
+      const reviewHeading = editor.getByRole('heading', { name: 'Import into All OS' });
+      await expect(reviewHeading).toBeFocused();
+
+      await openPaste();
+      await button(dialog, 'Cancel').click();
+      await expect(importButton).toBeFocused();
+      await expect(reviewHeading).toBeVisible();
+
       const destination = editor.getByRole('combobox', { name: 'Import destination' });
       await destination.click();
       await page.getByRole('option', { name: 'Windows', exact: true }).click();
@@ -482,6 +490,8 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           mimeType: 'application/json',
           buffer: Buffer.from(contents),
         });
+        const reviewHeading = editor.getByRole('heading', { name: /^Import into / });
+        await expect(reviewHeading).toBeFocused();
         const destination = editor.getByRole('combobox', {
           name: 'Import destination',
           exact: true,

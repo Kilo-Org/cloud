@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronRight, ClipboardPaste, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -57,6 +57,8 @@ export function AgentPermissionsEditor({
   const id = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const importButton = useRef<HTMLButtonElement>(null);
+  const importReviewHeading = useRef<HTMLHeadingElement>(null);
+  const focusReviewOnPasteClose = useRef(false);
   const [metadata] = useState<PermissionDraftMetadata>(() => ({
     ruleIdentities: new WeakMap(),
     implicitShellProfiles: new WeakMap(),
@@ -75,6 +77,10 @@ export function AgentPermissionsEditor({
     name: string;
     rules: Extract<ReturnType<typeof parseKiloPermissions>, { ok: true }>['value'];
   } | null>(null);
+
+  useEffect(() => {
+    if (pending && !focusReviewOnPasteClose.current) importReviewHeading.current?.focus();
+  }, [pending]);
 
   function changeView(view: string) {
     if (view === 'json' && draft.view === 'rules') {
@@ -202,7 +208,9 @@ export function AgentPermissionsEditor({
             aria-label="Import permissions options"
             className="z-[70] p-1"
             onCloseAutoFocus={event => {
-              if (pasteOpen) event.preventDefault();
+              if (pasteOpen || document.activeElement === importReviewHeading.current) {
+                event.preventDefault();
+              }
             }}
           >
             {[
@@ -248,7 +256,9 @@ export function AgentPermissionsEditor({
           overlayClassName="z-[70]"
           onCloseAutoFocus={event => {
             event.preventDefault();
-            importButton.current?.focus();
+            const target = focusReviewOnPasteClose.current ? importReviewHeading : importButton;
+            focusReviewOnPasteClose.current = false;
+            target.current?.focus();
           }}
         >
           <DialogHeader>
@@ -272,7 +282,10 @@ export function AgentPermissionsEditor({
               }
               const error = stageImport(pasteText, 'Pasted configuration');
               if (error) setPasteError(error);
-              else changePasteOpen(false);
+              else {
+                focusReviewOnPasteClose.current = true;
+                changePasteOpen(false);
+              }
             }}
           >
             <div className="grid gap-1.5">
@@ -318,7 +331,12 @@ export function AgentPermissionsEditor({
           aria-labelledby={`${id}-import-title`}
           className="bg-muted/30 mt-3 grid gap-2 rounded-md border p-3"
         >
-          <h3 id={`${id}-import-title`} className="type-body font-medium" aria-live="polite">
+          <h3
+            ref={importReviewHeading}
+            id={`${id}-import-title`}
+            tabIndex={-1}
+            className="type-body rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             Import into {permissionScopeLabels[importScope]}
           </h3>
           <p className="type-label text-muted-foreground wrap-anywhere">

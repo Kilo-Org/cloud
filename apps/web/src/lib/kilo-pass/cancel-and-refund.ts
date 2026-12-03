@@ -8,7 +8,8 @@ import {
   kilocode_users,
   user_admin_notes,
 } from '@kilocode/db/schema';
-import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
+import type { db as defaultDb, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
@@ -182,7 +183,7 @@ export async function cancelAndRefundKiloPassForUser({
   // a concurrent block landing between the read above and the update here does
   // not get misreported as our own block.
   let didBlock = false;
-  const balanceResetAmountUsd = await db.transaction(async tx => {
+  const settleCancellation = async (tx: DrizzleTransaction) => {
     const endedAt = new Date().toISOString();
     await tx
       .update(kilo_pass_subscriptions)
@@ -240,7 +241,8 @@ export async function cancelAndRefundKiloPassForUser({
     });
 
     return balanceReset;
-  });
+  };
+  const balanceResetAmountUsd = await withWebAuthorityWriter(settleCancellation, { database: db });
 
   return {
     status: refundLatestPayment ? 'cancelled_and_refunded' : 'cancelled',

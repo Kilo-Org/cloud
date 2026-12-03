@@ -321,6 +321,16 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
+      const utsPrepareBearer = ctx.utsPrepareBearer;
+      if (
+        utsPrepareBearer !== undefined &&
+        ctx.utsSessionReaderOrganizationId !== input.kilocodeOrganizationId
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
       if (
         ctx.botWorkGrant &&
         (input.autoInitiate === true ||
@@ -380,6 +390,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
         authToken: ctx.authToken,
         botId: ctx.botId,
         cloudAgentAuthority: ctx.cloudAgentAuthority,
+        utsPrepareBearer,
         botWorkGrant: ctx.botWorkGrant,
         ...(sidebarAdmission === null ? {} : { sidebarAdmission }),
       };

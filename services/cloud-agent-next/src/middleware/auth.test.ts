@@ -1319,6 +1319,42 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     }
   );
 
+  it('lets a write grant prepare a session and no read grant, without the write bearer', async () => {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c =>
+      c.json({
+        userId: c.get('userId'),
+        write: c.get('utsWriteBearer') !== undefined,
+        prepare: c.get('utsPrepareBearer') !== undefined,
+      })
+    );
+    const ask = async (token: string) =>
+      app.request(
+        '/trpc/prepareSession',
+        { method: 'POST', headers: { authorization: `Bearer ${token}` } },
+        {
+          NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+          HYPERDRIVE: { connectionString: 'postgres://fixture' },
+          USER_BEARER_ACCEPT: 'legacy-and-uts',
+          UTS_KILO_API_WRITE_ACCEPT: 'true',
+          ENVIRONMENT: 'development',
+          UTS_FEED: (await fixture).feed,
+        } as Env,
+        { waitUntil: () => {}, props: {}, passThroughOnException() {} }
+      );
+
+    const write = await ask(await mint(writeClaims));
+    expect(write.status).toBe(200);
+    expect(await write.json()).toEqual({
+      userId: writeClaims.sub,
+      write: false,
+      prepare: true,
+    });
+
+    expect((await ask(await mint())).status).toBe(403);
+  });
+
   it('lets a write grant use the model lookup but not preparation history', async () => {
     const write = await mint(writeClaims);
     expect((await request(write, { path: '/trpc/getSession' })).status).toBe(200);

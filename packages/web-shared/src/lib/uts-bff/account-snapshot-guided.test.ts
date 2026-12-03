@@ -15,7 +15,7 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadGuidedUtsAccountSnapshot, loadUtsAccountSnapshot } from './account-snapshot';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
-import { advanceUserAuthorityVersion } from './web-authority-outbox';
+import { advanceUserAuthorityVersion, withWebAuthorityWriter } from './web-authority-outbox';
 
 it('refuses another Web account’s matching Claude subject but not a different registration’s subject', async () => {
   const moving = await insertTestUser({ google_user_email: 'moving-claude@example.test' });
@@ -77,7 +77,7 @@ it('uses the canonical authority version and refuses an outstanding mailbox corr
   });
   try {
     const before = await loadGuidedUtsAccountSnapshot(user.id, { replacements: [] });
-    await db.transaction(tx => advanceUserAuthorityVersion(tx, user.id));
+    await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
     const after = await loadGuidedUtsAccountSnapshot(user.id, { replacements: [] });
     if (before.outcome !== 'snapshot' || after.outcome !== 'snapshot')
       throw new Error('Missing the eligible guided snapshot');

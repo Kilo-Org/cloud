@@ -97,6 +97,7 @@ const MetadataIdentitySchema = z
 const MetadataAuthSchema = z
   .object({
     kiloSessionId: z.string().optional(),
+    runtimeCredentialKind: z.literal('uts-inference').optional(),
     /**
      * The session's Kilo credential. For a runtime-authorized session it is the
      * combined runtime token, or the `kilo-api` token beside `runtimeTokens`.

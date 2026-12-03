@@ -21,11 +21,7 @@ import {
   type ClaudeBillingOwner,
 } from './store';
 import { resolveConnectionConnector } from '../connector';
-import {
-  getAuthoritativeClaudeBillingState,
-  ClaudeBillingPayerStateParseError,
-  type ClaudeBillingPayerState,
-} from './payer-state';
+import { getClaudeBillingPayerState, type ClaudeBillingPayerState } from './payer-state';
 import { getClaudeOperatorToken, isClaudeOperatorConfigured } from './operator';
 import { CLAUDE_BILLING_PROVIDER_ID } from './provider-id';
 
@@ -145,7 +141,7 @@ export async function resolveClaudeBillingModel(requestedModel: string): Promise
 /**
  * Whether the owner's Claude link takes requests for Claude models, read from the replica: a
  * connected link serves them and a link that cannot bill fails them, so neither lets another payer
- * serve them. Routing reads the authoritative state; this suits checks made before routing.
+ * serve them. Routing reads the full payer state; this suits checks made before routing.
  */
 export async function claudeBillingLinkTakesRequests(
   input: Pick<ClaudeBillingRoutingInput, 'userId' | 'organizationId'>
@@ -232,14 +228,9 @@ export async function checkClaudeBilling(
 
   let connection: ClaudeBillingPayerState | null;
   try {
-    connection = await getAuthoritativeClaudeBillingState(owner);
-  } catch (error) {
-    if (error instanceof ClaudeBillingPayerStateParseError) {
-      return {
-        kind: 'unavailable',
-        message: `Your Claude link cannot be checked right now. This usually clears after a short wait, and an owner or admin can check the link at any time. ${MANAGE_CONNECTION_POINTER}`,
-      };
-    }
+    connection = await getClaudeBillingPayerState(owner);
+  } catch {
+    // A failed read is never "no link": that would switch payer.
     return {
       kind: 'unavailable',
       message: `We could not check your Claude link. Try again. ${MANAGE_CONNECTION_POINTER}`,

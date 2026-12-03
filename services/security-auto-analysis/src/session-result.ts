@@ -7,7 +7,6 @@ import {
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { z } from 'zod';
-import { isLegacyRestartProof } from './callback-credential.js';
 import { generateInternalServiceToken } from './token.js';
 
 const SessionSnapshotSchema = z.object({
@@ -71,7 +70,6 @@ type AnalysisResultTarget = {
 };
 
 type AnalysisResultEnv = {
-  SECURITY_ANALYSIS_RESULT_READ_AUTH?: string;
   SESSION_INGEST_WORKER_URL: string;
 } & Pick<WebInternalAuthEnv, 'STS'>;
 
@@ -90,10 +88,7 @@ export async function fetchAnalysisResult(
   useScopedResult: boolean,
   fetchLegacy: () => Promise<string | null>
 ): Promise<AnalysisResultRead> {
-  const mode = env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
-  if (mode === undefined || mode === '' || mode === 'legacy') return fetchLegacy();
-  if (mode !== 'sts') return { kind: 'refused' };
-  if (!useScopedResult || isLegacyRestartProof(target.claim)) return fetchLegacy();
+  if (!useScopedResult) return fetchLegacy();
   if (!z.uuidv4().safeParse(target.claim).success) return { kind: 'refused' };
   return fetchScopedAnalysisResult(env, target);
 }
@@ -122,7 +117,7 @@ async function fetchScopedAnalysisResult(
       method: 'POST',
       headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(target),
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     }
   );

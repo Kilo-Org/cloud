@@ -204,6 +204,15 @@ const EXPECTED: Expected[] = [
     ],
     carveOut: false,
   },
+  {
+    workload: 'ci-uts-migrate',
+    stsEnvironment: 'production',
+    environment: 'uts-production-migrations',
+    workflow: 'uts-production-migrations.yml',
+    events: ['workflow_dispatch'],
+    secrets: ['UTS_MIGRATION_DB_PASSWORD'],
+    carveOut: false,
+  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */
@@ -222,6 +231,7 @@ const GITHUB_ENVIRONMENTS = [
   'cloud-agent-e2e',
   'cloud-agent-runtime-publication',
   'deploy-pages-dev',
+  'uts-production-migrations',
   'copilot',
   'scheduled-deploy-production',
   undefined,

@@ -12,6 +12,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { authorize, exchange, type AuthEnv } from './auth';
+import { stsBinding } from '../test/sts-fixture';
 
 const NEXTAUTH_SECRET = 'synthetic-nextauth-secret-0123456789abcdef';
 const GRANT_SECRET = 'synthetic-session-sync-secret-0123456789abcdef';
@@ -25,8 +26,7 @@ const UNREACHABLE_DATABASE = 'postgresql://synthetic:synthetic@127.0.0.1:1/none'
 
 function env(overrides: Partial<AuthEnv> = {}): AuthEnv {
   return {
-    NEXTAUTH_SECRET,
-    SESSION_SYNC_SECRET: GRANT_SECRET,
+    STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString: UNREACHABLE_DATABASE } as Hyperdrive,
     ENVIRONMENT: 'development',
     ...overrides,
@@ -168,30 +168,13 @@ describe('authorize', () => {
   it('reports a weak or missing grant secret as unavailable, not invalid', async () => {
     const token = await grant({}, { secret: 'short' });
     expect(
-      await errorCode(await authorize(dataRequest(token), env({ SESSION_SYNC_SECRET: 'short' })))
+      await errorCode(
+        await authorize(
+          dataRequest(token),
+          env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })
+        )
+      )
     ).toEqual({ status: 503, code: 'auth_unavailable' });
-  });
-
-  it('retries a failed secret fetch and caches only the resolved value', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const get = vi
-      .fn<() => Promise<string>>()
-      .mockRejectedValueOnce(new Error('secret store unavailable'))
-      .mockResolvedValue(GRANT_SECRET);
-    const bindingEnv = env({ SESSION_SYNC_SECRET: { get } });
-    const token = await grant();
-
-    expect(await errorCode(await authorize(dataRequest(token), bindingEnv))).toEqual({
-      status: 503,
-      code: 'auth_unavailable',
-    });
-    await expect(authorize(dataRequest(token), bindingEnv)).resolves.toMatchObject({
-      userID: USER,
-    });
-    await expect(authorize(dataRequest(token), bindingEnv)).resolves.toMatchObject({
-      userID: USER,
-    });
-    expect(get).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -419,7 +402,7 @@ describe('exchange', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const response = await exchange(
       exchangeRequest(await legacyApiToken()),
-      env({ SESSION_SYNC_SECRET: 'short' })
+      env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })
     );
     expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
   });
@@ -438,6 +421,96 @@ it('limits a verified exchange account before SQL and supplies retry instruction
   expect(response.headers.get('Retry-After')).toBe('60');
   expect(await response.json()).toMatchObject({
     error: { code: 'rate_limited', retryAt: expect.any(Number) },
+  });
+});
+
+describe('authorize with a UTS access token', () => {
+  const SCOPE = 'session-sync:grants.exchange';
+  const gate = createUtsUserGate({
+    audience: 'session-sync',
+    resourceOriginOf: () => 'https://session-sync.kiloapps.io',
+    routes: {
+      exchange: { scope: SCOPE, requiresSession: true, org: 'forbidden' },
+      organizationExchange: { scope: SCOPE, requiresSession: true, org: 'required' },
+    },
+    scopeRegistry: fixtureScopeRegistry({ [SCOPE]: { allowedClients: [FIXTURE_CLIENT] } }),
+  });
+  const fixture = createUtsFixture();
+
+  async function utsAuthorize(
+    claims: Partial<FixtureClaims> = {},
+    overrides: Partial<AuthEnv> = {}
+  ) {
+    const { feed, mint } = await fixture;
+    const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER, ...claims });
+    const pending: Promise<unknown>[] = [];
+    const result = await authorize(
+      dataRequest(token),
+      env({
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_SESSION_SYNC_ENABLED: 'true',
+        UTS_FEED: feed,
+        ...overrides,
+      }),
+      { waitUntil: promise => void pending.push(promise) },
+      gate
+    );
+    await Promise.allSettled(pending);
+    return result;
+  }
+
+  it('fails closed if the local account database cannot confirm access', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await errorCode(await utsAuthorize())).toEqual({
+      status: 503,
+      code: 'auth_unavailable',
+    });
+  });
+
+  it('keeps direct UTS admission off until explicitly enabled', async () => {
+    expect(
+      await errorCode(await utsAuthorize({}, { UTS_SESSION_SYNC_ENABLED: undefined }))
+    ).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+  });
+
+  it('refuses a revoked device session and a token without one', async () => {
+    expect(await errorCode(await utsAuthorize({ sid: FIXTURE_REVOKED_SESSION }))).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+    expect(await errorCode(await utsAuthorize({ sid: undefined }))).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+  });
+
+  it('never falls back between bearer families', async () => {
+    // Direct admission requires the original UTS family in uts-only mode.
+    expect(
+      await errorCode(
+        await authorize(
+          dataRequest(await grant()),
+          env({ USER_BEARER_ACCEPT: 'uts-only', UTS_SESSION_SYNC_ENABLED: 'true' }),
+          undefined,
+          gate
+        )
+      )
+    ).toEqual({ status: 401, code: 'invalid_grant' });
+    // A UTS token is refused in legacy-only mode.
+    expect(await errorCode(await utsAuthorize({}, { USER_BEARER_ACCEPT: undefined }))).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+  });
+
+  it('requires a bearer', async () => {
+    expect(await errorCode(await authorize(dataRequest(), env()))).toEqual({
+      status: 401,
+      code: 'unauthenticated',
+    });
   });
 });
 
@@ -561,7 +634,7 @@ describe('exchange with a UTS access token', () => {
       const { calls } = await fixture;
       const feedCallsBefore = { ...calls };
       const secret = {
-        get: vi.fn(async (): Promise<string> => {
+        getBundle: vi.fn(async (): Promise<never> => {
           throw new Error('a missing bearer read a secret');
         }),
       };
@@ -570,8 +643,7 @@ describe('exchange with a UTS access token', () => {
       const response = await exchange(
         request,
         env({
-          NEXTAUTH_SECRET: secret,
-          SESSION_SYNC_SECRET: secret,
+          STS: secret as unknown as AuthEnv['STS'],
           EXCHANGE_IP_LIMITER: { limit },
           ...overrides,
         }),
@@ -580,7 +652,7 @@ describe('exchange with a UTS access token', () => {
       );
       expect(limit).toHaveBeenCalledWith({ key: 'local' });
       expect(request.bodyUsed).toBe(false);
-      expect(secret.get).not.toHaveBeenCalled();
+      expect(secret.getBundle).not.toHaveBeenCalled();
       expect(calls).toEqual(feedCallsBefore);
       return response;
     }

@@ -4,6 +4,7 @@ import { experimental_readRawConfig } from 'wrangler';
 import {
   readCloudAgentNextSecret,
   readCloudAgentNextStoreSecret,
+  secretsSource,
   type CloudAgentNextSecretName,
   type CloudAgentNextSecretsEnv,
   type CloudAgentNextStoreSecretName,
@@ -169,7 +170,10 @@ describe('the secrets copier table for cloud-agent-next', () => {
     }
 
     const { config } = readWorkerConfig(CONFIG_PATH);
-    expect(['sts', 'secrets-store']).toContain(config.vars?.SECRETS_SOURCE);
+    // Production admits only STS: the top-level profile has no source selector.
+    expect(config.vars?.ENVIRONMENT).toBe('production');
+    expect(config.vars).not.toHaveProperty('SECRETS_SOURCE');
+    expect(secretsSource({ ENVIRONMENT: 'production' })).toBe('sts');
     const sts = (config.services ?? []).find(service => service.binding === 'STS');
     expect(sts?.service, WORKLOAD).toBe('sts');
     expect(sts?.entrypoint, WORKLOAD).toBe('SecretsBroker');

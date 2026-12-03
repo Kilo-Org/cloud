@@ -34,9 +34,10 @@ The dismiss consumer is isolated from scheduled sync occupancy. The sync consume
 
 ## Secrets source
 
-The hourly notification sweep sends `INTERNAL_API_SECRET` as `X-Internal-Secret` when dispatch is
-enabled and `WEB_INTERNAL_AUTH` is unset or `legacy`. With `WEB_INTERNAL_AUTH=sts` the sweep sends
-a scoped `web:security-notifications.dispatch` token instead and reads no shared secret.
+The two internal command routes require scoped STS tokens from Web. The hourly notification sweep
+is independent: it sends `INTERNAL_API_SECRET` as `X-Internal-Secret` when dispatch is enabled and
+`WEB_INTERNAL_AUTH` is unset or `legacy`. With `WEB_INTERNAL_AUTH=sts` the sweep sends a scoped
+`web:security-notifications.dispatch` token instead and reads no shared secret.
 
 Production reads `INTERNAL_API_SECRET` only from STS and never falls back to Secrets Store. Raw
 `env.dev` keeps its existing Secrets Store binding; the isolated local stack keeps its local STS

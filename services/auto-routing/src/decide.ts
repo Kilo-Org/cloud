@@ -452,7 +452,12 @@ export async function runDecision(
       requestedModel: target.requestedModel,
     };
     try {
-      const classifier = await classifyNormalizedInput(c.env, payload.input, classifierModel);
+      const classifier = await classifyNormalizedInput(
+        c.env,
+        payload.input,
+        classifierModel,
+        c.executionCtx
+      );
       c.executionCtx.waitUntil(
         recordClassifierUsage(c.env, payload, identity, classifier.cost, usageCreatedAt)
       );

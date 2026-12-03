@@ -285,7 +285,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'cloudflare-model-eval-ingest': {
     group: 'observability',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts'],
     dir: 'services/model-eval-ingest',
   },
   'latency-ingest': {
@@ -609,6 +609,8 @@ function aiGatewayPort(): number {
 
 function buildServiceDefs(): ServiceDef[] {
   const repoRoot = REPO_ROOT;
+  const o11yPort = readWranglerPort(path.join(repoRoot, 'services/o11y')) + portOffset;
+  const o11yOrigin = `http://localhost:${o11yPort}`;
   const defs: ServiceDef[] = [];
 
   for (const [name, meta] of Object.entries(serviceMeta)) {
@@ -666,10 +668,17 @@ function buildServiceDefs(): ServiceDef[] {
           `AI_GATEWAY_URL=http://localhost:${aiGatewayPort()}`,
           `STS_URL=${stsOrigin}`,
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
+          `O11Y_SERVICE_URL=${o11yOrigin}`,
+          'O11Y_ALERTING_SENDER_AUTH=sts',
+          'O11Y_API_METRICS_SENDER_AUTH=sts',
           'SESSION_INGEST_READ_TOKEN_ISSUER=uts',
           'SESSION_INGEST_SHARE_TOKEN_ISSUER=uts',
           'KILO_CHAT_TOKEN_ISSUER=uts',
           'USER_DATA_EXPORT_SENDER_AUTH=sts',
+          'MODEL_EVAL_INGEST_SENDER_AUTH=sts',
+          'SECURITY_AUTO_ANALYSIS_SENDER_AUTH=sts',
+          'SECURITY_SYNC_SENDER_AUTH=sts',
+          'SESSION_SYNC_SENDER_AUTH=sts',
           'USER_DATA_EXPORT_READY_RECEIVER_AUTH=sts',
           'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
           'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
@@ -704,6 +713,8 @@ function buildServiceDefs(): ServiceDef[] {
           `AI_GATEWAY_WEB_PORT=${nextjsTargetPort}`,
           `STS_URL=${stsOrigin}`,
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
+          `O11Y_SERVICE_URL=${o11yOrigin}`,
+          'O11Y_API_METRICS_SENDER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=ai-gateway',
           'pnpm',
           'run',
@@ -977,8 +988,10 @@ function buildServiceDefs(): ServiceDef[] {
     }
 
     // Worker — read port from wrangler.jsonc
-    const basePort = readWranglerPort(path.join(repoRoot, dir));
-    const port = basePort + portOffset;
+    const port =
+      name === 'cloudflare-o11y'
+        ? o11yPort
+        : readWranglerPort(path.join(repoRoot, dir)) + portOffset;
     const inspectorPort = port + 10000;
 
     const command = [
@@ -992,6 +1005,7 @@ function buildServiceDefs(): ServiceDef[] {
       String(inspectorPort),
       '--ip',
       '0.0.0.0',
+      ...(name === 'cloudflare-o11y' ? ['--var', `STS_RESOURCE_ORIGIN:${o11yOrigin}`] : []),
     ];
 
     defs.push({

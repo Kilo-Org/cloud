@@ -1,6 +1,10 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import { UTS_SCOPE_REGISTRY, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+  UTS_SCOPE_REGISTRY,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -15,6 +19,7 @@ import {
 import { IdentityStore } from '../../src/db/client';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
+import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
 import {
   TestDatabase,
   insertAccount,
@@ -35,6 +40,7 @@ let owner: pg.Client;
 let sessions: WebSessionStore;
 let grants: GrantStore;
 let subjects: SubjectStore;
+let tickets: TicketStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -43,6 +49,7 @@ beforeAll(async () => {
   sessions = identityStoreWebSessions(new IdentityStore(app));
   grants = identityStoreGrants(new IdentityStore(app));
   subjects = identityStoreSubjects(new IdentityStore(app));
+  tickets = identityStoreTickets(new IdentityStore(app));
 });
 afterAll(() => db.drop());
 
@@ -553,6 +560,20 @@ describe('read and token', () => {
     });
   });
 
+  it('audits a full 60-second lifetime for each scoped personal runtime control', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    for (const scope of Object.values(PERSONAL_RUNTIME_CONTROL_SCOPES)) {
+      expect(
+        await sessions.mint({ ...handleInput(handle), scope, stepUp: false, orgId: null })
+      ).toMatchObject({ outcome: 'issued', sessionId, scopes: [scope] });
+      expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
+        scopes: [scope],
+        tokenLifetimeSeconds: ['60'],
+        tokenLifetimeCapSeconds: ['60'],
+      });
+    }
+  });
+
   it('caps the idle refresh and mint deadline at the absolute expiry', async () => {
     const { accountId, sessionId, handle } = await webSession();
     const { rows } = await owner.query<{ expires_at: Date }>(
@@ -648,6 +669,155 @@ describe('read and token', () => {
   });
 });
 
+describe('browser-session tickets', () => {
+  const SCOPE = 'cloud-agent-next:stream';
+  const AUDIENCE = 'cloud-agent-stream';
+  const RESOURCE = 'stream:session-1';
+
+  const issue = (
+    handle: string,
+    overrides: { ticket?: string; assertion?: JtiUse; orgId?: string | null } = {}
+  ) =>
+    sessions.issueTicket({
+      ...handleInput(handle),
+      ...(overrides.assertion === undefined ? {} : { assertion: overrides.assertion }),
+      ticketHash: sha256(overrides.ticket ?? token()),
+      purpose: 'stream',
+      audience: AUDIENCE,
+      resource: RESOURCE,
+      scope: SCOPE,
+      orgId: overrides.orgId ?? null,
+    });
+
+  it('mints from the live session, redeems once with the session id as sid, and stores no grant', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const ticket = token();
+    expect(await issue(handle, { ticket })).toMatchObject({ outcome: 'issued' });
+    const row = await owner.query(
+      'SELECT grant_id, web_session_id, client_id, purpose, audience, resource FROM uts.tickets WHERE ticket_hash = $1',
+      [sha256(ticket)]
+    );
+    expect(row.rows).toEqual([
+      {
+        grant_id: null,
+        web_session_id: sessionId,
+        client_id: 'kilo-web',
+        purpose: 'stream',
+        audience: AUDIENCE,
+        resource: RESOURCE,
+      },
+    ]);
+    expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
+      grantType: 'browser_session',
+      sessionId,
+    });
+
+    expect(await tickets.redeem(environment, sha256(ticket), AUDIENCE, 'stream', RESOURCE)).toEqual(
+      {
+        outcome: 'redeemed',
+        accountId,
+        purpose: 'stream',
+        resource: RESOURCE,
+        orgId: null,
+        grantId: sessionId,
+        clientId: 'kilo-web',
+      }
+    );
+    expect(await tickets.redeem(environment, sha256(ticket), AUDIENCE, 'stream', RESOURCE)).toEqual(
+      { outcome: 'unknown' }
+    );
+  });
+
+  it('leaves the ticket usable when a redeemer names another purpose or resource', async () => {
+    const { handle } = await webSession();
+    const ticket = token();
+    await issue(handle, { ticket });
+    for (const [purpose, resource] of [
+      ['terminal', RESOURCE],
+      ['stream', 'stream:another'],
+    ] as const) {
+      expect(
+        await tickets.redeem(environment, sha256(ticket), AUDIENCE, purpose, resource)
+      ).toEqual({ outcome: 'unknown' });
+    }
+    expect(
+      await tickets.redeem(environment, sha256(ticket), AUDIENCE, 'stream', RESOURCE)
+    ).toMatchObject({ outcome: 'redeemed' });
+  });
+
+  it('caps the ticket at the session deadlines and never moves its idle clock', async () => {
+    const { sessionId, handle } = await webSession();
+    await owner.query(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+         idle_expires_at = now() + interval '30 seconds' WHERE id = $1`,
+      [sessionId]
+    );
+    const before = await sessionRow(sessionId);
+    const ticket = token();
+    const issued = await issue(handle, { ticket });
+    if (issued.outcome !== 'issued') throw new Error('expected a ticket');
+    const ttl = issued.expiresAt.getTime() - Date.now();
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(30_000);
+    expect(await sessionRow(sessionId)).toEqual(before);
+    const stored = await owner.query('SELECT expires_at FROM uts.tickets WHERE ticket_hash = $1', [
+      sha256(ticket),
+    ]);
+    expect(stored.rows[0].expires_at).toEqual(issued.expiresAt);
+  });
+
+  it('refuses an ended session, a replaced handle and a replayed assertion', async () => {
+    const ended = await webSession();
+    const endedTicket = token();
+    await issue(ended.handle, { ticket: endedTicket });
+    await sessions.end(handleInput(ended.handle));
+    expect(
+      await tickets.redeem(environment, sha256(endedTicket), AUDIENCE, 'stream', RESOURCE)
+    ).toEqual({ outcome: 'unknown' });
+
+    const replayed = await webSession();
+    const assertionUse = assertion();
+    expect(await issue(replayed.handle, { assertion: assertionUse })).toMatchObject({
+      outcome: 'issued',
+    });
+    expect(await issue(replayed.handle, { assertion: assertionUse })).toEqual({
+      outcome: 'assertion_replay',
+    });
+    expect(await issue(token())).toEqual({ outcome: 'invalid_session' });
+  });
+
+  it('keeps the organization rule: a member mints and redeems, a non-member is refused', async () => {
+    const { accountId, handle } = await webSession();
+    const other = await webSession();
+    const orgId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    const memberTicket = token();
+    expect(await issue(handle, { ticket: memberTicket, orgId })).toMatchObject({
+      outcome: 'issued',
+    });
+    expect(
+      await tickets.redeem(environment, sha256(memberTicket), AUDIENCE, 'stream', RESOURCE)
+    ).toMatchObject({ outcome: 'redeemed', orgId });
+
+    expect(await issue(handle, { orgId: randomUUID() })).toEqual({ outcome: 'org_denied' });
+    expect(await issue(other.handle, { orgId })).toEqual({ outcome: 'org_denied' });
+
+    const removedTicket = token();
+    await issue(handle, { ticket: removedTicket, orgId });
+    await owner.query('SELECT * FROM uts.remove_org_member($1, $2, $3, 2)', [
+      environment,
+      orgId,
+      accountId,
+    ]);
+    expect(
+      await tickets.redeem(environment, sha256(removedTicket), AUDIENCE, 'stream', RESOURCE)
+    ).toEqual({ outcome: 'unknown' });
+  });
+});
+
 describe('an organization-bound token from the browser session', () => {
   const ORG_SCOPE = 'git-token-service:bitbucket.repositories.read';
   /** `ai-attribution:identity.read` allows owners and members only (`uts.scope_org_roles`). */
@@ -687,6 +857,22 @@ describe('an organization-bound token from the browser session', () => {
       org: orgId,
     });
   });
+
+  it.each(['cloud-agent-next:allocation-offers.read', 'cloud-agent-next:org-message-result.read'])(
+    'issues %s to a target member only',
+    async scope => {
+      const { accountId, sessionId, handle } = await webSession();
+      const orgId = await joinOrg(accountId, 'member');
+      expect(await mint(handle, scope, orgId)).toMatchObject({
+        outcome: 'issued',
+        sessionId,
+        orgId,
+        orgRole: 'member',
+        scopes: [scope],
+      });
+      expect((await mint(handle, scope, randomUUID())).outcome).toBe('org_denied');
+    }
+  );
 
   it('refuses a non-member, and a member of another account, and writes no audit row', async () => {
     const { accountId, handle } = await webSession();
@@ -978,6 +1164,25 @@ describe('legacy bridge', () => {
       amr: ['legacy_session', 'sso'],
       session: { sso: { connection: 'conn_bridge', organization: 'org_bridge' } },
     });
+  });
+
+  it('refuses a legacy SSO handle before recording a successful runtime control mint', async () => {
+    const accountId = await insertAccount(owner);
+    const handle = token();
+    const result = await bridge(accountId, {
+      handleHash: sha256(handle),
+      sso: { connection: 'conn_bridge', organization: 'org_bridge' },
+    });
+    expect(result).toMatchObject({ outcome: 'issued', amr: ['legacy_session', 'sso'] });
+    const before = await auditRows(accountId);
+    const answer = await sessions.mint({
+      ...handleInput(handle),
+      scope: PERSONAL_RUNTIME_CONTROL_SCOPES.answerPermission,
+      stepUp: false,
+      orgId: null,
+    });
+    expect(answer).toEqual({ outcome: 'invalid_session' });
+    expect(await auditRows(accountId)).toEqual(before);
   });
 
   it('refuses an unknown or blocked account, a replayed subject token and a revoked subject', async () => {

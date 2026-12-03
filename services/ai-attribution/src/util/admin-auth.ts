@@ -8,7 +8,7 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import { logger } from './logger';
-import { compareAdmittedSecret, readAiAttributionSecret, requestContext } from '../secrets';
+import { readAiAttributionSecret, requestContext } from '../secrets';
 import type { HonoContext } from '../ai-attribution.worker';
 import {
   ADMIN_SECRET_HEADER,
@@ -33,9 +33,9 @@ export function validateAdminSecret(
 }
 
 /**
- * The pre-phase-4 check, unchanged: the shared secret in `X-Admin-Secret`, read from the source
- * `SECRETS_SOURCE` selects. Still run for a route with no STS contract and, in the legacy modes,
- * for every admin request.
+ * The pre-phase-4 check, unchanged: the shared secret in `X-Admin-Secret`, read from the STS
+ * bundle. Still run for a route with no STS contract and, in the legacy modes, for every admin
+ * request.
  */
 async function legacyAdminCheck(c: Context<HonoContext>) {
   const secretHeader = c.req.header(ADMIN_SECRET_HEADER);
@@ -48,7 +48,6 @@ async function legacyAdminCheck(c: Context<HonoContext>) {
     logger.warn('Admin authentication failed', { error: result.error });
     return c.json({ success: false, error: result.error }, 401);
   }
-  compareAdmittedSecret(c.env, ctx, 'AI_ATTRIBUTION_ADMIN_SECRET', expectedSecret);
 
   logger.info('Admin request authenticated');
   observeInternalAuth(

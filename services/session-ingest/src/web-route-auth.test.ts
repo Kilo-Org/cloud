@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import { clearSecretCacheForTest, signModernKiloToken } from '@kilocode/worker-utils';
@@ -10,6 +11,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { app } from './app';
 import { getUserConnectionDO, type UserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionAccessCacheDO, type SessionAccessCacheDO } from './dos/SessionAccessCacheDO';
+import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
 
 vi.mock('cloudflare:workers', () => ({
@@ -36,14 +38,15 @@ const activeSession = { id: SESSION_ID, title: 'Heartbeat title' };
 const overlay = { session_id: SESSION_ID, title: 'Persisted title' };
 const getActiveSessions = vi.fn(async () => [{ ...activeSession }]);
 const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
+const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const sessionAccess = vi.fn();
 const invalidateOrganization = vi.fn();
 const secretRead = vi.fn(async () => fixtureKey);
-const serviceSecretRead = vi.fn(async () => {
-  throw new Error('unexpected shared-secret read');
-});
 
 let signer: TestSigner;
+let utsFixture: UtsFixture;
+let utsRenameBearer: string;
 let userBearer: string;
 let accountBlocked: boolean;
 let authorizedSessions: object[];
@@ -66,6 +69,13 @@ beforeAll(async () => {
     credentialExchange: false,
   });
   userBearer = `Bearer ${token}`;
+  utsFixture = await createUtsFixture('development');
+  utsRenameBearer = `Bearer ${await utsFixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.rename-notify',
+    client_id: 'kilo-web',
+    sub: USER_ID,
+  })}`;
 });
 
 const dialect = new PgDialect();
@@ -95,6 +105,10 @@ beforeEach(() => {
           };
         }
         expect(table).toBe(cli_sessions_v2);
+        if ('organizationId' in columns && !('kiloSessionId' in columns)) {
+          // The rename cutover's primary tenant read.
+          return { where: () => ({ limit: async () => authorizedSessions }) };
+        }
         if ('title' in columns) {
           return {
             where: async (predicate: SQL) => {
@@ -106,10 +120,9 @@ beforeEach(() => {
         const query = {
           leftJoin: () => query,
           where: (predicate: SQL) => {
-            const sql = sessionPredicate(predicate);
-            expect(sql).toContain('"cli_sessions_v2"."organization_id" is null');
-            expect(sql).toContain('"organization_memberships"."id" is not null');
-            expect(sql).toContain('"parent_organization_memberships"."id" is not null');
+            // The expected-tenant access query varies with the tenant being authorized.
+            const { sql } = dialect.sqlToQuery(predicate);
+            expect(sql).toContain('"cli_sessions_v2"');
             return { limit: async () => authorizedSessions };
           },
         };
@@ -120,6 +133,8 @@ beforeEach(() => {
   vi.mocked(getUserConnectionDO).mockReturnValue({
     getActiveSessions,
     notifySessionRenamed,
+    notifyPersonalSessionRenamed,
+    notifyOrganizationSessionRenamed,
   } as unknown as DurableObjectStub<UserConnectionDO>);
   vi.mocked(getSessionAccessCacheDO).mockReturnValue({
     getAccess: sessionAccess,
@@ -148,8 +163,7 @@ function env(mode?: string, extra: object = {}) {
     SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: mode,
     STS_ENVIRONMENT: 'production',
     HYPERDRIVE: { connectionString: 'postgres://fixture.invalid' },
-    NEXTAUTH_SECRET_PROD: { get: secretRead },
-    INTERNAL_API_SECRET_PROD: { get: serviceSecretRead },
+    STS: testSts({ NEXTAUTH_SECRET: secretRead }),
     ...extra,
   };
 }
@@ -344,7 +358,6 @@ describe.each(routes)('$method $path', route => {
     }
     expect(secretRead).not.toHaveBeenCalled();
     expect(getUserConnectionDO).not.toHaveBeenCalled();
-    expect(serviceSecretRead).not.toHaveBeenCalled();
   });
 
   it('requires the same admitted user when STS succeeds', async () => {
@@ -415,7 +428,7 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
       (
         await request(RENAME_PATH, {
           ...options,
-          body: JSON.stringify({ title: 'x'.repeat(2_000) }),
+          body: JSON.stringify({ title: 'x'.repeat(5_000) }),
         })
       ).status
     ).toBe(413);
@@ -444,6 +457,189 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
   }
 );
 
+function scopedUtsEnv(overrides: Record<string, unknown> = {}) {
+  return {
+    UTS_FEED: utsFixture.feed,
+    WORKER_ENV: 'development',
+    USER_BEARER_ACCEPT: 'legacy-and-uts',
+    SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+    ...overrides,
+  };
+}
+
+it('requires the exact STS workload proof beside the scoped user bearer', async () => {
+  const selected = {
+    method: 'POST',
+    mode: 'legacy-and-sts',
+    bearer: utsRenameBearer,
+    env: scopedUtsEnv(),
+    body: JSON.stringify({ title: 'Fixture title', organization_id: null }),
+  };
+  const service = await serviceBearer(RENAME_SCOPE);
+
+  const accepted = await request(RENAME_PATH, { ...selected, service });
+  expect(accepted.status).toBe(200);
+  expect(await accepted.json()).toEqual({ delivered: true });
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledExactlyOnceWith(
+    USER_ID,
+    SESSION_ID,
+    'Fixture title'
+  );
+  expect(notifySessionRenamed).not.toHaveBeenCalled();
+
+  // No secondary proof at all.
+  expect((await request(RENAME_PATH, selected)).status).toBe(401);
+  // The shared secret never substitutes for the STS proof on the selected arm.
+  expect(
+    (
+      await request(RENAME_PATH, {
+        ...selected,
+        headers: { 'x-internal-secret': 'fixture-secret' },
+      })
+    ).status
+  ).toBe(401);
+  // Another route's STS scope is not the rename proof.
+  expect(
+    (await request(RENAME_PATH, { ...selected, service: await serviceBearer(ACTIVE_SCOPE) })).status
+  ).toBe(403);
+  // A non-web workload token is not the rename proof either.
+  expect(
+    (
+      await request(RENAME_PATH, {
+        ...selected,
+        service: await serviceBearer(RENAME_SCOPE, 'cloud-agent-next'),
+      })
+    ).status
+  ).toBe(403);
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(1);
+});
+
+it('honors the configured STS admission policy instead of substituting sts-only', async () => {
+  const service = await serviceBearer(RENAME_SCOPE);
+  const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
+  const dual = {
+    method: 'POST',
+    bearer: utsRenameBearer,
+    env: scopedUtsEnv(),
+    body,
+    service,
+  };
+  // One decision covers discovery and admission: an opted-in arm that this receiver cannot
+  // serve (disabled, invalid, or no STS) refuses before the route.
+  expect((await request(RENAME_PATH, { ...dual, mode: 'disabled' })).status).toBe(401);
+  expect((await request(RENAME_PATH, { ...dual, mode: 'unsupported-mode' })).status).toBe(500);
+  expect((await request(RENAME_PATH, { ...dual, mode: 'legacy-only' })).status).toBe(401);
+  // `sts-only` is a later step: the scoped arm refuses until the shared legacy flows migrate.
+  expect((await request(RENAME_PATH, { ...dual, mode: 'sts-only' })).status).toBe(401);
+  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+});
+
+it('keeps grandfathered legacy renames on their own path in a mixed receiver', async () => {
+  const service = await serviceBearer(RENAME_SCOPE);
+  const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
+  const legacy = {
+    method: 'POST',
+    mode: 'legacy-and-sts',
+    bearer: userBearer,
+    env: scopedUtsEnv(),
+    body,
+    service,
+  };
+  // A server-minted internal assertion keeps the grandfathered personal path, under the
+  // committed-title/owner check the Durable Object applies.
+  authorizedSessions = [
+    { kiloSessionId: SESSION_ID, organizationId: null, cloudAgentSessionScopeId: null },
+  ];
+  expect((await request(RENAME_PATH, legacy)).status).toBe(200);
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledExactlyOnceWith(
+    USER_ID,
+    SESSION_ID,
+    'Fixture title'
+  );
+  expect(notifySessionRenamed).not.toHaveBeenCalled();
+
+  // An organization session keeps the legacy workload path, held by the tenant lock; a mixed
+  // receiver never forces that legacy sender to present the STS proof.
+  authorizedSessions = [
+    { kiloSessionId: SESSION_ID, organizationId: 'org_fixture', cloudAgentSessionScopeId: null },
+  ];
+  expect(
+    (
+      await request(RENAME_PATH, {
+        ...legacy,
+        body: JSON.stringify({ title: 'Fixture title', organization_id: 'org_fixture' }),
+        service: undefined,
+        headers: { 'x-internal-secret': 'fixture-secret' },
+      })
+    ).status
+  ).toBe(200);
+  expect(notifyOrganizationSessionRenamed).toHaveBeenLastCalledWith(
+    USER_ID,
+    'org_fixture',
+    SESSION_ID,
+    'Fixture title'
+  );
+  expect(
+    (
+      await request(RENAME_PATH, {
+        ...legacy,
+        body: JSON.stringify({ title: 'Fixture title', organization_id: 'org_fixture' }),
+      })
+    ).status
+  ).toBe(200);
+  expect(notifyOrganizationSessionRenamed).toHaveBeenCalledTimes(2);
+  expect(notifySessionRenamed).not.toHaveBeenCalled();
+});
+
+it('closes the legacy rename path in a UTS-only user receiver', async () => {
+  const service = await serviceBearer(RENAME_SCOPE);
+  const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
+  const utsOnly = scopedUtsEnv({ USER_BEARER_ACCEPT: 'uts-only' });
+  // The scoped arm still works for its own bearer.
+  expect(
+    (
+      await request(RENAME_PATH, {
+        method: 'POST',
+        mode: 'legacy-and-sts',
+        bearer: utsRenameBearer,
+        env: utsOnly,
+        body,
+        service,
+      })
+    ).status
+  ).toBe(200);
+  // A legacy assertion is refused, with the selector on or off.
+  expect(
+    (
+      await request(RENAME_PATH, {
+        method: 'POST',
+        mode: 'legacy-and-sts',
+        bearer: userBearer,
+        env: utsOnly,
+        body,
+        service,
+      })
+    ).status
+  ).toBe(401);
+  expect(
+    (
+      await request(RENAME_PATH, {
+        method: 'POST',
+        mode: 'legacy-and-sts',
+        bearer: userBearer,
+        env: scopedUtsEnv({
+          USER_BEARER_ACCEPT: 'uts-only',
+          SESSION_INGEST_UTS_RENAME_NOTIFY: undefined,
+        }),
+        body,
+        service,
+      })
+    ).status
+  ).toBe(401);
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(1);
+  expect(notifySessionRenamed).not.toHaveBeenCalled();
+});
+
 it('grants no access to adjacent routes or to invalidation', async () => {
   const mode = 'legacy-and-sts';
   const service = await serviceBearer(ACTIVE_SCOPE);
@@ -458,7 +654,6 @@ it('grants no access to adjacent routes or to invalidation', async () => {
         method: 'POST',
         bearer: service,
         body: '{}',
-        env: { SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only' },
       })
     ).status
   ).toBe(403);
@@ -480,8 +675,17 @@ it('advertises exactly the two web service scopes on separate, opt-in metadata',
     bearer_methods_supported: ['header'],
     scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE],
   });
-  expect(
-    (await request('/.well-known/oauth-protected-resource', { mode: 'legacy-and-sts' })).status
-  ).toBe(404);
+  // The invalidation route no longer has a credential mode: its document is served whenever
+  // STS_ENVIRONMENT is configured, alongside the web routes' own opt-in document.
+  const invalidation = await request('/.well-known/oauth-protected-resource', {
+    mode: 'legacy-and-sts',
+  });
+  expect(invalidation.status).toBe(200);
+  expect(await invalidation.json()).toEqual({
+    resource: 'https://ingest.kilosessions.ai',
+    authorization_servers: [ISSUER],
+    bearer_methods_supported: ['header'],
+    scopes_supported: [INVALIDATE_SCOPE],
+  });
   expect(jwksFetch).not.toHaveBeenCalled();
 });

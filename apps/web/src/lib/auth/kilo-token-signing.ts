@@ -138,6 +138,33 @@ export async function generateBoundedInternalServiceToken(
 }
 
 /**
+ * A purpose-labelled internal assertion even while bounded issuance is globally off. The
+ * grandfathered rename relay must name its workload provenance: the receiver admits a personal
+ * legacy rename only for an assertion whose verified purpose is `internal-service`.
+ */
+export async function generatePurposeLabelledInternalServiceToken(
+  userId: string,
+  options: { audience: BoundedInternalServiceAudience; expiresIn: number }
+): Promise<string> {
+  if (!boundedInternalServiceAudienceSet.has(options.audience)) {
+    throw new Error('Unsupported bounded internal service token audience');
+  }
+  if (options.expiresIn > ONE_HOUR_IN_SECONDS) {
+    throw new Error('Purpose-labelled internal service token lifetime exceeds one hour');
+  }
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const payload = buildModernKiloTokenPayload({
+    userId,
+    audience: options.audience,
+    issuedAt,
+    expiresAt: issuedAt + options.expiresIn,
+    tokenPurpose: 'internal-service',
+    credentialExchange: false,
+  });
+  return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
+}
+
+/**
  * Mints an audience-less Kilo API token. The lifetime is always explicit and
  * never exceeds 30 days (`TOKEN_EXPIRY.thirtyDays`); a longer request throws.
  */

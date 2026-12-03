@@ -661,6 +661,10 @@ When `VERCEL_TARGET_ENV` is absent in local development or a script process, tra
 - `R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID` - Dedicated R2 access key ID for the AI provider metadata bucket; uses the `R2_ACCOUNT_ID` account. `[SECRET]`
 - `R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY` - R2 secret access key paired with `R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID`. `[SECRET]`
 
+In production, [Cloudflare R2 object lifecycle rules](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)
+expire objects in both the API request log and AI provider metadata buckets 30 days after upload.
+These rules run independently of the PostgreSQL request log cleanup job.
+
 ## AI Gateway Secure Proxy (apps/ai-gateway-secure-proxy)
 
 The proxy accepts only STS service tokens. Non-secret configuration is set on the `kilocode-ai-gateway-secure-proxy` Vercel project. See [DEVELOPMENT.md](DEVELOPMENT.md#b-add-or-rotate-a-production-secret) for STS-backed credentials.

@@ -174,9 +174,10 @@ async function runReconciliation(
     return { kind: persisted ? 'expired-discarded' : 'expired-retained' };
   }
 
-  // A managed session retires only as the signed-in account, fenced to its epoch.
+  // A managed session retires only as the signed-in account (or, before an
+  // owner resolves, as the stored grant's account), fenced to its epoch.
   const managed = MOBILE_USES_UTS ? currentDeliveryOwner() : null;
-  const owner = managed?.userId === userId ? managed : null;
+  const owner = managed?.userId === userId || managed?.userId === null ? managed : null;
   const outcomes = await Promise.all(
     owned.map(async record => {
       const reconciled = await reconcileRecord(record, owner);

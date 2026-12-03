@@ -8,7 +8,14 @@ import {
 } from './dos/AttributionTracker.do';
 import { logger } from './util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
-import { authMiddleware, identityMiddleware } from './util/auth';
+import {
+  attributionProtectedResourceMetadata,
+  authMiddleware,
+  identityMiddleware,
+  selectUtsUserRoute,
+  type AttributionUserBearerEnv,
+  type AttributionUserRoute,
+} from './util/auth';
 import { attributionRateLimitMiddleware } from './util/rate-limit';
 import { adminAuthMiddleware } from './util/admin-auth';
 import { adminReceiver, adminReceiverEnv, type AdminCredentialEnv } from './util/admin-credential';
@@ -23,7 +30,7 @@ import {
 export { AttributionTrackerDO };
 
 export type HonoContext = {
-  Bindings: Env & AdminCredentialEnv;
+  Bindings: Env & AdminCredentialEnv & AttributionUserBearerEnv;
   Variables: {
     user_id: string;
     token: string;
@@ -31,6 +38,11 @@ export type HonoContext = {
     organization_role: string;
     // The token's `apiTokenPepper` claim: a string, an explicit null, or undefined when absent.
     token_pepper: string | null | undefined;
+    // Which credential admitted the request: the legacy Kilo JWT, or a verified UTS token.
+    credential_kind: 'legacy' | 'uts';
+    // The UTS contract of the route, named before the bearer middleware runs. A route without one
+    // is served by the legacy credential only.
+    uts_route?: AttributionUserRoute;
   };
 };
 
@@ -48,6 +60,11 @@ app.get('/health', c => {
     timestamp: new Date().toISOString(),
   });
 });
+
+// Each route names its UTS contract before the shared bearer middleware runs, so a UTS token is
+// verified for exactly the scope the route needs. Both routes act in the token's organization.
+app.use('/attributions/whoami', selectUtsUserRoute('identityRead'));
+app.use('/attributions/track', selectUtsUserRoute('attributionsWrite'));
 
 // Apply auth middleware to all /attributions/* routes. The order matters: verify the
 // bearer, charge the budgets on the claimed identity, then decide whether that identity
@@ -145,10 +162,14 @@ async function trackAttribution(
 
 app.use('/admin/*', adminAuthMiddleware);
 
-// RFC 9728 protected-resource metadata, named by every STS challenge. Served only while the
-// receiver admits STS and its STS settings are valid; otherwise the Worker's 404.
-app.get(adminReceiver.metadataPath, c => {
-  const metadata = adminReceiver.protectedResourceMetadata(adminReceiverEnv(c.env));
+// RFC 9728 protected-resource metadata, named by every STS and UTS challenge. One document serves
+// both credential families on this origin: the STS document while UTS is off, the UTS document
+// while STS is off, and both issuers and scope sets while both answer.
+app.get(adminReceiver.metadataPath, async c => {
+  const metadata = await attributionProtectedResourceMetadata(
+    c.env,
+    adminReceiver.protectedResourceMetadata(adminReceiverEnv(c.env))
+  );
   if (metadata === null) return c.json({ success: false, error: 'Not found' }, 404);
   return metadata;
 });

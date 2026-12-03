@@ -1,6 +1,7 @@
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
@@ -8,6 +9,7 @@ import {
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
+  UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
@@ -46,6 +48,7 @@ import { organizationAuthorityHold } from './subjects/organization-authority-hol
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
 import { selectedOrganizationMcpCurrent } from './subjects/selected-organization-mcp';
+import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
@@ -203,6 +206,7 @@ export async function handleRequest(
     return await managerKeySet(env, config);
   }
   const secrets = requestSecrets(env, config, ctx);
+  const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
   const mcpOrgPendingEnabled = env.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on';
   const oauth = oauthService(
     env,
@@ -210,12 +214,19 @@ export async function handleRequest(
     config,
     {
       ...mint,
-      scopes: scope =>
-        !mcpOrgPendingEnabled &&
-        (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
-          scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
-          ? null
-          : mint.scopes(scope),
+      scopes(scope) {
+        if (scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled) {
+          return null;
+        }
+        if (
+          (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+            scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+          !mcpOrgPendingEnabled
+        ) {
+          return null;
+        }
+        return mint.scopes(scope);
+      },
     },
     secrets
   );
@@ -282,6 +293,10 @@ export async function handleRequest(
     selectedOrganizationMcpCurrent:
       mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
         ? selectedOrganizationMcpCurrent(env, ctx)
+        : undefined,
+    selectedOrganizationMobileCurrent:
+      mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
+        ? selectedOrganizationMobileCurrent(env, ctx)
         : undefined,
     bulk:
       pathname === UTS_ACCOUNT_IMPORT_PATH ||

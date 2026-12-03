@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BundleBinding } from '@kilocode/secrets-client';
-import type { BundleResult, OkBundle } from '@kilocode/sts-contracts';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { testSts } from '../sts-test-fixture';
 import { jwtVerify, SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -17,11 +16,6 @@ import {
   type SessionShareTokenEnv,
   type SessionShareTokenOptions,
 } from './session-share-token';
-import {
-  createSecretsComparison,
-  SECRETS_COMPARE_EVENT,
-  secretsComparison,
-} from '../secrets-compare';
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
@@ -40,7 +34,7 @@ const FIXED_CLOCK: SessionShareTokenOptions = { now: () => NOW };
 
 function makeEnv(minIat = '0'): SessionShareTokenEnv {
   return {
-    SESSION_SHARE_JWT_SECRET_PROD: { get: async () => SECRET },
+    STS: testSts({ SESSION_SHARE_JWT_SECRET: SECRET }),
     SESSION_SHARE_TOKEN_MIN_IAT: minIat,
     HYPERDRIVE: { connectionString: 'postgres://test' },
   };
@@ -441,145 +435,5 @@ describe('session share tokens', () => {
     await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).rejects.toThrow(
       'database unavailable'
     );
-  });
-});
-
-describe('session share tokens with the source comparison', () => {
-  const OTHER = 'bundle-share-fixture-other';
-  const WRONG_SIGNER = 'wrong-share-fixture-value';
-
-  function okBundle(value: string): OkBundle {
-    return {
-      status: 'ok',
-      workload: 'session-ingest',
-      environment: 'production',
-      etag: '"0123456789abcdef"',
-      stale: false,
-      fetchedAt: '2026-11-28T00:00:00.000Z',
-      secrets: { SESSION_SHARE_JWT_SECRET: { value, version: 1 } },
-      missing: [],
-    };
-  }
-
-  /** A fresh binding per test: the client keeps one bundle per binding for the isolate. */
-  function compareEnv(bundleValue: string, minIat = '0') {
-    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => okBundle(bundleValue));
-    const get = vi.fn(async () => SECRET);
-    const env: SessionShareTokenEnv = {
-      ...makeEnv(minIat),
-      SESSION_SHARE_JWT_SECRET_PROD: { get },
-      SECRETS_COMPARE_ENABLED: 'true',
-      STS: { getBundle },
-    };
-    return { env, get, getBundle };
-  }
-
-  function fakeContext() {
-    const pending: Promise<unknown>[] = [];
-    const waitUntil = vi.fn((promise: Promise<unknown>) => {
-      pending.push(promise);
-    });
-    return { ctx: { waitUntil }, waitUntil, settle: () => Promise.all(pending) };
-  }
-
-  /** The module's isolate hook, backed by a fresh one so every test starts armed. */
-  function freshHook() {
-    const fresh = createSecretsComparison();
-    return vi.spyOn(secretsComparison, 'admitted').mockImplementation(fresh.admitted);
-  }
-
-  beforeEach(() => {
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('compares the value a signed token used and returns the same token', async () => {
-    freshHook();
-    const { env, get, getBundle } = compareEnv(SECRET);
-    const { ctx, waitUntil, settle } = fakeContext();
-    const params = { sessionId: SESSION_ID, publicId: PUBLIC_ID };
-
-    const token = await signSessionShareToken(env, params, FIXED_CLOCK, ctx);
-
-    expect(token).toBe(await signSessionShareToken(makeEnv(), params, FIXED_CLOCK));
-    await settle();
-    expect(get).toHaveBeenCalledOnce();
-    expect(waitUntil).toHaveBeenCalledOnce();
-    expect(getBundle).toHaveBeenCalledOnce();
-    expect(vi.mocked(console.log).mock.calls).toEqual([
-      [
-        SECRETS_COMPARE_EVENT,
-        {
-          route: 'session_share_sign',
-          secret: 'SESSION_SHARE_JWT_SECRET',
-          source: 'secrets-store',
-          result: 'match',
-        },
-      ],
-    ]);
-  });
-
-  it('compares once per isolate and keeps an accepted payload on a mismatch', async () => {
-    freshHook();
-    const { env, get, getBundle } = compareEnv(OTHER);
-    const pendingBundle = Promise.withResolvers<BundleResult>();
-    getBundle.mockReturnValueOnce(pendingBundle.promise);
-    const { ctx, waitUntil, settle } = fakeContext();
-    const token = await signPayload(validPayload());
-
-    const first = await verifySessionShareToken(env, token, FIXED_CLOCK, ctx);
-    const second = await verifySessionShareToken(env, token, FIXED_CLOCK, ctx);
-    expect(console.log).not.toHaveBeenCalled();
-    pendingBundle.resolve(okBundle(OTHER));
-    await settle();
-
-    const expected = await verifySessionShareToken(makeEnv(), token, FIXED_CLOCK);
-    expect(expected).toMatchObject({ jti: PUBLIC_ID });
-    expect(first).toEqual(expected);
-    expect(second).toEqual(expected);
-    expect(get).toHaveBeenCalledTimes(2);
-    expect(waitUntil).toHaveBeenCalledOnce();
-    expect(getBundle).toHaveBeenCalledOnce();
-    expect(vi.mocked(console.log).mock.calls).toEqual([
-      [
-        SECRETS_COMPARE_EVENT,
-        {
-          route: 'session_share_verify',
-          secret: 'SESSION_SHARE_JWT_SECRET',
-          source: 'secrets-store',
-          result: 'mismatch',
-        },
-      ],
-    ]);
-  });
-
-  it.each([
-    [
-      'a wrong signature',
-      (): Promise<string> => signPayload(validPayload(), { secret: WRONG_SIGNER }),
-      '0',
-    ],
-    ['a malformed token', async (): Promise<string> => 'not-a-jwt', '0'],
-    [
-      'a token issued before the minimum iat',
-      () => signPayload(validPayload()),
-      `${NOW_SECONDS + 1}`,
-    ],
-  ] as const)('never compares after %s and keeps the refusal', async (_case, makeToken, minIat) => {
-    const hook = freshHook();
-    const { env, getBundle } = compareEnv(WRONG_SIGNER, minIat);
-    const { ctx, waitUntil } = fakeContext();
-
-    await expect(
-      verifySessionShareToken(env, await makeToken(), FIXED_CLOCK, ctx)
-    ).resolves.toBeNull();
-
-    expect(hook).not.toHaveBeenCalled();
-    expect(waitUntil).not.toHaveBeenCalled();
-    expect(getBundle).not.toHaveBeenCalled();
-    expect(console.log).not.toHaveBeenCalled();
   });
 });

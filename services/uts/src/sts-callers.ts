@@ -1,4 +1,4 @@
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
@@ -10,6 +10,7 @@ import {
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -69,6 +70,9 @@ function internalAdmission(
   tokenScope: string,
   webAuthorityEnabled: boolean
 ): boolean {
+  if (routeScope === UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
   if (
     routeScope === UTS_GUIDED_START_SCOPE ||
     routeScope === UTS_GUIDED_CLAIM_SCOPE ||
@@ -86,10 +90,7 @@ function internalAdmission(
   );
 }
 
-/**
- * The STS environment a UTS environment verifies and admits STS tokens for: a local development
- * deployment reads staging's STS, so it shares staging's issuer, key set and `env` claims.
- */
+// Local STS uses the staging token format, but has a separate loopback issuer and key set.
 function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
   return environment === 'development' ? 'staging' : environment;
 }
@@ -107,6 +108,7 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   ]),
 ];
 
@@ -121,7 +123,7 @@ let held: { key: string; verifier: Verifier<false> } | null = null;
 
 function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): Verifier<false> {
   const environment = stsEnvironmentOf(config.environment);
-  const issuer = STS_ISSUERS[environment];
+  const issuer = config.environment === 'development' ? LOCAL_STS_ISSUER : STS_ISSUERS[environment];
   const key = `${environment}|${issuer}`;
   if (held?.key !== key) {
     held = {

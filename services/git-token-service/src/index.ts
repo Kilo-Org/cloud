@@ -58,7 +58,7 @@ import {
 } from './gitlab-runtime-token-resolver.js';
 import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
-import { readGitTokenServiceSecret, secretsComparison } from './secrets';
+import { readGitTokenServiceSecret } from './secrets';
 import { isGitHubDisconnectAssertion } from './github-disconnect-assertion.js';
 import {
   GitLabSessionCapabilityCodec,
@@ -601,7 +601,6 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     this.gitlabLookupService = new GitLabLookupService(env);
     this.gitlabCredentialResolver = createGitLabCredentialBroker(env, ctx);
     this.githubUserAuthorizationService = new GitHubUserAuthorizationService(env, ctx);
-    secretsComparison.admitted(env, ctx, 'rpc');
   }
 
   private async refreshGitHubInstallationLogins(
@@ -1619,8 +1618,6 @@ export default {
         { status: 401, headers: privateNoStoreHeaders }
       );
     }
-
-    secretsComparison.admitted(env, ctx, 'http');
 
     if (url.pathname === BITBUCKET_REPOSITORIES_PATH) {
       if (!authorization.organizationId) {

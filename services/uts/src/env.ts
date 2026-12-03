@@ -181,6 +181,7 @@ export type Env = {
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */

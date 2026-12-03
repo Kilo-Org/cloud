@@ -171,7 +171,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     api_kind: 'fim_completions',
     provider: fimProvider,
     requested_model: requestBody.model,
-    is_free: isFreeModel(requestBody.model),
+    is_free: await isFreeModel(requestBody.model),
     promptInfo,
     max_tokens: requestBody.max_tokens ?? null,
     isStreaming: requestBody.stream === true,

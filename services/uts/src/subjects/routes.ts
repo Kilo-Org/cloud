@@ -6,6 +6,8 @@ import {
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
   AuthorityKindSchema,
+  SelectedOrganizationMobileCurrentRequestSchema,
+  type SelectedOrganizationMobileCurrentRequest,
   type SubjectOperation,
   type SubjectOperationAnswer,
   type SubjectOperationResult,
@@ -33,6 +35,7 @@ import {
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS,
+  UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
@@ -81,6 +84,9 @@ export type InternalDeps = {
   selectedOrganizationMcpCurrent?: (
     request: SelectedOrganizationMcpCurrentRequest
   ) => Promise<{ current: boolean }>;
+  selectedOrganizationMobileCurrent?: (
+    request: SelectedOrganizationMobileCurrentRequest
+  ) => Promise<{ current: boolean }>;
   organizationHold?: (
     request: OrganizationAuthorityHoldRequest,
     workload: string
@@ -104,6 +110,7 @@ type Route =
   | { kind: 'hold'; action: AuthorityHoldAction }
   | { kind: 'organization_hold' }
   | { kind: 'selected_org_mcp_current' }
+  | { kind: 'selected_org_mobile_current' }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
@@ -117,6 +124,9 @@ function routeOf(pathname: string): Route | null {
   if (pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH) return { kind: 'organization_hold' };
   if (pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH) {
     return { kind: 'selected_org_mcp_current' };
+  }
+  if (pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH) {
+    return { kind: 'selected_org_mobile_current' };
   }
   if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
     const action = AuthorityHoldActionSchema.safeParse(
@@ -157,6 +167,7 @@ function scopeOf(route: Route): string {
     case 'readiness':
       return UTS_AUTHORITY_SCOPE;
     case 'selected_org_mcp_current':
+    case 'selected_org_mobile_current':
       return UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE;
     case 'events_read':
     case 'events_ack':
@@ -363,6 +374,19 @@ export async function handleInternalRequest(
     }
     try {
       return jsonResponse(await deps.selectedOrganizationMcpCurrent(parsed.data), 200, {
+        'Cache-Control': 'no-store',
+      });
+    } catch {
+      return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    }
+  }
+  if (route.kind === 'selected_org_mobile_current') {
+    if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+    const parsed = SelectedOrganizationMobileCurrentRequestSchema.safeParse(body);
+    if (!parsed.success) return invalidRequest();
+    if (deps.selectedOrganizationMobileCurrent === undefined) return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    try {
+      return jsonResponse(await deps.selectedOrganizationMobileCurrent(parsed.data), 200, {
         'Cache-Control': 'no-store',
       });
     } catch {

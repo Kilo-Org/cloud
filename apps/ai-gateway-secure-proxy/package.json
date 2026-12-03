@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 3020",
-    "build": "node ../../scripts/secrets-migration/batch-copy/vercel-export-build.mjs kilocode-ai-gateway-secure-proxy && next build",
+    "build": "next build",
     "start": "next start",
     "typecheck": "GOMEMLIMIT=2GiB tsgo --noEmit",
     "test": "vitest run"

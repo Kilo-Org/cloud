@@ -127,12 +127,12 @@ describe('kiloApiUtsProcedurePolicy', () => {
     '%s does not admit UTS for procedures without a matching receiver',
     prefix => {
       // The personal hydrator is admitted under its own scope (mobile); its organization route is not.
-      expect(kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))).toEqual(
-        {
-          scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
-          allowedClients: ['kilo-mobile'],
-        }
-      );
+      expect(
+        kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
+      ).toEqual({
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+        allowedClients: ['kilo-mobile'],
+      });
       if (prefix === 'organizations.cloudAgentNext') {
         expect(
           kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))
@@ -150,7 +150,10 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test('two Cloud Agent reads share the read scope', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'activeSessions.list', 'cloudAgentNext.getSession'))
-    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, allowedClients: ['kilo-extension', 'kilo-mobile'], });
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
   });
 
   test('a Cloud Agent read with a Cloud Agent write is mixed', () => {
@@ -189,19 +192,28 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test('a personal procedure keeps no organization, so the gate refuses a signed one', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSession'), crypto.randomUUID())
-    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, allowedClients: ['kilo-extension', 'kilo-mobile'], });
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
     expect(
       kiloApiUtsProcedurePolicy(
         calls('query', 'organizations.cloudAgentNext.getSession', 'cloudAgentNext.getSession'),
         crypto.randomUUID()
       )
-    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, allowedClients: ['kilo-extension', 'kilo-mobile'], });
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
   });
 
   test('a personal token selects no organization for an organization procedure', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'organizations.cloudAgentNext.getSession'))
-    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, allowedClients: ['kilo-extension', 'kilo-mobile'], });
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
   });
 });
 

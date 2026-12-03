@@ -1,5 +1,4 @@
 import { describe, expect, test } from '@jest/globals';
-import { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,

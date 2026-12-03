@@ -185,15 +185,11 @@ import {
   browserSessionCookieNames,
   browserSessionPepperBinding,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { organization_memberships, platform_integrations, type User } from '@kilocode/db/schema';
+import { platform_integrations, type User } from '@kilocode/db/schema';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
 import type * as EventService from '@kilocode/event-service';
 import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
-import {
-  directOrganizationMembershipCondition,
-  hasEffectiveOrganizationAccess,
-} from '@kilocode/worker-utils/organization-membership';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';

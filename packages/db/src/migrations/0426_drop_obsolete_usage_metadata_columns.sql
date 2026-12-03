@@ -10,6 +10,12 @@
 --
 -- The usage view depends on the dropped columns, so it is dropped and recreated in the same
 -- transaction, and no committed state is ever missing the view.
+--
+-- Drizzle runs all pending migrations in one transaction, so the DDL gets its own short
+-- transaction, as in 0397 and 0399: otherwise the lock would last until later migrations finish,
+-- and locks taken by earlier migrations would be held while this one waits.
+COMMIT;--> statement-breakpoint
+BEGIN;--> statement-breakpoint
 SET LOCAL lock_timeout = '1s';--> statement-breakpoint
 DO $$
 DECLARE
@@ -105,4 +111,5 @@ BEGIN
 		END;
 	END LOOP;
 END $$;--> statement-breakpoint
-SET LOCAL lock_timeout TO DEFAULT;
+COMMIT;--> statement-breakpoint
+BEGIN;

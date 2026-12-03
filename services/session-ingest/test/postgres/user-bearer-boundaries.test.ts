@@ -302,7 +302,11 @@ function mutationBearer(scope: string, overrides: Record<string, unknown> = {}) 
 
 const rename = (title: string) => ({ method: 'POST', body: JSON.stringify({ title }) });
 const renameEnv = () =>
-  makeEnv({ SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts', STS_ENVIRONMENT: 'production' });
+  makeEnv({
+    SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+    SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    STS_ENVIRONMENT: 'production',
+  });
 
 async function renameServiceBearer(scope = 'session-ingest:session-rename.notify') {
   return `Bearer ${await signToken(

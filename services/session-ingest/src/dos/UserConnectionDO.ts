@@ -1145,16 +1145,25 @@ export class UserConnectionDO extends DurableObject<Env> {
       // An entry queued before the scoped arm carried the owner marker can still name a personal
       // session. Apply the cutover checks instead of replaying an obsolete title; organization
       // sessions keep their existing replay.
-      const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-      const [row] = await db
-        .select({
-          owner: cli_sessions_v2.kilo_user_id,
-          organizationId: cli_sessions_v2.organization_id,
-          title: cli_sessions_v2.title,
-        })
-        .from(cli_sessions_v2)
-        .where(eq(cli_sessions_v2.session_id, session.id))
-        .limit(1);
+      let row: { owner: string; organizationId: string | null; title: string | null } | undefined;
+      try {
+        const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+        [row] = await db
+          .select({
+            owner: cli_sessions_v2.kilo_user_id,
+            organizationId: cli_sessions_v2.organization_id,
+            title: cli_sessions_v2.title,
+          })
+          .from(cli_sessions_v2)
+          .where(eq(cli_sessions_v2.session_id, session.id))
+          .limit(1);
+      } catch (error: unknown) {
+        // A read failure keeps the pre-existing replay rather than losing the notice.
+        console.error('Failed to revalidate a pending rename', {
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       if (row && row.organizationId === null) {
         const attachment = ws.deserializeAttachment() as WSAttachment | null;
         if (row.title !== entry.title || attachment?.kiloUserId !== row.owner) {

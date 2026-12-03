@@ -84,7 +84,8 @@ export function requireWebRouteCredential(route: keyof typeof routes, method: 'G
       // selected scoped arm the legacy credential and its fallthrough are refused outright, so
       // a legacy-only receiver fails closed instead of admitting a UTS-only request.
       async () => {
-        if (utsSelected || !hasServiceBearer) return unsupportedServiceBearer();
+        if (utsSelected) return unsupportedServiceBearer();
+        if (!hasServiceBearer) return null;
         const response = unsupportedServiceBearer();
         return onRefusal?.(response, 'service_credential_not_supported') ?? response;
       },

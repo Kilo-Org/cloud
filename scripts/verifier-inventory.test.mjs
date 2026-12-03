@@ -325,6 +325,15 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'"],
   },
+  'packages/web-shared/src/lib/ai-gateway/handlers/organization-models.ts': {
+    reason: `${sharedWeb}: bounds the bearer read for dispatch in Gateway and calls the existing exact runtime verifier`,
+    signals: { 'verify-library': 1 },
+    pins: [
+      '@kilocode/verify/limits',
+      'KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE',
+      'getUserFromRuntimeUtsBearer',
+    ],
+  },
   'packages/web-shared/src/lib/ai-gateway/typesafe/handler.ts': {
     reason: sharedWeb,
     signals: { 'helper-call': 1, 'helper-import': 1 },

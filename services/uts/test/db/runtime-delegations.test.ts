@@ -8,6 +8,7 @@ import {
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_ENDPOINTS,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  RevocationListWireSchema,
   RuntimeDelegationSlowDownSchema,
   UTS_RUNTIME_DELEGATION_LIMITS,
   UTS_RUNTIME_DELEGATION_MAX_SECONDS,
@@ -20,7 +21,28 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
+import {
+  WORKTREE_CHAT_SCOPE,
+  WORKTREE_GRANT_PATH,
+  WORKTREE_RUNTIME_SCOPE,
+  WorktreeGrantLeaseSchema,
+  type WorktreeGrantBinding,
+  type WorktreeGrantRequest,
+} from '@kilocode/worker-utils/worktree-runtime-grant';
+import {
+  SIDEBAR_GRANT_PATH,
+  SidebarGrantProofSchema,
+  SidebarGrantRequestSchema,
+  WORKSPACE_PARENT_SCOPE,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
+import {
+  SignJWT,
+  calculateJwkThumbprint,
+  decodeJwt,
+  exportJWK,
+  generateKeyPair,
+  jwtVerify,
+} from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -31,6 +53,8 @@ import {
 import { runMaintenance } from '../../src/audit/maintenance';
 import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
+import { handleWorktreeRuntimeGrant } from '../../src/exchange/worktree-runtime';
+import { handleWorkspaceSidebarGrant } from '../../src/exchange/workspace-sidebar';
 import {
   delegationPepper,
   runtimeDelegations,
@@ -40,6 +64,10 @@ import { handleTokenExchange } from '../../src/exchange/endpoint';
 import { type ExchangeWindows, newExchangeWindows } from '../../src/exchange/limits';
 import { grantsAccess } from '../../src/grants/binding';
 import { paramsOf } from '../../src/oauth/params';
+import { SignableClaimsSchema } from '../../src/keys/claims';
+import { IdentityStore } from '../../src/db/client';
+import { serializeList } from '../../src/revocation/entries';
+import { readFeedEntries } from '../../src/revocation/store';
 import type { SignerAccess } from '../../src/token/mint';
 import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
@@ -80,16 +108,22 @@ const keyPair = await generateKeyPair('EdDSA', { extractable: true });
 const publicJwk = await exportJWK(keyPair.publicKey);
 const kid = `uts-token-05-${await calculateJwkThumbprint(publicJwk, 'sha256')}`;
 const key = UtsPublicJwkSchema.parse({ ...publicJwk, kid, alg: 'EdDSA', use: 'sig' });
-const sign: SignerAccess = async (_, claims) => ({
-  status: 'signed',
-  tokens: await Promise.all(
-    claims.map(payload =>
-      new SignJWT(payload)
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
-        .sign(keyPair.privateKey)
-    )
-  ),
-});
+// The signer's own claim admission runs first, as UtsSignerDO does.
+const sign: SignerAccess = async (_, claims) => {
+  if (!claims.every(payload => SignableClaimsSchema.safeParse(payload).success)) {
+    return { status: 'misconfigured', reason: 'invalid_claims' };
+  }
+  return {
+    status: 'signed',
+    tokens: await Promise.all(
+      claims.map(payload =>
+        new SignJWT(payload)
+          .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+          .sign(keyPair.privateKey)
+      )
+    ),
+  };
+};
 const cachedBundle: UtsSecrets = {
   status: 'read',
   values: { UTS_RUNTIME_DELEGATION_PEPPER: `1:${'fixture-old-pepper-'.repeat(3)}` },
@@ -265,10 +299,10 @@ async function act(
   );
 }
 
-async function verify(token: string, time: number) {
+async function verify(token: string, time: number, audience: string = KILO_GATEWAY_AUDIENCE) {
   const { payload } = await jwtVerify(token, keyPair.publicKey, {
     issuer: config.endpoints.issuer,
-    audience: KILO_GATEWAY_AUDIENCE,
+    audience,
     currentDate: new Date(time * 1000),
   });
   return UtsAccessTokenClaimsSchema.parse(payload);
@@ -278,6 +312,321 @@ async function invalidGrant(response: Response) {
   expect(response.status).toBe(400);
   expect(await response.json()).toEqual({ error: 'invalid_grant' });
 }
+
+it('binds a signed worktree launch to one renewable allocation and refuses revoked authority', async () => {
+  const account = await insertAccount(owner);
+  const session = await insertBrowserSession(owner, account);
+  await owner.query(
+    `UPDATE uts.browser_sessions
+       SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}'
+     WHERE id=$1`,
+    [session, randomHash()]
+  );
+  const binding: WorktreeGrantBinding = {
+    grantId: randomUUID(),
+    ownerId: account,
+    organizationId: null,
+    sourceSessionId: `workspace_${randomUUID()}`,
+    sourceKiloSessionId: `ses_${randomUUID()}`,
+    destinationSessionId: `workspace_${randomUUID()}`,
+    destinationKiloSessionId: `ses_${randomUUID()}`,
+    worktreeId: `worktree_${randomUUID()}`,
+    operationKey: randomUUID(),
+    allocationId: randomUUID(),
+    payer: { type: 'personal', userId: account },
+  };
+  const issueAt = Math.floor(Date.now() / 1000);
+  const admission = await new SignJWT({
+    iss: config.endpoints.issuer,
+    aud: actor,
+    sub: account,
+    client_id: 'kilo-web',
+    scope: WORKTREE_CHAT_SCOPE,
+    sid: session,
+    jti: randomUUID(),
+    iat: issueAt,
+    exp: issueAt + 60,
+    env: environment,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .sign(keyPair.privateKey);
+  const call = (request: WorktreeGrantRequest) =>
+    handleWorktreeRuntimeGrant(
+      new Request(`${config.endpoints.issuer}${WORKTREE_GRANT_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify(request),
+      }),
+      {
+        config,
+        callers: async () => ({ status: 'verified', workload: actor }),
+        keys: async () => ({ status: 'found', key }),
+        sign,
+        connectionString: db.url('uts_app_a'),
+        ctx: context,
+      }
+    );
+  const issue = { action: 'issue', admission, binding } as const;
+  const first = await call(issue);
+  expect(first.status).toBe(200);
+  const lease = WorktreeGrantLeaseSchema.parse(await first.json());
+  const retryResponse = await call(issue);
+  expect(retryResponse.status).toBe(200);
+  const retry = WorktreeGrantLeaseSchema.parse(await retryResponse.json());
+  expect(retry.destination).toEqual(lease.destination);
+  expect(retry.deadline).toBe(lease.deadline);
+  const payload = await verify(lease.token, Math.floor(Date.now() / 1000), actor);
+  expect(payload.scope).toBe(WORKTREE_RUNTIME_SCOPE);
+  expect(payload.sid).toBe(binding.grantId);
+  expect(payload.target).toBe(
+    `${binding.destinationSessionId}:${binding.destinationKiloSessionId}`
+  );
+  const renew = { action: 'renew', binding } as const;
+  expect((await call(renew)).status).toBe(200);
+  // A personal grant has no organization catalog to read.
+  expect((await call({ ...renew, audience: 'kilo-api' })).status).toBe(403);
+  expect(
+    (await call({ ...renew, binding: { ...binding, allocationId: randomUUID() } })).status
+  ).toBe(403);
+  await owner.query(
+    "UPDATE uts.browser_sessions SET status='revoked', revoked_at=now(), revoke_reason='sign_out' WHERE id=$1",
+    [session]
+  );
+  expect((await call(renew)).status).toBe(403);
+  expect((await call(issue)).status).toBe(403);
+  // Revoking the grant publishes its id, the issued bearer's `sid`, to the revocation feed, so
+  // every receiver refuses that bearer before it expires.
+  expect((await call({ action: 'revoke', binding })).status).toBe(204);
+  const reader = await db.connect('uts_app_a');
+  try {
+    const feed = await readFeedEntries(new IdentityStore(reader), { kind: 'all' });
+    if (feed.status !== 'read') throw new Error(feed.status);
+    const list = RevocationListWireSchema.parse(JSON.parse(serializeList(feed.entries).text));
+    expect(list.revoked_sids).toContain(payload.sid);
+  } finally {
+    await reader.end();
+  }
+});
+
+it('mints the organization catalog read only for a live organization worktree grant', async () => {
+  const account = await insertAccount(owner);
+  const session = await insertBrowserSession(owner, account);
+  const orgId = randomUUID();
+  await owner.query(
+    `UPDATE uts.browser_sessions
+       SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}'
+     WHERE id=$1`,
+    [session, randomHash()]
+  );
+  await owner.query(
+    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+    [orgId, account]
+  );
+  const binding: WorktreeGrantBinding = {
+    grantId: randomUUID(),
+    ownerId: account,
+    organizationId: orgId,
+    sourceSessionId: `workspace_${randomUUID()}`,
+    sourceKiloSessionId: `ses_${randomUUID()}`,
+    destinationSessionId: `workspace_${randomUUID()}`,
+    destinationKiloSessionId: `ses_${randomUUID()}`,
+    worktreeId: `worktree_${randomUUID()}`,
+    operationKey: randomUUID(),
+    allocationId: randomUUID(),
+    payer: { type: 'organization', organizationId: orgId },
+  };
+  const issueAt = Math.floor(Date.now() / 1000);
+  const admission = await new SignJWT({
+    iss: config.endpoints.issuer,
+    aud: actor,
+    sub: account,
+    org: orgId,
+    client_id: 'kilo-web',
+    scope: WORKTREE_CHAT_SCOPE,
+    sid: session,
+    jti: randomUUID(),
+    iat: issueAt,
+    exp: issueAt + 60,
+    env: environment,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .sign(keyPair.privateKey);
+  const call = (request: WorktreeGrantRequest) =>
+    handleWorktreeRuntimeGrant(
+      new Request(`${config.endpoints.issuer}${WORKTREE_GRANT_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify(request),
+      }),
+      {
+        config,
+        callers: async () => ({ status: 'verified', workload: actor }),
+        keys: async () => ({ status: 'found', key }),
+        sign,
+        connectionString: db.url('uts_app_a'),
+        ctx: context,
+      }
+    );
+  expect((await call({ action: 'issue', admission, binding })).status).toBe(200);
+  const renew = { action: 'renew', binding, audience: 'kilo-api' } as const;
+  const response = await call(renew);
+  expect(response.status).toBe(200);
+  const lease = WorktreeGrantLeaseSchema.parse(await response.json());
+  const now = Math.floor(Date.now() / 1000);
+  const payload = await verify(lease.token, now, 'kilo-api');
+  expect(payload.scope).toBe('kilo-api:runtime-organization-models.read');
+  expect(payload.org).toBe(orgId);
+  expect(payload.act).toEqual({ sub: actor });
+  expect(payload.workflow_root).toBe(session);
+  expect(payload.exp - payload.iat).toBeLessThanOrEqual(120);
+  // Another allocation, or the same one after the parent session ends, mints nothing.
+  expect(
+    (await call({ ...renew, binding: { ...binding, allocationId: randomUUID() } })).status
+  ).toBe(403);
+  await owner.query(
+    "UPDATE uts.browser_sessions SET status='revoked', revoked_at=now(), revoke_reason='sign_out' WHERE id=$1",
+    [session]
+  );
+  expect((await call(renew)).status).toBe(403);
+});
+
+it('derives and verifies only the exact sidebar operation from a signed live workspace grant', async () => {
+  const account = await insertAccount(owner);
+  // A browser session whose handle predates the first admission by a few seconds, so a later
+  // sign-in can admit at a strictly later time within this test.
+  const signIn = async (age: string) => {
+    const id = await insertBrowserSession(owner, account);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+         SET handle_hash=$2, handle_issued_at=now() - $3::interval, handle_auth_time=now(),
+             handle_amr='{oauth}'
+       WHERE id=$1`,
+      [id, randomHash(), age]
+    );
+    return id;
+  };
+  const sessionId = await signIn('10 seconds');
+  const issueAt = Math.floor(Date.now() / 1000);
+  const parent = {
+    workspaceSessionId: `workspace_${randomUUID()}`,
+    worktreeId: `worktree_${randomUUID()}`,
+    ownerId: account,
+    organizationId: null,
+    grantId: randomUUID(),
+    authorizationId: randomUUID(),
+    deadline: issueAt + 120,
+  };
+  const admit = (session: string, iat: number) =>
+    new SignJWT({
+      iss: config.endpoints.issuer,
+      aud: actor,
+      sub: account,
+      client_id: 'kilo-web',
+      scope: WORKSPACE_PARENT_SCOPE,
+      sid: session,
+      jti: randomUUID(),
+      iat,
+      exp: iat + 60,
+      env: environment,
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+      .sign(keyPair.privateKey);
+  const admission = await admit(sessionId, issueAt - 5);
+  const call = (request: unknown) =>
+    handleWorkspaceSidebarGrant(
+      new Request(`${config.endpoints.issuer}${SIDEBAR_GRANT_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify(SidebarGrantRequestSchema.parse(request)),
+      }),
+      {
+        config,
+        callers: async () => ({ status: 'verified', workload: actor }),
+        keys: async () => ({ status: 'found', key }),
+        sign,
+        connectionString: db.url('uts_app_a'),
+        ctx: context,
+      }
+    );
+  expect((await call({ action: 'register', parent, admission })).status).toBe(204);
+  const operation = {
+    type: 'move',
+    childSessionId: `workspace_${randomUUID()}`,
+    worktreeId: parent.worktreeId,
+  };
+  const derived = await call({ action: 'derive', parent, operation });
+  expect(derived.status).toBe(200);
+  const { token: proof } = SidebarGrantProofSchema.parse(await derived.json());
+  const request = { action: 'verify', parent, operation, proof };
+  expect((await call(request)).status).toBe(204);
+  // A proof that lapses while the identity store answers is refused: the first clock read is
+  // the handler's admission time, every later read is past the proof's expiry.
+  const { exp } = UtsAccessTokenClaimsSchema.parse(decodeJwt(proof));
+  const clock = vi
+    .spyOn(Date, 'now')
+    .mockReturnValueOnce((exp - 1) * 1000)
+    .mockReturnValue((exp + 1) * 1000);
+  try {
+    expect((await call(request)).status).toBe(403);
+  } finally {
+    clock.mockRestore();
+  }
+  expect((await call({ ...request, operation: { type: 'list' } })).status).toBe(403);
+  expect(
+    (
+      await call({
+        ...request,
+        operation: { ...operation, worktreeId: `worktree_${randomUUID()}` },
+      })
+    ).status
+  ).toBe(403);
+  expect(
+    (await call({ ...request, parent: { ...parent, authorizationId: randomUUID() } })).status
+  ).toBe(403);
+  // The browser that registered the grant signs out: the grant stops deriving, and that
+  // browser's own admission cannot register it again.
+  await owner.query(
+    "UPDATE uts.browser_sessions SET status='revoked', revoked_at=now(), revoke_reason='sign_out' WHERE id=$1",
+    [sessionId]
+  );
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(403);
+  expect((await call({ action: 'register', parent, admission })).status).toBe(403);
+  // A fresh admission from a new live browser session of the same owner renews the identical
+  // binding; a different binding on the same grant id cannot ride on it.
+  const renewed = await signIn('2 seconds');
+  const fresh = await admit(renewed, issueAt);
+  const mismatched = { ...parent, deadline: issueAt + 600 };
+  const refused = await call({ action: 'register', parent: mismatched, admission: fresh });
+  expect(refused.status).toBe(403);
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(403);
+  expect((await call({ action: 'register', parent, admission: fresh })).status).toBe(204);
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(200);
+  const stored = await owner.query<{ browser_session_id: string; expires_at: Date }>(
+    'SELECT browser_session_id, expires_at FROM uts.workspace_sidebar_grants WHERE id=$1',
+    [parent.grantId]
+  );
+  expect(stored.rows[0]?.browser_session_id).toBe(renewed);
+  expect(stored.rows[0]?.expires_at.getTime()).toBeLessThanOrEqual(parent.deadline * 1000);
+  // The old admission cannot move the source back.
+  expect((await call({ action: 'register', parent, admission })).status).toBe(403);
+  const shortened = await owner.query<{ expires_at: Date }>(
+    `UPDATE uts.workspace_sidebar_grants SET expires_at = expires_at - interval '1 minute'
+     WHERE id=$1 RETURNING expires_at`,
+    [parent.grantId]
+  );
+  expect((await call({ action: 'register', parent, admission: fresh })).status).toBe(204);
+  const replayed = await owner.query<{ expires_at: Date }>(
+    'SELECT expires_at FROM uts.workspace_sidebar_grants WHERE id=$1',
+    [parent.grantId]
+  );
+  expect(replayed.rows[0]?.expires_at).toEqual(shortened.rows[0]?.expires_at);
+  await owner.query(
+    "UPDATE uts.browser_sessions SET status='revoked', revoked_at=now(), revoke_reason='sign_out' WHERE id=$1",
+    [renewed]
+  );
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(403);
+  expect((await call({ action: 'register', parent, admission: fresh })).status).toBe(403);
+  expect((await call({ action: 'revoke', parent })).status).toBe(204);
+  expect((await call(request)).status).toBe(403);
+  expect((await call({ action: 'derive', parent, operation })).status).toBe(403);
+});
 
 it('registers one distinct bot workspace lease and rechecks the live consent on renewal', async () => {
   const account = await insertAccount(owner);

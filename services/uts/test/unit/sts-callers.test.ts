@@ -50,9 +50,9 @@ async function stsToken(
   scope: string,
   options: {
     environment?: StsEnvironment;
-    issuer?: string;
     audience?: string;
     foreignKey?: boolean;
+    issuer?: string;
   } = {}
 ): Promise<string> {
   const environment = options.environment ?? 'staging';
@@ -259,11 +259,11 @@ describe('deployed STS callers', () => {
     'admits Cloud Agent exchange and renewal without admitting its other internal calls in %s',
     async environment => {
       const stsEnv = environment === 'development' ? 'staging' : environment;
-      const issuer = environment === 'development' ? LOCAL_STS_ISSUER : STS_ISSUERS[environment];
+      const stsIssuer = environment === 'development' ? LOCAL_STS_ISSUER : undefined;
       const checks = callers(environment);
       const exchange = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
         environment: stsEnv,
-        issuer,
+        issuer: stsIssuer,
       });
       expect(await exchangeOf(checks)(exchange)).toEqual({
         status: 'verified',
@@ -271,14 +271,14 @@ describe('deployed STS callers', () => {
       });
       const renew = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
         environment: stsEnv,
-        issuer,
+        issuer: stsIssuer,
       });
       expect(
         await checks.runtimeDelegationCallers(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
       ).toEqual({ status: 'verified', workload: UTS_RUNTIME_DELEGATION_ACTOR });
       const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
         environment: stsEnv,
-        issuer,
+        issuer: stsIssuer,
       });
       expect(
         await checks.runtimeDelegationCallers(`Bearer ${broker}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)

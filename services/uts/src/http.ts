@@ -5,6 +5,7 @@ import {
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
+  UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   utsScopeEntry,
@@ -48,7 +49,10 @@ import { selectedOrganizationMobileCurrent } from './subjects/selected-organizat
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
+import { handleRuntimeDelegation } from './exchange/delegation-route';
+import { temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
+import { newExchangeWindows } from './exchange/limits';
 import { MANAGER_JWKS_PATH } from './manager/config';
 import { managerKeySet } from './manager/key-set';
 import { deployedStsCallers } from './sts-callers';
@@ -74,6 +78,7 @@ export type MintOptions = {
   recordingMailer: SignInMailer | null;
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
+  runtimeDelegationCallers?: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
   recordMintCompletion?: RecordMintCompletion;
@@ -90,6 +95,8 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
 
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
+
+const delegationWindows = { renew: newExchangeWindows(), revoke: newExchangeWindows() };
 
 /**
  * The bot-token mint of this environment's `BOT_TOKEN_POLICIES` (src/bot-token/). Its store
@@ -216,6 +223,23 @@ export async function handleRequest(
     },
     secrets
   );
+  const delegationOperation =
+    pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
+      ? 'renew'
+      : pathname === UTS_RUNTIME_DELEGATION_PATHS.revoke
+        ? 'revoke'
+        : null;
+  if (delegationOperation !== null) {
+    if (oauth.kind !== 'ready') return temporarilyUnavailable();
+    return await handleRuntimeDelegation(request, delegationOperation, {
+      config,
+      callers: mint.runtimeDelegationCallers,
+      runtime: oauth.deps.exchange?.runtime,
+      sign: oauth.deps.sign,
+      now: Date.now,
+      windows: delegationWindows[delegationOperation],
+    });
+  }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });

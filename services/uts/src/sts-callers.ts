@@ -12,6 +12,8 @@ import {
   UTS_INTERNAL_WORKLOADS,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_SUBJECT_OPERATIONS,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+  UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   type UtsEnvironment,
@@ -37,9 +39,12 @@ import type { ServiceTokenVerifier } from './subjects/service-tokens';
 export const STS_CALLER_WORKLOADS: Readonly<
   Record<UtsEnvironment, { exchange: readonly string[]; internal: readonly string[] }>
 > = {
-  production: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [] },
+  production: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_ACTOR], internal: [] },
   staging: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
-  development: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
+  development: {
+    exchange: [UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_ACTOR],
+    internal: [...UTS_INTERNAL_WORKLOADS],
+  },
 };
 
 /**
@@ -99,6 +104,7 @@ function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
 const UTS_STS_SCOPES = [
   ...new Set([
     UTS_TOKEN_EXCHANGE_STS_SCOPE,
+    UTS_RUNTIME_DELEGATION_STS_SCOPE,
     ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
@@ -192,6 +198,7 @@ export function deployedStsCallers(
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
+  runtimeDelegationCallers: ServiceTokenVerifier;
   stsCallers: StsCallerVerifier | null;
 } {
   const workloads = STS_CALLER_WORKLOADS[config.environment];
@@ -225,6 +232,12 @@ export function deployedStsCallers(
       internalAdmission(config.environment, workload, routeScope, tokenScope, webAuthorityEnabled)
     ),
     botTokenCallers: serviceTokenCheck(() => true),
+    runtimeDelegationCallers: serviceTokenCheck(
+      (workload, scope) =>
+        workload === UTS_RUNTIME_DELEGATION_ACTOR &&
+        scope === UTS_RUNTIME_DELEGATION_STS_SCOPE &&
+        workloads.exchange.includes(workload)
+    ),
     // An environment that admits no exchange caller does not offer the exchange
     // (`unsupported_grant_type`, and no `token-exchange` in its metadata).
     stsCallers:

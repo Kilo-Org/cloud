@@ -1636,6 +1636,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:browser-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
+    'uts:delegation-renew': 'UTS Cloud Agent runtime renewal and revoke',
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
@@ -1735,13 +1736,17 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     expect(policyFor('staging', workload)).toBeNull();
   });
 
-  it('grants each activated Worker only its own C1 scopes', () => {
+  it('grants each activated Worker only its own C1 and Cloud Agent runtime scopes', () => {
     for (const workload of ACTIVATED) {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
       if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
-      expect(policyFor('production', workload)?.scopes).toEqual(own);
+      expect(policyFor('production', workload)?.scopes).toEqual(
+        workload === 'cloud-agent-next'
+          ? [...own, 'uts:token-exchange', 'uts:delegation-renew']
+          : own
+      );
     }
   });
 });
@@ -1813,7 +1818,9 @@ describe('the shipped kilo-mcp policy', () => {
         .forEnvironment(environment)
         .filter(policy => policy.scopes.includes('uts:token-exchange'));
       expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
-        environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'kilo-mcp'].sort() : []
+        environment === 'production'
+          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort()
+          : []
       );
       for (const policy of exchangeCallers) {
         expect(policy.identity).toEqual({ kind: 'worker-binding' });

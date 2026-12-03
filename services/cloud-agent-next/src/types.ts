@@ -455,6 +455,8 @@ export type GitTokenService = {
     outboundContainerId: string;
     requestMethod: string;
     requestUrl: string;
+    requestContentType?: string;
+    requestBody?: Uint8Array;
   }): Promise<RedeemGitHubSessionCapabilityResult>;
   getGitLabToken(params: {
     userId: string;
@@ -536,6 +538,7 @@ export type Env = {
   UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT?: string;
   UTS_SESSION_DELETE_ACCEPT?: string;
   UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
+  UTS_WORKSPACE_SIDEBAR_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /** `true` redeems UTS one-use stream and terminal tickets beside the legacy ones; unset is off. */
   UTS_ENTRY_TICKET_ACCEPT?: string;
@@ -671,10 +674,7 @@ export type Env = {
    * `disabled`, `legacy-only` (unset), `legacy-and-sts` or `sts-only`.
    */
   INTERNAL_CREDENTIAL_ACCEPT?: string;
-  /**
-   * The same closed set for the Hono `/internal/*` routes alone (internal-route-auth.ts); it does
-   * not follow `INTERNAL_CREDENTIAL_ACCEPT`.
-   */
+  /** Credential mode for the Hono `/internal/*` routes outside production. */
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   /** The one STS environment (`env` claim and issuer) service tokens must carry. */
   STS_ENVIRONMENT?: string;

@@ -1,6 +1,8 @@
 import { inspectBearerScope, type Verifier, type VerifyContext } from '@kilocode/verify';
 import {
   GATEWAY_CI_INFERENCE,
+  gatewayCiBotAccountId,
+  isGatewayCiBotWorkload,
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
@@ -79,6 +81,7 @@ export async function verifyGatewayUtsAccess(
     requestedOrganizationId: string | null;
     allowBot?: boolean;
     allowBotRuntime?: boolean;
+    allowCi?: boolean;
   }
 ) {
   const inspection = ci?.allowBot ? inspectBearerScope(authorization) : null;
@@ -105,6 +108,31 @@ export async function verifyGatewayUtsAccess(
   }
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
+  if ('bot_user' in claims && claims.bot_user === true && isGatewayCiBotWorkload(clientId)) {
+    const organizationId = org === null ? null : canonicalUuid(org);
+    if (
+      !ci?.allowCi ||
+      organizationId === null ||
+      subject !== gatewayCiBotAccountId(organizationId) ||
+      claims.req !== clientId ||
+      actor !== null ||
+      claims.scope !== SCOPE ||
+      claims.sid !== undefined ||
+      claims.auth_time !== undefined ||
+      claims.amr !== undefined ||
+      claims.exp - claims.iat > GATEWAY_CI_INFERENCE.lifetimeSeconds
+    ) {
+      return insufficientScope('ci_bot_grant');
+    }
+    if (claims.exp * 1000 <= Date.now()) {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+    }
+    const requested = ci.requestedOrganizationId;
+    if (requested !== null && canonicalUuid(requested) !== organizationId) {
+      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'ci_payer' } as const;
+    }
+    return { kind: 'uts-ci-bot', subject, organizationId } as const;
+  }
   if (scope !== SCOPE) {
     const target = installationTarget.safeParse(claims.target);
     if (

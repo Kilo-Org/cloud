@@ -1,6 +1,7 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import {
+  isBrowserSessionCredential,
   StepUpRequiredError,
   type AdminStepUpDecision,
   type AdminStepUpState,
@@ -186,7 +187,7 @@ export function stepUpRefusalPayload(cause: StepUpRequiredError): StepUpRequirem
  * class and operation, so it can be used once.
  *
  * Failures:
- * - non-session credential → BEARER_NOT_ALLOWED
+ * - a credential that is not a browser session → BEARER_NOT_ALLOWED
  * - no live proof → MFA_REQUIRED / MFA_EXPIRED / NOT_ENROLLED / SESSION_UNBOUND
  * - evaluation or persistence error → STEP_UP_UNAVAILABLE (fail closed)
  */
@@ -196,7 +197,7 @@ export async function runStepUpGuard(params: RunStepUpGuardParams): Promise<Admi
   // A bearer credential can never complete step-up, whatever operation it
   // names, so refuse it before the operation is resolved: its reason must not
   // depend on whether the caller also knows its route and method.
-  if (params.credential !== 'session') {
+  if (!isBrowserSessionCredential(params.credential)) {
     deny({
       code: 'BEARER_NOT_ALLOWED',
       actionClass: params.actionClass,

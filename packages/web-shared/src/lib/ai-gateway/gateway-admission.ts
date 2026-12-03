@@ -111,6 +111,7 @@ export async function gatewayAccountRateLimitRejection(
     if (
       gatewayBearer?.kind === 'uts' ||
       gatewayBearer?.kind === 'uts-ci' ||
+      gatewayBearer?.kind === 'uts-ci-bot' ||
       gatewayBearer?.kind === 'uts-benchmark'
     ) {
       accountKey = gatewayBearer.subject;

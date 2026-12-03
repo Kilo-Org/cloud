@@ -25,6 +25,8 @@
     "./cloud-agent-child-callback": "./src/cloud-agent-child-callback.ts",
     "./runtime-authorization": "./src/runtime-authorization.ts",
     "./runtime-authorization-contract": "./src/runtime-authorization-contract.ts",
+    "./worktree-runtime-grant": "./src/worktree-runtime-grant.ts",
+    "./workspace-sidebar-grant": "./src/workspace-sidebar-grant.ts",
     "./runtime-proxy-attestation": "./src/runtime-proxy-attestation.ts",
     "./sandbox-id": "./src/sandbox-id.ts",
     "./sandbox-allocation": "./src/sandbox-allocation.ts",

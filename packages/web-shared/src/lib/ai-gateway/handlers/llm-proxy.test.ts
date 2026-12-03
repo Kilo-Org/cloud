@@ -35,6 +35,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import {
   getBalanceAndOrgSettings,
   type BalancePayer,
@@ -181,7 +182,6 @@ import {
   UTS_FEED_READ_SCOPE,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import { isGatewayAccountRateLimited } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import type * as GatewayAccountRateLimitModule from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
@@ -1567,6 +1567,90 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         },
         { KILO_GATEWAY_CI_INFERENCE: payer }
       );
+    });
+
+    it('uses the signed CI bot payer and live membership only for chat', async () => {
+      const organizationId = randomUUID();
+      const botId = `bot-ci-${organizationId}`;
+      const bot = { ...user, id: botId, is_bot: true };
+      const workload = 'ci-kilocode-landing-review-bot';
+      await runWithDualMode(async () => {
+        const member = jest.mocked(hasEffectiveOrganizationAccess);
+        jest.mocked(findUserById).mockResolvedValue(bot);
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const grant = {
+          ...target,
+          sub: botId,
+          client_id: workload,
+          req: workload,
+          bot_user: true,
+          org: organizationId,
+        };
+        const token = await fixture.token(grant);
+        const request = makeRequest(makeBody(), { authorization: `Bearer ${token}` });
+        expect((await handleLlmProxyRequest(request)).status).toBe(200);
+        expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, botId);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: botId,
+          organizationId,
+        });
+
+        const upstreamCalls = mockedUpstreamRequest.mock.calls.length;
+        member.mockResolvedValueOnce(false);
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+            )
+          ).status
+        ).toBe(403);
+        jest.mocked(findUserById).mockResolvedValueOnce({ ...bot, is_bot: false });
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+            )
+          ).status
+        ).toBe(403);
+        for (const change of [
+          { req: 'ci-kilocode-docs-sync' },
+          { sub: user.id },
+          { org: randomUUID() },
+        ]) {
+          const wrong = await fixture.token({ ...grant, ...change });
+          expect(
+            (
+              await handleLlmProxyRequest(
+                makeRequest(makeBody(), { authorization: `Bearer ${wrong}` })
+              )
+            ).status
+          ).toBe(403);
+        }
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), {
+                authorization: `Bearer ${token}`,
+                'x-kilocode-organizationid': randomUUID(),
+              })
+            )
+          ).status
+        ).toBe(403);
+        expect(
+          (
+            await handleLlmProxyRequest(
+              makeRequest(
+                { model: 'openai/gpt-4o', input: 'hello' },
+                { authorization: `Bearer ${token}` },
+                '/responses'
+              )
+            )
+          ).status
+        ).toBe(403);
+        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls);
+      });
     });
 
     it('refuses a signed CI grant on chat when the mapping is unset', async () => {
@@ -7140,6 +7224,53 @@ describe('custom LLM requests', () => {
     expect(mockedGetProvider).toHaveBeenCalledWith(
       expect.objectContaining({ user: expect.objectContaining({ isAnonymous: true }) })
     );
+  });
+
+  function authenticatedCustomLlm(publicId: string): CustomLlm {
+    const base = customLlm(publicId, true);
+    return {
+      ...base,
+      definition: {
+        ...base.definition,
+        public: {
+          inference_providers: ['acme'],
+          description: 'Public model',
+          require_authentication: true,
+        },
+      },
+    };
+  }
+
+  it('requires an anonymous caller to sign in for a free public custom LLM that requires authentication', async () => {
+    setAnonymousAuth();
+    mockedIsFreeModelRateLimited.mockClear();
+    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({
+      error_type: 'paid_model_auth_required',
+    });
+    expect(mockedIsFreeModelRateLimited).not.toHaveBeenCalled();
+    expect(mockedGetProvider).not.toHaveBeenCalled();
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('serves a free public custom LLM that requires authentication to a signed-in caller under free model rate limits', async () => {
+    mockedIsFreeModelRateLimited.mockResolvedValue(false);
+    mockedIsFreeModelRateLimited.mockClear();
+    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedIsFreeModelRateLimited).toHaveBeenCalled();
+    expect(mockedGetProvider).toHaveBeenCalled();
   });
 
   it('requires an anonymous caller to sign in for an unpriced public custom LLM without a free id', async () => {

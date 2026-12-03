@@ -159,6 +159,28 @@ describe('setup', () => {
         VERCEL_TARGET_ENV: 'preview',
       })
     ).toBeNull();
+    expect(
+      browserSessionSetup({ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'production' })
+    ).toBeNull();
+  });
+
+  test('development accepts a loopback APP_URL_OVERRIDE on localhost or 127.0.0.1 only', () => {
+    const runtime = { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk };
+    for (const origin of ['http://localhost:3123', 'http://127.0.0.1:3123']) {
+      expect(
+        browserSessionSetup({ ...runtime, APP_URL_OVERRIDE: origin }, uts.fetch)
+      ).toMatchObject({
+        redirectUri: `${origin}/api/auth/uts/callback`,
+        appOrigin: origin,
+      });
+    }
+    for (const override of [
+      'https://localhost:3123',
+      'http://evil.example:3123',
+      'http://0.0.0.0:3123',
+    ]) {
+      expect(browserSessionSetup({ ...runtime, APP_URL_OVERRIDE: override }, uts.fetch)).toBeNull();
+    }
   });
 });
 
@@ -189,6 +211,7 @@ describe('startBrowserSignIn', () => {
       response_type: 'code',
       client_id: 'kilo-web',
       redirect_uri: REDIRECT_URI,
+      dev_handoff: 'signin',
       scope: 'uts:browser-session.read',
       resource: 'http://localhost:8800',
       state: pending.state,
@@ -845,7 +868,11 @@ describe('readBrowserSession, touch and end', () => {
     ]);
     expect([...uts.sessions.values()].every(session => session.ended)).toBe(true);
     expect((await endBrowserSession(setup, browser)).kind).toBe('ended');
-    expect(await endBrowserSession(setup, null)).toEqual({ kind: 'ended', setCookies: [] });
+    expect(await endBrowserSession(setup, null)).toEqual({
+      kind: 'ended',
+      setCookies: [],
+      othersEnded: true,
+    });
   });
 
   test('a duplicate cookie ends every well-formed handle it names', async () => {

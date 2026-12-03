@@ -16,6 +16,14 @@ function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
   return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
 }
 
+/** The running function's deployment identity, read at call time rather than at module load. */
+export function isConfirmedProductionRuntime(): boolean {
+  return isConfirmedVercelProduction({
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  });
+}
+
 // Config can load before instrumentation registers the secret reader. A confirmed production
 // Gateway reads every enrolled name from the bundle at request time, so its module-scope
 // fallbacks stay empty.

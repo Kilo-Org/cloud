@@ -255,6 +255,7 @@ describe('STS scope registry', () => {
           'web:byoc-credentials.write',
           'web:hosted-workspace-pull-requests.refresh',
           'web:bot-session.callback',
+          'web:cloud-agent-bot.authorize',
           'web:security-analysis.callback',
           'web:security-analysis.principal.resolve',
           'web:work-grant-link.validate',
@@ -273,12 +274,15 @@ describe('STS scope registry', () => {
       'uts-feed': { scopes: ['uts-feed:revocation.read'] },
       uts: {
         scopes: [
+          'uts:authority.sync',
           'uts:subjects.revoke',
           'uts:browser-sessions.end',
+          'uts:device-sessions.end',
           'uts:api-credentials.revoke',
           'uts:token-exchange',
           'uts:delegation-renew',
           'uts:bot-token.mint',
+          'uts:ci-bot-account.provision',
           'uts:workflow-token.mint',
           'uts:work-grant.revoke',
           'uts:work-grant.derive',

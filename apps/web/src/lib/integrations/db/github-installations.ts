@@ -37,16 +37,13 @@ import {
 } from '@/lib/code-reviews/db/code-reviews';
 import { assertGitHubInstallationDeletable } from '@/lib/integrations/platforms/github/protected-installation';
 import {
-<<<<<<< HEAD
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
 } from '@kilocode/db/unattended-work-grants';
-import { isOrganizationInGitHubReviewFamily } from '@/lib/integrations/github/review-repository-assignments';
-=======
+import {
   deleteGitHubReviewRepositoryAssignmentsForInstallation,
   isOrganizationInGitHubReviewFamily,
 } from '@/lib/integrations/github/review-repository-assignments';
->>>>>>> 2d56936cad (fix(github): scope delegated code reviews per repository and family)
 
 export type DbTransaction = DrizzleTransaction;
 

@@ -1586,12 +1586,8 @@ export async function deleteDirectoryOrganization(
 async function retireDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult | null> {
-<<<<<<< HEAD
-  return withWebAuthorityWriter(async tx => {
-=======
   const retiringOrganizationIds: string[] = [];
-  const result = await db.transaction(async tx => {
->>>>>>> 2d56936cad (fix(github): scope delegated code reviews per repository and family)
+  const result = await withWebAuthorityWriter(async tx => {
     const ownerRows = await tx
       .select({ id: organizations.id })
       .from(organizations)

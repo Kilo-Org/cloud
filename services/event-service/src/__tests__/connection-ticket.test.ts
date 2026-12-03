@@ -276,12 +276,15 @@ describe('event-service WebSocket connection tickets', () => {
       otherSocket.accept();
       try {
         const context = 'fixture:uts-ticket';
+        const otherContext = 'fixture:other-uts-ticket';
         const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
         const other = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(otherId));
         const { promise: message, resolve } = Promise.withResolvers<MessageEvent>();
         ws.addEventListener('message', resolve, { once: true });
         ws.send(JSON.stringify({ type: 'context.subscribe', contexts: [context] }));
+        otherSocket.send(JSON.stringify({ type: 'context.subscribe', contexts: [otherContext] }));
         await expect.poll(() => user.hasContext(context)).toBe(true);
+        await expect.poll(() => user.hasContext(otherContext)).toBe(true);
         await expect(other.pushEvent(context, 'sample', { expected: false })).resolves.toBe(false);
         await expect(user.pushEvent(context, 'sample', { expected: true })).resolves.toBe(true);
         expect(JSON.parse((await message).data)).toEqual({
@@ -329,6 +332,11 @@ describe('event-service WebSocket connection tickets', () => {
           reason: 'Socket authorization revoked',
         });
         expect(otherSocket.readyState).toBe(WebSocket.OPEN);
+        await expect(user.pushEvent(otherContext, 'other-session', {})).resolves.toBe(true);
+
+        const pending = await post(otherToken);
+        expect(pending.status).toBe(200);
+        const { ticket: pendingTicket } = await pending.json<{ ticket: string }>();
 
         await fixture.setRevokedSubjects({ [userId]: Math.floor(Date.now() / 1000) });
         await refresh();
@@ -336,6 +344,7 @@ describe('event-service WebSocket connection tickets', () => {
           code: 1008,
           reason: 'Socket authorization revoked',
         });
+        expect((await connect(pendingTicket)).status).toBe(401);
       } finally {
         ws.close();
         otherSocket.close();

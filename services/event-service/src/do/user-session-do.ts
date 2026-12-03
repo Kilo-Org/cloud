@@ -52,7 +52,7 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
         if (denial !== null) {
           return new Response(null, {
             status: denial.status,
-            headers: denial.status === 503 ? { 'Retry-After': String(denial.retryAfter ?? 5) } : {},
+            headers: denial.status === 503 ? { 'Retry-After': String(denial.retryAfter) } : {},
           });
         }
         await this.scheduleRevocationCheck();
@@ -267,7 +267,11 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
 
   private async checkCredential(
     uts: UtsSocketCredential
-  ): Promise<{ status: 401 | 503; reason: string; retryAfter?: number } | null> {
+  ): Promise<
+    | { status: 401; reason: string }
+    | { status: 503; reason: string; retryAfter: number }
+    | null
+  > {
     const result = await eventServiceUserGate.checkSession(
       uts,
       { mode: this.env.USER_BEARER_ACCEPT, environment: this.env.WORKER_ENV, feed: this.env.UTS_FEED },
@@ -277,7 +281,7 @@ export class UserSessionDO extends DurableObject<SessionEnv> {
       return {
         status: 503,
         reason: 'Revocation feed unavailable',
-        retryAfter: result.retryAfterSeconds,
+        retryAfter: result.retryAfterSeconds ?? 5,
       };
     }
     if (!result.ok) return { status: 401, reason: 'Socket authorization revoked' };

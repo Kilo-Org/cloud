@@ -39,8 +39,20 @@ const NON_SHELL_LINK_PATTERNS: { pattern: RegExp; why: string }[] = [
   { pattern: /router\.(push|replace)\(/, why: 'the shell never navigates away' },
   { pattern: /window\.location\.(href\s*=|assign\()/, why: 'the shell never navigates away' },
   {
-    pattern: /\/credits|\/subscriptions|\/byok|\/pricing|\/invoices|\/users\/sign_in/,
-    why: 'purchase surfaces and the full-web sign-in page live outside the shell',
+    pattern: /\/credits|\/subscriptions|\/byok|\/pricing|\/invoices/,
+    why: 'purchase surfaces live outside the shell',
+  },
+  { pattern: /\/users\/sign_in/, why: 'the full-web sign-in page lives outside the shell' },
+];
+
+/**
+ * The one deliberate exit: a signed-out browser opened from the app signs in on
+ * the full-web page, which returns it to the shell start route.
+ */
+const ALLOWED_ESCAPES: { file: string; why: string }[] = [
+  {
+    file: join('handoff', 'start', 'route.ts'),
+    why: 'the full-web sign-in page lives outside the shell',
   },
 ];
 
@@ -61,9 +73,10 @@ describe('app shell boundary', () => {
     expect(files.length).toBeGreaterThan(10);
 
     const offenders = files.flatMap(path =>
-      NON_SHELL_LINK_PATTERNS.filter(({ pattern }) => pattern.test(readFileSync(path, 'utf8'))).map(
-        ({ why }) => `${relative(SHELL_ROOT, path)}: ${why}`
-      )
+      NON_SHELL_LINK_PATTERNS.filter(({ pattern }) => pattern.test(readFileSync(path, 'utf8')))
+        .map(({ why }) => ({ file: relative(SHELL_ROOT, path), why }))
+        .filter(({ file, why }) => !ALLOWED_ESCAPES.some(e => e.file === file && e.why === why))
+        .map(({ file, why }) => `${file}: ${why}`)
     );
 
     expect(offenders).toEqual([]);

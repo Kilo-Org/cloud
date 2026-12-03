@@ -1309,7 +1309,7 @@ const worker = {
     );
   },
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
-    if (PR_MAINTENANCE_QUEUES.has(batch.queue)) return consumeMaintenanceQueue(batch, env);
+    if (PR_MAINTENANCE_QUEUES.has(batch.queue)) return consumeMaintenanceQueue(batch, env, ctx);
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {
       const consumer = createCallbackQueueConsumer(env, ctx);
       return consumer(batch as MessageBatch<CallbackQueueJob>);
@@ -1320,13 +1320,9 @@ const worker = {
 
     logger.warn(`Received message from unexpected queue: ${batch.queue}`);
   },
-  async scheduled(
-    controller: ScheduledController,
-    env: Env,
-    _ctx: ExecutionContext
-  ): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === PR_MAINTENANCE_RECOVERY_CRON) {
-      await dispatchDueMaintenance(env);
+      await dispatchDueMaintenance(env, undefined, ctx);
       return;
     }
     if (controller.cron === REPORT_RETENTION_CRON) {

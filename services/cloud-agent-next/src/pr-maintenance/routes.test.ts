@@ -100,12 +100,22 @@ describe('internal maintenance routes', () => {
   });
 
   it('returns the durable stop marker after stopping a waiting maintenance chat', async () => {
+    mocks.stop.mockResolvedValue({ interrupted: true });
     mocks.status
       .mockResolvedValueOnce({ ...emptyStatus, waitingForInput: true })
       .mockResolvedValueOnce({ ...emptyStatus, stoppedAt: 1000 });
     const response = await request('stop', owner);
     expect(mocks.stop).toHaveBeenCalledOnce();
     expect(await response.json()).toMatchObject({ stoppedAt: 1000 });
+  });
+
+  it('reports a retry instead of confirming an unsettled workspace stop', async () => {
+    mocks.status.mockResolvedValue(emptyStatus);
+    mocks.stop.mockResolvedValue({ state: 'workspace-stop-retry' });
+    const response = await request('stop', owner);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'workspace_stop_retry' });
+    expect(mocks.status).toHaveBeenCalledOnce();
   });
 
   it('rejects malformed identities without calling a session', async () => {

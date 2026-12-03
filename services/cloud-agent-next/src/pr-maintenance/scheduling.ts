@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
 import { readBoundedBody } from '../utils/read-bounded-body.js';
 import { maintenanceDispatchResponseSchema, maintenanceScheduleSchema } from './contracts.js';
 
@@ -27,8 +28,13 @@ export async function scheduleMaintenance(
   await env.PR_MAINTENANCE_QUEUE.send(input, { delaySeconds });
 }
 
-export async function dispatchDueMaintenance(env: Env, watchId?: string): Promise<void> {
-  if (!env.INTERNAL_API_SECRET || !env.KILOCODE_BACKEND_BASE_URL) {
+export async function dispatchDueMaintenance(
+  env: Env,
+  watchId?: string,
+  ctx?: ExecutionContext
+): Promise<void> {
+  const secret = await readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET', ctx).catch(() => null);
+  if (!secret || !env.KILOCODE_BACKEND_BASE_URL) {
     throw new Error('maintenance_dispatch_configuration_unavailable');
   }
   const response = await fetch(
@@ -37,7 +43,7 @@ export async function dispatchDueMaintenance(env: Env, watchId?: string): Promis
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-internal-api-key': env.INTERNAL_API_SECRET,
+        'x-internal-api-key': secret,
       },
       body: JSON.stringify({ ...(watchId ? { watchId } : {}), limit: 20 }),
       signal: AbortSignal.timeout(PR_MAINTENANCE_DISPATCH_TIMEOUT_MS),
@@ -60,7 +66,8 @@ export async function dispatchDueMaintenance(env: Env, watchId?: string): Promis
 
 export async function consumeMaintenanceQueue(
   batch: MessageBatch<unknown>,
-  env: Env
+  env: Env,
+  ctx?: ExecutionContext
 ): Promise<void> {
   for (const message of batch.messages) {
     const parsed = maintenanceScheduleSchema.safeParse(message.body);
@@ -75,7 +82,7 @@ export async function consumeMaintenanceQueue(
       continue;
     }
     try {
-      await dispatchDueMaintenance(env, parsed.data.watchId);
+      await dispatchDueMaintenance(env, parsed.data.watchId, ctx);
       message.ack();
     } catch (error) {
       logger.warn('PR maintenance dispatch deferred', {

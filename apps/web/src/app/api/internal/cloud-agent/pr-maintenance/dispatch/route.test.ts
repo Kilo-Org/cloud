@@ -11,8 +11,8 @@ jest.mock('@/lib/cloud-agent/pr-auto-fix', () => ({
   enablePullRequestAutoFixWorkspaces: jest.fn(async () => ({ enabled: 0, unavailable: 0 })),
 }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'synthetic-internal-secret',
+jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
+  readInternalApiSecret: async () => 'synthetic-internal-secret',
 }));
 jest.mock('@/lib/cloud-agent/watch-pr-maintenance', () => ({
   dispatchWatchPrMaintenance: jest.fn(async () => undefined),

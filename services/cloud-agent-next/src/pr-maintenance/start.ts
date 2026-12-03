@@ -12,6 +12,7 @@ import { withDORetry } from '../utils/do-retry.js';
 import type { Env, TRPCContext } from '../types.js';
 import type { MaintenanceStart } from './contracts.js';
 import type { MessageResultRPCResponse } from '../session/message-result.js';
+import { issuedRuntimeTokens } from '../session/runtime-authorization-persistence.js';
 
 export function maintenanceContext(env: Env, userId: string, authToken = ''): TRPCContext {
   return {
@@ -31,7 +32,9 @@ export async function startMaintenanceChat(env: Env, input: MaintenanceStart) {
   if (existing?.stoppedAt !== null && existing?.stoppedAt !== undefined) {
     throw new TRPCError({ code: 'CONFLICT', message: 'maintenance_attempt_stopped' });
   }
-  const ctx = maintenanceContext(env, input.userId, input.runtimeToken);
+  const { runtimeTokens, runtimeAuthorizationSeal, ...intent } = input;
+  const authorization = issuedRuntimeTokens(runtimeTokens);
+  const ctx = maintenanceContext(env, input.userId, authorization.token);
   const db = getPgDb(env);
   const source = await loadWorkspaceSource(db, ctx, input.worktreeId, input.organizationId, {
     allowInteractiveOrigin: true,
@@ -48,7 +51,6 @@ export async function startMaintenanceChat(env: Env, input: MaintenanceStart) {
   )
     throw new TRPCError({ code: 'CONFLICT', message: 'maintenance_workspace_identity_changed' });
 
-  const { runtimeToken, runtimeAuthorizationSeal, ...intent } = input;
   const fingerprint = await sha256Hex(JSON.stringify(intent));
   const agent = {
     mode: 'code',
@@ -96,13 +98,13 @@ export async function startMaintenanceChat(env: Env, input: MaintenanceStart) {
               agent,
               finalization: { autoCommit: false },
             },
-            { env, userId: input.userId, authToken: runtimeToken },
+            { env, userId: input.userId, authToken: authorization.token },
             'pr_maintenance'
           );
         },
       },
     },
-    preissuedRuntimeAuthorization: { token: runtimeToken, seal: runtimeAuthorizationSeal },
+    preissuedRuntimeAuthorization: { ...authorization, seal: runtimeAuthorizationSeal },
     mapProgress: (progress, replayed) => ({
       worktreeId: progress.worktreeId,
       cloudAgentSessionId: progress.cloudAgentSessionId,

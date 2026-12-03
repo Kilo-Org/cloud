@@ -395,6 +395,8 @@ export async function startPayload(
     connectionString: context.stack.database,
     resourceKind: 'cloud-agent-next',
     resourceId: attempt.cloudAgentSessionId,
+    environment: 'development',
+    audienceMode: 'per-destination',
     adapters: {
       getPrincipal: async ({ userId }) => {
         const [row] = await context.db
@@ -415,7 +417,7 @@ export async function startPayload(
     authorization.authorization,
     context.vars.NEXTAUTH_SECRET
   );
-  context.secrets.push(admission.token, authorization.token, seal);
+  context.secrets.push(admission.token, ...Object.values(authorization.tokens), seal);
   return {
     userId: state.userId,
     worktreeId: state.workspaceId,
@@ -429,7 +431,7 @@ export async function startPayload(
     model: MODEL,
     profileId: state.profileId,
     environmentId: null,
-    runtimeToken: authorization.token,
+    runtimeTokens: authorization.tokens,
     runtimeAuthorizationSeal: seal,
     allowRebase: current.policy.version === 2 && current.policy.categories.conflicts,
     parentCommitSha: null,

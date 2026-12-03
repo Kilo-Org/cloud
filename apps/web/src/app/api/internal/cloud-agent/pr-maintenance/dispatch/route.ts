@@ -14,7 +14,7 @@ const inputSchema = z
   .strict();
 
 export async function POST(request: Request) {
-  const denied = authorizeInternalApiRequest(request);
+  const denied = await authorizeInternalApiRequest(request, 'cloud-agent-pr-maintenance-dispatch');
   if (denied) return denied;
   let body: unknown;
   try {

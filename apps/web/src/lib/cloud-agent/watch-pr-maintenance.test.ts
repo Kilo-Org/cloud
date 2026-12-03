@@ -46,7 +46,11 @@ jest.mock('./watch-pr-maintenance-authorization', () => ({
     worktree: { parent_worktree_id: null, base_sha: null },
   })),
   mintMaintenanceAuthorization: jest.fn(async () => ({
-    runtimeToken: 'synthetic-token',
+    runtimeTokens: {
+      'kilo-api': 'synthetic-api-token',
+      'kilo-gateway': 'synthetic-gateway-token',
+      'session-ingest': 'synthetic-ingest-token',
+    },
     runtimeAuthorizationSeal: 'synthetic-seal',
   })),
   validateMaintenanceSettings: jest.fn(async () => ({})),

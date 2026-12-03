@@ -141,8 +141,7 @@ function CloudAgentSettings({
       statusQuery.isError ||
       awsComputeAccess);
   const activeSection =
-    (section === 'compute' && !canManageCompute) ||
-    (section === 'auto-fix' && !canUseAutoFix)
+    (section === 'compute' && !canManageCompute) || (section === 'auto-fix' && !canUseAutoFix)
       ? 'general'
       : section;
 

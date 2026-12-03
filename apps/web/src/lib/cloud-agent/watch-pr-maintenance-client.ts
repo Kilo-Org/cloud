@@ -1,8 +1,9 @@
 import 'server-only';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import type { RuntimeTokens } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   watchPrMaintenanceResultSchema,
   watchPrPublicationEvidenceSchema,
@@ -55,10 +56,11 @@ async function call<T>(
   timeoutMs = 25_000
 ): Promise<T> {
   const baseUrl = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
-  if (!baseUrl || !INTERNAL_API_SECRET) throw new Error('Maintenance runtime is not configured');
+  const secret = baseUrl ? await readInternalApiSecret() : '';
+  if (!baseUrl || !secret) throw new Error('Maintenance runtime is not configured');
   const response = await fetch(new URL(`/internal/pr-maintenance/${operation}`, baseUrl), {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-internal-api-key': INTERNAL_API_SECRET },
+    headers: { 'content-type': 'application/json', 'x-internal-api-key': secret },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -105,7 +107,7 @@ export function startMaintenanceChat(
     variant?: string;
     profileId: string | null;
     environmentId: string | null;
-    runtimeToken: string;
+    runtimeTokens: RuntimeTokens;
     runtimeAuthorizationSeal: string;
     publication: {
       repoUrl: string;

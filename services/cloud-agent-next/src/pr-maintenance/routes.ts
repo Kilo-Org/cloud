@@ -1,6 +1,5 @@
 import type { Hono, Context } from 'hono';
 import { TRPCError } from '@trpc/server';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
 import type { HonoContext } from '../hono-context.js';
 import { getPgDb } from '../db/pg.js';
@@ -20,13 +19,19 @@ import {
 } from './contracts.js';
 import { maintenanceContext, startMaintenanceChat } from './start.js';
 import { scheduleMaintenance } from './scheduling.js';
+import { checkInternalApiKey } from '../internal-service-auth.js';
+import { requestContext } from '../request-context.js';
 
 export function registerMaintenanceRoutes(app: Hono<HonoContext>) {
   app.post('/internal/pr-maintenance/:action', async (c: Context<HonoContext>) => {
-    const secret = c.env.INTERNAL_API_SECRET;
-    const key = c.req.header('x-internal-api-key');
-    if (!secret) return c.json({ error: 'maintenance_authentication_unavailable' }, 503);
-    if (!key || !timingSafeEqual(key, secret)) return c.json({ error: 'Unauthorized' }, 401);
+    const key = await checkInternalApiKey(
+      c.req.header('x-internal-api-key'),
+      c.env,
+      requestContext(c)
+    );
+    if (key === 'unconfigured')
+      return c.json({ error: 'maintenance_authentication_unavailable' }, 503);
+    if (key === 'mismatch') return c.json({ error: 'Unauthorized' }, 401);
     const body = await readBoundedBody(c.req.raw, 1_500_000);
     if (body === null) return c.json({ error: 'maintenance_request_too_large' }, 413);
     let input: unknown;
@@ -114,11 +119,12 @@ export function registerMaintenanceRoutes(app: Hono<HonoContext>) {
             'getMaintenanceStatus'
           );
           if (c.req.param('action') === 'stop' && status !== null) {
-            await withDORetry(
+            const stopped = await withDORetry(
               () => getSandboxSessionStub(c.env, userId, cloudAgentSessionId),
-              stub => stub.stop(),
+              async stub => await stub.stop(),
               'stop'
             );
+            if ('state' in stopped) return c.json({ error: 'workspace_stop_retry' }, 503);
             return c.json(
               await withDORetry(
                 () => getSandboxSessionStub(c.env, userId, cloudAgentSessionId),

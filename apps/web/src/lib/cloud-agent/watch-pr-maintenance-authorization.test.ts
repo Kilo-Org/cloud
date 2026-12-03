@@ -4,8 +4,8 @@ import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib
 import { validateMaintenanceSettings } from './watch-pr-maintenance-authorization';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { query: {} } }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-test-secret',
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  readNextAuthSecret: async () => 'synthetic-test-secret',
 }));
 jest.mock('@kilocode/worker-utils/kilo-token-policy', () => ({ signModernKiloToken: jest.fn() }));
 jest.mock('@kilocode/worker-utils/runtime-authorization', () => ({

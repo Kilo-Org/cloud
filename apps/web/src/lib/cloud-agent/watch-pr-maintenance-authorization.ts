@@ -13,12 +13,13 @@ import {
 } from '@kilocode/db/schema';
 import type { WatchPrMaintenancePolicy } from '@kilocode/db/cloud-agent-pr-maintenance';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   createRuntimeAuthorization,
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
+import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
@@ -231,12 +232,14 @@ export async function mintMaintenanceAuthorization(
 ) {
   const { user } = await authorizeMaintenanceExecution(watch);
   const organizationId = watch.organization_id ?? undefined;
+  const secret = await readNextAuthSecret();
+  const environment = resolveRuntimeEnvironment(process.env.NODE_ENV);
   const admission = await signModernKiloToken({
     userId: user.id,
     pepper: user.api_token_pepper,
-    secret: NEXTAUTH_SECRET,
+    secret,
     expiresInSeconds: 300,
-    env: process.env.NODE_ENV,
+    env: environment,
     audience: 'cloud-agent-next',
     tokenPurpose: 'internal-service',
     credentialExchange: false,
@@ -254,10 +257,12 @@ export async function mintMaintenanceAuthorization(
   });
   const issued = await createRuntimeAuthorization({
     token: admission.token,
-    secret: NEXTAUTH_SECRET,
+    secret,
     connectionString: '',
     resourceKind: 'cloud-agent-next',
     resourceId: cloudAgentSessionId,
+    environment,
+    audienceMode: 'per-destination',
     organizationId,
     adapters: {
       getPrincipal: async ({ userId }) => {
@@ -294,7 +299,7 @@ export async function mintMaintenanceAuthorization(
     },
   });
   return {
-    runtimeToken: issued.token,
-    runtimeAuthorizationSeal: await sealRuntimeAuthorization(issued.authorization, NEXTAUTH_SECRET),
+    runtimeTokens: issued.tokens,
+    runtimeAuthorizationSeal: await sealRuntimeAuthorization(issued.authorization, secret),
   };
 }

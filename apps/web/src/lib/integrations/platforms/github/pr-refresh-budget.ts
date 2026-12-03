@@ -188,7 +188,8 @@ export async function claimPrConflictBatch(
 ): Promise<ClaimPrRefreshResult> {
   const now = Date.now();
   try {
-    const raw = await redisClient.eval(
+    const redis = await getRedisClient();
+    const raw = await redis.eval(
       CLAIM_SCRIPT,
       [
         cooldownKey(input.appType, input.installationId),
@@ -247,7 +248,8 @@ export async function claimPrMaintenanceCall(
   const now = Date.now();
   const digest = scopeDigest({ appType: input.appType, installationId: input.installationId });
   try {
-    const raw = await redisClient.eval(
+    const redis = await getRedisClient();
+    const raw = await redis.eval(
       MAINTENANCE_CLAIM_SCRIPT,
       [
         cooldownKey(input.appType, input.installationId),
@@ -282,7 +284,8 @@ export async function completePrMaintenanceWrite(
 ) {
   const digest = scopeDigest({ appType: input.appType, installationId: input.installationId });
   try {
-    await redisClient.eval(
+    const redis = await getRedisClient();
+    await redis.eval(
       `
 if tonumber(redis.call('GET', KEYS[1])) == tonumber(ARGV[1]) then
   redis.call('SET', KEYS[1], tostring(tonumber(ARGV[2]) + 1000), 'PX', 1000)
@@ -342,7 +345,8 @@ export async function recordPrMaintenanceApiCall(
   ) {
     const digest = scopeDigest({ appType: input.appType, installationId: input.installationId });
     try {
-      await redisClient.eval(DEFER_SCRIPT, [`${KEY_PREFIX}:low:${digest}`], [Date.now(), reset]);
+      const redis = await getRedisClient();
+      await redis.eval(DEFER_SCRIPT, [`${KEY_PREFIX}:low:${digest}`], [Date.now(), reset]);
     } catch {
       throw new PrMaintenanceDeferredError('unavailable', new Date(Date.now() + 60_000));
     }

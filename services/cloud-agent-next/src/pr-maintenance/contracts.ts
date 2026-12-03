@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { cloudAgentWorktreeIdSchema, sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { MessageIdSchema } from '../router/schemas.js';
 import { maintenancePublicationTargetSchema } from '../shared/pr-maintenance.js';
 
@@ -24,7 +25,7 @@ export const maintenanceStartSchema = maintenanceOwnerSchema
     variant: z.string().max(100).optional(),
     profileId: z.uuid().nullable(),
     environmentId: z.uuid().nullable(),
-    runtimeToken: z.string().min(1).max(65_536),
+    runtimeTokens: RuntimeTokensSchema,
     runtimeAuthorizationSeal: z.string().min(1).max(65_536),
     publication: maintenancePublicationTargetSchema,
     allowRebase: z.boolean().optional(),

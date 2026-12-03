@@ -2,11 +2,11 @@ import { Info } from 'lucide-react';
 
 export function ByokPropagationNote() {
   return (
-    <div className="flex items-start gap-2">
-      <Info className="text-muted-foreground mt-0.5 size-4 shrink-0" />
-      <p className="type-label text-muted-foreground">
-        Changes to keys and connections can take up to a minute to apply to new requests.
-      </p>
+    <div className="type-label text-muted-foreground flex items-start gap-1.5">
+      <span className="flex h-[1lh] shrink-0 items-center">
+        <Info className="size-3.5" />
+      </span>
+      <p>Changes to keys and connections can take up to a minute to apply to new requests.</p>
     </div>
   );
 }

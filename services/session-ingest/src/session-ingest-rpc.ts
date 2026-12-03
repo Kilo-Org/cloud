@@ -148,6 +148,7 @@ import {
   isRetryableDeleteConflict,
   SessionDeleteRaceError,
 } from './services/session-delete-serialization';
+import { prepareManagedPersonalSessionDelete } from './services/personal-session-tree';
 import { setCloudAgentSessionVersion } from './services/cloud-agent-session-version';
 import { applyReportedSessionTitle, reportSessionTitleSchema } from './services/session-title';
 import { applyMetadataChanges } from './ingest/metadata';
@@ -1733,6 +1734,22 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       sessionId: parsed.sessionId,
       deletedSessionIds: outcome.deletedSessionIds,
     };
+  }
+
+  async prepareManagedPersonalSessionDelete(
+    params: AssertHostedWorkspaceSessionDeletableParams
+  ): Promise<void> {
+    this.#authorize();
+    const parsed = assertHostedWorkspaceSessionDeletableSchema.parse(params);
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    try {
+      await prepareManagedPersonalSessionDelete(db, parsed);
+    } catch (error) {
+      if (error instanceof SessionDeleteRaceError || isRetryableDeleteConflict(error)) {
+        throw new Error(SESSION_DELETE_RETRY);
+      }
+      throw error;
+    }
   }
 
   /**

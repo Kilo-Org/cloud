@@ -110,7 +110,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
   const session = { idFromName: vi.fn(name => name), get: vi.fn(() => stub) };
   const ingest = {
     fetch: vi.fn(),
-    assertHostedWorkspaceSessionDeletable: vi.fn().mockResolvedValue({ workspaceId: null }),
+    prepareManagedPersonalSessionDelete: vi.fn().mockResolvedValue(undefined),
   };
   const context = {
     userId,
@@ -150,6 +150,21 @@ describe('personal session deletion', () => {
     expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
   });
 
+  it('leaves the runtime intact when Ingest refuses the managed subtree', async () => {
+    const { context, stub, ingest } = setup();
+    stub.preparePersonalSessionDeletion.mockResolvedValue({ kind: 'live', receipt });
+    ingest.prepareManagedPersonalSessionDelete.mockRejectedValue(
+      new Error('workspace_identity_conflict')
+    );
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+  });
+
   it('authorizes the ownership row before fencing an absent runtime', async () => {
     const { context, stub } = setup();
     const absent = { ...receipt, generation: null };
@@ -174,7 +189,6 @@ describe('personal session deletion', () => {
     stub.preparePersonalSessionDeletion.mockResolvedValueOnce({
       kind: 'live',
       receipt,
-      inWorkspace: false,
     });
     stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'deleted', receipt });
     stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
@@ -190,6 +204,14 @@ describe('personal session deletion', () => {
       expect.objectContaining({ expectedKiloSessionId, expectedOrganizationId: null })
     );
     expect(stub.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(receipt);
+    expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenCalledExactlyOnceWith({
+      kiloUserId: userId,
+      cloudAgentSessionId: sessionId,
+      sessionId: expectedKiloSessionId,
+    });
+    expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenCalledBefore(
+      stub.deletePersonalSessionIfCurrent
+    );
     expect(ingest.fetch).not.toHaveBeenCalled();
   });
 });

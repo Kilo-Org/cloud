@@ -825,45 +825,51 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
     expect(ingest).not.toHaveBeenCalled();
   });
 
-  it('can retry a contended hosted delete with the same key and fence an absent runtime', async () => {
-    const workspace = [{ organizationId: null, deletionStartedAt: null }];
-    mocks.getPgDb.mockReturnValue(sequenceDb(workspace, [LIVE_SESSION_ROW]));
-    const receipt = {
-      generation: null,
-      ownerId: 'usr_test',
-      cloudAgentSessionId,
-      kiloSessionId,
-      workspaceId,
-    };
-    const scoped = {
-      preparePersonalSessionDeletion: vi.fn().mockResolvedValue({ kind: 'absent', receipt }),
-      deletePersonalSessionIfCurrent: vi.fn().mockResolvedValue(true),
-    };
-    const ingest = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('session_delete_retry'))
-      .mockResolvedValue({ deleted: true });
-    const caller = appRouter.createCaller(liveDeleteContext(ingest, vi.fn(), scoped));
-    const input = { ...liveDeleteInput, kiloSessionId };
-    await expect(caller.deleteHostedWorkspaceSession(input)).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-    });
-    expect(mocks.markReconcilePending).toHaveBeenCalledOnce();
-    expect(scoped.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
-    expect(mocks.settleOperation).not.toHaveBeenCalled();
+  it.each([
+    ['session_delete_retry', 'SERVICE_UNAVAILABLE'],
+    ['workspace_requires_root_session', 'CONFLICT'],
+  ])(
+    'can retry the hosted intent after %s and fence the absent runtime',
+    async (initialError, expectedCode) => {
+      const workspace = [{ organizationId: null, deletionStartedAt: null }];
+      mocks.getPgDb.mockReturnValue(sequenceDb(workspace, [LIVE_SESSION_ROW]));
+      const receipt = {
+        generation: null,
+        ownerId: 'usr_test',
+        cloudAgentSessionId,
+        kiloSessionId,
+        workspaceId,
+      };
+      const scoped = {
+        preparePersonalSessionDeletion: vi.fn().mockResolvedValue({ kind: 'absent', receipt }),
+        deletePersonalSessionIfCurrent: vi.fn().mockResolvedValue(true),
+      };
+      const ingest = vi
+        .fn()
+        .mockRejectedValueOnce(new Error(initialError))
+        .mockResolvedValue({ deleted: true });
+      const caller = appRouter.createCaller(liveDeleteContext(ingest, vi.fn(), scoped));
+      const input = { ...liveDeleteInput, kiloSessionId };
+      await expect(caller.deleteHostedWorkspaceSession(input)).rejects.toMatchObject({
+        code: expectedCode,
+      });
+      expect(mocks.markReconcilePending).toHaveBeenCalledOnce();
+      expect(scoped.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.settleOperation).not.toHaveBeenCalled();
 
-    const row = {
-      ...LIVE_LEDGER_ROW,
-      canonical_result: { cloudAgentSessionId, kiloSessionId, generation: null },
-    };
-    mocks.getOperation.mockResolvedValue(row);
-    mocks.admitOperation.mockResolvedValue({ admission: 'duplicate_reconcile_pending', row });
-    mocks.settleOperation.mockResolvedValue({ settled: true, row });
-    await expect(caller.deleteHostedWorkspaceSession(input)).resolves.toMatchObject({
-      cleanup: 'complete',
-    });
-    expect(scoped.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(receipt);
-  });
+      const row = {
+        ...LIVE_LEDGER_ROW,
+        canonical_result: { cloudAgentSessionId, kiloSessionId, generation: null },
+      };
+      mocks.getOperation.mockResolvedValue(row);
+      mocks.admitOperation.mockResolvedValue({ admission: 'duplicate_reconcile_pending', row });
+      mocks.settleOperation.mockResolvedValue({ settled: true, row });
+      await expect(caller.deleteHostedWorkspaceSession(input)).resolves.toMatchObject({
+        cleanup: 'complete',
+      });
+      expect(scoped.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(receipt);
+    }
+  );
 
   it('keeps an ingest failure retryable and marks the ledger for reconciliation', async () => {
     mocks.getPgDb.mockReturnValue(

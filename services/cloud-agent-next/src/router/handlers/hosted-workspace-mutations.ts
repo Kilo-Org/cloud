@@ -383,6 +383,10 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
       WORKSPACE_IDENTITY_CONFLICT,
     ].find(value => code.includes(value));
     if (conflict !== undefined) {
+      if (input.personalOnly && conflict !== WORKSPACE_IDENTITY_CONFLICT) {
+        await markReconcilePending(input.db, { rowId: input.rowId });
+        throw deletionConflict(conflict);
+      }
       await settleOperation(input.db, {
         rowId: input.rowId,
         status: 'failed',
@@ -599,6 +603,9 @@ export async function reconcileHostedWorkspaceSessionDeletes(env: Env): Promise<
         isNull(ledger.organization_id),
         inArray(ledger.status, ['admitted', 'reconcile_pending']),
         sql`${ledger.canonical_result} ? 'generation'`,
+        sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
+          WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
+            AND ${cli_sessions_v2.session_id} = ${retired.session_id})`,
         sql`${ledger.lease_expires_at} < now()`
       )
     )

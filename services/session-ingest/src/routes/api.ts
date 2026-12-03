@@ -67,9 +67,9 @@ import { clearSessionLocalState } from '../services/session-local-state';
 import {
   runSessionDeleteTransaction,
   SessionDeleteRaceError,
-  type SessionDeleteTransaction,
 } from '../services/session-delete-serialization';
 import { lockSessionRetirement } from '../services/session-row';
+import { loadPersonalSessionTree } from '../services/personal-session-tree';
 import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
@@ -201,106 +201,6 @@ type SessionDeletedRow = Pick<
   | 'created_on_platform'
 >;
 
-/**
- * The owned personal subtree for the scoped arm. A node has one parent, so the
- * only cycle this traversal can reach runs through the root; stopping an edge
- * that returns to the root terminates it without an ancestor array.
- */
-function ownedPersonalSessionTree(kiloUserId: string, sessionId: string) {
-  return sql`
-    WITH RECURSIVE tree AS (
-      SELECT
-        session_id,
-        parent_session_id,
-        kilo_user_id,
-        organization_id,
-        0 AS depth
-      FROM ${cli_sessions_v2}
-      WHERE session_id = ${sessionId} AND kilo_user_id = ${kiloUserId}
-      UNION ALL
-      SELECT
-        c.session_id,
-        c.parent_session_id,
-        c.kilo_user_id,
-        c.organization_id,
-        t.depth + 1
-      FROM ${cli_sessions_v2} c
-      INNER JOIN tree t ON c.parent_session_id = t.session_id AND c.kilo_user_id = t.kilo_user_id
-      WHERE c.session_id <> ${sessionId}
-    )
-  `;
-}
-
-/**
- * The owned personal subtree rooted at `sessionId`, child rows first. The
- * parent edge makes every reachable row unique, and the order is computed once
- * here. The root's parent appears in the result exactly when the tree closes a
- * cycle through the root, which is rejected. The rows are locked for update, so
- * a concurrent insert or reclassification cannot slip between validation and
- * the delete.
- */
-async function loadPersonalSessionTree(
-  tx: SessionDeleteTransaction,
-  kiloUserId: string,
-  sessionId: string,
-  expectedCloudSessionId?: string
-): Promise<{ kind: 'not_found' } | { kind: 'workspace_conflict' } | { kind: 'ok'; ids: string[] }> {
-  const tree = await tx.execute<{ session_id: string; parent_session_id: string | null }>(sql`
-    ${ownedPersonalSessionTree(kiloUserId, sessionId)}
-    SELECT session_id, parent_session_id FROM tree ORDER BY depth DESC, session_id
-  `);
-  if (tree.rows.length === 0) return { kind: 'not_found' };
-  const rootParent = tree.rows.find(row => row.session_id === sessionId)?.parent_session_id ?? null;
-  if (rootParent !== null && tree.rows.some(row => row.session_id === rootParent)) {
-    return { kind: 'not_found' };
-  }
-  const ids = tree.rows.map(row => row.session_id);
-  await lockSessionRetirement(tx, kiloUserId, ids);
-  if (!(await canCreateCliSessionForUser(tx, kiloUserId, 'share'))) return { kind: 'not_found' };
-  const rows = await tx
-    .select({
-      session_id: cli_sessions_v2.session_id,
-      organization_id: cli_sessions_v2.organization_id,
-      cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
-      cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
-      cloud_agent_session_scope_id: cli_sessions_v2.cloud_agent_session_scope_id,
-    })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-        sql`${cli_sessions_v2.session_id} = ANY(${sql.param(ids)}::text[])`
-      )
-    )
-    .orderBy(cli_sessions_v2.session_id)
-    .for('update');
-  if (rows.length !== ids.length && expectedCloudSessionId !== undefined) {
-    throw new SessionDeleteRaceError();
-  }
-  if (rows.length !== ids.length || rows.some(row => row.organization_id !== null)) {
-    return { kind: expectedCloudSessionId === undefined ? 'not_found' : 'workspace_conflict' };
-  }
-  if (expectedCloudSessionId !== undefined) {
-    const root = rows.find(row => row.session_id === sessionId);
-    if (
-      root?.cloud_agent_session_id !== expectedCloudSessionId ||
-      (root.cloud_agent_worktree_id !== null && rootParent === null)
-    ) {
-      return { kind: 'workspace_conflict' };
-    }
-  } else if (
-    rows.some(
-      row =>
-        row.cloud_agent_session_id !== null ||
-        row.cloud_agent_worktree_id !== null ||
-        row.cloud_agent_session_scope_id !== null
-    )
-  ) {
-    return { kind: 'workspace_conflict' };
-  }
-  return { kind: 'ok', ids };
-}
-
 type PersonalDeleteOutcome =
   | { kind: 'not_found' }
   | { kind: 'workspace_conflict' }
@@ -371,12 +271,24 @@ async function deletePersonalSessionTree(
           git_branch: cli_sessions_v2.git_branch,
           created_on_platform: cli_sessions_v2.created_on_platform,
         });
-      await tx.execute(sql`
-        INSERT INTO ${cli_session_retirements}
-          (kilo_user_id, session_id, erase_root_session_id, erase_after)
-        SELECT ${kiloUserId}, id, ${sessionId}, now()
-        FROM unnest(${sql.param(tree.ids)}::text[]) AS sessions(id)
-      `);
+      if (expectedCloudSessionId === undefined) {
+        await tx.execute(sql`
+          INSERT INTO ${cli_session_retirements}
+            (kilo_user_id, session_id, erase_root_session_id, erase_after)
+          SELECT ${kiloUserId}, id, ${sessionId}, now()
+          FROM unnest(${sql.param(tree.ids)}::text[]) AS sessions(id)
+        `);
+      } else {
+        const erase = await tx.execute<{ session_id: string }>(sql`
+          UPDATE ${cli_session_retirements} SET erase_after = now()
+          WHERE kilo_user_id = ${kiloUserId} AND erase_root_session_id = ${sessionId} AND erase_after IS NULL
+          RETURNING session_id
+        `);
+        const reservedIds = new Set(erase.rows.map(row => row.session_id));
+        if (reservedIds.size !== tree.ids.length || tree.ids.some(id => !reservedIds.has(id))) {
+          throw new SessionDeleteRaceError();
+        }
+      }
       return { kind: 'deleted', ids: tree.ids, rows } as const;
     });
   } catch (error) {

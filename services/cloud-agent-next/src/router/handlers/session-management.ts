@@ -43,6 +43,7 @@ import { getPgDb } from '../../db/pg.js';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import {
   WORKSPACE_DELETING,
+  WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
@@ -216,8 +217,19 @@ async function deletePersonalSession(
     expectedKiloSessionId: kiloSessionId,
     expectedOrganizationId: null,
   });
-  if (target.kind === 'absent' || target.inWorkspace)
-    await assertHostedRootSessionDeletable(env, userId, sessionId, kiloSessionId);
+  try {
+    await env.SESSION_INGEST.prepareManagedPersonalSessionDelete({
+      kiloUserId: userId,
+      sessionId: kiloSessionId,
+      cloudAgentSessionId: sessionId,
+    });
+  } catch (error) {
+    const code = deletionErrorCode(error);
+    if (code.includes(WORKSPACE_IDENTITY_CONFLICT)) {
+      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+    }
+    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_deletion_unavailable' });
+  }
   if (
     !(await withDORetry(
       getStub,

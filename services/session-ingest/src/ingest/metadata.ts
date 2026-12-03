@@ -15,6 +15,7 @@ import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { SessionStatusSchema } from '../types/user-connection-protocol';
 import { isDefaultSessionTitle } from './default-session-title';
 import { isWorktreeDeleting } from '../services/worktree-deletion';
+import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import { recordWorkspaceCheckout } from '../services/workspace-checkout';
 
 /** Stored status written when a CLI disconnects while the session is waiting on input. */
@@ -217,6 +218,14 @@ export async function applyMetadataChanges(
   let workspaceCheckout: { worktreeId: string; gitUrl: string; gitBranch: string } | null = null;
 
   const notification = await db.transaction(async tx => {
+    if (mergedChanges.has('orgId') || parentSessionId !== undefined) {
+      const retirement = await sessionRetirementForCreation(tx, {
+        kiloUserId,
+        sessionId,
+        parentSessionId,
+      });
+      if (retirement.kind === 'retired') return null;
+    }
     const selectCurrentRow = () =>
       tx
         .select({

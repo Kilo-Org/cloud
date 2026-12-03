@@ -291,8 +291,18 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     return c.json({ success: false, error: 'Invalid or expired token' }, 401);
   }
 
+  const claims = decodeJwt(token);
+  if (
+    c.req.method === 'DELETE' &&
+    /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path) &&
+    (claims.apiTokenPepper !== undefined ||
+      auth.botId !== undefined ||
+      claims.runtimeAuthorization !== undefined)
+  ) {
+    return c.json({ success: false, error: 'Managed deletion requires a service assertion' }, 403);
+  }
   const runtimeAuthorization = CloudAgentNextRuntimeAuthorizationClaimSchema.safeParse(
-    decodeJwt(token).runtimeAuthorization
+    claims.runtimeAuthorization
   );
   if (runtimeAuthorization.success) {
     let attested: boolean;

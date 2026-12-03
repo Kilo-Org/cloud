@@ -1616,6 +1616,9 @@ export type SessionIngestRpcMethods = {
   assertHostedWorkspaceSessionDeletable: (
     params: AssertHostedWorkspaceSessionDeletableParams
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
+  prepareManagedPersonalSessionDelete: (
+    params: AssertHostedWorkspaceSessionDeletableParams
+  ) => Promise<void>;
   resolveCloudAgentRootSessionForKiloSession: (
     params: ResolveCloudAgentRootSessionForKiloSessionParams
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;

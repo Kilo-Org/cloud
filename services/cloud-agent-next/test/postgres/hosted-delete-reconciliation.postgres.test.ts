@@ -1,4 +1,5 @@
 import { createDrizzleClient } from '@kilocode/db/client';
+import { purgeExpired } from '@kilocode/db/analytics-outbox';
 import { cli_session_retirements, operation_ledgers } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
@@ -8,7 +9,7 @@ import type { Env } from '../../src/types.js';
 
 vi.mock('../../src/db/pg.js', () => ({ getPgDb: vi.fn() }));
 
-it('reconciles only retired roots without a workspace, browser request, or original operation key', async () => {
+it('reconciles an expired hosted delete after the generic sweep without a workspace or browser', async () => {
   const connectionString = process.env.POSTGRES_URL;
   if (
     !connectionString ||
@@ -24,6 +25,7 @@ it('reconciles only retired roots without a workspace, browser request, or origi
   const uncommittedKiloId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
   const generation = crypto.randomUUID();
   const operationKey = crypto.randomUUID();
+  const ordinaryKey = crypto.randomUUID();
   const deleteHostedWorkspaceSession = vi.fn(async () => ({ deleted: false }));
   const deletePersonalSessionIfCurrent = vi.fn(async () => true);
   const env = {
@@ -44,12 +46,13 @@ it('reconciles only retired roots without a workspace, browser request, or origi
       taxonomy: 'safe-retry',
       status: 'admitted',
       lease_expires_at: new Date(Date.now() - 10_000).toISOString(),
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      expires_at: new Date(Date.now() - 60_000).toISOString(),
     };
     await db.insert(operation_ledgers).values([
       {
         ...intent,
         operation_key: operationKey,
+        status: 'reconcile_pending',
         canonical_result: { cloudAgentSessionId, kiloSessionId, generation },
       },
       {
@@ -57,12 +60,14 @@ it('reconciles only retired roots without a workspace, browser request, or origi
         operation_key: crypto.randomUUID(),
         canonical_result: { cloudAgentSessionId, kiloSessionId: uncommittedKiloId, generation },
       },
+      { ...intent, operation_key: ordinaryKey, intent: 'create_workspace_session' },
     ]);
     await db.insert(cli_session_retirements).values({
       kilo_user_id: ownerId,
       session_id: kiloSessionId,
       erase_root_session_id: kiloSessionId,
     });
+    await purgeExpired(db);
     await reconcileHostedWorkspaceSessionDeletes(env);
     expect(deleteHostedWorkspaceSession).toHaveBeenCalledExactlyOnceWith({
       kiloUserId: ownerId,
@@ -83,7 +88,10 @@ it('reconciles only retired roots without a workspace, browser request, or origi
       .from(operation_ledgers)
       .where(eq(operation_ledgers.kilo_user_id, ownerId));
     expect(rows.find(row => row.key === operationKey)?.status).toBe('completed');
-    expect(rows.find(row => row.key !== operationKey)?.status).toBe('admitted');
+    expect(rows.find(row => row.key === ordinaryKey)?.status).toBe('failed');
+    expect(rows.find(row => row.key !== operationKey && row.key !== ordinaryKey)?.status).toBe(
+      'admitted'
+    );
   } finally {
     await db.delete(operation_ledgers).where(eq(operation_ledgers.kilo_user_id, ownerId));
     await db

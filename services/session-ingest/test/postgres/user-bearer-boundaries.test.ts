@@ -28,6 +28,8 @@ import {
 } from '../../src/services/session-delete-serialization';
 import worker from '../../src/index';
 import { deleteHostedWorkspaceSessionRows } from '../../src/services/hosted-workspace-session';
+import { prepareManagedPersonalSessionDelete } from '../../src/services/personal-session-tree';
+import { applyMetadataChanges } from '../../src/ingest/metadata';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
@@ -126,6 +128,7 @@ let client: DrizzleClient;
 let connectionString: string;
 let fixture: UtsFixture;
 let legacyBearer: string;
+let managedBearer: string;
 let readBearer: string;
 let shareBearer: string;
 let deleteBearer: string;
@@ -160,6 +163,11 @@ beforeAll(async () => {
     secret: legacySecret,
     expiresInSeconds: 600,
     env: 'development',
+  }));
+  ({ token: managedBearer } = await signKiloToken({
+    userId,
+    secret: legacySecret,
+    expiresInSeconds: 600,
   }));
   readBearer = await fixture.mint({
     aud: 'session-ingest',
@@ -440,18 +448,55 @@ describe('Session Ingest personal browser deletion', () => {
   });
 
   it('managed-personal cleanup refuses mixed tenant or mismatched Cloud identity and retires an exact personal tree', async () => {
-    const cloudId = `workspace_${crypto.randomUUID()}`;
+    const cloudId = `workspace_${crypto.randomUUID()}` as const;
     const mixed = await seedSession(null, { cloud_agent_session_id: cloudId });
     const orgChild = await seedSession(null, { parent_session_id: mixed, organization_id: orgId });
-    const nextCloudId = `workspace_${crypto.randomUUID()}`;
+    const nextCloudId = `workspace_${crypto.randomUUID()}` as const;
     const root = await seedSession(null, { cloud_agent_session_id: nextCloudId });
     const child = await seedSession(null, { parent_session_id: root });
-    const managedDelete = (id: string, cloud: string, bearer = legacyBearer) =>
+    const managedDelete = (id: string, cloud: string, bearer = managedBearer) =>
       request(`/api/session/${id}/managed-personal?cloudAgentSessionId=${cloud}`, bearer, deletion);
     expect((await managedDelete(mixed, cloudId)).status).toBe(409);
+    await expect(
+      prepareManagedPersonalSessionDelete(client.db, {
+        kiloUserId: userId,
+        sessionId: mixed,
+        cloudAgentSessionId: cloudId,
+      })
+    ).rejects.toThrow('workspace_identity_conflict');
     expect((await managedDelete(root, cloudId)).status).toBe(409);
     expect((await managedDelete(root, nextCloudId, deleteBearer)).status).toBe(401);
+    expect((await managedDelete(root, nextCloudId, legacyBearer)).status).toBe(403);
     for (const id of [mixed, orgChild, root, child]) expect(await publicIdOf(id)).toBeNull();
+    expect(clear).not.toHaveBeenCalled();
+    expect((await managedDelete(root, nextCloudId)).status).toBe(409);
+    const identity = { kiloUserId: userId, sessionId: root, cloudAgentSessionId: nextCloudId };
+    await prepareManagedPersonalSessionDelete(client.db, identity);
+    await prepareManagedPersonalSessionDelete(client.db, identity);
+    await applyMetadataChanges(
+      makeEnv(),
+      userId,
+      child,
+      new Map([
+        ['orgId', orgId],
+        ['parentId', null],
+      ])
+    );
+    await applyMetadataChanges(makeEnv(), userId, orgChild, new Map([['parentId', root]]));
+    const lineage = await client.db
+      .select({
+        id: cli_sessions_v2.session_id,
+        org: cli_sessions_v2.organization_id,
+        parent: cli_sessions_v2.parent_session_id,
+      })
+      .from(cli_sessions_v2)
+      .where(inArray(cli_sessions_v2.session_id, [child, orgChild]));
+    expect(lineage).toEqual(
+      expect.arrayContaining([
+        { id: child, org: null, parent: root },
+        { id: orgChild, org: orgId, parent: mixed },
+      ])
+    );
     expect(clear).not.toHaveBeenCalled();
 
     expect((await managedDelete(root, nextCloudId)).status).toBe(200);

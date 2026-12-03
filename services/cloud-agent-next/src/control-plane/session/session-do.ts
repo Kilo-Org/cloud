@@ -359,7 +359,7 @@ type PersonalSessionDeletionReceipt = PersonalSessionDeletionIdentity & {
 type PersonalSessionDeletionTarget =
   | { kind: 'deleted'; receipt: PersonalSessionDeletionReceipt }
   | { kind: 'absent'; receipt: PersonalSessionDeletionReceipt }
-  | { kind: 'live'; receipt: PersonalSessionDeletionReceipt; inWorkspace: boolean };
+  | { kind: 'live'; receipt: PersonalSessionDeletionReceipt };
 const SESSION_METADATA_KEY = 'session_metadata';
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
@@ -3695,7 +3695,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return {
         kind: 'live' as const,
         receipt: { ...identity, workspaceId: this.metadata?.workspace?.worktreeId, generation },
-        inWorkspace: this.metadata?.workspace?.worktreeId !== undefined,
       };
     });
   }

@@ -15,6 +15,8 @@ export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
 export const KILO_API_AUDIENCE = 'kilo-api';
+export const KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE =
+  'kilo-api:runtime-organization-models.read';
 export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
@@ -342,6 +344,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
     delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
+  }),
+  // A Cloud Agent runtime's read of its one organization's model catalog. Only UTS mints it,
+  // for a stored runtime parent; no client can request it.
+  [KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [], {
+    requiresSession: true,
+    orgRoles: 'any',
+    lifetimeSeconds: 120,
   }),
   'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,

@@ -7,7 +7,12 @@ import {
   WorktreeGrantRequestSchema,
   worktreeRuntimeTarget,
 } from '@kilocode/worker-utils/worktree-runtime-grant';
-import { KILO_WEB_CLIENT_ID, UTS_RUNTIME_DELEGATION_STS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
+  KILO_WEB_CLIENT_ID,
+  UTS_RUNTIME_DELEGATION_STS_SCOPE,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
@@ -85,6 +90,8 @@ export async function handleWorktreeRuntimeGrant(
     const input = parsed.data;
     const { binding } = input;
     const destination = WorktreeGrantDestinationSchema.strip().parse(binding);
+    const catalog = input.action === 'renew' && input.audience === KILO_API_AUDIENCE;
+    if (catalog && destination.organizationId === null) return invalidGrant();
     let source: { id: string; issuedAt: Date; kid: string } | null = null;
     if (input.action === 'issue') {
       const verified = await readWorkspaceBrowserAdmission(
@@ -121,11 +128,11 @@ export async function handleWorktreeRuntimeGrant(
     const signed = await deps.sign(destination.grantId, [
       {
         iss: deps.config.endpoints.issuer,
-        aud: WORKTREE_GRANT_ACTOR,
+        aud: catalog ? KILO_API_AUDIENCE : WORKTREE_GRANT_ACTOR,
         sub: destination.ownerId,
         ...(destination.organizationId === null ? {} : { org: destination.organizationId }),
         client_id: WORKTREE_GRANT_ACTOR,
-        scope: WORKTREE_RUNTIME_SCOPE,
+        scope: catalog ? KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE : WORKTREE_RUNTIME_SCOPE,
         sid: destination.grantId,
         workflow_grant: true,
         workflow_root: row.browser_session_id,

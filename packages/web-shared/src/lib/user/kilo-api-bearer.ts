@@ -92,6 +92,8 @@ export const KILO_API_UTS_SCOPES = {
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
+  /** `GET /api/organizations/[id]/models`, read by a Cloud Agent runtime for its organization. */
+  runtimeOrganizationModelsRead: `${KILO_API_AUDIENCE}:runtime-organization-models.read`,
 } as const;
 export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
 
@@ -121,6 +123,11 @@ export type KiloApiUtsRoute = {
    * policy after verification, so a scope's registry clients do not bound every receiver.
    */
   allowedClients?: readonly string[];
+  /**
+   * The one workload whose delegated runtime token this route admits, and only that token: a
+   * route that names it refuses a user's own token, and every other route refuses any actor.
+   */
+  runtimeActor?: 'cloud-agent-next';
 };
 
 /**

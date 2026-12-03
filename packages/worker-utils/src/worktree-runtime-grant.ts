@@ -45,7 +45,12 @@ export const WorktreeGrantRequestSchema = z.discriminatedUnion('action', [
     admission: z.string().min(1).max(8192),
     binding: WorktreeGrantBindingSchema,
   }),
-  z.strictObject({ action: z.literal('renew'), binding: WorktreeGrantBindingSchema }),
+  z.strictObject({
+    action: z.literal('renew'),
+    binding: WorktreeGrantBindingSchema,
+    /** `kilo-api`: the organization catalog read only, for an organization-bound grant. */
+    audience: z.enum([WORKTREE_GRANT_ACTOR, 'kilo-api']).optional(),
+  }),
   z.strictObject({ action: z.literal('revoke'), binding: WorktreeGrantBindingSchema }),
 ]);
 

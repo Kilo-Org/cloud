@@ -1,3 +1,4 @@
+import React from 'react';
 import type { Metadata } from 'next';
 import { GitHubIntegrationDetails } from '@/components/integrations/GitHubIntegrationDetails';
 import { buildAppReturnOutcomeView } from '@/components/integrations/github-app-outcome';

@@ -48,26 +48,29 @@ describe('webhook execution callback transport', () => {
     });
   });
 
-  it('sends the live capability over the binding without the legacy token', async () => {
-    const { fetch, external } = transport();
-    await expect(
-      deliverCallbackJob(target, payload, 1, {
-        env: {
-          CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'binding',
-          WEBHOOK_AGENT_INGEST: { fetch },
-        },
-      })
-    ).resolves.toEqual({ type: 'success' });
-    expect(external).not.toHaveBeenCalled();
-    expect(fetch).toHaveBeenCalledOnce();
-    const request = fetch.mock.calls[0]![0];
-    expect(request.url).toBe(target.url);
-    expect(request.redirect).toBe('manual');
-    expect(request.headers.get('x-callback-token')).toBeNull();
-    expect(request.headers.get('x-webhook-callback-capability')).toBe('capability-fixture');
-    expect(request.headers.get('x-webhook-request-id')).toBe('request-1');
-    await expect(request.json()).resolves.toEqual(payload);
-  });
+  it.each([target.url, 'http://localhost:8793/api/callbacks/execution'])(
+    'sends the capability without the legacy token through the binding for %s',
+    async url => {
+      const { fetch, external } = transport();
+      await expect(
+        deliverCallbackJob({ ...target, url }, payload, 1, {
+          env: {
+            CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'binding',
+            WEBHOOK_AGENT_INGEST: { fetch },
+          },
+        })
+      ).resolves.toEqual({ type: 'success' });
+      expect(external).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledOnce();
+      const request = fetch.mock.calls[0]![0];
+      expect(request.url).toBe(url);
+      expect(request.redirect).toBe('manual');
+      expect(request.headers.get('x-callback-token')).toBeNull();
+      expect(request.headers.get('x-webhook-callback-capability')).toBe('capability-fixture');
+      expect(request.headers.get('x-webhook-request-id')).toBe('request-1');
+      await expect(request.json()).resolves.toEqual(payload);
+    }
+  );
 
   it.each(['binding', 'unknown'])(
     'never falls back to HTTP without a configured %s transport',

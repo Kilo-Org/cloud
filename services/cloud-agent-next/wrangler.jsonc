@@ -456,6 +456,7 @@
       ],
       "vars": {
         "ENVIRONMENT": "development",
+        "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "binding",
         "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
@@ -485,6 +486,11 @@
           "binding": "SESSION_INGEST",
           "service": "session-ingest",
           "entrypoint": "SessionIngestRPC",
+          "props": { "caller": "cloud-agent-next" },
+        },
+        {
+          "binding": "WEBHOOK_AGENT_INGEST",
+          "service": "cloudflare-webhook-agent-ingest-dev",
           "props": { "caller": "cloud-agent-next" },
         },
         {

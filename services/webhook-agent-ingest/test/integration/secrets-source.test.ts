@@ -1,7 +1,6 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
-import { deriveCallbackToken } from '@kilocode/worker-utils';
 import worker from '../../src/index';
 import { logger } from '../../src/util/logger';
 
@@ -22,9 +21,7 @@ const FIXTURE_VALUES = [
   STORE_CALLBACK,
   STORE_NEXTAUTH,
 ];
-const NAMESPACE = 'user/source-user';
 const TRIGGER_ID = 'source-trigger';
-const REQUEST_ID = 'source-request';
 
 const UNAUTHORIZED = { status: 401, body: { success: false, error: 'Unauthorized' } };
 const UNAVAILABLE = { status: 503, body: { success: false, error: 'Internal key unavailable' } };
@@ -101,33 +98,6 @@ function getTrigger(key?: string) {
   });
 }
 
-async function executionCallback(secret?: string) {
-  const token =
-    secret === undefined
-      ? undefined
-      : await deriveCallbackToken({
-          secret,
-          scope: 'webhook-execution-callback',
-          resourceParts: [NAMESPACE, TRIGGER_ID, REQUEST_ID],
-        });
-  return new Request('https://example.com/api/callbacks/execution', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-webhook-namespace': NAMESPACE,
-      'x-webhook-trigger-id': TRIGGER_ID,
-      'x-webhook-request-id': REQUEST_ID,
-      ...(token === undefined ? {} : { 'X-Callback-Token': token }),
-    },
-    body: JSON.stringify({
-      sessionId: 'source-session',
-      cloudAgentSessionId: 'source-agent-session',
-      executionId: 'source-execution',
-      status: 'completed',
-    }),
-  });
-}
-
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -140,20 +110,12 @@ describe('production reads STS only', () => {
 
     // A request without a credential loads no bundle.
     expect(strip(await send(serviceEnv, getTrigger()))).toEqual(UNAUTHORIZED);
-    expect(strip(await send(serviceEnv, await executionCallback()))).toEqual(UNAUTHORIZED);
     expect(getBundle).not.toHaveBeenCalled();
 
     // No fallback: the Secrets Store copies are refused while STS serves other values.
     expect(strip(await send(serviceEnv, getTrigger(STORE_INTERNAL)))).toEqual(UNAUTHORIZED);
-    expect(strip(await send(serviceEnv, await executionCallback(STORE_CALLBACK)))).toEqual(
-      UNAUTHORIZED
-    );
 
     expect((await send(serviceEnv, getTrigger(BUNDLE_INTERNAL))).status).toBe(404);
-    expect(strip(await send(serviceEnv, await executionCallback(BUNDLE_CALLBACK)))).toEqual({
-      status: 404,
-      body: { success: false, error: 'Request not found' },
-    });
     expect(getBundle).toHaveBeenCalledOnce();
     expect(storeReads()).toBe(0);
 
@@ -169,29 +131,11 @@ describe('production reads STS only', () => {
         },
       ],
       [
-        'Callback authentication failed',
-        {
-          route: 'execution-callback',
-          secret: 'CALLBACK_TOKEN_SECRET',
-          source: 'sts',
-          reason: 'missing',
-        },
-      ],
-      [
         'Internal API authentication failed',
         {
           error: 'Invalid internal API key',
           route: 'internal-api',
           secret: 'INTERNAL_API_SECRET',
-          source: 'sts',
-          reason: 'invalid',
-        },
-      ],
-      [
-        'Callback authentication failed',
-        {
-          route: 'execution-callback',
-          secret: 'CALLBACK_TOKEN_SECRET',
           source: 'sts',
           reason: 'invalid',
         },
@@ -212,17 +156,9 @@ describe('production reads STS only', () => {
       ...UNAVAILABLE,
       retryAfter: '30',
     });
-    expect(await send(serviceEnv, await executionCallback(STORE_CALLBACK))).toEqual({
-      ...UNAVAILABLE,
-      retryAfter: '30',
-    });
     expect(storeReads()).toBe(0);
     expect(logs.error.mock.calls).toEqual([
       ['Webhook verifier secret unavailable', { route: 'internal-api', reason: 'binding_missing' }],
-      [
-        'Webhook verifier secret unavailable',
-        { route: 'execution-callback', reason: 'binding_missing' },
-      ],
     ]);
     for (const value of FIXTURE_VALUES) expect(logs.raw()).not.toContain(value);
   });
@@ -235,10 +171,8 @@ describe('development reads its own bindings', () => {
 
     expect((await send(serviceEnv, getTrigger(STORE_INTERNAL))).status).toBe(404);
     expect((await send(serviceEnv, getTrigger(BUNDLE_INTERNAL))).status).toBe(401);
-    expect((await send(serviceEnv, await executionCallback(STORE_CALLBACK))).status).toBe(404);
-    expect((await send(serviceEnv, await executionCallback(BUNDLE_CALLBACK))).status).toBe(401);
     expect(getBundle).not.toHaveBeenCalled();
-    expect(storeReads()).toBe(4);
+    expect(storeReads()).toBe(2);
   });
 });
 
@@ -253,20 +187,12 @@ describe('any other environment reads nothing', () => {
         ...UNAVAILABLE,
         retryAfter: '30',
       });
-      expect(await send(serviceEnv, await executionCallback(STORE_CALLBACK))).toEqual({
-        ...UNAVAILABLE,
-        retryAfter: '30',
-      });
       expect(getBundle).not.toHaveBeenCalled();
       expect(storeReads()).toBe(0);
       expect(logs.error.mock.calls).toEqual([
         [
           'Webhook verifier secret unavailable',
           { route: 'internal-api', reason: 'unsupported_environment' },
-        ],
-        [
-          'Webhook verifier secret unavailable',
-          { route: 'execution-callback', reason: 'unsupported_environment' },
         ],
       ]);
     }

@@ -9,37 +9,20 @@ import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { logger } from './logger';
 
-/**
- * Which credentials `POST /api/callbacks/execution` accepts (design 6.5, decision D59): the
- * receiver-issued `X-Callback-Token`, an STS service token, or a service binding. The set is closed: a value
- * outside it refuses every callback, never a default. Unset or empty means `legacy-only`, the
- * behaviour before this switch existed. Rollback is a redeploy with it unset.
- */
-export const CALLBACK_CREDENTIAL_ACCEPT_MODES = [
-  'disabled',
-  'legacy-only',
-  'legacy-and-sts',
-  'sts-only',
-  'legacy-and-binding',
-  'binding-only',
-] as const;
-export type CallbackCredentialAcceptMode = (typeof CALLBACK_CREDENTIAL_ACCEPT_MODES)[number];
-
-export type CallbackAcceptance = { legacy: boolean; sts: boolean; binding?: true };
-
-const ACCEPTANCE: Readonly<Record<CallbackCredentialAcceptMode, CallbackAcceptance>> = {
-  disabled: { legacy: false, sts: false },
-  'legacy-only': { legacy: true, sts: false },
-  'legacy-and-sts': { legacy: true, sts: true },
-  'sts-only': { legacy: false, sts: true },
-  'legacy-and-binding': { legacy: true, sts: false, binding: true },
-  'binding-only': { legacy: false, sts: false, binding: true },
-};
-
-/** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function callbackCredentialAcceptance(mode: string | undefined): CallbackAcceptance | null {
-  if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return Object.hasOwn(ACCEPTANCE, mode) ? ACCEPTANCE[mode as CallbackCredentialAcceptMode] : null;
+/** Unknown modes fail closed; an unset selector admits STS only. */
+export function callbackCredentialAcceptance(mode: string | undefined) {
+  switch (mode) {
+    case undefined:
+    case '':
+    case 'sts-only':
+      return 'sts';
+    case 'binding-only':
+      return 'binding';
+    case 'disabled':
+      return 'disabled';
+    default:
+      return null;
+  }
 }
 
 /**
@@ -56,7 +39,7 @@ export const EXECUTION_CALLBACK_STS = STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBAC
  */
 export const EXECUTION_CALLBACK_WORKLOAD = 'cloud-agent-next';
 
-/** The observation label the legacy path records (`verifyCallbackToken`'s scope), for one series. */
+/** Keep the execution callback's auth observation series stable. */
 const OBSERVATION_ROUTE = 'webhook-execution-callback';
 
 /**

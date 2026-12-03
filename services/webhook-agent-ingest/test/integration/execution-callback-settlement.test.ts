@@ -80,8 +80,7 @@ beforeAll(async () => {
   Object.defineProperties(env, {
     ENVIRONMENT: { configurable: true, value: 'development' },
     STS_ENVIRONMENT: { configurable: true, value: 'production' },
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: { configurable: true, value: 'legacy-and-sts' },
-    CALLBACK_TOKEN_SECRET: { configurable: true, value: { get: async () => callbackSecret } },
+    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: { configurable: true, value: 'sts-only' },
   });
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -116,7 +115,6 @@ afterAll(() => {
     'ENVIRONMENT',
     'STS_ENVIRONMENT',
     'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT',
-    'CALLBACK_TOKEN_SECRET',
   ]) {
     Reflect.deleteProperty(env, name);
   }
@@ -336,10 +334,10 @@ async function startMessage(agent: AgentStub, webhookAuth?: 'sts') {
   return messageId;
 }
 
-it('redelivers a persisted legacy-compatible target through STS and settles once', async () => {
+it('redelivers a persisted capability-only target through STS and settles once', async () => {
   const request = await capture();
   const { sessionId, stored } = await dispatch(request.requestId);
-  expect(stored.headers).toHaveProperty('X-Callback-Token');
+  expect(new Headers(stored.headers).has('x-callback-token')).toBe(false);
   expect(await rawRow(request)).toMatchObject({
     process_status: 'inprogress',
     cloud_agent_session_id: sessionId,
@@ -467,12 +465,12 @@ it.each(['legacy', 'sts'] as const)(
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]?.job.target).toEqual(target);
     const posted = wire.find(d => d.headers.get('x-webhook-request-id') === request.requestId);
-    expect(posted?.status).toBe(200);
+    expect(posted?.status).toBe(401);
     expect(posted?.headers.has('x-callback-token')).toBe(true);
     expect(posted?.headers.has('authorization')).toBe(false);
     expect(posted?.headers.has(CALLBACK_CAPABILITY_HEADER)).toBe(false);
-    expect(await rawRow(request)).toMatchObject({ process_status: 'success' });
-    expect(await writeCount(request)).toBe(1);
+    expect(await rawRow(request)).toEqual(before);
+    expect(await writeCount(request)).toBe(0);
   },
   20_000
 );
@@ -480,8 +478,9 @@ it.each(['legacy', 'sts'] as const)(
 it('settles once when two authenticated callbacks reach the request concurrently', async () => {
   const request = await capture();
   const prepared = await dispatch(request.requestId);
-  const callbackToken = prepared.stored.headers?.['X-Callback-Token'];
-  if (!callbackToken) throw new Error('Missing stored legacy token');
+  const capability = new Headers(prepared.stored.headers).get(CALLBACK_CAPABILITY_HEADER);
+  if (!capability) throw new Error('Missing stored capability');
+  const authorization = `Bearer ${await signCallback()}`;
   const trigger = request.trigger;
   await countSettlementWrites(trigger);
 
@@ -494,18 +493,13 @@ it('settles once when two authenticated callbacks reach the request concurrently
   }
   const routeEnv = {
     ENVIRONMENT: 'development',
-    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
+    STS_ENVIRONMENT: 'production',
+    EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only',
     TRIGGER_DO: {
       idFromName: () => trigger.id,
       get: () => ({
-        async getRequest(requestId: string) {
-          const result = await trigger.getRequest(requestId);
-          await rendezvous();
-          return result;
-        },
-        updateRequest: (...args: Parameters<TriggerDO['updateRequest']>) =>
-          trigger.updateRequest(...args),
+        hasLiveCallbackCapability: (...args: Parameters<TriggerDO['hasLiveCallbackCapability']>) =>
+          trigger.hasLiveCallbackCapability(...args),
         async settleExecutionCallback(...args: Parameters<TriggerDO['settleExecutionCallback']>) {
           await rendezvous();
           return trigger.settleExecutionCallback(...args);
@@ -523,7 +517,8 @@ it('settles once when two authenticated callbacks reach the request concurrently
             'x-webhook-namespace': namespace,
             'x-webhook-trigger-id': triggerId,
             'x-webhook-request-id': request.requestId,
-            'X-Callback-Token': callbackToken,
+            Authorization: authorization,
+            [CALLBACK_CAPABILITY_HEADER]: capability,
           },
           body: JSON.stringify({
             sessionId: prepared.sessionId,

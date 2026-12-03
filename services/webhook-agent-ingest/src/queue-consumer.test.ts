@@ -58,7 +58,6 @@ vi.mock('./util/do-retry', () => ({
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 
 import { handleWebhookDeliveryBatch, processKiloclawChatMessage } from './queue-consumer';
-import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
 import { logger } from './util/logger';
 
@@ -736,9 +735,8 @@ describe('processKiloclawChatMessage', () => {
 });
 
 describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
-  it('stores scoped callback token instead of raw internal API key', async () => {
+  it('stores the capability without a callback token or internal API key', async () => {
     const internalSecret = 'test-internal-secret';
-    const callbackTokenSecret = 'test-callback-token-secret';
     const webhook = makeWebhook();
     const prepareRequests: Request[] = [];
     const ack = vi.fn();
@@ -770,7 +768,6 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         put: vi.fn(async () => undefined),
       },
       INTERNAL_API_SECRET: { get: vi.fn(async () => internalSecret) },
-      CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => callbackTokenSecret) },
       TRIGGER_DO: {
         idFromName: vi.fn((name: string) => name),
         get: vi.fn(() => stub),
@@ -798,17 +795,11 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     await handleWebhookDeliveryBatch(batch, env);
 
     const prepareBody = await prepareRequests[0]?.json();
-    const expectedToken = await deriveCallbackToken({
-      secret: callbackTokenSecret,
-      scope: 'webhook-execution-callback',
-      resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-    });
     expect(prepareBody).toMatchObject({
       variant: 'high',
       callbackTarget: {
         url: 'https://hooks.test/api/callbacks/execution',
         headers: {
-          'X-Callback-Token': expectedToken,
           'x-webhook-callback-capability': expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
           'x-webhook-namespace': webhook.namespace,
           'x-webhook-trigger-id': webhook.triggerId,
@@ -819,6 +810,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     expect(prepareBody).not.toMatchObject({
       callbackTarget: { headers: { 'x-internal-api-key': expect.any(String) } },
     });
+    expect(new Headers(prepareBody.callbackTarget.headers).has('x-callback-token')).toBe(false);
     // One claim stores this session id with the hash of the dispatched capability, never the value.
     const sent = sentCapability(prepareBody);
     const [storedRequestId, stored] = stub.claimDispatch.mock.calls[0] ?? [];
@@ -1630,15 +1622,6 @@ describe('queue consumer secrets source', () => {
     return { stub, calls, getBundle, internalGet, callbackGet, ack, retry, deliver };
   }
 
-  async function expectedCallbackToken(secret: string) {
-    const webhook = makeWebhook();
-    return deriveCallbackToken({
-      secret,
-      scope: 'webhook-execution-callback',
-      resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-    });
-  }
-
   it('dispatches with the Secrets Store values and reads no bundle in development', async () => {
     const h = harness('cloud_agent', 'development');
 
@@ -1646,11 +1629,7 @@ describe('queue consumer secrets source', () => {
 
     const prepare = h.calls[0];
     expect(prepare?.headers.get('x-internal-api-key')).toBe(STORE_INTERNAL);
-    expect(await prepare?.json()).toMatchObject({
-      callbackTarget: {
-        headers: { 'X-Callback-Token': await expectedCallbackToken(STORE_CALLBACK) },
-      },
-    });
+    expect(h.callbackGet).not.toHaveBeenCalled();
     expect(h.getBundle).not.toHaveBeenCalled();
     expect(h.ack).toHaveBeenCalledOnce();
   });
@@ -1663,10 +1642,14 @@ describe('queue consumer secrets source', () => {
     const [prepare, initiate] = h.calls;
     expect(prepare?.headers.get('x-internal-api-key')).toBe(BUNDLE_INTERNAL);
     expect(initiate?.headers.get('x-internal-api-key')).toBe(BUNDLE_INTERNAL);
-    expect(await prepare?.json()).toMatchObject({
+    const body = await prepare?.json();
+    expect(body).toMatchObject({
       callbackTarget: {
-        headers: { 'X-Callback-Token': await expectedCallbackToken(BUNDLE_CALLBACK) },
+        headers: { 'x-webhook-callback-capability': expect.any(String) },
       },
+    });
+    expect(body).not.toMatchObject({
+      callbackTarget: { headers: { 'X-Callback-Token': expect.any(String) } },
     });
     expect(h.getBundle).toHaveBeenCalledOnce();
     expect(h.internalGet).not.toHaveBeenCalled();

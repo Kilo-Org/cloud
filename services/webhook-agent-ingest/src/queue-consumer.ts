@@ -11,7 +11,6 @@ import { classifyInitiateResponse } from './initiate-response';
 import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
-import { deriveCallbackToken } from '@kilocode/worker-utils';
 import {
   readUnconfirmedSessionRegistration,
   UnconfirmedSessionRegistrationError,
@@ -458,21 +457,12 @@ async function processWebhookMessage(
 
     const internalSecret = readSecret(env, 'INTERNAL_API_SECRET');
     if (cloudAgentSessionId === null) {
-      const [internalApiSecret, callbackTokenSecret] = await Promise.all([
-        internalSecret,
-        readSecret(env, 'CALLBACK_TOKEN_SECRET'),
-      ]);
+      const internalApiSecret = await internalSecret;
       const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
-      const callbackToken = await deriveCallbackToken({
-        secret: callbackTokenSecret,
-        scope: 'webhook-execution-callback',
-        resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-      });
       const callbackCapability = await issueCallbackCapability();
       const callbackTarget = {
         url: callbackUrl,
         headers: {
-          'X-Callback-Token': callbackToken,
           [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
           'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
           'x-webhook-namespace': webhook.namespace,

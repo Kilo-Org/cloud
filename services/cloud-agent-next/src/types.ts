@@ -517,6 +517,12 @@ export type Env = {
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_ORG_MESSAGE_RESULT_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
+  /**
+   * `on`: a session whose runtime lease recorded a Session Ingest parent
+   * (session-ingest-runtime-token.ts) gets its `session-ingest` token from UTS, never from the
+   * backing session token. Unset or anything else changes nothing.
+   */
+  CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
    * Where every runtime secret read goes outside production: `secrets-store` (the bindings below)

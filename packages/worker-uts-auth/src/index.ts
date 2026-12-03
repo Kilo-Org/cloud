@@ -124,11 +124,17 @@ type UtsConfig = { environment: UtsEnvironment; resourceOrigin: string; feed: Ut
  * whatever the registry says. `org` decides the organization claim: `forbidden` for a route that
  * acts for the user alone, `required` for a route that only acts in an organization, or
  * `optional` when the route supports both. A supplied request organization must match either way.
+ *
+ * `runtimeActor` names the one workload of a runtime-lease scope (registry issuance
+ * `runtime_lease`): the route then accepts only a token that this workload holds for the user,
+ * with `client_id`, `req` and the single `act.sub` all naming it. A route without it refuses every
+ * delegated token.
  */
 export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
   org: 'forbidden' | 'required' | 'optional';
+  runtimeActor?: string;
 };
 
 export type UtsUserCaller = {
@@ -318,8 +324,21 @@ export function createUtsUserGate<Route extends string>(
     }
     const caller = result.caller;
     if (caller.sessionId === null) return challenged('session_required', metadataUrl);
-    // No route of these Workers accepts a token that acts for a user on another party's behalf.
-    if (caller.actor !== null) return challenged('delegation', metadataUrl, route.scope);
+    const entry = registry(route.scope);
+    if (route.runtimeActor === undefined) {
+      // No other route of these Workers accepts a token that acts for a user on another party's
+      // behalf.
+      if (caller.actor !== null) return challenged('delegation', metadataUrl, route.scope);
+    } else if (
+      entry?.issuance !== 'runtime_lease' ||
+      caller.actor === null ||
+      caller.actor.sub !== route.runtimeActor ||
+      caller.actor.act !== undefined ||
+      result.claims.req !== route.runtimeActor ||
+      caller.clientId !== route.runtimeActor
+    ) {
+      return challenged('runtime_actor', metadataUrl, route.scope);
+    }
     if (route.org === 'forbidden' && caller.org !== null) {
       return refused(403, 'org_mismatch', 'org_forbidden');
     }
@@ -334,8 +353,11 @@ export function createUtsUserGate<Route extends string>(
     }
     // The registry names the clients that may hold the scope and caps its token lifetime; UTS
     // enforces both at mint, and the route repeats them so a registry change reaches both sides.
-    const entry = registry(route.scope);
-    if (entry === null || !entry.allowedClients.includes(caller.clientId)) {
+    // A runtime-lease scope lists no client: its one workload was checked above.
+    if (
+      entry === null ||
+      (route.runtimeActor === undefined && !entry.allowedClients.includes(caller.clientId))
+    ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }
     if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
@@ -432,8 +454,13 @@ export function createUtsUserGate<Route extends string>(
           resource: configured.resourceOrigin,
           authorization_servers: [UTS_ENDPOINTS[configured.environment].issuer],
           bearer_methods_supported: ['header'],
+          // A runtime-lease scope is minted for its workload, never requested by a client.
           scopes_supported: [
-            ...new Set(Object.values<UtsUserRoute>(config.routes).map(route => route.scope)),
+            ...new Set(
+              Object.values<UtsUserRoute>(config.routes)
+                .filter(route => route.runtimeActor === undefined)
+                .map(route => route.scope)
+            ),
           ],
         },
         { headers: { 'cache-control': 'public, max-age=300' } }

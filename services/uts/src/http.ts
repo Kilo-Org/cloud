@@ -1,4 +1,5 @@
 import {
+  SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
@@ -52,6 +53,8 @@ import { deployedStsCallers } from './sts-callers';
 import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
+import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
+import { runtimeTokenStore } from './session-ingest-runtime/store';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -70,6 +73,10 @@ export type MintOptions = {
   scopes: ScopeRegistry;
   recordingMailer: SignInMailer | null;
   serviceTokens: ServiceTokenVerifier;
+  /**
+   * Admits any service workload: the bot-token policies and the runtime Session Ingest mint's one
+   * workload narrow it per route.
+   */
   botTokenCallers: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
@@ -114,6 +121,34 @@ function botTokenDeps(
             store: binding.kind === 'ready' ? botTokenAccess(binding.connectionString, ctx) : null,
           }
         : policies,
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  };
+}
+
+/**
+ * The runtime Session Ingest mint (src/session-ingest-runtime/), off unless
+ * `UTS_SESSION_INGEST_RUNTIME_MINT` is `on`. Its store waits for the identity store's primary
+ * config; until then a call from the runtime workload answers 503.
+ */
+function runtimeTokenDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): RuntimeTokenDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    callers: mint.botTokenCallers,
+    sign: mint.signer ?? signerAccess(env, config),
+    mint:
+      env.UTS_SESSION_INGEST_RUNTIME_MINT === 'on'
+        ? {
+            status: 'on',
+            store:
+              binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
+          }
+        : { status: 'off' },
     nowSeconds: () => Math.floor(Date.now() / 1000),
   };
 }
@@ -283,6 +318,9 @@ export async function handleRequest(
   if (accountCheck !== null) return accountCheck;
   if (pathname === UTS_BOT_TOKEN_PATH) {
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
+  }
+  if (pathname === SESSION_INGEST_RUNTIME_TOKEN_PATH) {
+    return await handleRuntimeTokenRequest(request, runtimeTokenDeps(env, ctx, config, mint));
   }
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);

@@ -23,6 +23,11 @@ export type Env = Omit<
   /** The scoped personal user API defaults to `legacy-only`. */
   USER_BEARER_ACCEPT?: string;
   SESSION_INGEST_UTS_INGEST?: string;
+  /**
+   * `on` admits the runtime Session Ingest token (`src/runtime-ingest.ts`) on its four routes,
+   * when `USER_BEARER_ACCEPT` also admits UTS; anything else refuses it.
+   */
+  SESSION_INGEST_RUNTIME_WRITE?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

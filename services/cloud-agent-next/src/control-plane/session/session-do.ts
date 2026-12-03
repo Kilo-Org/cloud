@@ -87,6 +87,10 @@ import {
   renewStoredRuntimeAuthorization,
   runtimeTokenAudienceMode,
 } from '../../session/runtime-authorization-persistence.js';
+import {
+  type HeldRuntimeToken,
+  sessionIngestRuntimeToken,
+} from '../../session-ingest-runtime-token.js';
 import { sessionRuntimeLocator } from '../../sandbox-control/worktree-ownership.js';
 import { logRuntimeAuthorizationDiagnostic } from '../../session/runtime-authorization-diagnostics.js';
 import { applyControlPlanePreparingEvent } from '../../sandbox-session/control-plane-preparing.js';
@@ -864,6 +868,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /** A Kilo v2 rename of the root not yet handed to the list status outbox. */
   private pendingRootRename: string | undefined;
   private readonly historyHydrations = new Map<string, Promise<void>>();
+  /** The runtime Session Ingest token minted last (session-ingest-runtime-token.ts). */
+  private readonly sessionIngestRuntimeHeld: { current: HeldRuntimeToken } = { current: null };
   /** Report obligations for terminal messages (plan B5); repair is best effort. */
   private readonly reportOutbox: ReportOutbox;
   private readonly listStatusOutbox: ReturnType<typeof createSessionListStatusOutbox>;
@@ -1832,6 +1838,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     beforeRenew?: () => Promise<boolean>
   ) {
     const metadata = await this.getMetadata();
+    if (destination === 'session-ingest') {
+      // A runtime lease's own Session Ingest token, minted per destination from its parent;
+      // `undefined` keeps the backing session token for a session without one.
+      const runtime = await sessionIngestRuntimeToken({
+        env: this.env,
+        ctx: this.ctx,
+        storage: this.ctx.storage,
+        held: this.sessionIngestRuntimeHeld,
+        beforeMint: beforeRenew,
+      });
+      if (runtime !== undefined) return runtime;
+    }
     return renewStoredRuntimeAuthorization({
       metadata,
       beforeRenew,

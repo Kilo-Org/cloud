@@ -2028,7 +2028,11 @@ describe('SandboxControlV2 credentials (B3)', () => {
         botUserId: appType === 'standard' ? '123' : '456',
       };
       expect(prepareFrame.spec.githubReviewTarget).toEqual(expectedTarget);
-      expect(prepareFrame.spec.permission).toEqual(input.spec.permission);
+      expect(prepareFrame.spec.permission).toEqual({
+        ...input.spec.permission,
+        schedule_wakeup: 'deny',
+        cancel_wakeup: 'deny',
+      });
       expect(prepareFrame.spec.runtimeIsolation).toBe(
         runtimeContract === 'legacy' ? 'per-session' : undefined
       );
@@ -2552,7 +2556,11 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const { prepareFrame } = await prepareWarmRoute(stub, provider, input);
     if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
     expect(prepareFrame.spec.githubReviewTarget).toBeUndefined();
-    expect(prepareFrame.spec.permission).toEqual(input.spec.permission);
+    expect(prepareFrame.spec.permission).toEqual({
+      ...input.spec.permission,
+      schedule_wakeup: 'deny',
+      cancel_wakeup: 'deny',
+    });
   });
 
   it('resolves Git credentials and rejects unknown, expired, and mutated aliases', async () => {

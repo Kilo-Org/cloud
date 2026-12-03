@@ -4545,7 +4545,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const withNote =
         pendingNote === null ? null : promptWithCommandFailureNote(message, pendingNote);
       const prompt = { ...(withNote ?? message) };
-      if (this.readAttachment(socket)?.cloudWakeups !== true) delete prompt.wakeup;
+      if (prompt.wakeup !== undefined && this.readAttachment(socket)?.cloudWakeups !== true)
+        delete prompt.wakeup;
       const sent = this.trySendFrame(socket, {
         type: 'session.prompt',
         sessionId: payload.sessionId,

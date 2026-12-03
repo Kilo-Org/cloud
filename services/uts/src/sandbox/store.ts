@@ -14,7 +14,7 @@ export type SandboxGrantInput = {
 };
 
 export type SandboxGrantResult =
-  | { outcome: 'issued' | 'existing'; grantId: string }
+  | { outcome: 'issued' | 'existing'; grantId: string; expiresAt: number }
   | { outcome: 'account_inactive' | 'membership_denied' | 'session_conflict' | 'scope_denied' };
 
 export type SandboxTokenInput = { grantId: string; scope: string };
@@ -41,7 +41,6 @@ export type SandboxTokenResult =
 
 type SandboxEndInput = Pick<SandboxGrantInput, 'sessionId' | 'authorizationId' | 'allocationId'> & {
   environment: string;
-  grantId: string;
 };
 
 export type SandboxGrantStore = {
@@ -56,10 +55,15 @@ export type SandboxGrantAccess = <Result>(
 ) => Promise<Result>;
 
 const IssueRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.enum(['issued', 'existing']), grant_id: z.uuid() }),
+  z.object({
+    outcome: z.enum(['issued', 'existing']),
+    grant_id: z.uuid(),
+    expires_at: z.number().int().positive(),
+  }),
   z.object({
     outcome: z.enum(['account_inactive', 'membership_denied', 'session_conflict', 'scope_denied']),
     grant_id: z.null(),
+    expires_at: z.null(),
   }),
 ]);
 
@@ -111,7 +115,7 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
       );
       if (row === null) throw new Error('uts.issue_sandbox_grant returned no row');
       return row.outcome === 'issued' || row.outcome === 'existing'
-        ? { outcome: row.outcome, grantId: row.grant_id }
+        ? { outcome: row.outcome, grantId: row.grant_id, expiresAt: row.expires_at }
         : { outcome: row.outcome };
     },
     async mint(input) {
@@ -138,14 +142,8 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
     async end(input) {
       const row = await store.maybeOne(
         {
-          text: 'SELECT uts.end_sandbox_grant($1, $2, $3, $4, $5) AS entries',
-          values: [
-            input.environment,
-            input.grantId,
-            input.sessionId,
-            input.authorizationId,
-            input.allocationId,
-          ],
+          text: 'SELECT uts.end_sandbox_grant($1, $2, $3, $4) AS entries',
+          values: [input.environment, input.sessionId, input.authorizationId, input.allocationId],
         },
         z.object({ entries: StatementFeedEntriesSchema.nullable() })
       );

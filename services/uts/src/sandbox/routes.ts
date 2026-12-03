@@ -1,4 +1,5 @@
 import {
+  SandboxGrantEndRequestSchema,
   SandboxGrantRequestSchema,
   type SandboxGrantResponse,
   SandboxTokenRequestSchema,
@@ -11,7 +12,6 @@ import {
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { jsonResponse } from '../responses';
@@ -42,12 +42,6 @@ export type SandboxRoutes = { status: 'off' } | { status: 'on'; deps: SandboxRou
 function refused(event: string, reason: string, workload: string | null) {
   console.warn(JSON.stringify({ event, reason, workload }));
 }
-
-const SandboxEndRequestSchema = SandboxGrantRequestSchema.pick({
-  session_id: true,
-  authorization_id: true,
-  allocation_id: true,
-}).extend({ grant_id: z.uuid() });
 
 /** The caller checks both routes share. */
 async function callerOf(
@@ -120,7 +114,10 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
     return failureResponse(error, 'sandbox_grant');
   }
   if (stored.outcome === 'issued' || stored.outcome === 'existing') {
-    const answer: SandboxGrantResponse = { grant_id: stored.grantId };
+    const answer: SandboxGrantResponse = {
+      grant_id: stored.grantId,
+      expires_at: stored.expiresAt,
+    };
     return jsonResponse(answer, 200, { Pragma: 'no-cache' });
   }
   if (stored.outcome === 'scope_denied') return oauthError('invalid_scope', 400);
@@ -189,15 +186,14 @@ async function answerEnd(request: Request, deps: SandboxRouteDeps): Promise<Resp
   const caller = await callerOf(request, deps, UTS_SANDBOX_GRANT_ISSUE_SCOPE);
   if (caller instanceof Response) return caller;
   if (deps.grants === null) return temporarilyUnavailable();
-  const body = SandboxEndRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const body = SandboxGrantEndRequestSchema.safeParse(await request.json().catch(() => undefined));
   if (!body.success) return oauthError('invalid_request', 400);
-  const { grant_id, session_id, authorization_id, allocation_id } = body.data;
+  const { session_id, authorization_id, allocation_id } = body.data;
   let entries;
   try {
     entries = await deps.grants(grants =>
       grants.end({
         environment: deps.config.environment,
-        grantId: grant_id,
         sessionId: session_id,
         authorizationId: authorization_id,
         allocationId: allocation_id,

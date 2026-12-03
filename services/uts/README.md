@@ -808,8 +808,9 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
 - **Issue.** `{ "sub", "session_id", "authorization_id", "allocation_id", "org"?, "scopes",
   "ttl" }` with `Authorization: Bearer <STS token>` for `uts:sandbox-grant.issue`. The statement
   binds the grant to all five ids, the scopes and the organization; `ttl` is 60 seconds to 24
-  hours. A repeated launch with the same live binding answers the same `{ "grant_id" }`; a
-  different, ended or expired binding for the session is `session_conflict`. Only approved
+  hours. The answer is `{ "grant_id", "expires_at" }`, the persisted expiry in epoch seconds; a
+  repeated launch with the same live binding answers the same pair. A different, ended or expired
+  binding for the session, or a retired session key, is `session_conflict`. Only approved
   sandbox destinations are eligible. Organization scopes also require a live membership and
   the destination's required role.
 - **Broker mint.** `{ "grant_id", "scope" }` with `Authorization: Bearer <STS token>` for
@@ -820,9 +821,11 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
   the grant account, `sid` = the grant, `org` = the grant organization, `client_id` and `req` =
   `cloud-agent-next`, and `act: { sub: "cloud-agent-next" }`; no refresh token. Renewal mints
   again.
-- **End.** `DELETE /internal/sandbox-grants` with the issue scope and `{ "grant_id", "session_id",
-  "authorization_id", "allocation_id" }` ends the bound launch and answers `204`. A retry can
-  publish the same entry if feed publication failed. Account revocation and organization membership
+- **End.** `DELETE /internal/sandbox-grants` with the issue scope and `{ "session_id",
+  "authorization_id", "allocation_id" }` retires the reserved session key and answers `204`, ending
+  its grant if one was issued. The key stays retired even when no grant exists yet, so a delayed
+  first issue for it is refused. A repeat with the same binding answers `204` again and republishes
+  the same entry if feed publication failed; another binding for the key is `403 access_denied`. Account revocation and organization membership
   removal also end the affected grants and publish their `sandbox_grant` revocation entries.
 - **Refusals.** `400 invalid_request` (body), `400 invalid_scope` (a scope the grant route may not
   carry, or one the mint route does not serve), `401 invalid_token`, `403 insufficient_scope`

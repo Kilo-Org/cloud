@@ -449,6 +449,17 @@ describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
   const jwtCallback: NonNullable<NonNullable<NextAuthOptions['callbacks']>['jwt']> = params =>
     authOptions.callbacks!.jwt!(params);
   const kms = useFakeByokKms();
+  const priorEnv = process.env;
+
+  // The sign-in is the legacy combined OAuth flow, which a serving deployment replaces with the
+  // scoped ChatGPT browser handoff.
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+  });
 
   async function seedOpenAiUser(sub: string) {
     const email = `openai-${crypto.randomUUID()}@example.com`;
@@ -871,6 +882,9 @@ describe('WorkOS sign-in callback', () => {
   };
 
   beforeEach(() => {
+    // This suite calls the callbacks directly, without the browser authority the sign-in route
+    // establishes; a serving deployment refuses that as SIGN-IN-UNFINISHED.
+    process.env.VERCEL_TARGET_ENV = 'preview';
     const callbackUrl = getSignInCallbackUrl({ callbackPath });
     jest.mocked(cookies).mockResolvedValue({
       get: (name: string) => {
@@ -887,6 +901,7 @@ describe('WorkOS sign-in callback', () => {
   });
 
   afterEach(() => {
+    delete process.env.VERCEL_TARGET_ENV;
     jest
       .mocked(userLib.findAndSyncExistingUser)
       .mockImplementation(
@@ -1002,6 +1017,7 @@ describe('Sign-in verification address', () => {
     process.env = { ...originalEnv };
     delete process.env.VERCEL;
     delete process.env.VERCEL_ENV;
+    process.env.VERCEL_TARGET_ENV = 'preview';
     mockSecurityLog.mockClear();
   });
 
@@ -1013,7 +1029,11 @@ describe('Sign-in verification address', () => {
   async function signInWithTurnstile(
     turnstileIp: string,
     requestHeaders: Headers,
-    { token, domain = 'gmail.com' }: { token?: string; domain?: string } = {}
+    {
+      token,
+      domain = 'gmail.com',
+      callbackUrlCookie,
+    }: { token?: string; domain?: string; callbackUrlCookie?: string } = {}
   ) {
     const user = await insertTestUserAndGoogleAuth({
       google_user_email: `turnstile-${crypto.randomUUID()}@${domain}`,
@@ -1029,7 +1049,12 @@ describe('Sign-in verification address', () => {
       );
 
     jest.mocked(cookies).mockResolvedValue({
-      get: (name: string) => (name === 'turnstile_jwt' ? { name, value: verification } : undefined),
+      get: (name: string) =>
+        name === 'turnstile_jwt'
+          ? { name, value: verification }
+          : name === 'next-auth.callback-url' && callbackUrlCookie !== undefined
+            ? { name, value: callbackUrlCookie }
+            : undefined,
       delete: jest.fn(),
     } as unknown as Awaited<ReturnType<typeof cookies>>);
     jest.mocked(headers).mockResolvedValue(requestHeaders as Awaited<ReturnType<typeof headers>>);
@@ -1059,6 +1084,20 @@ describe('Sign-in verification address', () => {
       profile,
     });
   }
+
+  test('returns a guided refusal before proof creation to the move-account page with its flow', async () => {
+    delete process.env.VERCEL_TARGET_ENV;
+    const flow = crypto.randomUUID();
+    const callbackUrlCookie = `/users/after-sign-in?callbackPath=${encodeURIComponent(`/users/move-account?flow=${flow}`)}`;
+
+    const result = await signInWithTurnstile(
+      '203.0.113.7',
+      new Headers({ 'x-forwarded-for': '198.51.100.5, 10.0.0.1' }),
+      { callbackUrlCookie }
+    );
+
+    expect(result).toBe(`/users/move-account?result=failed&flow=${flow}`);
+  });
 
   test('accepts a forwarded chain whose client hop is the recorded address', async () => {
     await expect(
@@ -1218,6 +1257,18 @@ function getPasskeyAuthorize() {
 }
 
 describe('passkey provider', () => {
+  const priorEnv = process.env;
+
+  // The passkey callbacks are exercised directly; a serving deployment hands them to the scoped
+  // browser authority, which needs the sign-in route's browser authority.
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+  });
+
   beforeAll(async () => {
     passkeyOptions = await readAuthOptions('passkey');
   });

@@ -392,6 +392,20 @@ describe('Cloud Agent runtime delegation', () => {
     expect(audit.rowCount).toBe(1);
   });
 
+  it('ends a delegation whose selected-organization SSO changed on either isolate', async () => {
+    const orgId = randomUUID();
+    const { id } = await issue(orgId);
+    expect((await act(id, { bundle: rotatedBundle })).status).toBe(503);
+    for (const status of ['inactive', 'active']) {
+      await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
+        orgId,
+        status,
+      ]);
+    }
+    await invalidGrant(await act(id, { bundle: cachedBundle }));
+    await invalidGrant(await act(id, { bundle: rotatedBundle }));
+  });
+
   it.each(['delegation', 'caller'] as const)(
     'bounds %s attempts before database work',
     async limit => {

@@ -22,12 +22,18 @@ import {
 const flagValue = jest.mocked(readFeatureFlagValue);
 const flagPayload = jest.mocked(readFeatureFlagPayload);
 
-const RUNTIME_KEYS = ['UTS_BROWSER_SESSIONS', 'VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
-
-let saved: Record<string, string | undefined>;
+const saved = {
+  UTS_BROWSER_SESSIONS: process.env.UTS_BROWSER_SESSIONS,
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
 
 beforeEach(() => {
-  saved = Object.fromEntries(RUNTIME_KEYS.map(key => [key, process.env[key]]));
+  saved.UTS_BROWSER_SESSIONS = process.env.UTS_BROWSER_SESSIONS;
+  saved.VERCEL = process.env.VERCEL;
+  saved.VERCEL_ENV = process.env.VERCEL_ENV;
+  saved.VERCEL_TARGET_ENV = process.env.VERCEL_TARGET_ENV;
   process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.VERCEL_ENV = 'development';
   delete process.env.VERCEL;
@@ -39,10 +45,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const key of RUNTIME_KEYS) {
-    if (saved[key] === undefined) delete process.env[key];
-    else process.env[key] = saved[key];
-  }
+  if (saved.UTS_BROWSER_SESSIONS === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = saved.UTS_BROWSER_SESSIONS;
+  if (saved.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (saved.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = saved.VERCEL_ENV;
+  if (saved.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = saved.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
 });
 

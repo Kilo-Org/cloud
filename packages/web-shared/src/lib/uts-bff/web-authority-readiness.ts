@@ -91,15 +91,15 @@ export async function withWebAuthorityReadiness<T>(
         : 'refused';
     if (result === 'refused') {
       await clearWebAuthoritySenderFence(tx, renewalId);
-      return;
+      return undefined;
     }
 
     // Both acceptance and a lost response can leave the receiver ready. The
     // durable row fences writers on the primary's clock after this transaction.
-    if (result !== 'accepted' || signal.aborted) return;
+    if (result !== 'accepted' || signal.aborted) return undefined;
     const { rows: timely } = await tx.execute<{ open: boolean }>(sql`
       SELECT clock_timestamp() < to_timestamp(${acceptBy} / 1000.0) AS open
     `);
-    if (timely[0]?.open === true && !signal.aborted) return guarded();
+    return timely[0]?.open === true && !signal.aborted ? guarded() : undefined;
   });
 }

@@ -32,7 +32,7 @@ it.each(['fresh', 'upgraded'] as const)(
           applied: [upgrade[migrationIndex]?.name],
           alreadyApplied: predecessor.map(({ name }) => name),
         });
-        await applyMigrations(admin, upgrade.slice(migrationIndex + 1));
+        await applyMigrations(admin, upgrade);
       }
 
       const [live, held] = [randomUUID(), randomUUID()].sort();

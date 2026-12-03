@@ -14,7 +14,13 @@ import {
 } from '../../src/signin/providers/store';
 import { newAccountId } from '../../src/signin/flows';
 import type { NetworkContext } from '../../src/signin/store';
-import { TestDatabase, insertAccount, insertGatePass, renewWebReadiness, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertGatePass,
+  renewWebReadiness,
+  sqlStateOf,
+} from './harness';
 
 /**
  * The provider, SSO and email sign-in functions (migrations 0009 and 0018) through the Worker's

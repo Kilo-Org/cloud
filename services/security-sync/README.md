@@ -35,14 +35,11 @@ The dismiss consumer is isolated from scheduled sync occupancy. The sync consume
 ## Secrets source
 
 The two internal command routes require scoped STS tokens from Web. The hourly notification sweep
-(`15 * * * *`) is independent: it sends `INTERNAL_API_SECRET` as `X-Internal-Secret` when dispatch
-is enabled and `WEB_INTERNAL_AUTH` is unset or `legacy`; under `sts` it sends a
-`web:security-notifications.dispatch` token instead and reads no secret. `SECRETS_SOURCE` selects
-where the sweep's shared key comes from (`src/secrets.ts`):
+is independent: it sends `INTERNAL_API_SECRET` as `X-Internal-Secret` when dispatch is enabled and
+`WEB_INTERNAL_AUTH` is unset or `legacy`. With `WEB_INTERNAL_AUTH=sts` the sweep sends a scoped
+`web:security-notifications.dispatch` token instead and reads no shared secret.
 
-- `secrets-store` (default, also when unset): the `INTERNAL_API_SECRET` Secrets Store binding, as before.
-- `sts`: the production STS bundle over the `STS` binding (`props.caller` `cloudflare-security-sync`).
-  It never falls back to the Secrets Store. A failed read skips that sweep's dispatch.
-
-Only production binds STS. `env.dev` keeps its own Secrets Store source for notifications.
-Changing this source does not change the command receiver's authentication.
+Production reads `INTERNAL_API_SECRET` only from STS and never falls back to Secrets Store. Raw
+`env.dev` keeps its existing Secrets Store binding; the isolated local stack keeps its local STS
+binding. The retained production Secrets Store binding is only available after a code rollback.
+If a production read fails, the sweep skips dispatch for that tick.

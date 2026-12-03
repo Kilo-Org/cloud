@@ -19,11 +19,11 @@ const SecretsSourceSchema = z.enum(['secrets-store', 'sts']);
 export type SecuritySyncSecretsSource = z.infer<typeof SecretsSourceSchema>;
 
 /**
- * `SECRETS_SOURCE` selects where every internal API secret read goes: `secrets-store` (or no
- * value) reads the Secrets Store binding exactly as before, `sts` reads the bundle over the `STS`
- * service binding and never falls back to the Secrets Store.
+ * Production uses only STS. Outside production, `SECRETS_SOURCE` still selects the existing
+ * Secrets Store or isolated STS binding.
  */
 export type SecuritySyncSecretsEnv = {
+  ENVIRONMENT?: string;
   SECRETS_SOURCE?: string;
   STS?: BundleBinding;
 };
@@ -50,12 +50,12 @@ const CLIENT_REASONS: Record<SecretUnavailableReason, StsReadFailure> = {
 const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /**
- * The selected source, or `undefined` for an unrecognised value. Callers fail closed on
- * `undefined` and read neither source.
+ * The source for this deployment. An unknown non-production selector fails closed.
  */
 export function secretsSource(
-  env: Pick<SecuritySyncSecretsEnv, 'SECRETS_SOURCE'>
+  env: Pick<SecuritySyncSecretsEnv, 'ENVIRONMENT' | 'SECRETS_SOURCE'>
 ): SecuritySyncSecretsSource | undefined {
+  if (env.ENVIRONMENT === 'production') return 'sts';
   const parsed = SecretsSourceSchema.safeParse(env.SECRETS_SOURCE ?? 'secrets-store');
   return parsed.success ? parsed.data : undefined;
 }

@@ -65,7 +65,9 @@
       "uts:preview-session.issue",
       "uts:preview-session.verify",
       "uts:token-exchange",
-      "uts:delegation-renew"
+      "uts:delegation-renew",
+      "uts:sandbox-grant.issue",
+      "uts:sandbox-token.mint"
     ]
   },
   "uts": {

@@ -455,6 +455,8 @@ export type GitTokenService = {
     outboundContainerId: string;
     requestMethod: string;
     requestUrl: string;
+    requestContentType?: string;
+    requestBody?: Uint8Array;
   }): Promise<RedeemGitHubSessionCapabilityResult>;
   getGitLabToken(params: {
     userId: string;

@@ -1,4 +1,12 @@
-import { readBoundedRequestBodyBytes } from '../bounded-request-body.js';
+import { GITHUB_LFS_CONTENT_TYPE } from '@kilocode/worker-utils/github-task-lfs';
+import {
+  GITHUB_TASK_CAPABILITY_PREFIX,
+  MAX_GITHUB_TASK_JSON_BYTES,
+} from '@kilocode/worker-utils/scm-capability-contract';
+import {
+  consumeBoundedRequestBodyBytes,
+  readBoundedRequestBodyBytes,
+} from '../bounded-request-body.js';
 import {
   GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS,
   GITHUB_RATE_LIMIT_MAX_RETRY_TOTAL_WAIT_MS,
@@ -61,11 +69,11 @@ function supportsBitbucketSessionCapabilityRedemption(
 async function forwardRedeemedRequest(
   request: Request,
   headersToApply: Record<string, string | undefined>,
-  removeGitLabPrivateToken = false
+  options?: { removeGitLabPrivateToken?: true; body?: Uint8Array }
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.delete('Authorization');
-  if (removeGitLabPrivateToken) headers.delete('PRIVATE-TOKEN');
+  if (options?.removeGitLabPrivateToken) headers.delete('PRIVATE-TOKEN');
   for (const [name, value] of Object.entries(headersToApply)) {
     if (value !== undefined) headers.set(name, value);
   }
@@ -73,6 +81,7 @@ async function forwardRedeemedRequest(
     new Request(request, {
       headers,
       redirect: 'manual',
+      ...(options?.body === undefined ? {} : { body: options.body }),
     })
   );
 }
@@ -150,13 +159,35 @@ async function handleManagedGitHubOutbound(
     return new Response('GitHub authorization unavailable', { status: 502 });
   }
 
+  const requestContentType = capability.capability.startsWith(GITHUB_TASK_CAPABILITY_PREFIX)
+    ? (request.headers.get('Content-Type') ?? undefined)
+    : undefined;
+  const mediaType = requestContentType?.split(';', 1)[0].trim().toLowerCase();
+  let requestBody: Uint8Array | undefined;
   let result: Awaited<ReturnType<GitHubTokenRedemptionBinding['redeemGitHubSessionCapability']>>;
   try {
+    // The policy inspects JSON payloads; Git packs and LFS object transfers stay streaming.
+    if (
+      request.body &&
+      (mediaType === 'application/json' || mediaType === GITHUB_LFS_CONTENT_TYPE)
+    ) {
+      requestBody = await consumeBoundedRequestBodyBytes(request, MAX_GITHUB_TASK_JSON_BYTES);
+      if (requestBody === undefined) {
+        logDiagnostic(
+          'warn',
+          { ...logFields, failureStage: 'redemption-body' },
+          'Managed GitHub outbound request body unavailable'
+        );
+        return new Response('GitHub authorization unavailable', { status: 502 });
+      }
+    }
     result = await tokenService.redeemGitHubSessionCapability({
       capability: capability.capability,
       outboundContainerId,
       requestMethod: request.method,
       requestUrl: request.url,
+      ...(requestContentType === undefined ? {} : { requestContentType }),
+      ...(requestBody === undefined ? {} : { requestBody }),
     });
   } catch (error) {
     logDiagnostic(
@@ -184,9 +215,15 @@ async function handleManagedGitHubOutbound(
   let response: Response;
   try {
     if (!isGitHubGitUploadRetryableRequest(request)) {
-      response = await forwardRedeemedRequest(request, headersToApply);
+      response = await forwardRedeemedRequest(
+        request,
+        headersToApply,
+        requestBody === undefined ? undefined : { body: requestBody }
+      );
     } else if (request.method === 'POST') {
-      const bodyBytes = await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES);
+      const bodyBytes =
+        requestBody ??
+        (await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES));
       if (bodyBytes === undefined) {
         // Over the replay cap: forward once unchanged and return the real response.
         response = await forwardRedeemedRequest(request, headersToApply);
@@ -316,7 +353,9 @@ async function handleManagedGitLabOutbound(
 
   let response: Response;
   try {
-    response = await forwardRedeemedRequest(request, result.headers, true);
+    response = await forwardRedeemedRequest(request, result.headers, {
+      removeGitLabPrivateToken: true,
+    });
   } catch (error) {
     logDiagnostic(
       'warn',

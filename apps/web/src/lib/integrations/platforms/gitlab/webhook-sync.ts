@@ -64,27 +64,59 @@ export async function syncWebhooksForRepositories(
   };
 
   const updatedWebhooks: Record<string, ConfiguredWebhook> = { ...configuredWebhooks };
+  for (const [id, webhookInfo] of Object.entries(configuredWebhooks)) {
+    const projectId = Number(id);
+    if (selectedRepositoryIds.includes(projectId)) continue;
+
+    try {
+      await deleteProjectWebhook(accessToken, projectId, webhookInfo.hook_id, instanceUrl);
+
+      result.deleted.push({ projectId, hookId: webhookInfo.hook_id });
+      delete updatedWebhooks[String(projectId)];
+
+      logExceptInTest('[syncWebhooksForRepositories] Deleted webhook', {
+        projectId,
+        hookId: webhookInfo.hook_id,
+      });
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      result.errors.push({
+        projectId,
+        error: errorMessage,
+        operation: 'delete',
+      });
+
+      logExceptInTest('[syncWebhooksForRepositories] Failed to delete webhook', {
+        projectId,
+        hookId: webhookInfo.hook_id,
+        error: errorMessage,
+      });
+    }
+  }
 
   // Retry missing hooks and upgrade recorded hooks that still use the shared token.
   // Rotation passes an empty previous selection to update every configured hook.
   const signing =
-    webhook && selectedRepositoryIds.length > 0 ? await readGitLabProjectWebhookSigningKey() : null;
+    webhook && selectedRepositoryIds.length > 0
+      ? await readGitLabProjectWebhookSigningKey().catch(() => {
+          for (const projectId of selectedRepositoryIds) {
+            result.errors.push({
+              projectId,
+              operation: 'create',
+              error: 'GitLab webhook signing key is unavailable',
+            });
+            const recorded = updatedWebhooks[String(projectId)];
+            if (recorded)
+              updatedWebhooks[String(projectId)] = { ...recorded, signing_key_version: undefined };
+          }
+          return null;
+        })
+      : null;
   const addedRepos = selectedRepositoryIds.filter(
     id =>
       !previousRepositoryIds.includes(id) ||
       configuredWebhooks[String(id)]?.signing_key_version !== signing?.version
   );
-
-  const removedRepos = previousRepositoryIds.filter(id => !selectedRepositoryIds.includes(id));
-
-  logExceptInTest('[syncWebhooksForRepositories] Starting sync', {
-    selectedCount: selectedRepositoryIds.length,
-    previousCount: previousRepositoryIds.length,
-    addedCount: addedRepos.length,
-    removedCount: removedRepos.length,
-    webhookUrl: KILO_GITLAB_WEBHOOK_URL,
-  });
-
   for (const projectId of addedRepos) {
     if (!webhook || !signing) break;
     const webhookUrl = `${KILO_GITLAB_WEBHOOK_URL}?integration=${webhook.integrationId}&project=${projectId}`;
@@ -175,43 +207,6 @@ export async function syncWebhooksForRepositories(
       });
     }
   }
-
-  for (const projectId of removedRepos) {
-    const webhookInfo = configuredWebhooks[String(projectId)];
-
-    if (!webhookInfo) {
-      logExceptInTest('[syncWebhooksForRepositories] No webhook to delete', { projectId });
-      continue;
-    }
-
-    try {
-      await deleteProjectWebhook(accessToken, projectId, webhookInfo.hook_id, instanceUrl);
-
-      result.deleted.push({ projectId, hookId: webhookInfo.hook_id });
-      delete updatedWebhooks[String(projectId)];
-
-      logExceptInTest('[syncWebhooksForRepositories] Deleted webhook', {
-        projectId,
-        hookId: webhookInfo.hook_id,
-      });
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      result.errors.push({
-        projectId,
-        error: errorMessage,
-        operation: 'delete',
-      });
-
-      delete updatedWebhooks[String(projectId)];
-
-      logExceptInTest('[syncWebhooksForRepositories] Failed to delete webhook', {
-        projectId,
-        hookId: webhookInfo.hook_id,
-        error: errorMessage,
-      });
-    }
-  }
-
   logExceptInTest('[syncWebhooksForRepositories] Sync complete', {
     created: result.created.length,
     updated: result.updated.length,

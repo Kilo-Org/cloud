@@ -453,13 +453,17 @@ describe('manual analysis command replay', () => {
       '/trpc/interruptSession',
       '/trpc/getAnalysisCreditAdmission',
     ]);
-    expect(await readQueueRow(findingId)).toEqual({
+    const pending = await readQueueRow(findingId);
+    expect(pending).toEqual({
       status: 'pending',
-      claimToken: `manual-restart:${command.commandId}`,
+      claimToken: expect.stringMatching(
+        /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+      ),
       claimedByJobId: `manual-restart:${command.commandId}`,
       failureCode: null,
       attemptCount: 0,
     });
+    expect(pending?.claimToken).not.toBe(command.commandId);
     expect(await readFinding(findingId)).toEqual({
       analysisStatus: 'pending',
       sessionId: null,
@@ -481,7 +485,7 @@ describe('manual analysis command replay', () => {
     });
     expect(await readQueueRow(findingId)).toMatchObject({
       status: 'running',
-      claimToken: `manual-restart:${command.commandId}`,
+      claimToken: pending?.claimToken,
       failureCode: null,
     });
   });

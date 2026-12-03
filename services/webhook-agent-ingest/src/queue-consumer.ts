@@ -470,6 +470,7 @@ async function processWebhookMessage(
         headers: {
           'X-Callback-Token': callbackToken,
           [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
+          'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
           'x-webhook-namespace': webhook.namespace,
           'x-webhook-trigger-id': webhook.triggerId,
           'x-webhook-request-id': webhook.requestId,

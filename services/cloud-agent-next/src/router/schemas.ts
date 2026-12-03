@@ -543,6 +543,13 @@ const PrepareSessionSharedFields = {
     .safe()
     .optional()
     .describe('GitHub pull request number the code review must publish its summary to'),
+  gitlabMergeRequestIid: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .optional()
+    .describe('GitLab merge request IID the code review must publish its summary to'),
   bitbucketExpectedHeadSha: z
     .string()
     .regex(/^[0-9a-f]{40}$/)
@@ -768,6 +775,22 @@ export const PrepareSessionInput = z
         path: ['allowUserAuthorization'],
         message: 'GitHub user authorization is only valid for GitHub repositories',
       });
+    }
+
+    if (data.gitlabMergeRequestIid !== undefined) {
+      if (data.platform !== 'gitlab') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gitlabMergeRequestIid'],
+          message: 'GitLab merge request identity is only valid for GitLab repositories',
+        });
+      } else if (data.createdOnPlatform !== 'code-review') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['gitlabMergeRequestIid'],
+          message: 'GitLab merge request identity is only valid for a GitLab code review',
+        });
+      }
     }
 
     const hasBitbucketIds =

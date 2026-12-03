@@ -9,15 +9,14 @@ import type {
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
 } from '@kilocode/worker-utils/gitlab-credential';
-import { readGitTokenServiceSecret } from './secrets';
+import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 type Secret = SecretsStoreSecret | string | undefined;
 
-export type GitLabCredentialCryptoEnv = {
+export type GitLabCredentialCryptoEnv = GitTokenServiceSecretsEnv & {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: Secret;
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: Secret;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY?: Secret;
 };
 
 type GitLabCredentialEnvelopeScheme =

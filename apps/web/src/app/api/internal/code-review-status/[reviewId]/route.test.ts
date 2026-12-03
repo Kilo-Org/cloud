@@ -2,6 +2,7 @@ import { describe, expect, it, jest, afterEach, beforeEach } from '@jest/globals
 import type { NextRequest } from 'next/server';
 import type * as nextServerModule from 'next/server';
 import type * as codeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
+import { gitLabPublicationMarker } from '@/lib/code-reviews/summary/gitlab-publication-marker';
 import type * as analyticsDbModule from '@/lib/code-reviews/analytics/db';
 import type * as platformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
 import type {
@@ -14,10 +15,18 @@ import {
   COUNCIL_RESULT_MARKER_TAG,
   COUNCIL_VERDICT_BLOCK_START,
 } from '@kilocode/worker-utils/code-review-council';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { analytics_event_outbox, operation_ledgers } from '@kilocode/db/schema';
+import {
+  analytics_event_outbox,
+  cloud_agent_code_reviews,
+  kilocode_users,
+  operation_ledgers,
+  platform_integrations,
+} from '@kilocode/db/schema';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admitOperation } from '@kilocode/db/operation-ledger';
+import { MODEL_NOT_FOUND_SUMMARY_BODY } from '@/lib/code-reviews/terminal-reason-copy';
 
 // --- Mock functions ---
 
@@ -78,6 +87,10 @@ const mockSetCommitStatus = jest.fn<any>();
 const mockAddReactionToMR = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockFindKiloReviewNote = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockObserveKiloReviewNotes = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockFailCodeReviewAttemptAndParentForMissingPublication = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockUpdateKiloReviewNote = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -152,6 +165,8 @@ jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   createInfraRetryAttemptIfMissing: mockCreateInfraRetryAttemptIfMissing,
   setCodeReviewCouncilResult: mockSetCodeReviewCouncilResult,
   recordCodeReviewAttemptPublicationStatus: mockRecordCodeReviewAttemptPublicationStatus,
+  failCodeReviewAttemptAndParentForMissingPublication:
+    mockFailCodeReviewAttemptAndParentForMissingPublication,
 }));
 
 jest.mock('@/lib/code-reviews/analytics/db', () => ({
@@ -191,6 +206,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   createMRNote: mockCreateMRNote,
   hasMRNoteWithMarker: mockHasMRNoteWithMarker,
   findKiloReviewNote: mockFindKiloReviewNote,
+  observeKiloReviewNotes: mockObserveKiloReviewNotes,
   updateKiloReviewNote: mockUpdateKiloReviewNote,
 }));
 
@@ -206,24 +222,41 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: mockCaptureMessage,
 }));
 
-jest.mock('@/lib/code-reviews/summary/history', () => ({
-  appendPreviousReviewSummaryHistory: (...args: unknown[]) =>
-    mockAppendPreviousReviewSummaryHistory(...args),
-}));
+jest.mock('@/lib/code-reviews/summary/history', () => {
+  const actual = jest.requireActual<Record<string, unknown>>('@/lib/code-reviews/summary/history');
+  return {
+    ...actual,
+    appendPreviousReviewSummaryHistory: (...args: unknown[]) =>
+      mockAppendPreviousReviewSummaryHistory(...args),
+  };
+});
 
-jest.mock('@/lib/code-reviews/summary/publication-status', () => ({
-  classifyCodeReviewPublication: (...args: unknown[]) => mockClassifyCodeReviewPublication(...args),
-}));
+jest.mock('@/lib/code-reviews/summary/publication-status', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/code-reviews/summary/publication-status'
+  );
+  return {
+    ...actual,
+    classifyCodeReviewPublication: (...args: unknown[]) =>
+      mockClassifyCodeReviewPublication(...args),
+  };
+});
 
 jest.mock('@/lib/code-reviews/summary/record-publication-outcome', () => ({
   recordCodeReviewPublicationOutcome: (...args: unknown[]) =>
     mockRecordCodeReviewPublicationOutcome(...args),
 }));
 
-jest.mock('@/lib/code-reviews/summary/usage-footer', () => ({
-  appendReviewSummaryFooter: (...args: unknown[]) => mockAppendReviewSummaryFooter(...args),
-  buildReviewSummaryFooter: (...args: unknown[]) => mockBuildReviewSummaryFooter(...args),
-}));
+jest.mock('@/lib/code-reviews/summary/usage-footer', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/code-reviews/summary/usage-footer'
+  );
+  return {
+    ...actual,
+    appendReviewSummaryFooter: (...args: unknown[]) => mockAppendReviewSummaryFooter(...args),
+    buildReviewSummaryFooter: (...args: unknown[]) => mockBuildReviewSummaryFooter(...args),
+  };
+});
 
 jest.mock('@/lib/code-reviews/action-required', () => {
   const actual = jest.requireActual<Record<string, unknown>>('@/lib/code-reviews/action-required');
@@ -248,6 +281,10 @@ jest.mock('@/lib/integrations/core/constants', () => ({
 
 const CALLBACK_SECRET = 'test-callback-token-secret';
 const REVIEW_ID = '00000000-0000-0000-0000-000000000001';
+/** A genuine GitLab summary note; fake adapter evidence returns it by default. */
+const VERIFIED_GITLAB_NOTE_BODY =
+  '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
+const GITLAB_NOTE_UPDATED_AT = '2025-01-01T00:01:00Z';
 let defaultCallbackToken: string;
 
 function makeRequest(
@@ -298,6 +335,7 @@ function makeReview(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCo
     platform: 'github',
     platform_project_id: null,
     provider_repository_id: null,
+    gitlab_instance_url: overrides.platform === 'gitlab' ? 'https://gitlab.com' : null,
     session_id: null,
     cli_session_id: null,
     status: 'running',
@@ -488,6 +526,14 @@ beforeEach(async () => {
   mockFindKiloReviewComment.mockResolvedValue({ commentId: 99, body: 'existing body' });
   mockUpdateKiloReviewComment.mockResolvedValue(undefined);
   mockFindKiloReviewNote.mockResolvedValue({ noteId: 88, body: 'existing note body' });
+  mockObserveKiloReviewNotes.mockResolvedValue({
+    complete: true,
+    trustedNotes: [
+      { noteId: 88, body: VERIFIED_GITLAB_NOTE_BODY, updatedAt: GITLAB_NOTE_UPDATED_AT },
+    ],
+    otherAuthorMarker: false,
+  });
+  mockFailCodeReviewAttemptAndParentForMissingPublication.mockResolvedValue('applied');
   mockUpdateKiloReviewNote.mockResolvedValue(undefined);
   mockGetSessionUsageFromBilling.mockResolvedValue(null);
   mockBackfillCodeReviewUsage.mockResolvedValue(undefined);
@@ -541,6 +587,63 @@ describe('isWorkspaceCapacityFailure', () => {
 });
 
 describe('POST /api/internal/code-review-status/[reviewId]', () => {
+  it.each(['callback', 'billing'] as const)(
+    'recovers a late GitLab row before %s gate finalization',
+    async mode => {
+      const user = await insertTestUser();
+      const [integration] = await db
+        .insert(platform_integrations)
+        .values({
+          owned_by_user_id: user.id,
+          platform: 'gitlab',
+          integration_type: 'pat',
+          metadata: { gitlab_instance_url: 'https://gitlab.example.com/work' },
+        })
+        .returning();
+      try {
+        const [review] = await db
+          .insert(cloud_agent_code_reviews)
+          .values(
+            makeReview({
+              owned_by_user_id: user.id,
+              platform_integration_id: integration.id,
+              platform: 'gitlab',
+              platform_project_id: 42,
+              gitlab_instance_url: null,
+              pr_url: 'https://gitlab.example.com/work/owner/repo/-/merge_requests/1',
+            })
+          )
+          .returning();
+        mockGetIntegrationById.mockResolvedValue(integration);
+        mockGetCodeReviewById.mockResolvedValue(review);
+        if (mode === 'callback') {
+          const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+          expect(response.status).toBe(200);
+        } else {
+          const { finalizeCodeReviewBillingFailure } = await import('@/lib/code-reviews/billing');
+          await finalizeCodeReviewBillingFailure(review);
+        }
+        expect(mockSetCommitStatus).toHaveBeenCalledWith(
+          'mock-token',
+          42,
+          'abc123',
+          mode === 'callback' ? 'success' : 'failed',
+          expect.anything(),
+          'https://gitlab.example.com/work'
+        );
+        const [stored] = await db
+          .select({ instance: cloud_agent_code_reviews.gitlab_instance_url })
+          .from(cloud_agent_code_reviews)
+          .where(eq(cloud_agent_code_reviews.id, review.id));
+        expect(stored?.instance).toBe('https://gitlab.example.com/work');
+      } finally {
+        await db.delete(cloud_agent_code_reviews).where(eq(cloud_agent_code_reviews.id, REVIEW_ID));
+        await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    }
+  );
+
   describe('authentication', () => {
     it('returns 401 without callback token', async () => {
       const response = await POST(
@@ -4791,13 +4894,14 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
       await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
-      expect(mockFindKiloReviewNote).toHaveBeenCalledWith(
+      expect(mockObserveKiloReviewNotes).toHaveBeenCalledWith(
         'mock-token',
         'owner/repo',
         1,
         'https://gitlab.com'
       );
-      expect(mockAppendReviewSummaryFooter).toHaveBeenCalledWith('existing note body', {
+      expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+      expect(mockAppendReviewSummaryFooter).toHaveBeenCalledWith(VERIFIED_GITLAB_NOTE_BODY, {
         usage: {
           model: 'anthropic/claude-sonnet-4.6',
           tokensIn: 1000,
@@ -5132,7 +5236,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
-    it('records the GitLab note observation before patching the note', async () => {
+    it('reuses the verified GitLab note observation for classification and update', async () => {
       const review = makeReview({
         platform: 'gitlab',
         platform_project_id: 42,
@@ -5145,17 +5249,22 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       });
       mockGetCodeReviewById.mockResolvedValue(review);
       mockGitLabReviewIntegration();
-      mockFindKiloReviewNote.mockResolvedValue({ noteId: 88, body: 'note lookup body' });
+      const verifiedBody = '<!-- kilo-review -->\n## Code Review Summary\n\nVerified findings';
+      mockObserveKiloReviewNotes.mockResolvedValue({
+        complete: true,
+        trustedNotes: [{ noteId: 88, body: verifiedBody, updatedAt: GITLAB_NOTE_UPDATED_AT }],
+        otherAuthorMarker: false,
+      });
+      mockFindKiloReviewNote.mockResolvedValue({ noteId: 88, body: 'should-not-be-used' });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
       expect(response.status).toBe(200);
-      expect(mockClassifyCodeReviewPublication).toHaveBeenCalledWith({
-        kind: 'summary',
-        summaryBody: 'note lookup body',
-        previousSummaryBody: review.previous_summary_body,
-        previousSummaryObserved: true,
-      });
+      expect(mockObserveKiloReviewNotes).toHaveBeenCalledTimes(1);
+      expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+      // The route reuses the verifier's own classification instead of running
+      // the policy a second time.
+      expect(mockClassifyCodeReviewPublication).not.toHaveBeenCalled();
       expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
         attemptId,
         'published'
@@ -5177,24 +5286,28 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateKiloReviewComment).not.toHaveBeenCalled();
     });
 
-    it('records unknown and skips the patch when the GitLab summary lookup rejects', async () => {
+    it('returns a retryable 500 when the GitLab summary observation fails', async () => {
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
       );
-      mockFindKiloReviewNote.mockRejectedValue(new Error('summary lookup failed'));
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(new Error('summary lookup failed'));
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
-      expect(response.status).toBe(200);
-      expect(mockClassifyCodeReviewPublication).toHaveBeenCalledWith({ kind: 'unknown' });
-      expect(mockClassifyCodeReviewPublication).not.toHaveBeenCalledWith(
-        expect.objectContaining({ kind: 'summary' })
-      );
-      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
-        attemptId,
-        'unknown'
-      );
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toMatchObject({
+        reason: 'code_review_gitlab_summary_unverified',
+      });
+      // An unverifiable lookup must not claim completion, record a write-once
+      // outcome, run success effects, or patch the note.
+      expect(mockObserveKiloReviewNotes).toHaveBeenCalledTimes(1);
+      expect(mockClassifyCodeReviewPublication).not.toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
+      expect(mockAddReactionToMR).not.toHaveBeenCalled();
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
     });
 
     it('records not_applicable through the helper for a kilo-mode completion without a provider lookup', async () => {
@@ -5395,6 +5508,572 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
       expect(mockAddReactionToPR).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('GitLab publication gate', () => {
+    const attemptId = '00000000-0000-0000-0000-000000000101';
+    const missingSentence =
+      'The review finished, but its summary was not published to the merge request.';
+    const missingMarker = '<!-- kilo-review-summary-missing -->';
+
+    function makeGitLabReview(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCodeReview {
+      return makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        ...overrides,
+      });
+    }
+
+    /** Fake adapter evidence for a complete scan with no qualifying note. */
+    function mockMissingObservation(): void {
+      mockObserveKiloReviewNotes.mockResolvedValue({
+        complete: true,
+        trustedNotes: [],
+        otherAuthorMarker: false,
+      });
+    }
+
+    describe.each([false, true])('with analytics enabled: %s', analytics => {
+      beforeEach(() => {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeGitLabReview({
+            previous_summary_body: VERIFIED_GITLAB_NOTE_BODY,
+            previous_summary_observed: true,
+          })
+        );
+        mockGetLatestCodeReviewAttempt.mockResolvedValue(
+          makeAttempt({ analytics_enabled_at_dispatch: analytics })
+        );
+        mockGitLabReviewIntegration();
+      });
+
+      it('fails without changing an untouched prior note', async () => {
+        mockObserveKiloReviewNotes.mockResolvedValue({
+          complete: true,
+          trustedNotes: [
+            {
+              noteId: 88,
+              body: VERIFIED_GITLAB_NOTE_BODY,
+              updatedAt: '2024-12-31T23:59:00Z',
+            },
+          ],
+          otherAuthorMarker: false,
+        });
+
+        const response = await POST(
+          makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockFailCodeReviewAttemptAndParentForMissingPublication).toHaveBeenCalledTimes(1);
+        expect(mockFinalizeCompletedCodeReviewWithAnalytics).not.toHaveBeenCalled();
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+        expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
+        expect(mockCreateMRNote.mock.calls[0]?.[3]).toContain(missingMarker);
+        expect(mockSetCommitStatus.mock.calls.map(call => call[3])).toEqual(['failed']);
+        expect(mockAddReactionToMR.mock.calls.map(call => call[3])).toEqual(['confused']);
+      });
+
+      it('allows a same-body update made after the attempt started', async () => {
+        mockObserveKiloReviewNotes.mockResolvedValue({
+          complete: true,
+          trustedNotes: [
+            {
+              noteId: 88,
+              body: VERIFIED_GITLAB_NOTE_BODY.replace(
+                '<!-- kilo-review -->',
+                `<!-- kilo-review -->\n${gitLabPublicationMarker(attemptId)}`
+              ),
+              updatedAt: '2025-01-01T00:00:00Z',
+            },
+          ],
+          otherAuthorMarker: false,
+        });
+        const response = await POST(
+          makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+        expect(mockFinalizeCompletedCodeReviewWithAnalytics).toHaveBeenCalledTimes(
+          analytics ? 1 : 0
+        );
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledTimes(analytics ? 0 : 1);
+        expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+          attemptId,
+          'unchanged'
+        );
+        expect(mockSetCommitStatus.mock.calls.map(call => call[3])).toEqual(['success']);
+        expect(mockAddReactionToMR.mock.calls.map(call => call[3])).toEqual(['tada']);
+      });
+    });
+
+    it('counts missing-summary notice delivery failure without logging the provider error', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGitLabReviewIntegration();
+      mockMissingObservation();
+      mockCreateMRNote.mockRejectedValueOnce(new Error('provider response fixture'));
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).toHaveBeenCalledTimes(1);
+      const { logExceptInTest } = jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+        logExceptInTest: jest.Mock;
+      };
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'code_review_gitlab_summary_missing_notice_send_failed' })
+      );
+      expect(JSON.stringify(logExceptInTest.mock.calls)).not.toContain('provider response fixture');
+    });
+
+    it('fails the accepted attempt and parent and sends failed signals on confirmed missing', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGitLabReviewIntegration();
+      mockMissingObservation();
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        attemptId,
+        sessionId: undefined,
+        cliSessionId: undefined,
+        errorMessage: missingSentence,
+      });
+      // Telemetry: one stable, countable event at the applied claim, carrying
+      // only identifiers and the reason — never a token, note body or provider
+      // exception.
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      const missingEventCall = logExceptInTest.mock.calls.find(
+        ([message]) => message === '[code-review-status] code_review_gitlab_summary_missing'
+      );
+      expect(missingEventCall?.[1]).toEqual({
+        reviewId: REVIEW_ID,
+        attemptId,
+        terminalReason: 'review_summary_not_published',
+      });
+      expect(JSON.stringify(missingEventCall?.[1])).not.toMatch(/mock-token|ses_[A-Za-z0-9]/);
+      // The transaction owns both claims, so neither completion path runs, no
+      // publication is recorded, and the analytics completion is skipped.
+      expect(mockFinalizeCompletedCodeReviewWithAnalytics).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockRecordCodeReviewPublicationOutcome).not.toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+      // Failed commit status, confused reaction, authored create-only notice.
+      expect(mockSetCommitStatus).toHaveBeenCalledWith(
+        'mock-token',
+        42,
+        'abc123',
+        'failed',
+        expect.objectContaining({ description: expect.stringContaining('was not published') }),
+        'https://gitlab.com'
+      );
+      expect(mockAddReactionToMR).toHaveBeenCalledWith(
+        'mock-token',
+        'owner/repo',
+        1,
+        'confused',
+        'https://gitlab.com'
+      );
+      expect(mockAddReactionToMR).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        'tada',
+        expect.anything()
+      );
+      expect(mockCreateMRNote).toHaveBeenCalledWith(
+        'mock-token',
+        'owner/repo',
+        1,
+        expect.stringContaining(missingMarker),
+        'https://gitlab.com'
+      );
+      expect(mockCreateMRNote.mock.calls[0][3]).toContain('<!-- kilo-review -->');
+      // Create-only: a prior good summary must never be overwritten.
+      expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
+      // Never auto-retry, and the next queued review still dispatches.
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalled();
+    });
+
+    it('skips the analytics claim and applies the missing transaction on an enrolled review', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ analytics_enabled_at_dispatch: true })
+      );
+      mockGitLabReviewIntegration();
+      mockMissingObservation();
+
+      const response = await POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockFinalizeCompletedCodeReviewWithAnalytics).not.toHaveBeenCalled();
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).toHaveBeenCalledTimes(1);
+    });
+
+    it('records publication and sends success signals for a real-shaped verified note', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeGitLabReview({ previous_summary_observed: true })
+      );
+      mockGitLabReviewIntegration();
+      const body = '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
+      mockObserveKiloReviewNotes.mockResolvedValue({
+        complete: true,
+        trustedNotes: [{ noteId: 88, body, updatedAt: GITLAB_NOTE_UPDATED_AT }],
+        otherAuthorMarker: false,
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
+      expect(mockAddReactionToMR).toHaveBeenCalledWith(
+        'mock-token',
+        'owner/repo',
+        1,
+        'tada',
+        'https://gitlab.com'
+      );
+      expect(mockSetCommitStatus).toHaveBeenCalledWith(
+        'mock-token',
+        42,
+        'abc123',
+        'success',
+        expect.anything(),
+        'https://gitlab.com'
+      );
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+      // The success path still composes the history/footer for the observed note.
+      expect(mockAppendReviewSummaryFooter).toHaveBeenCalled();
+    });
+
+    it('records a verified note through the analytics completion claim', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeGitLabReview({ previous_summary_observed: true })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ analytics_enabled_at_dispatch: true })
+      );
+      mockGitLabReviewIntegration();
+
+      const response = await POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockFinalizeCompletedCodeReviewWithAnalytics).toHaveBeenCalledTimes(1);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
+      expect(mockAddReactionToMR).toHaveBeenCalledWith(
+        'mock-token',
+        'owner/repo',
+        1,
+        'tada',
+        'https://gitlab.com'
+      );
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+    });
+
+    it('returns a retryable 500 without claiming or writing on an unverifiable observation', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockResolvedValue({
+        complete: true,
+        trustedNotes: [],
+        otherAuthorMarker: true,
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toMatchObject({
+        reason: 'code_review_gitlab_summary_unverified',
+      });
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockAddReactionToMR).not.toHaveBeenCalled();
+    });
+
+    it('returns terminal without provider effects when the missing claim loses to a terminal review', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGitLabReviewIntegration();
+      mockMissingObservation();
+      mockFailCodeReviewAttemptAndParentForMissingPublication.mockResolvedValue('terminal');
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        message: 'Review already in terminal state',
+      });
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockAddReactionToMR).not.toHaveBeenCalled();
+      expect(mockCreateMRNote).not.toHaveBeenCalled();
+    });
+
+    it('returns stale without provider effects when the missing claim loses to a newer attempt', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGitLabReviewIntegration();
+      mockMissingObservation();
+      mockFailCodeReviewAttemptAndParentForMissingPublication.mockResolvedValue('stale');
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        message: 'Stale callback from superseded attempt',
+      });
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockCreateMRNote).not.toHaveBeenCalled();
+    });
+
+    it('returns 500 and runs no provider effects when the missing write fails', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGitLabReviewIntegration();
+      mockMissingObservation();
+      mockFailCodeReviewAttemptAndParentForMissingPublication.mockResolvedValue('write_failed');
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(500);
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockCreateMRNote).not.toHaveBeenCalled();
+      expect(mockAddReactionToMR).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale attempt id before verification', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGitLabReviewIntegration();
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, 'other-attempt'],
+      });
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackToken, attemptId: 'other-attempt' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        message: 'Stale callback from superseded attempt',
+      });
+      expect(mockObserveKiloReviewNotes).not.toHaveBeenCalled();
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale CLI session before verification', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview({ cli_session_id: 'ses_stored' }));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ cli_session_id: 'ses_stored' })
+      );
+      mockGitLabReviewIntegration();
+
+      const response = await POST(
+        makeRequest({ status: 'completed', kiloSessionId: 'ses_other' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        message: 'Stale callback from superseded attempt',
+      });
+      expect(mockObserveKiloReviewNotes).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale session before verification', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview({ session_id: 'agent-stored' }));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ session_id: 'agent-stored' }));
+      mockGitLabReviewIntegration();
+
+      const response = await POST(
+        makeRequest({ status: 'completed', cloudAgentSessionId: 'agent-other' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        message: 'Stale callback from superseded session',
+      });
+      expect(mockObserveKiloReviewNotes).not.toHaveBeenCalled();
+    });
+
+    it('does not re-run the missing path for an already-terminal replay', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeGitLabReview({ status: 'failed', terminal_reason: 'review_summary_not_published' })
+      );
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'failed' }));
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockObserveKiloReviewNotes).not.toHaveBeenCalled();
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+      expect(mockCreateMRNote).not.toHaveBeenCalled();
+    });
+
+    it('skips GitLab verification for a Kilo-only review', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeGitLabReview({
+          manual_config: {
+            instructions: null,
+            outputMode: 'kilo',
+            agentConfig: {
+              review_style: 'balanced',
+              focus_areas: [],
+              model_slug: 'base/model',
+            },
+          },
+        })
+      );
+      mockGetIntegrationById.mockResolvedValue(null as unknown as PlatformIntegration);
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockObserveKiloReviewNotes).not.toHaveBeenCalled();
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'not_applicable'
+      );
+    });
+
+    it('treats a prior authored failure notice as a missing publication, from the true copy', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockResolvedValue({
+        complete: true,
+        trustedNotes: [
+          { noteId: 77, body: MODEL_NOT_FOUND_SUMMARY_BODY, updatedAt: GITLAB_NOTE_UPDATED_AT },
+        ],
+        otherAuthorMarker: false,
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).toHaveBeenCalledTimes(1);
+      expect(mockAddReactionToMR).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        'tada',
+        expect.anything()
+      );
+    });
+
+    it('accepts a new session for an unstamped accepted attempt with a genuine attempt id', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview({ session_id: 'agent-prior' }));
+      const acceptedAttemptId = '00000000-0000-0000-0000-000000000101';
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ id: acceptedAttemptId, session_id: null })
+      );
+      mockGitLabReviewIntegration();
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, acceptedAttemptId],
+      });
+
+      const response = await POST(
+        makeRequest(
+          { status: 'completed', cloudAgentSessionId: 'agent-new' },
+          { callbackToken, attemptId: acceptedAttemptId }
+        ),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      // The attempt's own unstamped session is the fence; the parent's prior
+      // session does not reject a callback that carries the attempt identity.
+      expect(mockObserveKiloReviewNotes).toHaveBeenCalledTimes(1);
+    });
+
+    it('runs the failed effects after winning the missing claim for an unstamped accepted attempt with a new session', async () => {
+      // The callback carries the explicit latest attempt id, whose stored
+      // session is unstamped, while the parent still names the prior session.
+      // The pre-verification fence accepts it on that attempt identity, and the
+      // later superseded-session fence must not reject the caller that already
+      // won the atomic missing-summary claim.
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview({ session_id: 'agent-prior' }));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ id: attemptId, session_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockMissingObservation();
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, attemptId],
+      });
+
+      const response = await POST(
+        makeRequest(
+          { status: 'completed', cloudAgentSessionId: 'agent-new' },
+          { callbackToken, attemptId }
+        ),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).toHaveBeenCalledTimes(1);
+      // Not the stale short-circuit: the claim owner runs the failed effects.
+      await expect(response.json()).resolves.toEqual({ success: true });
+      expect(mockSetCommitStatus).toHaveBeenCalledWith(
+        'mock-token',
+        42,
+        'abc123',
+        'failed',
+        expect.objectContaining({ description: expect.stringContaining('was not published') }),
+        'https://gitlab.com'
+      );
+      expect(mockAddReactionToMR).toHaveBeenCalledWith(
+        'mock-token',
+        'owner/repo',
+        1,
+        'confused',
+        'https://gitlab.com'
+      );
+      expect(mockAddReactionToMR).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        'tada',
+        expect.anything()
+      );
+      expect(mockCreateMRNote).toHaveBeenCalledWith(
+        'mock-token',
+        'owner/repo',
+        1,
+        expect.stringContaining(missingMarker),
+        'https://gitlab.com'
+      );
     });
   });
 });

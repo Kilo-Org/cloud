@@ -23,6 +23,7 @@ import type { SessionId } from '../../types/ids.js';
 import {
   preflightAndQueuePromptMessage,
   preflightRuntimeAuthorizationRecovery,
+  type QueueMessageContext,
 } from '../../session/queue-message.js';
 import {
   admitPreparedInitialMessage,
@@ -121,17 +122,20 @@ export function createSessionExecutionV2Handlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
-            expectedOrganizationId: ctx.botWorkGrant?.binding.organizationId,
+            expectedOrganizationId: ctx.botWorkGrant
+              ? ctx.botWorkGrant.binding.organizationId
+              : ctx.utsSessionReaderOrganizationId,
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
           await authorizeBotExecution(ctx, sessionId, 'initiate');
           const admissionInput = { cloudAgentSessionId: input.cloudAgentSessionId };
-          const admissionContext = {
+          const admissionContext: QueueMessageContext = {
             env: ctx.env,
             executionCtx: ctx.executionCtx,
             userId: ctx.userId,
             botId: ctx.botId,
             authToken: ctx.authToken,
+            ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           };
           const replay = await replayPreparedInitialMessageIfAlreadyAdmitted(
             admissionInput,
@@ -168,6 +172,7 @@ export function createSessionExecutionV2Handlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
             validatedSessionAccess: ctx.validatedSessionAccess,
             expectedOrganizationId: ctx.botWorkGrant?.binding.organizationId,
           });
@@ -197,7 +202,7 @@ export function createSessionExecutionV2Handlers() {
             };
             agent = {
               mode: commandPayload.mode,
-              model: commandPayload.model,
+              model: ctx.utsAdmittedModelId ?? commandPayload.model,
               variant: commandPayload.variant,
             };
           } else if (promptPayload) {
@@ -209,7 +214,7 @@ export function createSessionExecutionV2Handlers() {
             };
             agent = {
               mode: promptPayload.mode,
-              model: promptPayload.model,
+              model: ctx.utsAdmittedModelId ?? promptPayload.model,
               variant: promptPayload.variant,
             };
           } else {
@@ -226,13 +231,14 @@ export function createSessionExecutionV2Handlers() {
               condenseOnComplete: input.condenseOnComplete,
             } satisfies TurnFinalization,
           };
-          const admissionContext = {
+          const admissionContext: QueueMessageContext = {
             env: ctx.env,
             executionCtx: ctx.executionCtx,
             userId: ctx.userId,
             botId: ctx.botId,
             authToken: ctx.authToken,
             botModelAuthorized: ctx.botWorkGrant !== undefined,
+            ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           };
           const ack = await preflightAndQueuePromptMessage(
             queuedMessage,

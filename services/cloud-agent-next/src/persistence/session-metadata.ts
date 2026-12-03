@@ -181,6 +181,8 @@ const MetadataRepositorySchema = z.preprocess(
           url: z.string(),
           platform: z.literal('gitlab').optional(),
           gitlabTokenManaged: z.boolean().optional(),
+          /** GitLab merge request IID a code review publishes its summary to. */
+          mergeRequestIid: z.number().int().positive().optional(),
           ...RepositoryCommonSchema,
         })
         .strip(),

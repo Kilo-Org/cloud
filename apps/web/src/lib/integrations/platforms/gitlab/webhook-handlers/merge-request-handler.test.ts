@@ -1,9 +1,11 @@
+const mockCreateVerifiedGitLabWebhookReview = jest.fn();
 const mockGetBotUserId = jest.fn();
 const mockGetAgentConfigForOwner = jest.fn();
 const mockCreateCodeReview = jest.fn();
 const mockCancelActiveCodeReviewsById = jest.fn();
 const mockCancelSupersededReviewsForPR = jest.fn();
 const mockFindExistingReview = jest.fn();
+const mockFindActiveProviderPublishingReview = jest.fn();
 const mockFindActiveReviewsForPR = jest.fn();
 const mockUpdateReviewHeadShaAndCheckRun = jest.fn();
 const mockTryDispatchPendingReviews = jest.fn();
@@ -15,6 +17,11 @@ const mockGetIntegrationById = jest.fn();
 const mockGetOrCreateProjectAccessToken = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
+const mockLogBranchExclusionSkip = jest.fn();
+
+jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
+  logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
+}));
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: (...args: unknown[]) => mockGetBotUserId(...args),
@@ -27,8 +34,12 @@ jest.mock('@/lib/agent-config/db/agent-configs', () => ({
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   cancelActiveCodeReviewsById: (...args: unknown[]) => mockCancelActiveCodeReviewsById(...args),
   createCodeReview: (...args: unknown[]) => mockCreateCodeReview(...args),
+  createVerifiedGitLabWebhookReview: (...args: unknown[]) =>
+    mockCreateVerifiedGitLabWebhookReview(...args),
   cancelSupersededReviewsForPR: (...args: unknown[]) => mockCancelSupersededReviewsForPR(...args),
   findExistingReview: (...args: unknown[]) => mockFindExistingReview(...args),
+  findActiveProviderPublishingReview: (...args: unknown[]) =>
+    mockFindActiveProviderPublishingReview(...args),
   findActiveReviewsForPR: (...args: unknown[]) => mockFindActiveReviewsForPR(...args),
   updateReviewHeadShaAndCheckRun: (...args: unknown[]) =>
     mockUpdateReviewHeadShaAndCheckRun(...args),
@@ -130,8 +141,10 @@ beforeEach(() => {
   mockGetAgentConfigForOwner.mockResolvedValue(null);
   mockCancelActiveCodeReviewsById.mockResolvedValue([]);
   mockCreateCodeReview.mockResolvedValue('review-1');
+  mockCreateVerifiedGitLabWebhookReview.mockResolvedValue({ reviewId: 'review-1', cancelled: [] });
   mockCancelSupersededReviewsForPR.mockResolvedValue([]);
   mockFindExistingReview.mockResolvedValue(null);
+  mockFindActiveProviderPublishingReview.mockResolvedValue(null);
   mockFindActiveReviewsForPR.mockResolvedValue([]);
   mockUpdateReviewHeadShaAndCheckRun.mockResolvedValue(undefined);
   mockTryDispatchPendingReviews.mockResolvedValue({
@@ -186,7 +199,7 @@ describe('project-bound GitLab webhook reviews', () => {
   const payload = mergeRequestPayload();
   payload.object_attributes = {
     ...payload.object_attributes,
-    action: 'open',
+    action: 'update',
     url: `${instanceUrl}/acme/widgets/-/merge_requests/42`,
     source_project_id: 999,
   };
@@ -207,18 +220,72 @@ describe('project-bound GitLab webhook reviews', () => {
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
   });
 
-  it('records the canonical repository identity and fork checkout for a verified request', async () => {
+  it('records the verified fork checkout even when the first verified update is a merge commit', async () => {
+    mockIsMergeCommit.mockResolvedValue(true);
     mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
 
     const response = await handleMergeRequestCodeReview(payload, row, binding);
 
     expect(response.status).toBe(202);
-    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+    expect(mockCreateVerifiedGitLabWebhookReview).toHaveBeenCalledWith(
       expect.objectContaining({
         providerRepositoryId: `${instanceUrl}/-/projects/123`,
         headRef: 'refs/merge-requests/42/head',
       })
     );
+  });
+
+  it('retires the exact older legacy publisher without creating a review for a verified excluded branch', async () => {
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      projectSelected: true,
+      branchExclusions: { excluded_base_branches: ['main'] },
+    });
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+    mockCancelSupersededReviewsForPR.mockImplementation(async (scope, excludeSha) =>
+      scope.providerRepositoryId === null &&
+      scope.gitLabInstanceUrl === instanceUrl &&
+      scope.platformProjectId === 123 &&
+      scope.platformIntegrationId === row.id &&
+      scope.repoFullName === 'acme/widgets' &&
+      scope.prNumber === 42 &&
+      excludeSha === 'abc123'
+        ? [
+            {
+              id: 'legacy-review',
+              prevStatus: 'running',
+              sessionId: 'legacy-session',
+              latestActiveAttemptId: 'legacy-attempt',
+              checkRunId: null,
+              headSha: 'old-head',
+              platform: 'gitlab',
+              platformProjectId: 123,
+              platformIntegrationId: row.id,
+            },
+          ]
+        : []
+    );
+
+    const response = await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ message: 'Skipped excluded branch' });
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      'legacy-review',
+      'Superseded by new push',
+      'legacy-attempt'
+    );
+    expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'old-head',
+      'canceled',
+      expect.anything(),
+      instanceUrl
+    );
+    expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -233,7 +300,7 @@ describe('project-bound GitLab webhook reviews', () => {
     await handleMergeRequestCodeReview(payload, row, binding);
 
     expect(claimDelivery).not.toHaveBeenCalled();
-    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
     expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
   });
 });
@@ -287,6 +354,32 @@ describe('shouldSkipUpdateForMergeCommit', () => {
 });
 
 describe('handleMergeRequestCodeReview', () => {
+  it.each([null, 'https://other.gitlab.example.com'])(
+    'acknowledges a legacy duplicate without identifiers (%s)',
+    async gitlab_instance_url => {
+      mockGetBotUserId.mockResolvedValue('bot-user-1');
+      mockGetAgentConfigForOwner.mockResolvedValue({
+        is_enabled: true,
+        projectSelected: true,
+      });
+      mockFindExistingReview.mockImplementation(async scope =>
+        scope.gitLabInstanceUrl === undefined && scope.providerRepositoryId === null
+          ? { id: 'historical-review', session_id: 'historical-session', gitlab_instance_url }
+          : null
+      );
+
+      const response = await handleMergeRequestCodeReview(
+        mergeRequestPayload(),
+        platformIntegration()
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review already exists for this commit',
+      });
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    }
+  );
+
   it('cancels superseded DB rows, interrupts queued/running only, and creates the new review', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
@@ -342,6 +435,7 @@ describe('handleMergeRequestCodeReview', () => {
         platform: 'gitlab',
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
         providerRepositoryId: null,
+        gitLabInstanceUrl: 'https://gitlab.example.com',
         prNumber: 42,
         repoFullName: 'acme/widgets',
       },
@@ -509,5 +603,120 @@ describe('handleMergeRequestCodeReview', () => {
     expect(response.status).toBe(200);
     expect(mockCreateCodeReview).not.toHaveBeenCalled();
     expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
+  });
+
+  it('skips an excluded target branch after cancelling a superseded review', async () => {
+    const integrationId = 'integration-1';
+    mockGetIntegrationById.mockResolvedValue({
+      id: integrationId,
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      projectSelected: true,
+      branchExclusions: {
+        excluded_base_branches: ['main'],
+      },
+    });
+    mockCancelSupersededReviewsForPR.mockResolvedValue([
+      {
+        id: 'running-review',
+        prevStatus: 'running',
+        sessionId: 'session-running',
+        latestActiveAttemptId: 'running-attempt',
+        checkRunId: null,
+        headSha: 'old-sha',
+        platform: 'gitlab',
+        platformProjectId: 123,
+        platformIntegrationId: integrationId,
+      },
+    ]);
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration({ id: integrationId })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Skipped excluded branch' });
+    expect(mockCancelSupersededReviewsForPR).toHaveBeenCalled();
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      'running-review',
+      'Superseded by new push',
+      'running-attempt'
+    );
+    // The cleanup guard is reached: the delivered integration is read and the old SHA's status is
+    // written as canceled, with no fresh pending status on the excluded head.
+    expect(mockGetIntegrationById).toHaveBeenCalledWith(integrationId);
+    expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'old-sha',
+      'canceled',
+      { description: 'Superseded by new push' },
+      'https://gitlab.example.com'
+    );
+    expect(mockSetCommitStatus).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      'pending',
+      expect.anything(),
+      expect.anything()
+    );
+    expect(mockLogBranchExclusionSkip).toHaveBeenCalledTimes(1);
+    expect(mockFindExistingReview).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('bypasses the merge-commit migration for an excluded target branch', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      projectSelected: true,
+      branchExclusions: {
+        repository_excluded_base_branches: [
+          { repository_id: 123, repo_full_name: 'acme/widgets', branches: ['main'] },
+        ],
+      },
+    });
+    mockFindActiveReviewsForPR.mockResolvedValue(['review-1']);
+    mockIsMergeCommit.mockResolvedValue(true);
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Skipped excluded branch' });
+    // The optimization never runs: no merge probe, no migration, no fresh pending status.
+    expect(mockIsMergeCommit).not.toHaveBeenCalled();
+    expect(mockUpdateReviewHeadShaAndCheckRun).not.toHaveBeenCalled();
+    expect(mockSetCommitStatus).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('creates a review for an unmatched target branch', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      projectSelected: true,
+      branchExclusions: {
+        excluded_base_branches: ['release'],
+      },
+    });
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(202);
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({ repoFullName: 'acme/widgets', platformProjectId: 123 })
+    );
   });
 });

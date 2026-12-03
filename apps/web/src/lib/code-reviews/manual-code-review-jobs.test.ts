@@ -622,6 +622,39 @@ describe('createManualCodeReviewJob happy path', () => {
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
   });
 
+  it('creates the job even when the stored config excludes the target branch', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      providerResponse(200, {
+        number: 123,
+        html_url: GITHUB_PR_URL,
+        title: 'Fix the thing',
+        state: 'open',
+        draft: false,
+        user: { login: 'octocat', id: 1 },
+        base: { ref: 'main', repo: { id: 1, full_name: 'owner/repo' } },
+        head: { ref: 'feature', sha: 'abc123' },
+      })
+    );
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'kilo/test',
+        excluded_base_branches: ['main'],
+        repository_excluded_base_branches: [
+          { repository_id: 1, repo_full_name: 'owner/repo', branches: ['main'] },
+        ],
+      },
+    });
+    mockCreateCodeReview.mockResolvedValue('review-excluded');
+
+    await expect(createManualCodeReviewJob({ owner: OWNER, input: taskInput() })).resolves.toEqual({
+      reviewId: 'review-excluded',
+      outputMode: 'kilo',
+    });
+  });
+
   it('reads the provider and creates the job from a pull request link copied from a sub-page', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(
       providerResponse(200, {

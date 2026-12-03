@@ -97,6 +97,23 @@ it('returns a prepared token response while the receipt recorder is still pendin
   }
 });
 
+it('refuses to sign an account-only scope bound to an organization', async () => {
+  const response = await completeMint(
+    oauthDeps(fakeGrants().access),
+    { kind: 'confidential_web', clientId: 'kilo-web' },
+    crypto.randomUUID(),
+    minted({
+      orgId: crypto.randomUUID(),
+      orgRole: 'member',
+      scopes: ['session-ingest:instances.read'],
+    }),
+    null,
+    'refresh_token'
+  );
+  expect(response.status).toBe(400);
+  expect(await errorOf(response)).toBe('invalid_grant');
+});
+
 describe('token endpoint: authorization_code', () => {
   it('exchanges a first-party code with a DPoP proof for a grant and signed tokens', async () => {
     const key = await dpopKey();
@@ -1045,6 +1062,41 @@ describe('authorization endpoint', () => {
       expect(redirectOf(issued).searchParams.get('code')).not.toBeNull();
       expect((withOrg.calls[0].input as IssueCodeInput).orgId).toBe(org);
     }
+  });
+
+  it('refuses an account-only scope bound to an organization before storing a code', async () => {
+    const org = crypto.randomUUID();
+    const inOrg: AuthorizationHandoff = async (request, pending) => {
+      const decision = await approve(request, pending);
+      return decision.status === 'approved'
+        ? {
+            status: 'approved',
+            approval: {
+              ...decision.approval,
+              clientKind: 'first_party',
+              browserSessionId: 'session-1',
+              orgId: org,
+            },
+          }
+        : decision;
+    };
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
+    });
+    const { dpop_jkt: _dpopJkt, ...webBase } = base;
+    const deps = oauthDeps(grants.access, { handoff: inOrg });
+    deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
+    const response = await call(
+      authorizeUrl({
+        ...webBase,
+        client_id: 'kilo-web',
+        redirect_uri: 'http://localhost:3000/api/auth/uts/callback',
+        scope: 'session-ingest:instances.read',
+      }),
+      deps
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
   });
 
   /** A third-party client whose metadata names one redirect URI. */

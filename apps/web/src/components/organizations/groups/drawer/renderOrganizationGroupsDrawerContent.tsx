@@ -3,7 +3,7 @@ import { GroupDetailsPanel } from './GroupDetailsPanel';
 import type { OrganizationGroupsDrawerRef } from './types';
 import { ModelAccessPolicyEditor } from '../policies/model-access/ModelAccessPolicyEditor';
 import {
-  NamedPolicyEditorForm,
+  NamedPolicyDraftEditorPanel,
   NamedPolicyEditorPanel,
 } from '../policies/permission-policy/NamedPolicyPanels';
 import { PermissionPolicyDiagnostics } from '../policies/permission-policy/PermissionPolicyDiagnostics';
@@ -34,14 +34,11 @@ export function renderOrganizationGroupsDrawerContent(
       return {
         header: <h2 className="type-body font-medium">Edit policy</h2>,
         body: (
-          <NamedPolicyEditorForm
+          <NamedPolicyDraftEditorPanel
+            organizationId={organizationId}
             policy={entry.policy}
-            submitLabel="Apply"
+            onApply={entry.onApply}
             onClose={helpers.pop}
-            onSubmit={policy => {
-              entry.onApply(policy);
-              helpers.pop();
-            }}
           />
         ),
       };

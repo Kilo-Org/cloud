@@ -25,6 +25,9 @@ type BrowserReadContext = Pick<
 type BrowserReadProcedures = {
   'cloud-agent-next:sessions.read': 'getSession' | 'getPreparationAttempts';
   'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
+  'cloud-agent-next:environment-build.read':
+    | 'getEnvironmentBuildStatus'
+    | 'getEnvironmentBuildLogs';
 };
 
 function staleSession(): TRPCError {
@@ -42,7 +45,7 @@ function readClaims(token: string) {
 async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedures>(
   ctx: BrowserReadContext,
   scope: Scope,
-  cloudAgentSessionId: string,
+  input: object,
   unavailable: () => TRPCError,
   outerSignal?: AbortSignal
 ) {
@@ -120,12 +123,18 @@ async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedure
   });
   return async (procedure: BrowserReadProcedures[Scope]): Promise<unknown> => {
     try {
-      return await client.query(procedure, { cloudAgentSessionId }, { signal });
+      return await client.query(procedure, input, { signal });
     } catch (error) {
       if (error instanceof TRPCClientError) {
         if (error.data?.code === 'UNAUTHORIZED') throw staleSession();
         if (error.data?.code === 'FORBIDDEN') {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message:
+              scope === 'cloud-agent-next:environment-build.read'
+                ? 'Cloud Agent environment access denied'
+                : 'Cloud Agent session access denied',
+          });
         }
       }
       throw error;
@@ -142,7 +151,7 @@ export async function createScopedSessionQueries(
   const query = await createScopedBrowserQuery(
     ctx,
     'cloud-agent-next:sessions.read',
-    cloudAgentSessionId,
+    { cloudAgentSessionId },
     unavailable,
     signal
   );
@@ -160,8 +169,23 @@ export async function queryScopedPendingInteractions(
   const query = await createScopedBrowserQuery(
     ctx,
     'cloud-agent-next:pending-interactions.read',
-    cloudAgentSessionId,
+    { cloudAgentSessionId },
     unavailable
   );
   return query('getPendingInteractions');
+}
+
+export async function queryScopedEnvironmentBuild(
+  ctx: BrowserReadContext,
+  procedure: BrowserReadProcedures['cloud-agent-next:environment-build.read'],
+  input: object,
+  unavailable: () => TRPCError
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    'cloud-agent-next:environment-build.read',
+    input,
+    unavailable
+  );
+  return query(procedure);
 }

@@ -2259,7 +2259,12 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         branch: repository.branch,
       };
     case 'gitlab':
-      return { type: 'gitlab', url: repository.url, branch: repository.branch };
+      return {
+        type: 'gitlab',
+        url: repository.url,
+        mergeRequestIid: repository.mergeRequestIid,
+        branch: repository.branch,
+      };
     case 'bitbucket':
       return {
         type: 'bitbucket',

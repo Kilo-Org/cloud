@@ -9,7 +9,7 @@ import {
 } from '@/lib/integrations/db/platform-integrations';
 import {
   deriveGitLabProjectWebhookToken,
-  readGitLabProjectWebhookSigningKey,
+  selectGitLabProjectWebhookSigningKey,
   gitLabProjectWebhookQuery,
 } from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
 import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
@@ -18,7 +18,11 @@ import { handleMergeRequest } from '@/lib/integrations/platforms/gitlab/webhook-
 import { PLATFORM, GITLAB_EVENT, GITLAB_ACTION } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { logWebhookEvent, updateWebhookEvent } from '@/lib/integrations/db/webhook-events';
+import {
+  logWebhookEvent,
+  releaseWebhookEvent,
+  updateWebhookEvent,
+} from '@/lib/integrations/db/webhook-events';
 import type { Owner } from '@/lib/integrations/core/types';
 import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
 
@@ -69,12 +73,13 @@ export async function POST(request: NextRequest) {
             instanceUrl: normalizeGitLabInstanceUrl(metadata.data.gitlab_instance_url),
           }
         : undefined;
+    const signing = binding ? await selectGitLabProjectWebhookSigningKey(webhookToken) : null;
     const integration = target?.success
-      ? binding && metadata.success
+      ? binding && metadata.success && signing
         ? {
             ...binding.integration,
             webhook_secret: deriveGitLabProjectWebhookToken(
-              await readGitLabProjectWebhookSigningKey(),
+              signing,
               metadata.data.webhook_secret,
               binding.integration.id,
               binding.projectId,
@@ -226,6 +231,10 @@ export async function POST(request: NextRequest) {
         } catch (error) {
           logExceptInTest('Error updating webhook event:', error);
         }
+      }
+
+      if (logResult?.webhookEvent && result.status === 503) {
+        await releaseWebhookEvent(logResult.webhookEvent, deliverySignature);
       }
 
       return result;

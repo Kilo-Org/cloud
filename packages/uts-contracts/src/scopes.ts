@@ -15,6 +15,7 @@ export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
 export const KILO_API_AUDIENCE = 'kilo-api';
+export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
 export const THIRD_PARTY_CLIENTS = 'third_party';
@@ -61,6 +62,11 @@ export type UtsScopeEntry = {
    * through their scope registry port and compare the claim with the request (design 5.8, 7).
    */
   requiresOrgClaim: boolean;
+  /**
+   * Whether the scope acts for the account alone: a mint that names an organization is refused
+   * and no token for it carries an `org` claim. Absent means the scope may be organization-bound.
+   */
+  accountOnly?: boolean;
   /**
    * Whether a delegated token (RFC 8693, with an `act` actor chain, design 5.10) can carry it. A
    * token minted from a grant is never delegated; the sandbox broker's mint names only scopes
@@ -173,6 +179,15 @@ export const AUTO_ROUTING_UTS_SCOPES = {
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
 
+/**
+ * The account-wide live instance roster of `kilo remote` (the web and native instance picker).
+ * Explicitly account-wide: the answer lists every CLI attached to the account, including
+ * heartbeats that no session names, so no single session can bound it. Only a first-party
+ * client of the caller's live browser session mints it; ending that session (`sid`) or the
+ * account revokes it.
+ */
+export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
+
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
@@ -215,6 +230,7 @@ function firstPartyScope(
     lifetimeSeconds?: number;
     orgRoles?: 'any' | readonly UtsOrgRole[];
     delegatesTo?: readonly string[];
+    accountOnly?: boolean;
   }
 ): UtsScopeEntry {
   return {
@@ -231,6 +247,7 @@ function firstPartyScope(
     privileged: false,
     requiresSession: options.requiresSession,
     requiresOrgClaim: options.orgRoles !== undefined,
+    ...(options.accountOnly === true ? { accountOnly: true } : {}),
     delegable: false,
     issuance: 'grant',
     delegatesTo: options.delegatesTo ?? [],
@@ -300,6 +317,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,
   }),
+  'kilo-api:permission-policy.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
   // The browser extension's model picker: the user's last-selected model and favorites.
   'kilo-api:model-preferences.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
@@ -362,10 +383,36 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:live.connect': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
+  // The other half of the live picker: the account-wide roster, not one session. Only the web
+  // BFF mints it; the token names its browser session in `sid`, which is what makes the
+  // account-wide read revocable.
+  [SESSION_INGEST_INSTANCES_READ_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+    requiresSession: true,
+    accountOnly: true,
+  }),
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // One control scope per Cloud Agent operation. A request that names no organization mints a
+  // personal token; one that names its organization mints an organization-bound token, which the
+  // mint validates as a membership and the Worker route checks against the request.
+  'cloud-agent-next:sessions.write': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  'cloud-agent-next:sessions.terminal': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  'cloud-agent-next:sessions.preview': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // The caller's own personal environment's build status and logs.
+  'cloud-agent-next:environment-build.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
@@ -695,4 +742,38 @@ export function utsExchangeRules(actor: string): readonly ExchangeRule[] {
 export function utsScopeEntry(scope: string): UtsScopeEntry | null {
   const entry = Object.hasOwn(UTS_SCOPE_REGISTRY, scope) ? UTS_SCOPE_REGISTRY[scope] : undefined;
   return entry !== undefined && entry.audience === audienceOfScope(scope) ? entry : null;
+}
+
+/**
+ * Extra first-party clients a development stack admits for one registered scope, for the local
+ * seed fixtures. A deployed entry never reads this table: the development overlay is passed only
+ * by `wrangler.dev.jsonc`'s entry and by a Worker running with `WORKER_ENV=development`.
+ */
+export const DEVELOPMENT_SCOPE_CLIENT_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
+  // The seed's shared-transcript fixture mints the share capability as the CLI after the local
+  // handoff signs in its synthetic account. Deployed sharing stays web-BFF-only.
+  'session-ingest:sessions.share': ['kilo-cli'],
+  'session-sync:grants.exchange': [BFF],
+};
+
+export const SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE = 'session-ingest:dev-connections.manage';
+
+const devFixturesScope = firstPartyScope(KILO_API_AUDIENCE, [BFF], { requiresSession: true });
+const devConnectionsScope = firstPartyScope('session-ingest', [CLI], { requiresSession: true });
+
+/** `utsScopeEntry` plus the development-only client additions; development entries only. */
+export function developmentScopeEntry(scope: string): UtsScopeEntry | null {
+  if (scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE) return devFixturesScope;
+  if (scope === SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE) return devConnectionsScope;
+  const entry = utsScopeEntry(scope);
+  if (entry === null) return null;
+  const additions = DEVELOPMENT_SCOPE_CLIENT_ADDITIONS[scope];
+  if (additions === undefined) return entry;
+  return {
+    ...entry,
+    allowedClients: [
+      ...entry.allowedClients,
+      ...additions.filter(client => !entry.allowedClients.includes(client)),
+    ],
+  };
 }

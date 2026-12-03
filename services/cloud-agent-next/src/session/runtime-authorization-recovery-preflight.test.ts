@@ -142,6 +142,20 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
     expect(recoverExpiredRuntimeAuthorization).not.toHaveBeenCalled();
   });
 
+  it('does not renew an expired runtime delegation from a UTS write grant', async () => {
+    createRuntimeAuthorizationMock.mockClear();
+    getRuntimeAuthorizationStatus.mockResolvedValue({ state: 'expired', id: 'authorization-1' });
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env: ctx.env,
+        userId: ctx.userId,
+        utsWrite: true,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
+    expect(createRuntimeAuthorizationMock).not.toHaveBeenCalled();
+    expect(recoverExpiredRuntimeAuthorization).not.toHaveBeenCalled();
+  });
+
   it('mints and commits a fresh authorization when the delegation expired', async () => {
     getRuntimeAuthorizationStatus.mockResolvedValue({
       state: 'expired',

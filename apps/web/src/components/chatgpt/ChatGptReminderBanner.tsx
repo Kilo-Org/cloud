@@ -1,7 +1,9 @@
 'use client';
 
+import { useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { useFeatureFlagEnabled } from 'posthog-js/react';
 import { Info, X } from 'lucide-react';
 import { CHATGPT_ACCESS_FLAG } from '@kilocode/app-shared/feature-flags';
@@ -9,6 +11,12 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { useLocalStorage } from '@/hooks/useLocalStorage';
 import { Banner } from '@/components/shared/Banner';
 import { Button } from '@/components/ui/button';
+import { startOpenAiChatGptConnect } from '@/lib/auth/openai/connect';
+import { SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES } from '@/lib/auth/sign-in-method-change-codes';
+import {
+  SignInMethodCodeDialog,
+  type SignInMethodChallenge,
+} from '@/components/profile/SignInMethodCodeDialog';
 import {
   CHATGPT_REMINDER_COPY,
   chatGptReminderCase,
@@ -17,13 +25,19 @@ import {
 } from './chatgpt-reminder';
 
 const DISMISSED_KEY = 'chatgpt-reminder-dismissed';
+const CONNECTING_LABEL = 'Redirecting to ChatGPT...';
+const CONNECT_ERROR_MESSAGE = "We couldn't connect ChatGPT. Try again.";
 
 export function ChatGptReminderBannerView({
   reminder,
   onDismiss,
+  onConnect,
+  isConnecting = false,
 }: {
   reminder: ChatGptReminderCase;
   onDismiss: () => void;
+  onConnect?: () => void;
+  isConnecting?: boolean;
 }) {
   const copy = CHATGPT_REMINDER_COPY[reminder];
 
@@ -38,7 +52,13 @@ export function ChatGptReminderBannerView({
           <Banner.Description>{copy.description}</Banner.Description>
         </Banner.Content>
         <Banner.Action className="flex items-center gap-2">
-          <Banner.Button href="/byok">{copy.action}</Banner.Button>
+          {onConnect ? (
+            <Banner.Button onClick={isConnecting ? undefined : onConnect}>
+              {isConnecting ? CONNECTING_LABEL : copy.action}
+            </Banner.Button>
+          ) : (
+            <Banner.Button href="/byok">{copy.action}</Banner.Button>
+          )}
           <Button variant="ghost" size="icon" aria-label="Dismiss" onClick={onDismiss}>
             <X />
           </Button>
@@ -70,6 +90,23 @@ export function ChatGptReminderBanner() {
     enabled: active,
   });
 
+  const linkMutation = useMutation(trpc.user.linkAuthProvider.mutationOptions());
+  const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false);
+  const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
+  const [isConnecting, setIsConnecting] = useState(false);
+
+  const handleCodeVerified = async (code: string, challengeId: string) => {
+    setIsConnecting(true);
+    try {
+      await startOpenAiChatGptConnect(() =>
+        linkMutation.mutateAsync({ provider: 'openai', openAiIntent: 'connect', code, challengeId })
+      );
+    } catch (error) {
+      setIsConnecting(false);
+      throw error;
+    }
+  };
+
   if (!active || !status || !providers || !keys) return null;
 
   const reminder = chatGptReminderCase({
@@ -79,10 +116,30 @@ export function ChatGptReminderBanner() {
   });
   if (!reminder || dismissed.includes(reminder)) return null;
 
+  const startsConnect = reminder === 'subscription_disconnected';
+
   return (
-    <ChatGptReminderBannerView
-      reminder={reminder}
-      onDismiss={() => setDismissed([...dismissed, reminder])}
-    />
+    <>
+      <ChatGptReminderBannerView
+        reminder={reminder}
+        onDismiss={() => setDismissed([...dismissed, reminder])}
+        onConnect={startsConnect ? () => setIsCodeDialogOpen(true) : undefined}
+        isConnecting={isConnecting}
+      />
+      {startsConnect ? (
+        <SignInMethodCodeDialog
+          open={isCodeDialogOpen}
+          change="link"
+          provider="openai"
+          challenge={codeChallenge}
+          onChallengeChange={setCodeChallenge}
+          onOpenChange={setIsCodeDialogOpen}
+          onError={code =>
+            toast.error(SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[code] ?? CONNECT_ERROR_MESSAGE)
+          }
+          onVerified={handleCodeVerified}
+        />
+      ) : null}
+    </>
   );
 }

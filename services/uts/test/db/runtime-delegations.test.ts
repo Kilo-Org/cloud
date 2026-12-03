@@ -309,6 +309,8 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
   );
   const renew = { action: 'renew', binding } as const;
   expect((await call(renew)).status).toBe(200);
+  // A personal grant has no organization catalog to read.
+  expect((await call({ ...renew, audience: 'kilo-api' })).status).toBe(403);
   expect(
     (await call({ ...renew, binding: { ...binding, allocationId: randomUUID() } })).status
   ).toBe(403);
@@ -318,6 +320,87 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
   );
   expect((await call(renew)).status).toBe(403);
   expect((await call(issue)).status).toBe(403);
+});
+
+it('mints the organization catalog read only for a live organization worktree grant', async () => {
+  const account = await insertAccount(owner);
+  const session = await insertBrowserSession(owner, account);
+  const orgId = randomUUID();
+  await owner.query(
+    `UPDATE uts.browser_sessions
+       SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}'
+     WHERE id=$1`,
+    [session, randomHash()]
+  );
+  await owner.query(
+    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+    [orgId, account]
+  );
+  const binding: WorktreeGrantBinding = {
+    grantId: randomUUID(),
+    ownerId: account,
+    organizationId: orgId,
+    sourceSessionId: `workspace_${randomUUID()}`,
+    sourceKiloSessionId: `ses_${randomUUID()}`,
+    destinationSessionId: `workspace_${randomUUID()}`,
+    destinationKiloSessionId: `ses_${randomUUID()}`,
+    worktreeId: `worktree_${randomUUID()}`,
+    operationKey: randomUUID(),
+    allocationId: randomUUID(),
+    payer: { type: 'organization', organizationId: orgId },
+  };
+  const issueAt = Math.floor(Date.now() / 1000);
+  const admission = await new SignJWT({
+    iss: config.endpoints.issuer,
+    aud: actor,
+    sub: account,
+    org: orgId,
+    client_id: 'kilo-web',
+    scope: WORKTREE_CHAT_SCOPE,
+    sid: session,
+    jti: randomUUID(),
+    iat: issueAt,
+    exp: issueAt + 60,
+    env: environment,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .sign(keyPair.privateKey);
+  const call = (request: WorktreeGrantRequest) =>
+    handleWorktreeRuntimeGrant(
+      new Request(`${config.endpoints.issuer}${WORKTREE_GRANT_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify(request),
+      }),
+      {
+        config,
+        callers: async () => ({ status: 'verified', workload: actor }),
+        keys: async () => ({ status: 'found', key }),
+        sign,
+        connectionString: db.url('uts_app_a'),
+        ctx: context,
+      }
+    );
+  expect((await call({ action: 'issue', admission, binding })).status).toBe(200);
+  const renew = { action: 'renew', binding, audience: 'kilo-api' } as const;
+  const response = await call(renew);
+  expect(response.status).toBe(200);
+  const lease = WorktreeGrantLeaseSchema.parse(await response.json());
+  const now = Math.floor(Date.now() / 1000);
+  const payload = await verify(lease.token, now, 'kilo-api');
+  expect(payload.scope).toBe('kilo-api:runtime-organization-models.read');
+  expect(payload.org).toBe(orgId);
+  expect(payload.act).toEqual({ sub: actor });
+  expect(payload.workflow_root).toBe(session);
+  expect(payload.exp - payload.iat).toBeLessThanOrEqual(120);
+  // Another allocation, or the same one after the parent session ends, mints nothing.
+  expect(
+    (await call({ ...renew, binding: { ...binding, allocationId: randomUUID() } })).status
+  ).toBe(403);
+  await owner.query(
+    "UPDATE uts.browser_sessions SET status='revoked', revoked_at=now(), revoke_reason='sign_out' WHERE id=$1",
+    [session]
+  );
+  expect((await call(renew)).status).toBe(403);
 });
 
 it('derives and verifies only the exact sidebar operation from a signed live workspace grant', async () => {

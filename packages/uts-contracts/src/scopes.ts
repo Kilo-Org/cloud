@@ -564,6 +564,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     orgRoles: 'any',
   }),
+  // The Bitbucket workspace access-token release, held only by the durable `git-forge` workflow
+  // grant the connecting member gives when connecting the organization's workspace. The
+  // git-token-service admits it only with the grant stored on that live integration row.
+  'git-token-service:bitbucket.workspace-access-token': firstPartyScope(
+    'git-token-service',
+    [BFF],
+    { requiresSession: false, lifetimeSeconds: SHORT_LIFETIME_SECONDS, orgRoles: 'any' }
+  ),
   // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself.
   'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI], {
     requiresSession: true,

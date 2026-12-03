@@ -33,6 +33,12 @@ import {
   type BitbucketWorkspaceAccessTokenAuthorizedActor as AuthorizedActor,
 } from './workspace-access-token-organization-authorization';
 
+function pickWorkflowGrant(metadata: unknown): { workflowGrantId?: string } {
+  const workflowGrantId =
+    BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(metadata).data?.workflowGrantId;
+  return workflowGrantId === undefined ? {} : { workflowGrantId };
+}
+
 const INITIAL_CREDENTIAL_VERSION = 1;
 
 export type BitbucketWorkspaceAccessTokenCredentialErrorCode =
@@ -68,6 +74,8 @@ export type ConnectBitbucketWorkspaceAccessTokenInput = {
   organizationId: string;
   actorUserId: string;
   accessToken: string;
+  /** The `git-forge` grant the connecting member gave; stored on the new integration row. */
+  workflowGrantId?: string;
 };
 
 export type RotateBitbucketWorkspaceAccessTokenInput = {
@@ -361,6 +369,7 @@ export async function rotateBitbucketWorkspaceAccessToken(
         workspaceSlug: platform_integrations.platform_account_login,
         credentialId: platform_access_token_credentials.id,
         credentialVersion: platform_access_token_credentials.credential_version,
+        metadata: platform_integrations.metadata,
       })
       .from(platform_integrations)
       .innerJoin(
@@ -419,7 +428,11 @@ export async function rotateBitbucketWorkspaceAccessToken(
       .update(platform_integrations)
       .set({
         platform_account_login: validation.workspace.slug,
-        metadata,
+        // Rotation keeps the connecting member's grant: the workspace identity is unchanged.
+        metadata: {
+          ...metadata,
+          ...pickWorkflowGrant(current.metadata),
+        },
         repositories,
         repositories_synced_at: validatedAt,
         auth_invalid_at: null,
@@ -487,6 +500,7 @@ export async function connectBitbucketWorkspaceAccessToken(
   });
   const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.parse({
     displayName: validation.workspace.displayName,
+    ...(input.workflowGrantId === undefined ? {} : { workflowGrantId: input.workflowGrantId }),
   });
   const repositories = cacheRepositories(validation.repositories);
 

@@ -25,6 +25,10 @@ import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
 import { readGitTokenServiceSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { z } from 'zod';
+
+/** Only the grant id is read from the integration metadata the Web app writes at connect. */
+const WorkflowGrantMetadataSchema = z.object({ workflowGrantId: z.uuid() });
 
 export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   integrationId: string;
@@ -38,6 +42,10 @@ export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
   accountId: string | null;
   accountLogin: string | null;
   authInvalidAt: string | null;
+  /** The member who connected the integration; the subject of its `git-forge` grant. */
+  createdByUserId: string | null;
+  /** The `git-forge` workflow grant stored on the row at connect, when there is one. */
+  workflowGrantId: string | null;
   tokenEncrypted: string;
   providerCredentialType: string;
   providerScopes: string[];
@@ -191,6 +199,8 @@ export function buildBitbucketWorkspaceAccessTokenAuthorizationQuery(
       accountId: platform_integrations.platform_account_id,
       accountLogin: platform_integrations.platform_account_login,
       authInvalidAt: platform_integrations.auth_invalid_at,
+      createdByUserId: platform_integrations.created_by_user_id,
+      metadata: platform_integrations.metadata,
       credential: platform_access_token_credentials,
     })
     .from(platform_integrations)
@@ -336,6 +346,9 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
       accountId: candidate.accountId,
       accountLogin: candidate.accountLogin,
       authInvalidAt: candidate.authInvalidAt,
+      createdByUserId: candidate.createdByUserId,
+      workflowGrantId:
+        WorkflowGrantMetadataSchema.safeParse(candidate.metadata).data?.workflowGrantId ?? null,
       tokenEncrypted: credential.data.token_encrypted,
       providerCredentialType: credential.data.provider_credential_type,
       providerScopes: credential.data.provider_scopes,
@@ -399,6 +412,11 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
   async getAuthorization(input: {
     userId: string;
     orgId?: string;
+    /**
+     * A UTS release admitted with this grant id (`sid`): the row must hold exactly this grant and
+     * the token's subject must be the member who connected it, or the release is refused.
+     */
+    workflowGrantId?: string;
   }): Promise<BitbucketWorkspaceAccessTokenAuthorizationResult> {
     const organizationId = input.orgId ? normalizeOrganizationId(input.orgId) : null;
     if (!organizationId) return { status: 'invalid_request' };
@@ -415,6 +433,13 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       return temporarilyUnavailable('lookup_failed');
     }
     if (!candidate) return { status: 'not_connected' };
+    if (
+      input.workflowGrantId !== undefined &&
+      (candidate.workflowGrantId !== input.workflowGrantId ||
+        candidate.createdByUserId !== input.userId)
+    ) {
+      return { status: 'reconnect_required' };
+    }
     const providerScopes = getVerifiedCredentialScopes(candidate);
     if (!hasActiveParent(candidate, organizationId) || !providerScopes) {
       return { status: 'reconnect_required' };

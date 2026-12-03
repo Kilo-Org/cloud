@@ -72,6 +72,8 @@ function candidate(
     accountId: workspaceUuid,
     accountLogin: 'acme',
     authInvalidAt: null,
+    createdByUserId: 'member-1',
+    workflowGrantId: null,
     tokenEncrypted,
     providerCredentialType: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE,
     providerScopes: ['account', 'pullrequest', 'repository', 'repository:write', 'webhook'],
@@ -312,6 +314,29 @@ describe('BitbucketWorkspaceAccessTokenAuthorizationService', () => {
     });
     expect(store.used).toEqual([{ fence: fence(storedCandidate), at: now.toISOString() }]);
     expect(store.invalidations).toEqual([]);
+  });
+
+  it('releases a UTS request only for the grant stored on the row and its connecting member', async () => {
+    const grantId = '7d4a0f8e-2c3b-4f6a-9b1d-5e8c7a6b4d21';
+    const bound = candidate({ createdByUserId: 'member-1', workflowGrantId: grantId });
+    const release = (store: StatefulAuthorizationStore, userId: string, workflowGrantId: string) =>
+      service(store).getAuthorization({ userId, orgId: organizationId, workflowGrantId });
+
+    await expect(
+      release(new StatefulAuthorizationStore(bound), 'member-1', grantId)
+    ).resolves.toMatchObject({ status: 'available', integrationId });
+
+    for (const [stored, userId, presented] of [
+      [bound, 'member-1', '0b9e6c1a-8f2d-4e7b-a3c5-d1f0e9b8a7c6'],
+      [bound, 'member-2', grantId],
+      [candidate({ createdByUserId: 'member-1', workflowGrantId: null }), 'member-1', grantId],
+    ] as const) {
+      const store = new StatefulAuthorizationStore(stored);
+      await expect(release(store, userId, presented)).resolves.toEqual({
+        status: 'reconnect_required',
+      });
+      expect(store.used).toEqual([]);
+    }
   });
 
   it('treats missing and failed key resolution as temporary without invalidation', async () => {

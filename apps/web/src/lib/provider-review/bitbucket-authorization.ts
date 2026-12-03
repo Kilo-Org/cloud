@@ -13,6 +13,15 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { and, eq } from 'drizzle-orm';
+import { platform_integrations } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { BitbucketWorkspaceAccessTokenMetadataSchema } from '@/lib/integrations/platforms/bitbucket/metadata';
+import { mintGitForgeToken } from '@/lib/integrations/platforms/git-forge-grants';
 import { TRPCError } from '@trpc/server';
 import {
   isNetworkFailure,
@@ -215,6 +224,39 @@ export { BITBUCKET_WORKSPACE_ACCESS_TOKEN_AUDIENCE };
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH = '/internal/bitbucket/workspace-access-token';
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_RESPONSE_MAX_BYTES = 16_384;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
+const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+
+/**
+ * The durable grant stored on the organization's live workspace integration row and the member
+ * who gave it. Null when the row is gone, belongs to another organization or carries no grant:
+ * that integration was connected without consent and must be reconnected.
+ */
+async function readWorkspaceGrant(
+  organizationId: string,
+  integrationId: string
+): Promise<{ grantId: string; subject: string } | null> {
+  const [row] = await db
+    .select({
+      subject: platform_integrations.created_by_user_id,
+      metadata: platform_integrations.metadata,
+    })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.id, integrationId),
+        eq(platform_integrations.owned_by_organization_id, organizationId),
+        eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+        eq(
+          platform_integrations.integration_type,
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+        )
+      )
+    )
+    .limit(1);
+  const grantId = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row?.metadata).data
+    ?.workflowGrantId;
+  return row?.subject && grantId ? { grantId, subject: row.subject } : null;
+}
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [
   z
@@ -309,11 +351,31 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
 
   let response: Response;
   try {
+    // `BITBUCKET_WORKSPACE_TOKEN_ISSUER=uts` releases only through the durable grant the
+    // connecting member gave: the token's subject is that member, never the caller. A refused
+    // mint or a row without the grant is final; nothing falls back to the signed assertion.
+    let subject = input.userId;
+    let utsBearer: string | undefined;
+    if (process.env.BITBUCKET_WORKSPACE_TOKEN_ISSUER === 'uts') {
+      const grant = await readWorkspaceGrant(input.organizationId, input.integrationId);
+      if (!grant) return { status: 'reconnect_required' };
+      const minted = await mintGitForgeToken({
+        grantId: grant.grantId,
+        scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+        userId: grant.subject,
+        org: input.organizationId,
+      });
+      if (minted.kind === 'refused') return { status: 'reconnect_required' };
+      if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };
+      subject = grant.subject;
+      utsBearer = minted.token;
+    }
     const { headers } = await gitTokenServiceAuth(
       BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH,
-      input.userId,
+      subject,
       input.organizationId,
-      body
+      body,
+      utsBearer
     );
     response = await fetch(
       `${GIT_TOKEN_SERVICE_API_URL}${BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH}`,

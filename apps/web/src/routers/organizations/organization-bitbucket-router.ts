@@ -11,6 +11,7 @@ import {
   refreshBitbucketOAuthRepositories,
   selectBitbucketOAuthWorkspace,
 } from '@/lib/integrations/platforms/bitbucket/oauth-integration';
+import { createGitForgeGrant } from '@/lib/integrations/platforms/git-forge-grants';
 import {
   BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError,
   getBitbucketWorkspaceAccessTokenStatus,
@@ -191,10 +192,35 @@ export const organizationBitbucketRouter = createTRPCRouter({
     .input(ConnectInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
+        // `BITBUCKET_WORKSPACE_TOKEN_ISSUER=uts`: the connecting member consents here, from their
+        // live browser session, to the durable grant that later releases this workspace's token.
+        let workflowGrantId: string | undefined;
+        if (process.env.BITBUCKET_WORKSPACE_TOKEN_ISSUER === 'uts') {
+          const grant = ctx.headersList
+            ? await createGitForgeGrant(ctx.headersList, ctx.user.id, {
+                scopes: ['git-token-service:bitbucket.workspace-access-token'],
+                org: input.organizationId,
+              })
+            : ({ kind: 'unavailable' } as const);
+          if (grant.kind === 'denied') {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'Sign in again to connect Bitbucket.',
+            });
+          }
+          if (grant.kind !== 'created') {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
+            });
+          }
+          workflowGrantId = grant.grantId;
+        }
         return await connectBitbucketWorkspaceAccessToken({
           organizationId: input.organizationId,
           actorUserId: ctx.user.id,
           accessToken: input.accessToken,
+          workflowGrantId,
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);

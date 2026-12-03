@@ -36,10 +36,10 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
   organization_memberships,
+  operation_ledgers,
   type CliSessionV2,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
-import { getOperation } from '@kilocode/db/operation-ledger';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import {
   deleteScopedHostedWorkspaceSession,
@@ -2960,36 +2960,44 @@ export const cliSessionsV2Router = createTRPCRouter({
     const { session_id } = input;
     const session = await findSessionWithAccessCheck(session_id, ctx);
     let cleanup: 'complete' | 'pending' = 'complete';
+    let scopedManagedCloudId: string | undefined;
 
     const scopedHostedDelete =
       process.env.CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER === 'uts' &&
       ctx.scopedUtsBrowserSession === true;
-    const hostedOperationKey = scopedHostedDelete
-      ? (input.operationKey ?? hostedWorkspaceSessionDeleteOperationKey(session_id))
-      : undefined;
-    if (hostedOperationKey !== undefined && !session) {
-      const operation = await getOperation(db, {
-        userId: ctx.user.id,
-        domain: 'session',
-        operationKey: hostedOperationKey,
-      });
-      const progress = operation?.canonical_result;
-      const cloudSessionId = progress?.cloudAgentSessionId;
-      if (
-        operation?.intent === 'delete_workspace_session' &&
-        operation.organization_id === null &&
-        progress?.kiloSessionId === session_id &&
-        typeof progress.generation === 'string' &&
-        typeof cloudSessionId === 'string' &&
-        SESSION_ID_RE.test(cloudSessionId)
-      ) {
-        const result = await deleteScopedHostedWorkspaceSession(ctx, {
-          workspaceId: cloudAgentWorktreeIdSchema.parse(operation.resource_key),
-          sessionId: cloudSessionId,
-          kiloSessionId: session_id,
-          operationKey: hostedOperationKey,
+    const hostedOperationKey =
+      scopedHostedDelete || !session
+        ? hostedWorkspaceSessionDeleteOperationKey(session_id)
+        : undefined;
+    if (!session && hostedOperationKey !== undefined) {
+      const ledger = operation_ledgers;
+      const [operation] = await db
+        .select({ status: ledger.status, outcomeCode: ledger.outcome_code })
+        .from(ledger)
+        .where(
+          and(
+            eq(ledger.kilo_user_id, ctx.user.id),
+            eq(ledger.domain, 'session'),
+            eq(ledger.intent, 'delete_workspace_session'),
+            isNull(ledger.organization_id),
+            eq(ledger.operation_key, hostedOperationKey),
+            sql`${ledger.canonical_result}->>'kiloSessionId' = ${session_id}`,
+            sql`${ledger.canonical_result} ? 'generation'`
+          )
+        )
+        .limit(1);
+      if (operation?.status === 'failed') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: operation.outcomeCode ?? 'session_deletion_failed',
         });
-        return { success: true, session_id, cleanup: result.cleanup };
+      }
+      if (operation !== undefined) {
+        return {
+          success: true,
+          session_id,
+          cleanup: operation.status === 'completed' ? ('complete' as const) : ('pending' as const),
+        };
       }
     }
 
@@ -3077,6 +3085,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         sessionId: session.cloud_agent_session_id,
         kiloSessionId: session_id,
       });
+      scopedManagedCloudId = session.cloud_agent_session_id;
     } else if (
       session?.cloud_agent_session_id &&
       SESSION_ID_RE.test(session.cloud_agent_session_id)
@@ -3156,23 +3165,27 @@ export const cliSessionsV2Router = createTRPCRouter({
           session.cloud_agent_worktree_id !== null)
           ? ctx.user.id
           : await sessionIngestUserCredential(ctx, session?.organization_id ?? null, 'delete');
-      const ingestCleanup = await deleteSessionIngest(session_id, credential).catch(
-        async (error: unknown) => {
-          if (!session || !(error instanceof TRPCError) || error.code !== 'NOT_FOUND') throw error;
-          const [remaining] = await db
-            .select({ id: cli_sessions_v2.session_id })
-            .from(cli_sessions_v2)
-            .where(
-              and(
-                eq(cli_sessions_v2.session_id, session_id),
-                eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
-              )
+      const ingestDelete =
+        scopedManagedCloudId === undefined
+          ? deleteSessionIngest(session_id, credential)
+          : deleteSessionIngest(session_id, credential, {
+              personalCloudSessionId: scopedManagedCloudId,
+            });
+      const ingestCleanup = await ingestDelete.catch(async (error: unknown) => {
+        if (!session || !(error instanceof TRPCError) || error.code !== 'NOT_FOUND') throw error;
+        const [remaining] = await db
+          .select({ id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.session_id, session_id),
+              eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
             )
-            .limit(1);
-          if (remaining) throw error;
-          return 'pending' as const;
-        }
-      );
+          )
+          .limit(1);
+        if (remaining) throw error;
+        return 'pending' as const;
+      });
       if (ingestCleanup === 'pending') cleanup = 'pending';
     } catch (err) {
       // `deleteSession` raises its own `TRPCError` for the worker's workspace

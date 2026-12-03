@@ -216,7 +216,7 @@ async function deletePersonalSession(
     expectedKiloSessionId: kiloSessionId,
     expectedOrganizationId: null,
   });
-  if (target.inWorkspace)
+  if (target.kind === 'absent' || target.inWorkspace)
     await assertHostedRootSessionDeletable(env, userId, sessionId, kiloSessionId);
   if (
     !(await withDORetry(

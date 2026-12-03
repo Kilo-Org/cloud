@@ -108,7 +108,10 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     getPreparationAttempts: vi.fn().mockResolvedValue([{ id: 'attempt-test', steps: [] }]),
   };
   const session = { idFromName: vi.fn(name => name), get: vi.fn(() => stub) };
-  const ingest = { fetch: vi.fn() };
+  const ingest = {
+    fetch: vi.fn(),
+    assertHostedWorkspaceSessionDeletable: vi.fn().mockResolvedValue({ workspaceId: null }),
+  };
   const context = {
     userId,
     authToken: 'test-token',
@@ -145,6 +148,24 @@ describe('personal session deletion', () => {
     });
     await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+  });
+
+  it('authorizes the ownership row before fencing an absent runtime', async () => {
+    const { context, stub } = setup();
+    const absent = { ...receipt, generation: null };
+    stub.preparePersonalSessionDeletion.mockResolvedValue({ kind: 'absent', receipt: absent });
+    stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+    await expect(caller.deleteSession(deleteInput)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+    access.mockResolvedValueOnce({ kiloSessionId: expectedKiloSessionId, organizationId: null });
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(stub.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(absent);
   });
 
   it('tears down the verified runtime once and replays its outcome without another Ingest write', async () => {

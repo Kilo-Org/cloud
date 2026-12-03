@@ -233,8 +233,22 @@ it('replays the original deletion across eviction and Cloud ID reuse without rel
     kind: 'deleted',
     receipt: target.receipt,
   });
+  expect(
+    await stub.registerSessionFromMetadata({ metadata: metadata(original), sandboxSelection })
+  ).toMatchObject({ success: false, code: 'NOT_FOUND' });
+  expect(
+    await stub.createSessionWithInitialAdmission({
+      metadata: metadata(original),
+      sandboxSelection,
+      message: promptPayload(messageId()),
+    })
+  ).toMatchObject({ success: false, code: 'NOT_FOUND' });
+  expect(await stub.getMetadata()).toBeNull();
 
   const replacementKiloId = kiloSessionId();
+  const replacementPeer = new FakeSandboxPeer();
+  const release = vi.spyOn(replacementPeer, 'release');
+  await installPeer(stub, replacementPeer);
   expect(
     await stub.registerSessionFromMetadata({
       metadata: metadata({ ...original, kiloSessionId: replacementKiloId }),
@@ -247,6 +261,7 @@ it('replays the original deletion across eviction and Cloud ID reuse without rel
   });
   expect(replacement?.kind).toBe('live');
   expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  expect(release).not.toHaveBeenCalled();
   expect((await stub.getMetadata())?.auth.kiloSessionId).toBe(replacementKiloId);
 });
 
@@ -266,6 +281,69 @@ it('refuses a correctly named organization runtime under personal deletion', asy
     })
   ).toBeNull();
   expect((await stub.getMetadata())?.identity.orgId).toBe(ORG_ID);
+});
+
+it('fences an absent runtime without releasing another incarnation registered before acknowledgment', async () => {
+  const sessionId = newSessionId();
+  const originalKiloId = kiloSessionId();
+  const identity = {
+    ownerId: USER_ID,
+    cloudAgentSessionId: sessionId,
+    kiloSessionId: originalKiloId,
+  };
+  const stub = sessions.getByName(sessionId);
+  const target = await stub.preparePersonalSessionDeletion(identity);
+  if (target?.kind !== 'absent') throw new Error('Expected an absent runtime');
+  const peer = new FakeSandboxPeer();
+  const release = vi.spyOn(peer, 'release');
+  await installPeer(stub, peer);
+  const replacementKiloId = kiloSessionId();
+  const replacement = {
+    sessionId,
+    sandboxId: await generateSandboxId(sessionId),
+    kiloSessionId: replacementKiloId,
+    personal: true,
+  };
+  expect(
+    await stub.registerSessionFromMetadata({
+      metadata: metadata(replacement),
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    })
+  ).toEqual({ success: true });
+  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  expect(release).not.toHaveBeenCalled();
+  await evictAllDurableObjects();
+  expect(await stub.preparePersonalSessionDeletion(identity)).toMatchObject({ kind: 'deleted' });
+  expect((await stub.getMetadata())?.auth.kiloSessionId).toBe(replacementKiloId);
+});
+
+it('tears down a matching initial registration that wins the race with an absent-runtime fence', async () => {
+  const sessionId = newSessionId();
+  const kiloId = kiloSessionId();
+  const identity = { ownerId: USER_ID, cloudAgentSessionId: sessionId, kiloSessionId: kiloId };
+  const stub = sessions.getByName(sessionId);
+  const target = await stub.preparePersonalSessionDeletion(identity);
+  if (target?.kind !== 'absent') throw new Error('Expected an absent runtime');
+  const peer = new FakeSandboxPeer();
+  const release = vi.spyOn(peer, 'release');
+  await installPeer(stub, peer);
+  const input = {
+    metadata: metadata({
+      sessionId,
+      sandboxId: await generateSandboxId(sessionId),
+      kiloSessionId: kiloId,
+      personal: true,
+    }),
+    sandboxSelection: { provider: 'cloudflare-containers' } as const,
+  };
+  expect(await stub.registerSessionFromMetadata(input)).toEqual({ success: true });
+  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  expect(release).toHaveBeenCalledOnce();
+  expect(await stub.registerSessionFromMetadata(input)).toMatchObject({
+    success: false,
+    code: 'NOT_FOUND',
+  });
+  expect(await stub.getMetadata()).toBeNull();
 });
 
 describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {

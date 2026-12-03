@@ -13,7 +13,7 @@ const hostedWorkspaceSessionDeleteOutputSchema = z.object({
   success: z.literal(true),
   workspaceId: z.string().min(1),
   sessionId: z.string().min(1),
-  cleanup: z.enum(['complete', 'pending']).default('complete'),
+  cleanup: z.enum(['complete', 'pending']),
 });
 const sessionDeleteOutputSchema = z.object({ success: z.literal(true) });
 

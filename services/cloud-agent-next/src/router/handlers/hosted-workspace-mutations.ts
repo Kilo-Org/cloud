@@ -7,7 +7,12 @@ import {
   recordOperationProgress,
   settleOperation,
 } from '@kilocode/db/operation-ledger';
-import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
+import {
+  cli_session_retirements,
+  cli_sessions_v2,
+  cloud_agent_worktrees,
+  operation_ledgers,
+} from '@kilocode/db/schema';
 import {
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
@@ -18,7 +23,7 @@ import {
   type CloudAgentWorktreeId,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
@@ -250,7 +255,7 @@ type HostedWorkspaceRow = {
 const deletionProgressSchema = z.object({
   cloudAgentSessionId: workspaceSessionIdSchema,
   kiloSessionId: kiloSessionIdSchema,
-  generation: z.uuid().optional(),
+  generation: z.uuid().nullable().optional(),
 });
 
 function readDeletionProgress(row: { canonical_result: Record<string, unknown> | null }) {
@@ -402,7 +407,7 @@ async function teardownHostedWorkspaceSession(input: {
   sessionId: HostedWorkspaceSessionId;
   workspaceId: CloudAgentWorktreeId;
   kiloSessionId: string;
-  generation: string | undefined;
+  generation: string | null | undefined;
 }): Promise<'complete' | 'pending'> {
   try {
     const getStub = () => getSandboxSessionStub(input.env, input.userId, input.sessionId);
@@ -454,7 +459,7 @@ async function settleHostedWorkspaceDeletion(input: {
   workspaceId: CloudAgentWorktreeId;
   sessionId: HostedWorkspaceSessionId;
   kiloSessionId: string;
-  generation?: string;
+  generation?: string | null;
 }) {
   const settlement = await settleOperation(input.db, {
     rowId: input.rowId,
@@ -496,7 +501,7 @@ async function resumeMissingSessionDeletion(input: {
   workspaceId: CloudAgentWorktreeId;
   sessionId: HostedWorkspaceSessionId;
   kiloSessionId: string;
-  generation?: string;
+  generation?: string | null;
 }) {
   const admission = await admitOperation(input.db, {
     userId: input.userId,
@@ -545,42 +550,88 @@ async function resumeMissingSessionDeletion(input: {
     throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_in_progress' });
   }
 
-  await deleteHostedWorkspaceSessionInIngest({
-    db: input.db,
-    env: input.env,
+  return finishHostedWorkspaceDeletion({
+    ...input,
     rowId: admission.row.id,
-    userId: input.userId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    kiloSessionId: input.kiloSessionId,
-    personalOnly: input.generation === undefined ? undefined : true,
-  });
-  const cleanup = await teardownHostedWorkspaceSession({
-    db: input.db,
-    env: input.env,
-    rowId: admission.row.id,
-    userId: input.userId,
-    sessionId: input.sessionId,
-    workspaceId: input.workspaceId,
-    kiloSessionId: input.kiloSessionId,
     generation: input.generation,
   });
+}
+
+async function finishHostedWorkspaceDeletion(
+  input: Parameters<typeof teardownHostedWorkspaceSession>[0]
+) {
+  await deleteHostedWorkspaceSessionInIngest({
+    ...input,
+    personalOnly: input.generation === undefined ? undefined : true,
+  });
+  const cleanup = await teardownHostedWorkspaceSession(input);
   if (cleanup === 'pending') {
     return {
       success: true as const,
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
-      cleanup: 'pending' as const,
+      cleanup,
     };
   }
-  return settleHostedWorkspaceDeletion({
-    db: input.db,
-    rowId: admission.row.id,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    kiloSessionId: input.kiloSessionId,
-    generation: input.generation,
-  });
+  return settleHostedWorkspaceDeletion(input);
+}
+
+export async function reconcileHostedWorkspaceSessionDeletes(env: Env): Promise<void> {
+  if (env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT !== 'true') return;
+  const db = getPgDb(env);
+  const ledger = operation_ledgers;
+  const retired = cli_session_retirements;
+  const candidates = await db
+    .select({ ledger })
+    .from(ledger)
+    .innerJoin(
+      retired,
+      and(
+        eq(retired.kilo_user_id, ledger.kilo_user_id),
+        sql`${retired.session_id} = ${ledger.canonical_result}->>'kiloSessionId'`,
+        eq(retired.erase_root_session_id, retired.session_id)
+      )
+    )
+    .where(
+      and(
+        eq(ledger.domain, 'session'),
+        eq(ledger.intent, 'delete_workspace_session'),
+        isNull(ledger.organization_id),
+        inArray(ledger.status, ['admitted', 'reconcile_pending']),
+        sql`${ledger.canonical_result} ? 'generation'`,
+        sql`${ledger.lease_expires_at} < now()`
+      )
+    )
+    .orderBy(asc(ledger.lease_expires_at), asc(ledger.id))
+    .limit(8);
+
+  const outcomes = await Promise.allSettled(
+    candidates.map(async ({ ledger: row }) => {
+      const recorded = readDeletionProgress(row);
+      const workspace = cloudAgentWorktreeIdSchema.safeParse(row.resource_key);
+      if (recorded?.generation === undefined || !workspace.success) return;
+      const input = {
+        db,
+        env,
+        userId: row.kilo_user_id,
+        workspaceId: workspace.data,
+        sessionId: recorded.cloudAgentSessionId,
+        kiloSessionId: recorded.kiloSessionId,
+        generation: recorded.generation,
+      };
+      if (Date.parse(row.expires_at) < Date.now()) {
+        return finishHostedWorkspaceDeletion({ ...input, rowId: row.id });
+      }
+      return resumeMissingSessionDeletion({
+        ...input,
+        organizationId: null,
+        operationKey: row.operation_key,
+      });
+    })
+  );
+  if (outcomes.some(outcome => outcome.status === 'rejected')) {
+    logControlDiagnostic('hosted_session_deletion', { phase: 'reconcile_incomplete' }, 'warn');
+  }
 }
 
 const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProcedure
@@ -597,6 +648,38 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
       throw new TRPCError({ code: 'BAD_REQUEST' });
     }
     const db = getPgDb(ctx.env);
+    if (personalOnly) {
+      const existing = await getOperation(db, {
+        userId,
+        domain: 'session',
+        operationKey: input.operationKey,
+      });
+      const recorded = existing && readDeletionProgress(existing);
+      if (existing && recorded && recorded.generation !== undefined) {
+        assertSessionOperationIdentity(existing, {
+          userId,
+          intent: 'delete_workspace_session',
+          resourceKey: input.workspaceId,
+        });
+        if (
+          recorded.cloudAgentSessionId !== input.sessionId ||
+          recorded.kiloSessionId !== input.kiloSessionId
+        ) {
+          throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+        }
+        return resumeMissingSessionDeletion({
+          db,
+          env: ctx.env,
+          userId,
+          organizationId: null,
+          operationKey: input.operationKey,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          kiloSessionId: recorded.kiloSessionId,
+          generation: recorded.generation,
+        });
+      }
+    }
     const [workspace] = await db
       .select({
         organizationId: cloud_agent_worktrees.organization_id,
@@ -753,7 +836,7 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
       throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_in_progress' });
     }
 
-    const generation = recorded?.generation ?? target?.receipt.generation;
+    const generation = recorded === undefined ? target?.receipt.generation : recorded.generation;
     if (!recorded) {
       const progress = await recordOperationProgress(db, admission.row.id, {
         cloudAgentSessionId: input.sessionId,
@@ -765,41 +848,14 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
       }
     }
 
-    const kiloSessionId = recorded?.kiloSessionId ?? row.sessionId;
-    await deleteHostedWorkspaceSessionInIngest({
+    return finishHostedWorkspaceDeletion({
       db,
       env: ctx.env,
       rowId: admission.row.id,
       userId,
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
-      kiloSessionId,
-      personalOnly: generation === undefined ? undefined : true,
-    });
-    const cleanup = await teardownHostedWorkspaceSession({
-      db,
-      env: ctx.env,
-      rowId: admission.row.id,
-      userId,
-      sessionId: input.sessionId,
-      workspaceId: input.workspaceId,
-      kiloSessionId,
-      generation,
-    });
-    if (cleanup === 'pending') {
-      return {
-        success: true as const,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        cleanup: 'pending' as const,
-      };
-    }
-    return settleHostedWorkspaceDeletion({
-      db,
-      rowId: admission.row.id,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      kiloSessionId,
+      kiloSessionId: recorded?.kiloSessionId ?? row.sessionId,
       generation,
     });
   });

@@ -29,6 +29,7 @@ import {
 } from './telemetry/report-consumer.js';
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
+import { reconcileHostedWorkspaceSessionDeletes } from './router/handlers/hosted-workspace-mutations.js';
 import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
@@ -1178,11 +1179,16 @@ const worker = {
       return;
     }
     if (OUTCOME_AGGREGATE_CRONS.has(controller.cron)) {
-      try {
-        await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);
-      } finally {
-        await runCloudAgentOpenStockCollection(env);
-      }
+      await Promise.all([
+        reconcileHostedWorkspaceSessionDeletes(env),
+        (async () => {
+          try {
+            await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);
+          } finally {
+            await runCloudAgentOpenStockCollection(env);
+          }
+        })(),
+      ]);
       return;
     }
     logger.warn('Cloud Agent scheduled handler received an unrecognized cron', {

@@ -14,6 +14,7 @@ import {
   type DeleteHostedWorkspaceSessionParams,
 } from '@kilocode/session-ingest-contracts';
 import { lockSessionRetirement } from './session-row';
+import { SessionDeleteRaceError } from './session-delete-serialization';
 
 type SessionTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 
@@ -235,6 +236,7 @@ export async function deleteHostedWorkspaceSessionRows(
     const tree = await readTree();
     const orderedSessionIds = tree.rows.map(entry => entry.session_id);
     if (!orderedSessionIds.includes(params.sessionId)) {
+      if (params.requirePersonalSubtree) throw new SessionDeleteRaceError();
       throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
     }
     if (params.requirePersonalSubtree) {
@@ -271,7 +273,7 @@ export async function deleteHostedWorkspaceSessionRows(
         current.rows.length !== orderedSessionIds.length ||
         current.rows.some((candidate, index) => candidate.session_id !== orderedSessionIds[index])
       ) {
-        throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
+        throw new SessionDeleteRaceError();
       }
     }
 

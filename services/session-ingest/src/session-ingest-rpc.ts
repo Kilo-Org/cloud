@@ -79,6 +79,7 @@ import {
   persistedKiloSdkMessageHistorySchema,
   resolveCloudAgentRootSessionSchema,
   sessionIdSchema,
+  SESSION_DELETE_RETRY,
   type CloudAgentRootSessionSnapshot,
   type CloudAgentRootSessionsPage,
   type CloudAgentRootSessionSummary,
@@ -143,6 +144,10 @@ import {
 } from './services/hosted-workspace-session';
 import { clearSessionLocalState } from './services/session-local-state';
 import { drainSessionErases } from './services/session-erasure';
+import {
+  isRetryableDeleteConflict,
+  SessionDeleteRaceError,
+} from './services/session-delete-serialization';
 import { setCloudAgentSessionVersion } from './services/cloud-agent-session-version';
 import { applyReportedSessionTitle, reportSessionTitleSchema } from './services/session-title';
 import { applyMetadataChanges } from './ingest/metadata';
@@ -1678,6 +1683,12 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       outcome = await deleteHostedWorkspaceSessionRows(db, parsed);
     } catch (error) {
       if (error instanceof HostedWorkspaceSessionDeleteError) throw new Error(error.code);
+      if (
+        parsed.requirePersonalSubtree &&
+        (error instanceof SessionDeleteRaceError || isRetryableDeleteConflict(error))
+      ) {
+        throw new Error(SESSION_DELETE_RETRY);
+      }
       throw error;
     }
 

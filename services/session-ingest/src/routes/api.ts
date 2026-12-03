@@ -10,6 +10,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import {
+  cloudAgentSessionIdSchema,
   DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE,
   getSessionMessagesSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
@@ -241,7 +242,8 @@ function ownedPersonalSessionTree(kiloUserId: string, sessionId: string) {
 async function loadPersonalSessionTree(
   tx: SessionDeleteTransaction,
   kiloUserId: string,
-  sessionId: string
+  sessionId: string,
+  expectedCloudSessionId?: string
 ): Promise<{ kind: 'not_found' } | { kind: 'workspace_conflict' } | { kind: 'ok'; ids: string[] }> {
   const tree = await tx.execute<{ session_id: string; parent_session_id: string | null }>(sql`
     ${ownedPersonalSessionTree(kiloUserId, sessionId)}
@@ -272,10 +274,21 @@ async function loadPersonalSessionTree(
     )
     .orderBy(cli_sessions_v2.session_id)
     .for('update');
-  if (rows.length !== ids.length || rows.some(row => row.organization_id !== null)) {
-    return { kind: 'not_found' };
+  if (rows.length !== ids.length && expectedCloudSessionId !== undefined) {
+    throw new SessionDeleteRaceError();
   }
-  if (
+  if (rows.length !== ids.length || rows.some(row => row.organization_id !== null)) {
+    return { kind: expectedCloudSessionId === undefined ? 'not_found' : 'workspace_conflict' };
+  }
+  if (expectedCloudSessionId !== undefined) {
+    const root = rows.find(row => row.session_id === sessionId);
+    if (
+      root?.cloud_agent_session_id !== expectedCloudSessionId ||
+      (root.cloud_agent_worktree_id !== null && rootParent === null)
+    ) {
+      return { kind: 'workspace_conflict' };
+    }
+  } else if (
     rows.some(
       row =>
         row.cloud_agent_session_id !== null ||
@@ -332,13 +345,14 @@ async function finishPersonalSessionErase(
 async function deletePersonalSessionTree(
   c: Context<ApiContext>,
   kiloUserId: string,
-  sessionId: string
+  sessionId: string,
+  expectedCloudSessionId?: string
 ) {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   let deleted: PersonalDeleteOutcome;
   try {
     deleted = await runSessionDeleteTransaction(db, async tx => {
-      const tree = await loadPersonalSessionTree(tx, kiloUserId, sessionId);
+      const tree = await loadPersonalSessionTree(tx, kiloUserId, sessionId, expectedCloudSessionId);
       if (tree.kind !== 'ok') return tree;
       // The set delete fires the foreign-key and constraint checks first.
       const rows = await tx
@@ -649,6 +663,23 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
     },
     200
   );
+});
+
+api.delete('/session/:sessionId/managed-personal', async c => {
+  const session = z
+    .object({ sessionId: sessionIdSchema, cloudAgentSessionId: cloudAgentSessionIdSchema })
+    .safeParse({
+      sessionId: c.req.param('sessionId'),
+      cloudAgentSessionId: c.req.query('cloudAgentSessionId'),
+    });
+  if (!session.success) return c.json({ success: false, error: 'Invalid session identity' }, 400);
+  const kiloUserId = c.get('user_id');
+  const { sessionId, cloudAgentSessionId } = session.data;
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  if (await isWorktreeSessionDeleting(db, kiloUserId, sessionId)) {
+    return c.json({ success: false, error: 'worktree_deleting' }, 409);
+  }
+  return deletePersonalSessionTree(c, kiloUserId, sessionId, cloudAgentSessionId);
 });
 
 api.delete('/session/:sessionId', async c => {

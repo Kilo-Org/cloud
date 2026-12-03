@@ -60,7 +60,14 @@ const mockWorktreeDelete = jest.fn<(input: DeleteWorktreeInput) => Promise<Delet
 const mockDeleteScopedSoleWorktree =
   jest.fn<(ctx: TRPCContext, input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>>();
 const mockGetRuntimeSession = jest.fn<(sessionId: string) => Promise<Record<string, unknown>>>();
-const mockDeleteSessionIngest = jest.fn<(sessionId: string, userId: string) => Promise<void>>();
+const mockDeleteSessionIngest =
+  jest.fn<
+    (
+      sessionId: string,
+      userId: string,
+      options?: { personalCloudSessionId: string }
+    ) => Promise<void>
+  >();
 const mockFetchSessionSnapshot = jest.fn<() => Promise<null>>();
 const mockCaptureException = jest.fn();
 const afterCallbacks: Array<() => void | Promise<void>> = [];
@@ -566,9 +573,10 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     try {
       mockScopedHostedDelete.mockRejectedValueOnce(new Error('scoped delete refused'));
       const caller = createCaller({ user, scopedUtsBrowserSession: true });
-      await expect(caller.delete({ session_id: SESSION_ID, operationKey: UUID })).rejects.toThrow(
-        'scoped delete refused'
-      );
+      const browserKey = '12345678-1234-4234-9234-123456789abd';
+      await expect(
+        caller.delete({ session_id: SESSION_ID, operationKey: browserKey })
+      ).rejects.toThrow('scoped delete refused');
       expect(mockScopedHostedDelete).toHaveBeenCalledWith(expect.anything(), {
         workspaceId: WORKTREE_ID,
         sessionId: WORKSPACE_ID,
@@ -607,14 +615,16 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
         kiloSessionId: SESSION_ID,
       });
       expect(mockRuntimeDelete).not.toHaveBeenCalled();
-      expect(mockDeleteSessionIngest).toHaveBeenCalledTimes(1);
+      expect(mockDeleteSessionIngest).toHaveBeenCalledWith(SESSION_ID, USER_ID, {
+        personalCloudSessionId: WORKSPACE_ID,
+      });
     } finally {
       if (previous === undefined) delete process.env[flag];
       else process.env[flag] = previous;
     }
   });
 
-  it('recovers the exact scoped hosted operation after the ownership row is removed', async () => {
+  it('reports hosted cleanup as pending across browser keys until the durable acknowledgment', async () => {
     const flag = 'CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER';
     const previous = process.env[flag];
     process.env[flag] = 'uts';
@@ -641,21 +651,30 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
           generation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
         },
       });
-      mockScopedHostedDelete.mockResolvedValueOnce({
+      const caller = createCaller({ user, scopedUtsBrowserSession: true });
+      const browserKey = '12345678-1234-4234-9234-123456789abd';
+      await expect(
+        caller.delete({ session_id: SESSION_ID, operationKey: browserKey })
+      ).resolves.toEqual({
         success: true,
-        workspaceId: WORKTREE_ID,
-        sessionId: WORKSPACE_ID,
+        session_id: SESSION_ID,
+        cleanup: 'pending',
+      });
+      await db
+        .update(operation_ledgers)
+        .set({ status: 'completed' })
+        .where(
+          and(
+            eq(operation_ledgers.operation_key, UUID),
+            eq(operation_ledgers.kilo_user_id, USER_ID)
+          )
+        );
+      await expect(caller.delete({ session_id: SESSION_ID })).resolves.toEqual({
+        success: true,
+        session_id: SESSION_ID,
         cleanup: 'complete',
       });
-      await expect(
-        createCaller({ user, scopedUtsBrowserSession: true }).delete({ session_id: SESSION_ID })
-      ).resolves.toEqual({ success: true, session_id: SESSION_ID, cleanup: 'complete' });
-      expect(mockScopedHostedDelete).toHaveBeenCalledWith(expect.anything(), {
-        workspaceId: WORKTREE_ID,
-        sessionId: WORKSPACE_ID,
-        kiloSessionId: SESSION_ID,
-        operationKey: UUID,
-      });
+      expect(mockScopedHostedDelete).not.toHaveBeenCalled();
       expect(mockHostedRuntimeDelete).not.toHaveBeenCalled();
       expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
     } finally {

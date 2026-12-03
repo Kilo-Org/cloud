@@ -753,6 +753,7 @@ const liveDeleteInput = {
 describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getOperation.mockResolvedValue(null);
     mocks.requireCurrentSessionAccess.mockResolvedValue({
       kiloSessionId,
       organizationId: null,
@@ -765,7 +766,7 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
     });
   });
 
-  it('replays the recorded generation after ownership moved to a replacement Cloud ID', async () => {
+  it('replays the recorded generation without the workspace or ownership row', async () => {
     const generation = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     const stored = {
       ...RECONCILE_READY_ROW,
@@ -777,12 +778,7 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
       row: stored,
     });
     mocks.settleOperation.mockResolvedValue({ settled: true, row: stored });
-    mocks.getPgDb.mockReturnValue(
-      sequenceDb(
-        [{ organizationId: null, deletionStartedAt: null }],
-        [{ ...LIVE_SESSION_ROW, sessionId: 'ses_44444444444444444444444444' }]
-      )
-    );
+    mocks.getPgDb.mockReturnValue(sequenceDb());
     const ingest = vi.fn().mockResolvedValue({ deleted: false });
     const legacy = vi.fn();
     const scoped = {
@@ -827,6 +823,46 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
     expect(mocks.admitOperation).not.toHaveBeenCalled();
     expect(scoped.preparePersonalSessionDeletion).not.toHaveBeenCalled();
     expect(ingest).not.toHaveBeenCalled();
+  });
+
+  it('can retry a contended hosted delete with the same key and fence an absent runtime', async () => {
+    const workspace = [{ organizationId: null, deletionStartedAt: null }];
+    mocks.getPgDb.mockReturnValue(sequenceDb(workspace, [LIVE_SESSION_ROW]));
+    const receipt = {
+      generation: null,
+      ownerId: 'usr_test',
+      cloudAgentSessionId,
+      kiloSessionId,
+      workspaceId,
+    };
+    const scoped = {
+      preparePersonalSessionDeletion: vi.fn().mockResolvedValue({ kind: 'absent', receipt }),
+      deletePersonalSessionIfCurrent: vi.fn().mockResolvedValue(true),
+    };
+    const ingest = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('session_delete_retry'))
+      .mockResolvedValue({ deleted: true });
+    const caller = appRouter.createCaller(liveDeleteContext(ingest, vi.fn(), scoped));
+    const input = { ...liveDeleteInput, kiloSessionId };
+    await expect(caller.deleteHostedWorkspaceSession(input)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(mocks.markReconcilePending).toHaveBeenCalledOnce();
+    expect(scoped.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+    expect(mocks.settleOperation).not.toHaveBeenCalled();
+
+    const row = {
+      ...LIVE_LEDGER_ROW,
+      canonical_result: { cloudAgentSessionId, kiloSessionId, generation: null },
+    };
+    mocks.getOperation.mockResolvedValue(row);
+    mocks.admitOperation.mockResolvedValue({ admission: 'duplicate_reconcile_pending', row });
+    mocks.settleOperation.mockResolvedValue({ settled: true, row });
+    await expect(caller.deleteHostedWorkspaceSession(input)).resolves.toMatchObject({
+      cleanup: 'complete',
+    });
+    expect(scoped.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(receipt);
   });
 
   it('keeps an ingest failure retryable and marks the ledger for reconciliation', async () => {

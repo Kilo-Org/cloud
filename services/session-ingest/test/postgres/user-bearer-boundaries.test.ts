@@ -2,6 +2,7 @@ import { createDrizzleClient, getWorkerDb, type DrizzleClient } from '@kilocode/
 import {
   cli_session_retirements,
   cli_sessions_v2,
+  cloud_agent_worktrees,
   kilocode_users,
   organizations,
 } from '@kilocode/db/schema';
@@ -21,8 +22,12 @@ import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
 import { lockSessionRetirement } from '../../src/services/session-row';
 import { sendWithSessionRetirementFence } from '../../src/services/session-creation-fence';
-import type { SessionDeleteTransaction } from '../../src/services/session-delete-serialization';
+import {
+  SessionDeleteRaceError,
+  type SessionDeleteTransaction,
+} from '../../src/services/session-delete-serialization';
 import worker from '../../src/index';
+import { deleteHostedWorkspaceSessionRows } from '../../src/services/hosted-workspace-session';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
@@ -182,6 +187,9 @@ afterAll(async () => {
       .delete(cli_session_retirements)
       .where(inArray(cli_session_retirements.kilo_user_id, [userId, otherUserId]));
     await client.db.delete(cli_sessions_v2).where(sql`kilo_user_id in (${userId}, ${otherUserId})`);
+    await client.db
+      .delete(cloud_agent_worktrees)
+      .where(eq(cloud_agent_worktrees.kilo_user_id, userId));
     await client.db.delete(organizations).where(eq(organizations.id, orgId));
     await client.db.delete(kilocode_users).where(sql`id in (${userId}, ${otherUserId})`);
   } finally {
@@ -429,6 +437,102 @@ describe('Session Ingest personal browser deletion', () => {
     });
     expect((await request(`/api/session/${accountLeaf}`, token, deletion, env)).status).toBe(200);
     expect(await publicIdOf(accountLeaf)).toBeUndefined();
+  });
+
+  it('managed-personal cleanup refuses mixed tenant or mismatched Cloud identity and retires an exact personal tree', async () => {
+    const cloudId = `workspace_${crypto.randomUUID()}`;
+    const mixed = await seedSession(null, { cloud_agent_session_id: cloudId });
+    const orgChild = await seedSession(null, { parent_session_id: mixed, organization_id: orgId });
+    const nextCloudId = `workspace_${crypto.randomUUID()}`;
+    const root = await seedSession(null, { cloud_agent_session_id: nextCloudId });
+    const child = await seedSession(null, { parent_session_id: root });
+    const managedDelete = (id: string, cloud: string, bearer = legacyBearer) =>
+      request(`/api/session/${id}/managed-personal?cloudAgentSessionId=${cloud}`, bearer, deletion);
+    expect((await managedDelete(mixed, cloudId)).status).toBe(409);
+    expect((await managedDelete(root, cloudId)).status).toBe(409);
+    expect((await managedDelete(root, nextCloudId, deleteBearer)).status).toBe(401);
+    for (const id of [mixed, orgChild, root, child]) expect(await publicIdOf(id)).toBeNull();
+    expect(clear).not.toHaveBeenCalled();
+
+    expect((await managedDelete(root, nextCloudId)).status).toBe(200);
+    expect((await managedDelete(root, nextCloudId)).status).toBe(200);
+    expect(await publicIdOf(root)).toBeUndefined();
+    expect(await publicIdOf(child)).toBeUndefined();
+    expect(await publicIdOf(orgChild)).toBeNull();
+    const retired = await client.db
+      .select({ id: cli_session_retirements.session_id })
+      .from(cli_session_retirements)
+      .where(
+        and(
+          eq(cli_session_retirements.kilo_user_id, userId),
+          eq(cli_session_retirements.erase_root_session_id, root)
+        )
+      );
+    expect(new Set(retired.map(row => row.id))).toEqual(new Set([root, child]));
+  });
+
+  it('retries a hosted delete after a child arrives between discovery and retirement locks', async () => {
+    const workspaceId = `worktree_${crypto.randomUUID()}` as const;
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}` as const;
+    await client.db
+      .insert(cloud_agent_worktrees)
+      .values({ worktree_id: workspaceId, kilo_user_id: userId });
+    const root = await seedSession(null, {
+      cloud_agent_session_id: cloudAgentSessionId,
+      cloud_agent_worktree_id: workspaceId,
+    });
+    const survivor = await seedSession(null, {
+      cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+      cloud_agent_worktree_id: workspaceId,
+    });
+    const holderName = `hold-${root}`;
+    const deleterName = `delete-${root}`;
+    const reached = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<string>();
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('application_name', ${holderName}, true)`);
+      await lockSessionRetirement(tx, userId, [root]);
+      reached.resolve();
+      const child = await finish.promise;
+      await tx
+        .insert(cli_sessions_v2)
+        .values({ kilo_user_id: userId, session_id: child, parent_session_id: root });
+    });
+    void holder.catch(reached.reject);
+    await reached.promise;
+    const child = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const deleting = createDrizzleClient({
+      connectionString,
+      poolConfig: { application_name: deleterName },
+      ssl: false,
+    });
+    const params = {
+      kiloUserId: userId,
+      workspaceId,
+      cloudAgentSessionId,
+      sessionId: root,
+      requirePersonalSubtree: true,
+    } as const;
+    const pending = deleteHostedWorkspaceSessionRows(deleting.db, params).then(
+      () => null,
+      (error: unknown) => error
+    );
+    try {
+      try {
+        expect(await waitsForDelete(deleterName, holderName, pending)).toBe(true);
+      } finally {
+        finish.resolve(child);
+        await holder;
+      }
+      expect(await pending).toBeInstanceOf(SessionDeleteRaceError);
+      expect(await publicIdOf(root)).toBeNull();
+      expect(await publicIdOf(child)).toBeNull();
+      const result = await deleteHostedWorkspaceSessionRows(deleting.db, params);
+      expect(result.deletedSessionIds).toEqual([child, root]);
+      expect(await publicIdOf(survivor)).toBeNull();
+    } finally {
+      await deleting.pool.end();
+    }
   });
 
   it('deletes an owned personal subtree with its events and cleanup, never another owner or tenant', async () => {

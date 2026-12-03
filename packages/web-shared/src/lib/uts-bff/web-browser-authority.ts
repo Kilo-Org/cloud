@@ -432,22 +432,12 @@ export async function storeBrowserContinuation(
   await storeContinuation(proof, authority, init, lifetimeSeconds);
 }
 
-export async function storeBrowserCohortStart(
-  state: string,
-  authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
-  facts: BrowserContinuation['facts'],
-  attempt: string
-): Promise<boolean> {
-  return storeContinuation(state, authority, { kind: 'uts_start', facts }, 600, attempt);
-}
-
 async function storeContinuation(
   proof: string,
   authority: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
   init: Pick<BrowserContinuation, 'kind'> &
     Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
-  lifetimeSeconds: number,
-  once?: string
+  lifetimeSeconds: number
 ): Promise<boolean> {
   return db.transaction(async tx => {
     if (
@@ -461,20 +451,6 @@ async function storeContinuation(
       generation: authority.generation,
       expires_at: deadline(lifetimeSeconds),
     };
-    if (once !== undefined) {
-      const [claimed] = await tx
-        .insert(web_browser_continuations)
-        .values({
-          ...common,
-          kind: init.kind,
-          proof_hash: hash(`kilo-web:cohort-start:${once}`),
-        })
-        .onConflictDoNothing({ target: web_browser_continuations.proof_hash })
-        .returning({
-          proof: web_browser_continuations.proof_hash,
-        });
-      if (claimed === undefined) return false;
-    }
     await tx
       .insert(web_browser_continuations)
       .values({ ...init, ...common, proof_hash: hash(proof) });
@@ -585,6 +561,32 @@ async function lockContinuationAuthority(
     )
     .for('no key update');
   return matched !== undefined;
+}
+
+export async function attachBrowserEnrollment(
+  tx: DrizzleTransaction,
+  proof: BrowserContinuation,
+  userId: string,
+  facts: BrowserContinuation['facts']
+): Promise<void> {
+  if (!(await lockContinuationAuthority(tx, proof))) {
+    throw new Error('Enrollment browser changed before account creation');
+  }
+  const [saved] = await tx
+    .update(web_browser_continuations)
+    .set({ user_id: userId, facts })
+    .where(
+      and(
+        eq(web_browser_continuations.proof_hash, proof.proof_hash),
+        eq(web_browser_continuations.binding_hash, proof.binding_hash),
+        eq(web_browser_continuations.generation, proof.generation),
+        eq(web_browser_continuations.kind, 'legacy_sign_in'),
+        isNull(web_browser_continuations.user_id),
+        gt(web_browser_continuations.expires_at, sql`now()`)
+      )
+    )
+    .returning({ id: web_browser_continuations.proof_hash });
+  if (!saved) throw new Error('Enrollment proof expired before account creation');
 }
 
 export async function replaceOAuthStartWithVerification(

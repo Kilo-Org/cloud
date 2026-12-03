@@ -4,25 +4,23 @@ import type { TRPCError } from '@trpc/server';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 
 /**
- * The switch and the cookie names of the `kilo-web` browser sessions (design 5.1, 5.5). This
- * module stays light, so the session read can ask whether the deployment serves UTS browser
- * sessions, and whether the request carries their cookie, without loading the UTS client.
+ * The serving environment and the cookie names of the `kilo-web` browser sessions (design 5.1,
+ * 5.5). This module stays light, so the session read can ask whether the deployment serves UTS
+ * browser sessions, and whether the request carries their cookie, without loading the UTS client.
  *
- * `UTS_BROWSER_SESSIONS=on` enables issuance and the unscoped transition read, and only in the three
- * deployments UTS registers a `kilo-web` callback for: Vercel production, the `staging` custom
- * environment, and a process outside Vercel (local development and tests: `VERCEL` unset, and
- * `VERCEL_ENV` and `VERCEL_TARGET_ENV` each unset or `development`, the value the tracked
- * `apps/web/.env.test` carries; `adminNetworkDecision` reads it the same way). A deployment is
- * `production` or `preview`, so a Vercel build with a missing variable never gets cookies without
- * the `__Host-` prefix. Any other value, and every other deployment (a preview), leaves them off:
- * untagged NextAuth session is read as before. Scoped read and end still use their registered deployment.
+ * Issuance and the unscoped transition read are on wherever UTS registers a `kilo-web` callback:
+ * Vercel production, the `staging` custom environment, and a process outside Vercel (local
+ * development and tests: `VERCEL` unset, and `VERCEL_ENV` and `VERCEL_TARGET_ENV` each unset or
+ * `development`, the value the tracked `apps/web/.env.test` carries; `adminNetworkDecision` reads
+ * it the same way). A deployment is `production` or `preview`, so a Vercel build with a missing
+ * variable never gets cookies without the `__Host-` prefix. Any other deployment (a preview)
+ * serves no UTS browser session: its untagged NextAuth session is read as before. Scoped read and
+ * end still use their registered deployment.
  */
 export function utsBrowserSessionEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {
-  return runtime.UTS_BROWSER_SESSIONS === 'on'
-    ? utsBrowserSessionServingEnvironment(runtime)
-    : null;
+  return utsBrowserSessionServingEnvironment(runtime);
 }
 
 export function utsBrowserSessionServingEnvironment(
@@ -90,6 +88,25 @@ export type BrowserSessionCookieNames = { session: string; transaction: string }
 export function browserSessionCookieNames(environment: UtsEnvironment): BrowserSessionCookieNames {
   const prefix = environment === 'development' ? '' : '__Host-';
   return { session: `${prefix}kilo-web-session`, transaction: `${prefix}kilo-web-tx` };
+}
+
+/**
+ * The NextAuth session cookie and its chunks (`.0`, `.1`, …), under NextAuth's own default name:
+ * `next-auth.session-token`, prefixed `__Secure-` where the app runs over HTTPS.
+ */
+export const NEXTAUTH_SESSION_COOKIE = /^(?:__Secure-)?next-auth\.session-token(?:\.\d{1,2})?$/;
+
+/**
+ * Whether the request carries a legacy NextAuth session cookie. This answers presence only: the
+ * cookie is a credential of the retired browser sign-in and is never decoded or admitted. A
+ * browser that holds one is offered the Reconnect page, and its next UTS sign-in expires it.
+ */
+export function hasNextAuthSessionCookie(header: string | null): boolean {
+  if (header === null) return false;
+  return header.split(';').some(pair => {
+    const separator = pair.indexOf('=');
+    return separator !== -1 && NEXTAUTH_SESSION_COOKIE.test(pair.slice(0, separator).trim());
+  });
 }
 
 /** Every value of cookie `name` in a `Cookie` request header. */

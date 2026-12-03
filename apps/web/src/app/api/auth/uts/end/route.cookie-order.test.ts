@@ -22,7 +22,7 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
+import { publishLegacyBrowserSignIn } from '@/tests/helpers/legacy-browser-publication.fixture';
 import { POST as endBrowser } from './route';
 
 type InitialAuthority = Pick<

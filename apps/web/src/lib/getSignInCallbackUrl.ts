@@ -1,4 +1,6 @@
 import { STANDARD_OAUTH_PLATFORMS } from '@/lib/integrations/oauth/paths';
+import { isAppShellPath } from '@/lib/app-shell/shell-paths';
+import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 
 const CALLBACK_PATH_REGEX = /^\/(users\/)?[-a-zA-Z0-9]+\/?(\?.*)?(#.*)?$/;
 const PLACEHOLDER_ORIGIN = 'https://placeholder.invalid';
@@ -18,6 +20,7 @@ export function isValidCallbackPath(path: string): boolean {
   if (path === '/api/auth/pending-link/complete') {
     return true;
   }
+  if (isAppShellPath(path)) return validateReturnPath(path) === path;
   if (
     path.startsWith('/users/accept-invite') ||
     path.startsWith('/get-started') ||

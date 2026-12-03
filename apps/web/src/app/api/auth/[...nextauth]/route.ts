@@ -7,6 +7,8 @@ import {
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
 } from '@/lib/auth/legacy-browser-attempt';
+import { legacyBrowserReturnPath } from '@/lib/auth/legacy-browser-attempt';
+import { guidedLegacyIntent } from '@/lib/auth/guided-migration-config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   browserSessionResponse,
@@ -147,43 +149,73 @@ async function replacingStaleUtsSession(
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
   const environment = utsBrowserSessionEnvironment();
+  // A deployment without a registered UTS callback (a Vercel preview) has no browser sign-in at
+  // all: NextAuth is not a fallback, so every sign-in action is absent here.
+  if (environment === null) return new Response(null, { status: 404 });
   const cookie = request.headers.get('cookie');
-  const binding = hasBrowserBinding(cookie);
-  const scoped =
-    hasScopedBrowserAuthority(cookie) ||
-    (binding &&
-      (environment !== null ||
-        (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !==
-          'initial'));
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
-  const scopedOpenAi = environment !== null && provider === 'openai';
+  const scopedOpenAi = provider === 'openai';
   // The provider only registers /auth/openai/callback. There is no raw NextAuth
   // completion path when the ChatGPT browser handoff is enabled.
   if (scopedOpenAi && action !== 'signin') return browserSessionResponse({ status: 503 });
-  if (nextauth.length === 1 && action === 'session') {
-    if (environment === null && scoped) {
-      return NextResponse.json(
-        { browserAuthority: 'scoped' },
-        { headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
-    if (environment !== null) return nonRenewingSession();
+  if (nextauth.length === 1 && action === 'session') return nonRenewingSession();
+  // The provider-link client needs metadata and CSRF even when an app session already exists.
+  if (
+    request.method === 'GET' &&
+    nextauth.length === 1 &&
+    (action === 'providers' || action === 'csrf')
+  ) {
+    return nextAuthHttpHandler(request, context);
   }
-  const scopedReauth =
-    environment === null &&
-    provider !== 'openai' &&
-    ((scoped && (action === 'signin' || action === 'callback')) ||
-      (action === 'callback' && hasScopedOAuthAttempt(cookie)));
+  const scoped =
+    hasScopedBrowserAuthority(cookie) ||
+    (hasBrowserBinding(cookie) &&
+      (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !== 'initial');
   if (scoped && action === 'signout') {
     return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
   }
-
   if (request.method === 'GET') {
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
     if (action === 'callback' && (provider === 'email' || provider === 'passkey')) {
       return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
     }
+  }
+  // Browser sign-in starts at UTS, independent of any older session still on the request.
+  if (action === 'signin' && (request.method === 'GET' || provider === undefined)) {
+    const callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
+    const callbackPath =
+      callbackUrl === null ? null : new URL(callbackUrl, 'http://localhost').pathname;
+    return browserSessionResponse({
+      status: 303,
+      location: `${request.nextUrl.origin}/api/auth/uts/start${
+        callbackPath === null ? '' : `?${new URLSearchParams({ callbackPath })}`
+      }`,
+    });
+  }
+  let migration = false;
+  if (
+    request.method === 'POST' &&
+    (action === 'signin' || (action === 'callback' && provider === 'email'))
+  ) {
+    const form = await request
+      .clone()
+      .formData()
+      .catch(() => null);
+    const [callbackUrl, duplicate] = form?.getAll('callbackUrl') ?? [];
+    if (typeof callbackUrl === 'string' && duplicate === undefined) {
+      const location = legacyBrowserReturnPath(callbackUrl, new URL(NEXTAUTH_URL).origin);
+      migration = guidedLegacyIntent(location) !== null;
+    }
+  }
+  const link =
+    provider !== undefined &&
+    (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
+  if (!scoped && !link && !migration && action === 'callback') {
+    return browserSessionResponse({
+      status: 400,
+      text: 'The sign-in moved. Start the sign-in again.',
+    });
   }
 
   // A sign-in completed by this request sets the browser device cookie on
@@ -197,7 +229,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   return withWebSignInDevice(
     request,
     async () => {
-      if (environment === null && !scopedReauth) return nextAuthHttpHandler(authRequest, context);
+      if (!scoped && !link && !migration) return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -211,10 +243,9 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
             legacyOAuthAttemptOptions(options, attempt, secure)
           );
         },
-        scopedReauth ? 'reauth' : 'issue'
+        migration ? 'migration' : link ? 'link' : 'reauth'
       );
-      return environment === null ||
-        cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
+      return cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
         ? response
         : replacingStaleUtsSession(request, response);
     },

@@ -123,7 +123,7 @@ export default function RootLayout({
         {isStagingEnvironment ? <StagingEnvironmentBanner /> : null}
         <Providers
           stepUpEnabled={isAdminStepUpEnabled()}
-          browserSessions={utsBrowserSessionEnvironment() === null ? 'nextauth' : 'uts'}
+          browserSessionServed={utsBrowserSessionEnvironment() !== null}
         >
           <DataLayerProvider />
           <ImpactIdentify />

@@ -5,6 +5,7 @@ import type { NextAuthOptions } from 'next-auth';
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { guidedWorkosProfile } from '@/lib/auth/guided-migration-workos';
+import { guidedLegacyIntent } from './guided-migration-config';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -47,13 +48,6 @@ import {
 } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 import { authAuditRequestFromCurrentRequest, recordAuthEvent } from '@/lib/auth/auth-audit';
 import { runAfterResponse } from '@/lib/after-response';
-import {
-  assignBrowserSessionCohort,
-  browserSessionCohortSecret,
-  browserSessionCohortStage,
-} from '@/lib/auth/browser-session-cohort';
-import { guidedLegacyReturn } from '@/lib/auth/guided-migration-config';
-import { PENDING_LINK_COOKIE } from '@/lib/auth/pending-link';
 
 export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
 export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') ? '__Secure-' : ''}next-auth.pkce.code_verifier`;
@@ -89,28 +83,15 @@ const oauthStartSchema = z.strictObject({
   provider: oauthProviders,
   id: attemptIdSchema,
   returnPath: z.string().refine(value => safeReturnPath(value) !== null),
-  mode: z.enum(['issue', 'reauth']),
+  mode: z.enum(['issue', 'reauth', 'link', 'migration']),
+  linkFingerprint: fingerprintSchema.optional(),
   openAiLink: openAiLinkSchema.optional(),
-  /**
-   * The D136 stable assignment this browser carried when the attempt started. Absent when no
-   * cohort stage is on, so a deployment with the switch off stores exactly the facts it stored
-   * before.
-   */
-  cohortId: z.string().min(1).max(128).optional(),
 });
-/**
- * Providers whose fresh sign-in a cohort stage may start through UTS: only the hosted flows UTS
- * serves today. SSO, BYOK/linking and every other provider stay legacy.
- */
-const cohortProviders: Readonly<Record<string, true>> = {
-  google: true,
-  github: true,
-  gitlab: true,
-  linkedin: true,
-  discord: true,
-};
 type OAuthStart = z.infer<typeof oauthStartSchema>;
-type OAuthAttempt = Pick<OAuthStart, 'id' | 'provider' | 'openAiLink' | 'returnPath'>;
+type OAuthAttempt = Pick<
+  OAuthStart,
+  'id' | 'provider' | 'openAiLink' | 'returnPath' | 'linkFingerprint' | 'mode'
+>;
 
 const providerSchema = z.union([oauthProviders, credentialProviders]);
 export const legacyBrowserFactsSchema = z.strictObject({
@@ -125,8 +106,10 @@ export const legacyBrowserFactsSchema = z.strictObject({
   }),
   verifiedEmail: z.boolean(),
   githubMailboxProof: z.boolean().nullable(),
-  utsImportHandoffId: z.unknown().optional(),
+  utsImportObservation: z.unknown().optional(),
   returnPath: z.string(),
+  guidedProof: z.literal(true).optional(),
+  enrollment: z.unknown().optional(),
   scopedReauth: z.literal(true).optional(),
   guidedWorkosProfile: guidedWorkosProfile.optional(),
 });
@@ -140,6 +123,7 @@ type AttemptContext = {
   provider: string;
   secure: boolean;
   mode: OAuthStart['mode'];
+  linkFingerprint?: string;
   openAiLink?: OAuthStart['openAiLink'];
   setProofCookie?: string;
 };
@@ -204,7 +188,12 @@ export async function parkLegacyBrowserVerification(
     ...facts,
     returnPath: attempt.returnPath ?? facts.returnPath,
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
+    ...(attempt.mode === 'migration' ? { guidedProof: true as const } : {}),
   } satisfies LegacyBrowserFacts;
+  const lifetime =
+    attempt.mode === 'migration' && guidedLegacyIntent(verifiedFacts.returnPath)?.kind === 'enroll'
+      ? 600
+      : 120;
   if (attempt.savedStart !== null) {
     if (
       !(await replaceOAuthStartWithVerification(
@@ -219,15 +208,15 @@ export async function parkLegacyBrowserVerification(
       return null;
     }
   } else {
-    await storeBrowserContinuation(proof, original, {
-      kind: 'legacy_sign_in',
-      facts: verifiedFacts,
-      captcha_guid: captchaGuid,
-      user_id: userId,
-    });
+    await storeBrowserContinuation(
+      proof,
+      original,
+      { kind: 'legacy_sign_in', facts: verifiedFacts, captcha_guid: captchaGuid, user_id: userId },
+      lifetime
+    );
   }
   const name = `${attempt.secure ? '__Host-' : ''}${pendingCookie}-${original.generation}-${attemptId}`;
-  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=120; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
+  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=${lifetime}; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
   return `${LEGACY_BROWSER_CONFIRM_PATH}?attempt=${attemptId}`;
 }
 
@@ -393,7 +382,7 @@ async function runLegacyBrowserAttempt(
   const oauth = oauthProviders.safeParse(provider);
   const credentials = credentialProviders.safeParse(provider).success;
   const openai = provider === 'openai';
-  const setup = browserSessionSetup(undefined, undefined, mode === 'reauth' ? 'existing' : 'issue');
+  const setup = browserSessionSetup(undefined, undefined, mode === 'issue' ? 'issue' : 'existing');
   if (setup === null) return browserSessionResponse({ status: 503 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
@@ -404,8 +393,8 @@ async function runLegacyBrowserAttempt(
       json: { url: `${setup.appOrigin}/users/sign_in?error=SIGN-IN-UNFINISHED` },
     });
   try {
-    if ((mode === 'reauth' || openai) && request.headers.has('authorization')) return unavailable();
-    if (openai && (mode !== 'issue' || path.length !== 2)) return unavailable();
+    if ((mode !== 'issue' || openai) && request.headers.has('authorization')) return unavailable();
+    if (openai && (mode === 'reauth' || path.length !== 2)) return unavailable();
     if (mode === 'issue' && action === 'csrf' && isOrigin) {
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
@@ -458,6 +447,22 @@ async function runLegacyBrowserAttempt(
         body === null ? undefined : onlyString(body.getAll('callbackUrl')),
         setup.appOrigin
       );
+      if (mode === 'migration' && guidedLegacyIntent(returnPath)?.kind !== 'previous') {
+        return unavailable();
+      }
+      const pendingLink = mode === 'link' ? await peekAccountLinkingSession() : undefined;
+      if (mode === 'link') {
+        if (pendingLink?.session.targetProvider !== provider) return unavailable();
+        if (!openai) {
+          const principal = await getUserFromSessionForCredentialIssuance();
+          if (
+            principal.user?.id !== pendingLink.session.existingUserId ||
+            !isLinkingWebSession(pendingLink.session, principal.webSessionId)
+          ) {
+            return unavailable();
+          }
+        }
+      }
       let openAiLink: OAuthStart['openAiLink'];
       let connectUserId: string | undefined;
       if (openai) {
@@ -465,10 +470,11 @@ async function runLegacyBrowserAttempt(
           return unavailable();
         // The NextAuth authorization query is never a trusted statement of intent.
         const requested = body.getAll('openAiIntent');
+        if (mode === 'link' && requested.length === 0) return unavailable();
         if (requested.length !== 0) {
           const kind = openAiLinkKind.safeParse(onlyString(requested));
           if (!kind.success) return unavailable();
-          const pending = await peekAccountLinkingSession();
+          const pending = pendingLink ?? (await peekAccountLinkingSession());
           if (
             pending?.session.targetProvider !== 'openai' ||
             pending.session.openAiIntent !== kind.data
@@ -501,55 +507,15 @@ async function runLegacyBrowserAttempt(
           }
         }
       }
-      // The cohort only establishes this browser's stable assignment on an ordinary sign-in; a
-      // provider-specific click keeps its own flow, because the generic UTS launch cannot honour
-      // the selected method yet. The signed assignment goes out now, so the next attempt (and an
-      // account-page setup call to action) reads the same bucket instead of drawing a new one.
-      let cohortId: OAuthStart['cohortId'];
-      let assignmentCookie: string | undefined;
-      if (mode === 'issue' && !openai) {
-        const stage = browserSessionCohortStage();
-        const returned = URL.parse(returnPath, setup.appOrigin)?.searchParams;
-        const signup = returned?.get('signup') === 'true';
-        // A device request and a pending link continue work the visitor already started, and an
-        // organization's SSO entry must keep its connection: all stay on the route that serves them.
-        const deviceConfirmation =
-          returned?.get('callbackPath')?.startsWith('/device-auth') === true;
-        const pendingLink = cookieValues(cookieHeader, PENDING_LINK_COOKIE).length > 0;
-        const secret = stage === 'off' ? null : await browserSessionCohortSecret();
-        if (
-          secret !== null &&
-          cohortProviders[oauth.data] === true &&
-          !signup &&
-          !deviceConfirmation &&
-          !pendingLink &&
-          guidedLegacyReturn(returnPath) === null
-        ) {
-          // Only the stable, server-signed browser bucket is established here; the route this
-          // browser's assignment selects is decided where a generic launch starts.
-          const assignment = assignBrowserSessionCohort({
-            stage,
-            secure,
-            cookieHeader,
-            secret,
-            staff: false,
-            holder: selected.kind === 'current' && authority.family === 'uts',
-          });
-          cohortId = assignment.id ?? undefined;
-          assignmentCookie = assignment.setCookie;
-        }
-      }
       const started: OAuthStart = {
         id: crypto.randomUUID(),
         provider: oauth.data,
         returnPath,
         mode,
+        ...(pendingLink && !openai ? { linkFingerprint: pendingLink.fingerprint } : {}),
         ...(openAiLink ? { openAiLink } : {}),
-        ...(cohortId === undefined ? {} : { cohortId }),
       };
-      const handled = await handle(started, secure);
-      const response =
-        assignmentCookie === undefined ? handled : withCookies(handled, [assignmentCookie]);
+      const response = await handle(started, secure);
       const openAiCookies = openai ? response.headers.getSetCookie() : undefined;
       if (openAiCookies?.some(value => nextAuthSessionCookieWrite(value) === 'issue'))
         return unavailable();
@@ -595,7 +561,7 @@ async function runLegacyBrowserAttempt(
     }
     if (action === 'callback' && provider === 'passkey') return unavailable();
     if (action !== 'callback' || (!oauth.success && !credentials)) {
-      return mode === 'reauth' || openai ? unavailable() : handle();
+      return mode !== 'issue' || openai ? unavailable() : handle();
     }
     let original: BrowserAuthority | null = null;
     let savedStart: AttemptContext['savedStart'] = null;
@@ -621,9 +587,17 @@ async function runLegacyBrowserAttempt(
       const row = await readBrowserContinuation(correlation, 'oauth_start');
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
-      if (!facts.success || facts.data.provider !== oauth.data || facts.data.mode !== mode)
-        return unavailable();
+      if (!facts.success || facts.data.provider !== oauth.data) return unavailable();
+      if (facts.data.mode === 'migration') {
+        if (guidedLegacyIntent(facts.data.returnPath)?.kind !== 'previous') return unavailable();
+      } else if (facts.data.mode !== mode) return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
+      if (
+        facts.data.mode === 'link' &&
+        (openai ? !facts.data.openAiLink : !facts.data.linkFingerprint)
+      ) {
+        return unavailable();
+      }
       oauthAttempt = facts.data;
       for (const kind of ['state', 'pkce', 'nonce', 'return']) {
         const name = oauthCookieName(oauthAttempt, secure, kind);
@@ -644,7 +618,20 @@ async function runLegacyBrowserAttempt(
         original = selected.authority;
       }
     } else {
+      if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
+      if (mode === 'migration') {
+        if (provider !== 'email') return unavailable();
+        const form = await request
+          .clone()
+          .formData()
+          .catch(() => null);
+        returnPath = legacyBrowserReturnPath(
+          form === null ? undefined : onlyString(form.getAll('callbackUrl')),
+          setup.appOrigin
+        );
+        if (!guidedLegacyIntent(returnPath)) return unavailable();
+      }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
@@ -682,7 +669,8 @@ async function runLegacyBrowserAttempt(
       provider,
       returnPath,
       secure,
-      mode,
+      mode: oauthAttempt?.mode ?? mode,
+      linkFingerprint: oauthAttempt?.linkFingerprint,
       openAiLink: oauthAttempt?.openAiLink,
     };
     try {

@@ -886,11 +886,12 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
     return trpcBatch(['user.getMe'], null, { cookie, ...format });
   }
 
-  test('the NextAuth fixture alone authenticates the request', async () => {
+  test('an unscoped browser cookie cannot authenticate the request', async () => {
     const response = await cookieBatch({}, 'theme=dark; next-auth.session-token=test-session');
 
-    expect(response.status).toBe(200);
-    expect(await response.text()).toContain(user.id);
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toContain(user.id);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
     expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
   });
 

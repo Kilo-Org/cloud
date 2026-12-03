@@ -1,138 +1,94 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import GlobalError from '../../global-error';
 import SignInPage from './page';
 
-const mockGetUserFromAuth = jest.fn();
 const mockRedirect = jest.fn((path: string) => {
-  throw new Error(`Unexpected redirect to ${path}`);
+  throw new Error(`redirect:${path}`);
 });
-
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
-}));
+const mockHeaders = jest.fn();
 
 jest.mock('next/navigation', () => ({
   redirect: (path: string) => mockRedirect(path),
 }));
 
-beforeEach(() => {
-  mockGetUserFromAuth.mockReset().mockResolvedValue({ user: null });
-  mockRedirect.mockClear();
-});
+jest.mock('next/headers', () => ({ headers: () => mockHeaders() }));
 
 jest.mock('@/components/auth/AuthPageLayout', () => ({
   AuthPageLayout: ({ children }: { children: React.ReactNode }) =>
     React.createElement('main', null, children),
 }));
 
-jest.mock('@/components/auth/SignInForm', () => ({
-  SignInForm: ({
-    title,
-    error,
-    accountMismatch,
-  }: {
-    title: string;
-    error?: string;
-    accountMismatch?: { expectedEmail: string; signedInEmail: string };
-  }) =>
-    React.createElement(
-      React.Fragment,
-      null,
-      React.createElement('h1', null, title),
-      error ? React.createElement('span', { 'data-error': error }) : null,
-      accountMismatch
-        ? React.createElement('span', {
-            'data-account-mismatch': `${accountMismatch.signedInEmail},${accountMismatch.expectedEmail}`,
-          })
-        : null
-    ),
-}));
+const START_PATH = '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in';
 
-describe('SignInPage titles', () => {
-  it.each([
-    ['normal email-first sign-in', {}, 'Welcome.'],
-    ['existing-provider selection', { email: 'user@example.com' }, 'Welcome.'],
-    ['unknown-account selection', { email: 'new@example.com' }, 'Welcome.'],
-    ['explicit sign-up', { signup: 'true' }, 'Create your account'],
-    ['enterprise SSO', { sso: 'true' }, 'Enterprise SSO'],
-  ])('uses %s title', async (_flow, searchParams, expectedTitle) => {
-    const html = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve(searchParams) })
-    );
-
-    expect(html).toContain(`<h1>${expectedTitle}</h1>`);
-  });
-
-  it('forwards an SSO account mismatch to the sign-in form', async () => {
-    mockGetUserFromAuth.mockResolvedValue({ user: { google_user_email: 'b@example.com' } });
-    const html = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve({ sso: 'true', email: 'a@example.com' }) })
-    );
-
-    expect(html).toContain('data-account-mismatch="b@example.com,a@example.com"');
-  });
-
-  it('forwards no mismatch when the visitor is signed out', async () => {
-    const html = renderToStaticMarkup(
-      await SignInPage({
-        searchParams: Promise.resolve({ sso: 'true', email: 'b@example.com' }),
-      })
-    );
-
-    expect(html).not.toContain('data-account-mismatch');
-  });
-
-  it('redirects an already signed-in visitor when the SSO address matches', async () => {
-    mockGetUserFromAuth.mockResolvedValue({ user: { google_user_email: 'b@example.com' } });
-    await expect(
-      SignInPage({ searchParams: Promise.resolve({ sso: 'true', email: 'b@example.com' }) })
-    ).rejects.toThrow('Unexpected redirect');
-    expect(mockRedirect).toHaveBeenCalledWith(
-      '/users/after-sign-in?sso=true&email=b%40example.com'
-    );
-  });
-
-  it('cannot render a notice from the error query when the browser has a UTS session', async () => {
-    mockGetUserFromAuth.mockResolvedValue({
-      user: { google_user_email: 'b@example.com' },
-      browserSessionFamily: 'uts',
-    });
-    await expect(
-      SignInPage({ searchParams: Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }) })
-    ).rejects.toThrow('Unexpected redirect');
-    expect(mockRedirect).toHaveBeenCalledWith('/users/after-sign-in?error=SIGN-OUT-REQUIRED');
-  });
+beforeEach(() => {
+  mockHeaders.mockReset().mockResolvedValue(new Headers());
+  mockRedirect.mockClear();
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
 });
 
-it('refuses to render sign-in during a session check outage and renders the retry view', async () => {
-  mockGetUserFromAuth.mockResolvedValue({
-    user: null,
-    sessionCheckUnavailable: { retryAfterSeconds: 7 },
+function previewDeployment() {
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
+}
+
+describe('SignInPage', () => {
+  it('starts the UTS sign-in with no prior Web session', async () => {
+    await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+      `redirect:${START_PATH}`
+    );
+    expect(mockRedirect).toHaveBeenCalledWith(START_PATH);
   });
 
-  const page = SignInPage({ searchParams: Promise.resolve({}) });
-  await expect(page).rejects.toMatchObject({ retryAfterSeconds: 7 });
-  expect(mockRedirect).not.toHaveBeenCalled();
-  const error: unknown = await page.catch((caught: unknown) => caught);
-  if (!(error instanceof SessionCheckUnavailableError)) {
-    throw new Error('Expected the sign-in page to report an unavailable session check', {
-      cause: error,
-    });
-  }
+  it('carries a validated callback path into the after-sign-in route', async () => {
+    await expect(
+      SignInPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
+    ).rejects.toThrow(
+      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile'
+    );
+  });
 
-  // Render the actual Next global error component with the error thrown by the route.
-  const savedReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
-  Object.assign(globalThis, { React });
-  try {
-    const html = renderToStaticMarkup(React.createElement(GlobalError, { error }));
-    expect(html).toContain('<h2>We couldn&#x27;t check your sign-in</h2>');
-    expect(html).toContain('Nothing was signed out.');
-    expect(html).toContain('<button type="button">Try again</button>');
-    expect(html).not.toMatch(/<(?:form|input)\b/);
-  } finally {
-    if (savedReact) Object.defineProperty(globalThis, 'React', savedReact);
-    else Reflect.deleteProperty(globalThis, 'React');
-  }
+  it('keeps an integration connect destination that the UTS return path itself refuses', async () => {
+    await expect(
+      SignInPage({
+        searchParams: Promise.resolve({ callbackPath: '/api/integrations/slack/connect' }),
+      })
+    ).rejects.toThrow(
+      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fapi%252Fintegrations%252Fslack%252Fconnect'
+    );
+  });
+
+  it('shows a UTS error with a retry instead of a legacy form', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'access_denied' }) })
+    );
+    expect(html).toContain('The sign-in did not finish.');
+    expect(html).toContain('Start the sign-in again');
+    expect(html).toContain(`href="${START_PATH}"`);
+  });
+
+  it.each(['cross-site', 'same-site'])(
+    'offers an app-origin Continue action to a %s arrival',
+    async fetchSite => {
+      mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': fetchSite }));
+      const html = renderToStaticMarkup(
+        await SignInPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
+      );
+      expect(html).toContain('Sign in to Kilo.');
+      expect(html).toContain(
+        'href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile"'
+      );
+      expect(mockRedirect).not.toHaveBeenCalled();
+    }
+  );
+
+  it('disables sign-in on a preview deployment and links to the canonical app', async () => {
+    previewDeployment();
+    const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain('Sign-in is unavailable here.');
+    expect(html).toContain('https://app.kilo.ai');
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
 });

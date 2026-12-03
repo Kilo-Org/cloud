@@ -1,9 +1,14 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { SignInForm } from '@/components/auth/SignInForm';
+import {
+  hasNextAuthSessionCookie,
+  throwIfSessionCheckUnavailable,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { Button } from '@/components/ui/button';
+import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
 import { ShellOutcome } from '../components/shell-outcome';
@@ -13,12 +18,7 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-/**
- * Device auth runs before the app has a session, so it cannot mint a hand-off
- * token. This is the one shell page that starts from an unauthenticated
- * browser: the SSO form, with no marketing aside and no link that leaves the
- * shell, and a callback path restricted to the device-auth page.
- */
+/** Device auth starts in a shell without an app session. Keep its return path inside that flow. */
 const ALLOWED_CALLBACK_ROOTS = [APP_SHELL_PREFIX, '/device-auth'];
 
 function isAllowedCallbackPath(callbackPath: string | null): callbackPath is string {
@@ -59,19 +59,30 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   const { user } = auth;
   if (user) redirect(callbackPath);
 
-  return (
-    <div className="flex flex-col items-center">
-      <SignInForm
-        searchParams={params}
-        error={params.error}
-        isSignUp={false}
-        allowFakeLogin={allow_fake_login}
-        title="Enterprise SSO"
-        subtitle="Enter your work email address to sign in with your organization's Single Sign-On"
-        ssoMode
-        emailOnly
-        shell
+  if (utsBrowserSessionEnvironment() === null) {
+    return (
+      <ShellOutcome
+        kind="failure"
+        title="Sign-in is unavailable here"
+        description="Close this window and start again from the Kilo App."
       />
+    );
+  }
+
+  const reconnect = hasNextAuthSessionCookie((await headers()).get('cookie'));
+  const startPath = `/api/auth/uts/start?${new URLSearchParams({
+    callbackPath: getSignInCallbackUrl({ ...params, callbackPath, signup: undefined }),
+  })}`;
+
+  return (
+    <div className="flex flex-col items-center gap-4 text-center">
+      <h1 className="text-2xl font-semibold">
+        {reconnect ? 'Reconnect to Kilo' : 'Enterprise SSO'}
+      </h1>
+      <p className="text-muted-foreground">Use your work email to sign in to Kilo.</p>
+      <Button asChild>
+        <a href={startPath}>{reconnect ? 'Reconnect to Kilo' : 'Continue to Kilo'}</a>
+      </Button>
     </div>
   );
 }

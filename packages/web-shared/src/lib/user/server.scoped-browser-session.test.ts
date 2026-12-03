@@ -89,7 +89,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'off',
+    VERCEL_TARGET_ENV: 'preview',
     KILO_BROWSER_SESSIONS: undefined,
   });
 });
@@ -119,11 +119,22 @@ test('an unknown binding fails closed and gives an unavailable status without le
   expect(mockGetServerSession).not.toHaveBeenCalled();
 });
 
-test('a never-established untagged browser keeps the flag-off legacy read', async () => {
+test('a never-established untagged browser is not signed in by the retired NextAuth cookie', async () => {
   mockHeaders.mockResolvedValue(new Headers({ cookie: legacy }));
   mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
-  expect(await server.getUserFromSession()).toEqual({ id: 'legacy-fixture' });
-  expect(mockReadBrowserAuthority).not.toHaveBeenCalled();
+  expect(await server.getUserFromSession()).toBeNull();
+  expect(mockGetServerSession).not.toHaveBeenCalled();
+});
+
+test('an initial binding does not authorize the retired credential for guided migration', async () => {
+  mockHeaders.mockResolvedValue(new Headers({ cookie: bindingOnly }));
+  mockReadBrowserAuthority.mockResolvedValue({
+    kind: 'initial',
+    authority: { ...row(), state: 'initial', family: null, user_id: null, credential_hash: null },
+  });
+  mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
+  expect(await server.readLegacyMigrationSession()).toBeNull();
+  expect(mockGetServerSession).not.toHaveBeenCalled();
 });
 
 test('scoped legacy identity, pepper, and provenance come from primary authority and strict claims', async () => {

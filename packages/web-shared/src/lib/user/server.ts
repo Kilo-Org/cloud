@@ -1933,15 +1933,19 @@ async function resolveUserFromSession(
   try {
     const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
     if (scoped !== null) {
-      return scoped.family === 'uts' &&
+      const projection =
+        scoped.family === 'uts' &&
         scoped.auth.user &&
         scoped.handle !== null &&
         scoped.expires !== null
-        ? {
-            ...scoped.auth,
-            utsBrowserSession: { handle: scoped.handle, expiresAt: scoped.expires },
-          }
-        : scoped.auth;
+          ? {
+              ...scoped.auth,
+              utsBrowserSession: { handle: scoped.handle, expiresAt: scoped.expires },
+            }
+          : scoped.auth;
+      return includeVerifiedExpiry && projection.user && scoped.expires !== null
+        ? { ...projection, verifiedExpiresAt: scoped.expires }
+        : projection;
     }
     // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
     const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);

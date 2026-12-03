@@ -16,6 +16,7 @@ const mockSignIn =
   >();
 const mockSaveHint = jest.fn<(hint: SignInHint) => void>();
 const mockClearHint = jest.fn();
+const assign = jest.fn<(url: string) => void>();
 const mockSendMagicLink =
   jest.fn<(email: string, callbackUrl?: string) => Promise<{ success: true }>>();
 let mockHint: SignInHint | null = null;
@@ -268,6 +269,11 @@ describe('useSignInFlow discovery cancellation', () => {
           ).click()
         );
       } else {
+        assign.mockClear();
+        Object.defineProperty(globalThis.window, 'location', {
+          configurable: true,
+          value: { assign },
+        });
         act(() => button(mounted!.container, nextAction === 'sso' ? 'sso' : 'google').click());
       }
       await act(async () => {
@@ -280,14 +286,13 @@ describe('useSignInFlow discovery cancellation', () => {
         expect(mounted.container.querySelector('#state')?.textContent).toBe('provider-select');
       } else if (nextAction === 'email') {
         expect(mockSendMagicLink).toHaveBeenCalledWith('old@example.com', expect.any(String));
-      } else if (nextAction === 'sso') {
-        expect(mockSignIn).toHaveBeenCalledWith(
-          'workos',
-          { callbackUrl: '/users/after-sign-in' },
-          { organization: 'org-stale' }
-        );
       } else {
-        expect(mockSignIn).toHaveBeenCalledWith('google', { callbackUrl: '/users/after-sign-in' });
+        // Browser sign-in is UTS: SSO and OAuth choices continue on the issuer flow
+        // instead of starting a legacy NextAuth sign-in.
+        expect(mockSignIn).not.toHaveBeenCalled();
+        expect(assign).toHaveBeenCalledWith(
+          '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in'
+        );
       }
       expect(mounted.container.querySelector('#error')?.textContent).toBe('');
     }
@@ -547,6 +552,36 @@ describe('useSignInFlow discovery cancellation', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(mockSendMagicLink).toHaveBeenCalledWith('new@example.com', '/users/after-sign-in');
     expect(mounted.container.querySelector('#state')?.textContent).toBe('magic-link-sent');
+  });
+
+  it('starts required SSO from guided signup on the previous-method callback with the same flow', async () => {
+    const flow = '123e4567-e89b-12d3-a456-426614174000';
+    fetchMock.mockResolvedValue(response({ success: true }));
+    mockSendMagicLink.mockResolvedValueOnce({
+      success: false,
+      error: 'SSO-REQUIRED',
+      ssoOrganizationId: 'org-guided',
+    } as never);
+    mounted = mountFlow({
+      searchParams: {},
+      isSignUp: true,
+      guidedCallbackPath: `/users/move-account/signup?flow=${flow}`,
+    });
+
+    act(() => button(mounted!.container, 'show-email').click());
+    act(() => button(mounted!.container, 'new-email').click());
+    act(() => button(mounted!.container, 'submit-email').click());
+    await act(async () => {
+      button(mounted!.container, 'first').click();
+      await flushAsyncWork();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(mockSignIn).toHaveBeenCalledWith(
+      'workos',
+      { callbackUrl: `/users/move-account?flow=${flow}` },
+      { organization: 'org-guided' }
+    );
   });
 
   it('returns a refused sign-up Email to the provider buttons with the pause notice', async () => {

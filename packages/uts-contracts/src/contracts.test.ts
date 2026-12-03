@@ -77,6 +77,7 @@ import {
   UTS_REFRESH_TOKEN_TYPE_URN,
 } from './home-widget';
 import { audienceOfResource, resourceOriginOf } from './oauth';
+import { isKiloWebLoopbackRedirect } from './clients';
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
@@ -91,6 +92,42 @@ const THUMBPRINT = 'A'.repeat(43);
 function jwk(signer: number, x = THUMBPRINT): UtsPublicJwk {
   return { kty: 'OKP', crv: 'Ed25519', x, kid: tokenKid(signer, x), alg: 'EdDSA', use: 'sig' };
 }
+
+describe('the development web loopback redirect', () => {
+  it.each([
+    'http://localhost:3000/api/auth/uts/callback',
+    'http://127.0.0.1:3000/api/auth/uts/callback',
+    'http://localhost/api/auth/uts/callback',
+    'http://127.0.0.1:4100/api/auth/uts/callback',
+  ])('accepts %s', redirect => {
+    expect(isKiloWebLoopbackRedirect(redirect)).toBe(true);
+  });
+
+  it.each([
+    ['another scheme', 'https://localhost:3000/api/auth/uts/callback'],
+    ['a non-HTTP scheme', 'ftp://localhost/api/auth/uts/callback'],
+    ['another host', 'http://evil.example:3000/api/auth/uts/callback'],
+    ['the wildcard bind address', 'http://0.0.0.0:3000/api/auth/uts/callback'],
+    ['the IPv6 loopback', 'http://[::1]:3000/api/auth/uts/callback'],
+    ['another path', 'http://localhost:3000/api/auth/uts/other'],
+    ['a trailing slash', 'http://localhost:3000/api/auth/uts/callback/'],
+    ['a query', 'http://localhost:3000/api/auth/uts/callback?x=1'],
+    ['a fragment', 'http://localhost:3000/api/auth/uts/callback#x'],
+    ['a non-canonical host', 'http://LOCALHOST:3000/api/auth/uts/callback'],
+    ['a dot segment', 'http://localhost:3000/api/auth/uts/../uts/callback'],
+    ['a relative path', '/api/auth/uts/callback'],
+  ])('rejects %s', (_name, redirect) => {
+    expect(isKiloWebLoopbackRedirect(redirect)).toBe(false);
+  });
+
+  it('rejects synthetic user information in a loopback redirect', () => {
+    const redirect = new URL('http://localhost:3000/api/auth/uts/callback');
+    redirect.username = 'fixture-user';
+    expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
+    redirect.password = 'fixture-only';
+    expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
+  });
+});
 
 describe('UTS endpoints', () => {
   it('fixes the issuer and key set URL of each environment', () => {

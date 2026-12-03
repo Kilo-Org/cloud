@@ -271,6 +271,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'bouncer:usage.write',
   'web:usage.region-handoff.record',
   'web:claude-billing.payer-state.read',
+  'web:bot-link.validate',
   'auto-routing:decide',
   'auto-routing-benchmark:routing-tables.read',
   'auto-routing-benchmark:case-inference',
@@ -1588,10 +1589,19 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
     'security-auto-analysis:remediation.callback': ['cloud-agent-next'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
-    'cloud-agent-next:session.prepare': ['kilo-code-review-worker', 'web'],
+    'cloud-agent-next:session.prepare': [
+      'cloudflare-webhook-agent-ingest',
+      'kilo-code-review-worker',
+      'security-auto-analysis',
+      'web',
+    ],
     'cloud-agent-next:session.update': ['kilo-code-review-worker'],
     'cloud-agent-next:session.cleanup': ['web'],
-    'cloud-agent-next:balance.bypass': ['kilo-code-review-worker', 'web'],
+    'cloud-agent-next:balance.bypass': [
+      'cloudflare-webhook-agent-ingest',
+      'kilo-code-review-worker',
+      'web',
+    ],
     'cloud-agent-next:code-review-billing.read': ['web'],
     'cloud-agent-next:container-billing.read': ['web'],
     'cloud-agent-next:byoc-enrollment.read': ['web'],
@@ -1803,8 +1813,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       }
       if (workload === 'auto-routing-benchmark') own.unshift('uts:bot-token.mint');
       own.push(...(UTS_LOCAL_CREDENTIAL_SCOPES[workload] ?? []));
-      if (workload === 'cloud-agent-next')
+      if (workload === 'cloud-agent-next') {
+        own.splice(own.indexOf('web:bot-session.callback') + 1, 0, 'web:bot-link.validate');
         own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime');
+      }
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });

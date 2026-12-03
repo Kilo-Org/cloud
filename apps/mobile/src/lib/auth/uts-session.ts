@@ -1,7 +1,8 @@
 import { audienceOfScope, resourceOriginOf } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
-import { isCurrentAuthEpoch } from './auth-epoch';
+import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
+import { openDeliveryLookups } from './delivery-journal';
 import { MOBILE_USES_UTS } from './token-issuer';
 import { DELIVERY_SCOPE, MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
@@ -127,8 +128,9 @@ function assertSignInNotCancelled(signal: AbortSignal): void {
   }
 }
 
-// One durable write is the cutover: until it succeeds there is no managed owner
-// or local record that can hide the detected legacy credential on restart.
+// The grant write is the cutover: until it succeeds there is no managed owner
+// or local record that can hide the detected legacy credential on restart. The
+// account's delivery journal owes the lookup of the legacy rows before then.
 export async function persistReconnectedMobileGrant(
   session: MobileUtsSession,
   boundUserId: string,
@@ -146,6 +148,7 @@ export async function persistReconnectedMobileGrant(
     await clearRevokedRecord(previous);
     assertIncumbent();
   }
+  await openDeliveryLookups(boundUserId);
   const { key, refreshToken } = session;
   await writeRecord({
     kind: 'grant',
@@ -154,7 +157,6 @@ export async function persistReconnectedMobileGrant(
     boundUserId,
     legacyRetired: true,
     legacyCleanupPending: true,
-    deliveryCleanup: {},
   });
 }
 
@@ -195,6 +197,27 @@ export async function persistMobileGrant(
 
 export function publishMobileGrant(session: MobileUtsSession, epoch: number): void {
   active = { session, epoch, renewals: new Map() };
+}
+
+/**
+ * Loads the stored grant into a process with no grant in memory (a cold
+ * background task), so its delivery cleanup can authorize. Only a grant bound
+ * to an account qualifies. Answers that account and the auth epoch it serves,
+ * or null when there is none or it cannot be confirmed now.
+ */
+export async function loadStoredGrantOwner(): Promise<{ userId: string; epoch: number } | null> {
+  const epoch = currentAuthEpoch();
+  const record = await readRecord();
+  if (active !== undefined || record?.kind !== 'grant' || record.boundUserId === undefined) {
+    return null;
+  }
+  const loadable = () => active === undefined && isCurrentAuthEpoch(epoch);
+  const restored = await restoreMobileGrant(epoch, loadable);
+  if (restored.kind !== 'grant' || !loadable()) {
+    return null;
+  }
+  publishMobileGrant(restored.session, epoch);
+  return { userId: restored.session.subject.userId, epoch };
 }
 
 export async function retireMobileGrant(allowLegacy = false): Promise<void> {

@@ -39,6 +39,25 @@ export async function writeRecord(record: StoredRecord): Promise<void> {
   await writeStoredValue(storeKey(), JSON.stringify(record), storageOptions);
 }
 
+/**
+ * The delivery retirement journal's payload, kept beside the grant but outside
+ * it, so revoking or replacing a grant never drops what an account still owes.
+ */
+function deliveryJournalKey(): string {
+  return `mobile.uts.delivery-journal.v1.${mobileUtsConfig().environment}`;
+}
+
+export async function readDeliveryJournalValue(): Promise<string | null> {
+  const raw = await readStoredValueWithRetry(deliveryJournalKey(), storageOptions);
+  return raw;
+}
+
+export async function writeDeliveryJournalValue(value: string | null): Promise<void> {
+  await (value === null
+    ? deleteStoredValue(deliveryJournalKey(), storageOptions)
+    : writeStoredValue(deliveryJournalKey(), value, storageOptions));
+}
+
 export async function deleteRecord(): Promise<void> {
   await deleteStoredValue(storeKey(), storageOptions);
 }

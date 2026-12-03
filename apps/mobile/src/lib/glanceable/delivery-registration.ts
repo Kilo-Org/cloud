@@ -6,7 +6,7 @@ import { addPushToStartTokenListener } from 'expo-widgets';
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
-import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
+import { currentDeliveryOwner, type DeliveryOwner } from '@/lib/auth/delivery-versions';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import {
   attemptLogoutReconciliation,
@@ -206,17 +206,17 @@ async function registerAndroidToken(target: Registration): Promise<void> {
 }
 
 /**
- * The account whose delivery records this teardown retires. The device's active
+ * The account whose delivery records this teardown retires: a managed session
+ * names the owner the teardown captured when it started. The device's active
  * user id still names the leaving account while the teardown runs (it is
  * deleted later in the same sign-out); a keychain that cannot answer leaves the
  * identities alone rather than attributing them to the wrong account.
  */
-async function readRetiringAccount(): Promise<SessionTokenAccount | null> {
+async function readRetiringAccount(
+  owner: DeliveryOwner | null
+): Promise<SessionTokenAccount | null> {
   if (MOBILE_USES_UTS) {
-    const owner = getManagedAuthOwner();
-    return owner.kind === 'account' && isCurrentAuthEpoch(owner.epoch)
-      ? { userId: owner.userId }
-      : null;
+    return owner === null ? null : { userId: owner.userId };
   }
   const userId = await readStoredValueSafe(ACTIVE_USER_ID_KEY);
   return userId === null || userId.length === 0 ? null : { userId };
@@ -252,6 +252,8 @@ const delivery: GlanceableDelivery = {
 
   async unregisterTokens(lifetime, activityToken, reconnect) {
     const authEpoch = currentAuthEpoch();
+    // The account this teardown retires for, before any token or identity read.
+    const owner = currentDeliveryOwner();
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
       return unregisterSessionActivityToken(activityToken);
@@ -312,7 +314,9 @@ const delivery: GlanceableDelivery = {
          deleted with this account's credentials, and its identities must stay
          able to name them. An account the keychain cannot name leaves every
          identity alone, for a teardown that can. */
-      const retiringAccount = includeScope ? (reconnect ?? (await readRetiringAccount())) : null;
+      const retiringAccount = includeScope
+        ? (reconnect ?? (await readRetiringAccount(owner)))
+        : null;
       const recorded =
         retiringAccount === null ? [] : await readSessionTokenIdentitiesForScope(retiringAccount);
       const tokens = unionTokens(
@@ -324,7 +328,7 @@ const delivery: GlanceableDelivery = {
         await retireReconnectActivityTokens(tokens, recovery.attempt, recovery.dispatched);
         return { ok: true, tokens: [] };
       }
-      const failed = await deleteActivityTokens(tokens, records);
+      const failed = await deleteActivityTokens(tokens, records, owner);
       if (retiringAccount !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */

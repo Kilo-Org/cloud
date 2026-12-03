@@ -3762,6 +3762,7 @@ describe('session restoration after provider remount', () => {
 });
 
 const utsStorageKey = 'mobile.uts.credentials.v1.development';
+const deliveryJournalKey = 'mobile.uts.delivery-journal.v1.development';
 
 function mockUtsCredentialStore(beforeWrite?: (write: number) => Promise<void>) {
   vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
@@ -4239,7 +4240,10 @@ describe('guided same-account reconnect', () => {
       utsUserId: incumbentUserId,
       reconnectRequired: false,
     });
-    expect(storage.records.get(utsStorageKey)).toContain('deliveryCleanup');
+    // The unresolved push lookup stays owed to this account in its journal.
+    expect(JSON.parse(storage.records.get(deliveryJournalKey) ?? '{}')).toMatchObject({
+      [incumbentUserId]: { expoLookup: true },
+    });
     expect(identityWire.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
       '/api/trpc/user.getMe',
     ]);

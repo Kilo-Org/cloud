@@ -5,7 +5,13 @@ import {
   type ReconnectActivityRetirement,
 } from '@/lib/glanceable/sink-registry';
 import { emitNotificationTokenUpdated, getDevicePushTokenOutcome } from '@/lib/notifications';
-import { type DeliveryCleanup } from './delivery-cleanup-record';
+import {
+  type ActivityVersion,
+  type DeliveryJournalEntry,
+  type DeliveryVersion,
+  journalDeliveryVersions,
+  settleDeliveryVersions,
+} from './delivery-journal';
 import { readActivityRegistrations, retireActivityRegistrations } from './delivery-versions';
 import {
   readRecordedInstallationPushToken,
@@ -14,52 +20,117 @@ import {
 import { MobileUtsError } from './uts-error';
 import { createDeliveryRetirementClient, type DeliveryRetirementClient } from './uts-reconnect';
 
-type Checkpoint = (update: Partial<DeliveryCleanup>) => Promise<void>;
 type Retirement = Pick<ReconnectActivityRetirement, 'userId' | 'assertCurrent' | 'restoreUsing'> & {
   getToken: () => string | Promise<string>;
-  journal?: { state: DeliveryCleanup; save: Checkpoint };
+  /** The account's journal entry: its versions are retired, its lookups resolved. */
+  journal: DeliveryJournalEntry;
+  /**
+   * Whether this run may resolve the entry's lookups. A lookup observes the
+   * device's rows as they are now, so only a run before the account registers
+   * again (a start or a sign-out) may resolve one.
+   */
+  lookups: boolean;
 };
+
+/** The push row this device's token names now, or undefined when that cannot be known yet. */
+async function lookupExpo(
+  client: DeliveryRetirementClient,
+  signal: AbortSignal
+): Promise<DeliveryVersion | null | undefined> {
+  const recorded = await readRecordedInstallationPushToken();
+  const outcome =
+    recorded === null
+      ? await getDevicePushTokenOutcome()
+      : ({ kind: 'token', token: recorded } as const);
+  if (outcome.kind === 'lookup-failed') {
+    return undefined;
+  }
+  if (outcome.kind === 'none') {
+    // Denied permission does not prove that this upgraded install never registered.
+    const registrations = await client.getMyPushTokens.query(undefined, { signal });
+    return registrations.length > 0 ? undefined : null;
+  }
+  const { expo } = await client.lookupDeliveryRegistrations.query(
+    { expoToken: outcome.token },
+    { signal }
+  );
+  return expo;
+}
 
 async function retireExpo(
   client: DeliveryRetirementClient,
   retirement: Retirement,
-  signal: AbortSignal
+  signal: AbortSignal,
+  assertCurrent: () => void
 ) {
-  let registration = retirement.journal?.state.expo;
-  if (registration === undefined) {
-    const recorded = await readRecordedInstallationPushToken();
-    const outcome =
-      recorded === null
-        ? await getDevicePushTokenOutcome()
-        : ({ kind: 'token', token: recorded } as const);
-    if (outcome.kind === 'lookup-failed') {
-      return;
+  const { userId, journal } = retirement;
+  const versions = [...journal.expo];
+  if (retirement.lookups && journal.expoLookup === true) {
+    const observed = await lookupExpo(client, signal);
+    if (observed !== undefined) {
+      assertCurrent();
+      const found = observed === null ? [] : [observed];
+      await journalDeliveryVersions(userId, { expo: found, resolves: 'expo' });
+      versions.push(...found);
     }
-    if (outcome.kind === 'none') {
-      // Denied permission does not prove that this upgraded install never registered.
-      const registrations = await client.getMyPushTokens.query(undefined, { signal });
-      if (registrations.length > 0) {
-        return;
-      }
-    }
-    const snapshot =
-      outcome.kind === 'none'
-        ? { expo: null }
-        : await client.lookupDeliveryRegistrations.query({ expoToken: outcome.token }, { signal });
-    retirement.assertCurrent();
-    await retirement.journal?.save({ expo: snapshot.expo });
-    registration = snapshot.expo;
   }
-  if (registration !== null) {
-    retirement.assertCurrent();
+  let retired = false;
+  for (const registration of versions) {
+    assertCurrent();
+    // eslint-disable-next-line no-await-in-loop -- each journaled version retires on its own
     const { success } = await client.unregisterPushToken.mutate({ registration }, { signal });
     if (success) {
-      await retirement.journal?.save({ expo: null });
-      emitNotificationTokenUpdated('unregistered');
+      // eslint-disable-next-line no-await-in-loop -- drop exactly the version that landed
+      await settleDeliveryVersions(userId, { expo: [registration] });
+      retired = true;
     }
+  }
+  if (retired) {
+    emitNotificationTokenUpdated('unregistered');
   }
 }
 
+async function retireActivity(
+  client: DeliveryRetirementClient,
+  retirement: Retirement,
+  signal: AbortSignal,
+  assertCurrent: () => void
+) {
+  const { userId, journal } = retirement;
+  const retire = async (rows: readonly ActivityVersion[]) => {
+    assertCurrent();
+    const left = await retireActivityRegistrations(client, rows, signal);
+    await settleDeliveryVersions(userId, { activity: rows.filter(row => !left.includes(row)) });
+  };
+  if (journal.activity.length > 0) {
+    await retire(journal.activity);
+  }
+  if (!retirement.lookups || journal.activityLookup !== true) {
+    return;
+  }
+  await getGlanceableDelivery().unregisterTokens('scope', undefined, {
+    userId,
+    signal,
+    assertCurrent,
+    restoreUsing: retirement.restoreUsing,
+    async deleteTokens(tokens, dispatched) {
+      const rows = await readActivityRegistrations(client, tokens, signal);
+      assertCurrent();
+      await journalDeliveryVersions(userId, { activity: rows, resolves: 'activity' });
+      for (const row of rows) {
+        dispatched.add(row.token);
+      }
+      await retire(rows);
+    },
+  });
+}
+
+/**
+ * Retires what the account's journal entry owes: every journaled version, and
+ * when `lookups` allows, the device's current rows its lookups name. Each
+ * observed version is journaled before its retire is sent, and only the
+ * versions a retire completed leave the journal.
+ */
 export async function retireManagedDelivery(retirement: Retirement): Promise<void> {
   await withDeadline(CONTROL_PLANE_DEADLINE_MS, async signal => {
     const assertCurrent = () => {
@@ -73,34 +144,9 @@ export async function retireManagedDelivery(retirement: Retirement): Promise<voi
     const client = createDeliveryRetirementClient(token);
     const push = retirePushRegistration(async () => {
       assertCurrent();
-      await retireExpo(client, retirement, signal);
+      await retireExpo(client, retirement, signal, assertCurrent);
     });
-    const checkpoint = retirement.journal;
-    const recorded = checkpoint?.state.activity;
-    const activities =
-      recorded === undefined
-        ? getGlanceableDelivery().unregisterTokens('scope', undefined, {
-            userId: retirement.userId,
-            signal,
-            assertCurrent,
-            restoreUsing: retirement.restoreUsing,
-            async deleteTokens(tokens, dispatched) {
-              const rows = await readActivityRegistrations(client, tokens, signal);
-              assertCurrent();
-              await checkpoint?.save({ activity: rows });
-              assertCurrent();
-              for (const row of rows) {
-                dispatched.add(row.token);
-              }
-              const pending = await retireActivityRegistrations(client, rows, signal);
-              await checkpoint?.save({ activity: pending });
-            },
-          })
-        : (async () => {
-            await checkpoint?.save({
-              activity: await retireActivityRegistrations(client, recorded, signal),
-            });
-          })();
+    const activities = retireActivity(client, retirement, signal, assertCurrent);
     const [pushOutcome, activityOutcome] = await Promise.allSettled([push, activities]);
     if (pushOutcome.status === 'rejected') {
       throw pushOutcome.reason;

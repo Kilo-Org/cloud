@@ -13,10 +13,12 @@ import {
   getLiveActivityEnabled,
   getNotificationPermissionGranted,
 } from '@/lib/glanceable/live-activity-switch';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import {
   registerAndroidSessionToken,
   releaseAndroidSessionToken,
   retryAndroidSessionTokens,
+  retryUnfollowedSessionReleases,
   setAndroidSessionScope,
 } from '@/lib/glanceable/session-activity-tokens-android';
 
@@ -195,6 +197,12 @@ export function restoreFollowedSessionCards(
   setAndroidSessionScope(ctx);
   for (const sessionId of kept.keys()) {
     void registerAndroidSessionToken({ sessionId, ...ctx });
+  }
+  if (MOBILE_USES_UTS) {
+    // A release that could not authorize then (a cold notification task) retries here.
+    void retryUnfollowedSessionReleases(ctx, sessionId => followed.has(sessionId)).catch(
+      () => undefined
+    );
   }
 }
 

@@ -81,10 +81,14 @@ export async function attemptLogoutReconciliation(
   }
   lastAttemptAtMs = now;
   const epoch = currentAuthEpoch();
+  // A managed session retires only as the signed-in account, captured here
+  // before anything is queued or read and fenced to its auth epoch.
+  const managed = MOBILE_USES_UTS ? currentDeliveryOwner() : null;
+  const owner = managed?.userId === userId ? managed : null;
   // Serialize the whole read/cleanup/write attempt with scope-cleanup merges.
   // Capture auth before queueing so a later account change still fences it.
   attemptInFlight = chainSave(LOGOUT_CLEANUP_TOMBSTONE_KEY, async () => {
-    const outcome = await runReconciliation(userId, epoch);
+    const outcome = await runReconciliation(userId, epoch, owner);
     return outcome;
   });
   try {
@@ -147,7 +151,8 @@ export async function hasPendingActivityUnregister(userId: string | null): Promi
 
 async function runReconciliation(
   userId: string,
-  epoch: number
+  epoch: number,
+  owner: DeliveryOwner | null
 ): Promise<ReconciliationAttemptOutcome> {
   const stored = await readLogoutCleanupStore();
   if (stored.status === 'unreadable' || stored.status === 'unsupported') {
@@ -174,10 +179,6 @@ async function runReconciliation(
     return { kind: persisted ? 'expired-discarded' : 'expired-retained' };
   }
 
-  // A managed session retires only as the signed-in account (or, before an
-  // owner resolves, as the stored grant's account), fenced to its epoch.
-  const managed = MOBILE_USES_UTS ? currentDeliveryOwner() : null;
-  const owner = managed?.userId === userId || managed?.userId === null ? managed : null;
   const outcomes = await Promise.all(
     owned.map(async record => {
       const reconciled = await reconcileRecord(record, owner);
@@ -244,18 +245,17 @@ async function persistRecords(epoch: number, records: LogoutCleanupRecord[]): Pr
 }
 
 /**
- * Unregisters one push token. A managed session retires the row an owned
- * lookup observed and journals a row the retire left at that version, so the
- * token is owed here only while no version is known. Throws on a retryable
- * failure.
+ * Unregisters one push token. A managed session journals the row an owned
+ * lookup observed before it retires that version, so the token is owed here
+ * only while no version is journaled. Throws on a retryable failure.
  */
 async function unregisterPushToken(token: string, owner: DeliveryOwner | null): Promise<boolean> {
   if (MOBILE_USES_UTS) {
     if (owner === null) {
       throw new MobileUtsError('superseded');
     }
-    const retired = await retireOwnedPushToken(trpcClient.user, owner, token);
-    return retired;
+    await retireOwnedPushToken(trpcClient.user, owner, token);
+    return true;
   }
   await trpcClient.user.unregisterPushToken.mutate({ token });
   return true;
@@ -328,10 +328,10 @@ async function reconcileActivityUnregister(
       if (owner === null) {
         return false;
       }
-      const owed = await retireOwnedActivityTokens(trpcClient.user, owner, {
+      await retireOwnedActivityTokens(trpcClient.user, owner, {
         tokens: record.activityTokens,
       });
-      return owed.size === 0;
+      return true;
     }
     await Promise.all(
       record.activityTokens.map(async token => {

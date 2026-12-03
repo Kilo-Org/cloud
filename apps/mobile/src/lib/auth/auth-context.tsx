@@ -33,6 +33,7 @@ import {
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { pauseActivityUpserts } from '@/lib/glanceable/token-mutation-queue';
+import { openDeliveryLookups } from '@/lib/auth/delivery-journal';
 import { retireManagedDelivery } from '@/lib/auth/managed-delivery-retirement';
 import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { runLogoutCleanup, unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
@@ -330,6 +331,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
                   epoch: restore.epoch,
                   userId: session.subject.userId,
                   getToken: () => restore.store.mobileDeliveryRetirementToken(restore.epoch),
+                  lookups: true,
                 });
               }
             });
@@ -850,6 +852,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           epoch: managedEpoch,
           userId,
           getToken: () => store.mobileDeliveryRetirementToken(managedEpoch),
+          lookups: true,
         });
         setManagedAuthOwner({ kind: 'account', userId, epoch: managedEpoch });
         setCurrentDeepLinkUserId(userId);
@@ -917,16 +920,26 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (managedOwner.kind === 'account' && !ended) {
             const release = pauseActivityUpserts(signOutEpoch);
             try {
-              await retireManagedDelivery({
-                userId: managedOwner.userId,
-                getToken: () => store.mobileDeliveryRetirementToken(signOutEpoch),
-                assertCurrent: () => {
-                  if (!isCurrentAuthEpoch(signOutEpoch)) {
-                    throw new MobileUtsError('superseded');
-                  }
-                },
-                restoreUsing: () => undefined,
-              }).catch(() => undefined);
+              // The journal owes the device's rows before anything is looked
+              // up and outlives the grant revoked below, so this account's
+              // next start retries whatever the retire does not complete.
+              try {
+                const journal = await openDeliveryLookups(managedOwner.userId);
+                await retireManagedDelivery({
+                  userId: managedOwner.userId,
+                  getToken: () => store.mobileDeliveryRetirementToken(signOutEpoch),
+                  assertCurrent: () => {
+                    if (!isCurrentAuthEpoch(signOutEpoch)) {
+                      throw new MobileUtsError('superseded');
+                    }
+                  },
+                  restoreUsing: () => undefined,
+                  journal,
+                  lookups: true,
+                });
+              } catch {
+                // The journal keeps what did not complete.
+              }
               await store.retireMobileGrant();
               writeSignedOutSnapshotAndEnd();
             } finally {
@@ -1311,6 +1324,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             await resumeDeliveryCleanup({
               ...owner,
               getToken: () => store.mobileDeliveryRetirementToken(owner.epoch),
+              lookups: false,
             });
           }
         });

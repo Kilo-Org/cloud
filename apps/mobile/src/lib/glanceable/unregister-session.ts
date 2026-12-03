@@ -1,4 +1,4 @@
-import { currentDeliveryOwner, retireOwnedActivityTokens } from '@/lib/auth/delivery-versions';
+import { type DeliveryOwner, retireOwnedActivityTokens } from '@/lib/auth/delivery-versions';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
@@ -52,38 +52,35 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
 /**
  * Delete each token for the authenticated owner and drop every deleted token
  * from the given record sets. Returns the tokens whose delete failed, so the
- * caller keeps them for a later cleanup. A managed session retires the rows an
- * owned lookup observed, only `sessionId`'s rows when given, and journals a row
- * the retire left at its observed version for the next delivery cleanup.
+ * caller keeps them for a later cleanup. A managed session retires, as the
+ * `owner` its caller captured when the work started, the rows an owned lookup
+ * observed (only `sessionId`'s rows when given), journaled before the retire
+ * is sent; with no owner, or once that owner is gone, nothing is sent.
  */
 export async function deleteActivityTokens(
   tokens: readonly string[],
   records: readonly Set<string>[],
+  owner: DeliveryOwner | null,
   sessionId?: string
 ): Promise<string[]> {
   if (tokens.length === 0) {
     return [];
   }
   if (MOBILE_USES_UTS) {
-    const owner = currentDeliveryOwner();
     if (owner === null) {
       return [...tokens];
     }
-    const owed = await retireOwnedActivityTokens(trpcClient.user, owner, {
-      tokens,
-      sessionId,
-    }).catch(() => null);
-    if (owed === null) {
+    try {
+      await retireOwnedActivityTokens(trpcClient.user, owner, { tokens, sessionId });
+    } catch {
       return [...tokens];
     }
-    for (const token of tokens) {
-      if (!owed.has(token)) {
-        for (const record of records) {
-          record.delete(token);
-        }
+    for (const record of records) {
+      for (const token of tokens) {
+        record.delete(token);
       }
     }
-    return tokens.filter(token => owed.has(token));
+    return [];
   }
   const legacyToken = await readUnregisterAuthToken();
   if (legacyToken === null) {

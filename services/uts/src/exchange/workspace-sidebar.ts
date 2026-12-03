@@ -113,6 +113,7 @@ export async function handleWorkspaceSidebarGrant(
         client_id: UTS_RUNTIME_DELEGATION_ACTOR,
         scope: SIDEBAR_OPERATION_SCOPES[input.operation.type],
         sid: parent.grantId,
+        workflow_grant: true,
         act: { sub: UTS_RUNTIME_DELEGATION_ACTOR },
         req: UTS_RUNTIME_DELEGATION_ACTOR,
         target: sidebarOperationTarget(parent, input.operation),

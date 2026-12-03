@@ -53,6 +53,7 @@ import { handleTokenExchange } from '../../src/exchange/endpoint';
 import { type ExchangeWindows, newExchangeWindows } from '../../src/exchange/limits';
 import { grantsAccess } from '../../src/grants/binding';
 import { paramsOf } from '../../src/oauth/params';
+import { SignableClaimsSchema } from '../../src/keys/claims';
 import type { SignerAccess } from '../../src/token/mint';
 import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
@@ -92,16 +93,20 @@ const keyPair = await generateKeyPair('EdDSA', { extractable: true });
 const publicJwk = await exportJWK(keyPair.publicKey);
 const kid = `uts-token-05-${await calculateJwkThumbprint(publicJwk, 'sha256')}`;
 const key = UtsPublicJwkSchema.parse({ ...publicJwk, kid, alg: 'EdDSA', use: 'sig' });
-const sign: SignerAccess = async (_, claims) => ({
-  status: 'signed',
-  tokens: await Promise.all(
-    claims.map(payload =>
-      new SignJWT(payload)
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
-        .sign(keyPair.privateKey)
-    )
-  ),
-});
+// The signer's own claim admission runs first, as UtsSignerDO does.
+const sign: SignerAccess = async (_, claims) =>
+  claims.every(payload => SignableClaimsSchema.safeParse(payload).success)
+    ? {
+        status: 'signed',
+        tokens: await Promise.all(
+          claims.map(payload =>
+            new SignJWT(payload)
+              .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+              .sign(keyPair.privateKey)
+          )
+        ),
+      }
+    : { status: 'refused', reason: 'invalid_claims' };
 const cachedBundle: UtsSecrets = {
   status: 'read',
   values: { UTS_RUNTIME_DELEGATION_PEPPER: `1:${'fixture-old-pepper-'.repeat(3)}` },

@@ -218,7 +218,16 @@ async function userSeal(sessionId: string, authorizationId: string): Promise<str
   );
 }
 
-async function launchBot(flag = true) {
+type BotRegistration = {
+  /** The registration sets the bot runtime flag. */
+  flag?: boolean;
+  /** The registration carries a user's sealed runtime authorization. */
+  seal?: boolean;
+  /** What the session stores before it registers. */
+  reservation?: 'match' | 'none' | 'mismatch';
+};
+
+async function launchBot({ flag = true, seal = false, reservation = 'match' }: BotRegistration = {}) {
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const sandboxId = await generateSandboxId(sessionId);
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
@@ -227,14 +236,14 @@ async function launchBot(flag = true) {
   const authorizationId = crypto.randomUUID();
   const kiloToken = `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(
     JSON.stringify({
-      ...(flag ? {} : { runtimeAuthorization: { id: authorizationId } }),
+      ...(seal ? { runtimeAuthorization: { id: authorizationId } } : {}),
       aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
       exp: now + 30 * 60,
     })
   )}.sig`;
   const stub = sessions.getByName(sessionDoName(GRANT_OWNER, sessionId));
   const peer = new FakeSandboxPeer();
-  await runInDurableObject(stub, async (instance, state) => {
+  const registered = await runInDurableObject(stub, async (instance, state) => {
     Object.assign(instance.env, {
       NEXTAUTH_SECRET: SECRET,
       ENVIRONMENT: 'development',
@@ -249,7 +258,7 @@ async function launchBot(flag = true) {
     });
     instance.sandboxPeerFor = () => peer;
     Reflect.set(instance, 'sandboxPeer', () => peer);
-    await state.storage.put('bot_runtime_reservation', {
+    if (reservation !== 'none') await state.storage.put('bot_runtime_reservation', {
       binding: {
         grantId: crypto.randomUUID(),
         subject: GRANT_OWNER,
@@ -260,17 +269,16 @@ async function launchBot(flag = true) {
       sessionId,
       deadline: now + 86_400,
       kiloSessionId,
-      initialMessageId,
+      initialMessageId: reservation === 'mismatch' ? 'msg_0123456789abAbCdEfGhIjKlMn' : initialMessageId,
       intentFingerprint: 'a'.repeat(64),
     });
-    await state.storage.put('bot_runtime_lease', {
+    if (reservation !== 'none') await state.storage.put('bot_runtime_lease', {
       delegationId: crypto.randomUUID(),
       token: kiloToken,
       expiresAt: now + 30 * 60,
       state: 'active',
     });
-    await expect(
-      instance.registerSessionFromMetadata(
+    return instance.registerSessionFromMetadata(
         {
           metadata: parseSessionMetadata({
             metadataSchemaVersion: 2,
@@ -296,8 +304,7 @@ async function launchBot(flag = true) {
             lifecycle: { version: 1, timestamp: 1 },
           }),
           sandboxSelection: { provider: 'cloudflare-containers' },
-          // Without the flag the registration is a user's and carries its sealed authorization.
-          ...(flag ? {} : { runtimeAuthorizationSeal: await userSeal(sessionId, authorizationId) }),
+          ...(seal ? { runtimeAuthorizationSeal: await userSeal(sessionId, authorizationId) } : {}),
         },
         {
           sessionId: kiloSessionId,
@@ -306,11 +313,9 @@ async function launchBot(flag = true) {
           organizationId: GRANT_ORG,
           createdOnPlatform: 'slack',
         }
-      )
-    ).resolves.toEqual({ success: true });
+      );
   });
-  await becomeCurrent(stub, ATTEMPT.attemptId);
-  return { stub, peer, kiloToken };
+  return { stub, peer, kiloToken, registered };
 }
 
 /**
@@ -1310,48 +1315,70 @@ describe('C5 sandbox grant through the Session DO', () => {
       Object.assign(env, { RUNTIME_HANDLE_ISSUER: 'legacy' });
     });
 
-    it.each([true, false])(
-      'serves a reserved bot runtime its lease-backed handle through verified use (flag %s)',
-      async flag => {
-        const { stub, peer, kiloToken } = await launchBot(flag);
-        const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
-        if (typeof handle !== 'string') throw new Error('expected the bot handle');
-        expect(isUtsRuntimeHandle(handle)).toBe(false);
-        // The bot reserves no sandbox grant.
-        const grant = await runInDurableObject(stub, (_instance, state) =>
-          state.storage.get(UTS_SANDBOX_GRANT_KEY)
-        );
-        expect((grant as GrantState | undefined)?.current ?? null).toBeNull();
-
-        // Ingress verifies it, reads its expiry, and the session serves its gateway from the lease.
-        const verifierEnv = await runInDurableObject(stub, instance => instance.env);
-        expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toMatchObject({
-          userId: GRANT_OWNER,
-        });
-        expect(
-          await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)
-        ).toBeGreaterThan(Date.now());
-        peer.runtimeCredentialProxyFence = fence('alloc_bot');
-        const served = await stub.resolveRuntimeCredentialProxyGrant(
-          handle,
-          undefined,
-          'kilo-gateway'
-        );
-        expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
-        // A replay at the same fence reuses the handle.
-        expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(
-          handle
-        );
-      }
-    );
-
-    it('takes the bot flag with no stored reservation as no bot', async () => {
-      const { stub } = await launchBot();
-      await runInDurableObject(stub, async (_instance, state) => {
-        await state.storage.delete('bot_runtime_reservation');
-      });
+    it('serves a reserved bot runtime its lease-backed handle until Stop and Delete', async () => {
+      const { stub, peer, kiloToken, registered } = await launchBot();
+      expect(registered).toEqual({ success: true });
+      await becomeCurrent(stub, ATTEMPT.attemptId);
       const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
-      expect(typeof handle).not.toBe('string');
+      if (typeof handle !== 'string') throw new Error('expected the bot handle');
+      expect(isUtsRuntimeHandle(handle)).toBe(false);
+      // The bot reserves no sandbox grant.
+      const grant = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.get(UTS_SANDBOX_GRANT_KEY)
+      );
+      expect((grant as GrantState | undefined)?.current ?? null).toBeNull();
+
+      // Ingress verifies it, reads its expiry, and the session serves its gateway from the lease.
+      const verifierEnv = await runInDurableObject(stub, instance => instance.env);
+      expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toMatchObject({
+        userId: GRANT_OWNER,
+      });
+      expect(await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)).toBeGreaterThan(
+        Date.now()
+      );
+      peer.runtimeCredentialProxyFence = fence('alloc_bot');
+      const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
+      expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
+      // A replay at the same fence reuses the handle.
+      expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(handle);
+
+      // Stop revokes the bot's delegation at UTS; the handle then serves nothing.
+      const realFetch = globalThis.fetch;
+      const revokes: string[] = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url === `${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`) {
+          revokes.push(String(init?.body));
+          return new Response(null, { status: 204 });
+        }
+        return realFetch(input, init);
+      });
+      await expect(stub.stop()).resolves.not.toHaveProperty('state');
+      expect(revokes).toHaveLength(1);
+      await expect(
+        stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
+      ).resolves.toBeNull();
+      expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).not.toBe(
+        handle
+      );
+      await expect(stub.deleteSession()).resolves.toBe('deleted');
+      await expect(
+        stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
+      ).resolves.toBeNull();
+    });
+
+    it.each([
+      { case: 'no flag with a user seal', flag: false, seal: true, reservation: 'match' },
+      { case: 'no flag and no seal', flag: false, seal: false, reservation: 'match' },
+      { case: 'the flag with a user seal', flag: true, seal: true, reservation: 'match' },
+      { case: 'the flag with no stored reservation', flag: true, seal: false, reservation: 'none' },
+      { case: 'the flag with another reservation', flag: true, seal: false, reservation: 'mismatch' },
+    ] as const)('refuses a registration with $case', async ({ flag, seal, reservation }) => {
+      const { stub, registered } = await launchBot({ flag, seal, reservation });
+      expect(registered).toMatchObject({ success: false });
+      await expect(
+        stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)
+      ).resolves.not.toEqual(expect.any(String));
     });
 
     it('refuses a user runtime a handle without its sandbox grant', async () => {
@@ -1397,19 +1424,6 @@ describe('C5 sandbox grant through the Session DO', () => {
           Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'legacy' });
         });
       }
-    });
-
-    it('takes the bot flag without its matching reservation as no bot', async () => {
-      const { stub } = await launchBot();
-      await runInDurableObject(stub, async (_instance, state) => {
-        const saved = await state.storage.get<Record<string, unknown>>('bot_runtime_reservation');
-        await state.storage.put('bot_runtime_reservation', {
-          ...saved,
-          initialMessageId: 'msg_0123456789abAbCdEfGhIjKlMn',
-        });
-      });
-      const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT);
-      expect(typeof handle).not.toBe('string');
     });
   });
 });

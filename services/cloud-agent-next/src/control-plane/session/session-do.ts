@@ -1694,6 +1694,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         if (outcome.status !== 'ready') {
           return createFailure('BAD_REQUEST', 'Bot session ownership was not accepted');
         }
+      } else if (await this.botRuntime.hasReservation()) {
+        // A stored bot reservation makes this session a bot runtime's: only the bot's own
+        // registration, with no user seal, may claim it.
+        return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
       }
       // Finish seeding before metadata can make a registration retry return success.
       if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);

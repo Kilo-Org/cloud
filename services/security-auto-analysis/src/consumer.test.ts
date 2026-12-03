@@ -239,7 +239,6 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       fetchedAt: '2026-11-28T00:00:00.000Z',
       secrets: {
         NEXTAUTH_SECRET: { value: 'next-auth-secret', version: 1 },
-        INTERNAL_API_SECRET: { value: 'internal-api-secret', version: 1 },
         CALLBACK_TOKEN_SECRET: { value: 'callback-token-secret', version: 1 },
       },
       missing: [],
@@ -253,7 +252,6 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         ENVIRONMENT: 'production',
         STS: { getBundle },
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
-        INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
           getTokenForRepositoryId,
@@ -265,7 +263,6 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
       expect.objectContaining({
         nextAuthSecret: 'next-auth-secret',
-        internalApiSecret: 'internal-api-secret',
         callbackTokenSecret: 'callback-token-secret',
         lifecycleClaim: {
           source: 'scheduled',

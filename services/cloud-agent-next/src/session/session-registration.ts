@@ -250,6 +250,7 @@ function unsupportedEgressMessage(
 
 export type SessionRegistrationContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
+  sidebarAdmission?: string;
   env: Env;
   /** The invocation's context, for a secret read's bundle revalidation. */
   executionCtx?: SecretsExecutionContext;
@@ -1884,9 +1885,11 @@ async function registerControlPlaneSession(
   return invoke(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
     stub =>
-      botOwnership === undefined
-        ? stub.registerSessionFromMetadata(input)
-        : stub.registerSessionFromMetadata(input, botOwnership)
+      ctx.sidebarAdmission !== undefined
+        ? stub.registerSessionFromMetadata(input, botOwnership, ctx.sidebarAdmission)
+        : botOwnership === undefined
+          ? stub.registerSessionFromMetadata(input)
+          : stub.registerSessionFromMetadata(input, botOwnership)
   );
 }
 
@@ -1999,7 +2002,8 @@ async function admitInitialTurn(
   return createWithInitialAdmissionReplay(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
     v2Input,
-    ctx.signal
+    ctx.signal,
+    ctx.sidebarAdmission
   );
 }
 

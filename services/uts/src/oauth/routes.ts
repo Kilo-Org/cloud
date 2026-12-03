@@ -18,7 +18,7 @@ import {
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
 import { legacyBridgeKeys, webClientKeys } from '../bff/client-auth';
-import { type WebClientDeps, noSsoAuthority } from '../bff/deps';
+import { type WebClientDeps, noSsoAuthority, workspaceAdmissionScopes } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
 import { handleBrowserSessionRequest } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
@@ -211,7 +211,7 @@ export function oauthService(
 ): OAuthService {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return binding;
-  const { scopes } = options;
+  const scopes = workspaceAdmissionScopes(options.scopes, env);
   const signer = options.signer ?? signerAccess(env, config);
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx);
   const signInStore = signInAccess(binding.connectionString, ctx);

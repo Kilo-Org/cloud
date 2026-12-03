@@ -32,7 +32,11 @@ import {
   legacyBridgeKeys,
   webClientKeys,
 } from '../../src/bff/client-auth';
-import type { LegacySsoAuthority, WebClientDeps } from '../../src/bff/deps';
+import {
+  type LegacySsoAuthority,
+  type WebClientDeps,
+  workspaceAdmissionScopes,
+} from '../../src/bff/deps';
 import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bff/store';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
@@ -1242,6 +1246,64 @@ describe('browser-session API', () => {
     expect(await errorOf(response)).toBe('access_denied');
     expect(sessions.calls).toHaveLength(1);
   });
+
+  it.each([
+    [
+      'cloud-agent-next:worktrees.chat.create',
+      'UTS_WORKTREE_RUNTIME_GRANTS',
+      'UTS_WORKSPACE_SIDEBAR_GRANTS',
+    ],
+    [
+      'cloud-agent-next:workspaces.parent.register',
+      'UTS_WORKSPACE_SIDEBAR_GRANTS',
+      'UTS_WORKTREE_RUNTIME_GRANTS',
+    ],
+  ] as const)(
+    'mints %s only with its selector on, leaving organization membership to the statement',
+    async (scope, paired, opposite) => {
+      const resource = 'http://localhost:8794';
+      const off = fakeSessions();
+      const disabled = await call(
+        formRequest(path('token'), await fields('token', { scope, resource })),
+        webDeps(off, {
+          scopes: workspaceAdmissionScopes(testScopes, { [opposite]: 'on' }),
+        })
+      );
+      expect(disabled.status).toBe(400);
+      expect(await errorOf(disabled)).toBe('invalid_scope');
+      expect(off.calls).toEqual([]);
+
+      const personal = fakeSessions({
+        mint: async () => ({
+          ...minted([scope]),
+          outcome: 'issued',
+          sessionId: SESSION_ID,
+          sessionDeadline: session().idleExpiresAt,
+        }),
+      });
+      const ok = await call(
+        formRequest(
+          path('token'),
+          await fields('token', { scope, resource, include_session_deadline: 'true' })
+        ),
+        webDeps(personal, { scopes: workspaceAdmissionScopes(testScopes, { [paired]: 'on' }) })
+      );
+      expect(ok.status).toBe(200);
+      const token = decodeJwt(BrowserSessionTokenSchema.parse(await ok.json()).access_token);
+      expect(token).toMatchObject({ scope, sid: SESSION_ID });
+      expect(token.org).toBeUndefined();
+      expect(personal.calls.map(entry => entry.input)).toMatchObject([{ scope, orgId: null }]);
+
+      const org = crypto.randomUUID();
+      const outsider = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
+      const refused = await call(
+        formRequest(path('token'), await fields('token', { scope, resource, org })),
+        webDeps(outsider, { scopes: workspaceAdmissionScopes(testScopes, { [paired]: 'on' }) })
+      );
+      expect(refused.status).toBe(403);
+      expect(outsider.calls.map(entry => entry.input)).toMatchObject([{ scope, orgId: org }]);
+    }
+  );
 
   it('answers a step-up scope without a recent passkey with the RFC 9470 challenge', async () => {
     const sessions = fakeSessions({ mint: async () => ({ outcome: 'step_up_required' }) });

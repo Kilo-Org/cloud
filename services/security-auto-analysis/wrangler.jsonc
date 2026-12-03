@@ -149,10 +149,8 @@
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
     },
-    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
-    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // security-auto-analysis.yaml grants INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and
-    // NEXTAUTH_SECRET. Production reads its runtime secrets only here; `env.dev` binds no STS.
+    // The production broker serves the runtime secret bundle and the scoped Cloud Agent
+    // preparation token. The local stack injects its own loopback broker for `env.dev`.
     {
       "binding": "STS",
       "service": "sts",

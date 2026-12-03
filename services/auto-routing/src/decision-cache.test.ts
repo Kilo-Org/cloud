@@ -10,11 +10,13 @@ import {
 import { MirrorPayloadSchema } from '@kilocode/auto-routing-contracts';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { buildClassifierUsage } from './classifier-usage';
+import { stsBinding } from './test-support/sts-bundle';
 
 const fetchMock = vi.fn<typeof fetch>();
 const writerEnv = {
   KILO_WEB_API_BASE_URL: 'https://web.example.test',
   INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
+  STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
 };
 
 async function classifierUsage() {

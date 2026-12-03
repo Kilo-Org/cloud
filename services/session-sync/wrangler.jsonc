@@ -36,7 +36,6 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://session-sync.kiloapps.io",
     "USER_TENANT_SESSIONS": "10000",

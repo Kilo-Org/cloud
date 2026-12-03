@@ -163,6 +163,23 @@ beforeEach(() => {
 });
 
 describe('scoped personal message result over the real Worker HTTP route', () => {
+  it('does not replay after the HTTP request aborts', async () => {
+    const controller = new AbortController();
+    getMessageResultStub.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error('Durable Object reset because its code was updated.');
+    });
+    const req = new Request(
+      request(await mintScoped(), { cloudAgentSessionId: sessionId, messageId }),
+      {
+        signal: controller.signal,
+      }
+    );
+    const res = await (await app()).fetch(req, await env());
+    expect(res.status).toBe(503);
+    expect(getMessageResultStub).toHaveBeenCalledOnce();
+  });
+
   it('returns a safe 503 when a confirmed transient failure persists', async () => {
     const failure = new Error('internal error; reference = example');
     getMessageResultStub.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);

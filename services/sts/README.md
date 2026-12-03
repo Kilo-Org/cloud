@@ -667,17 +667,19 @@ workload check, so a grant alone opens no route to another caller.
 for production and its custom staging target. Only production holds `uts-feed:revocation.read`,
 `bouncer:decide` and `bouncer:usage.write`. The gateway sends no signup call.
 
-`web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle only when the deployment's
-`SECRETS_SOURCE` is `sts` (`packages/web-shared/src/lib/sts-secret-reader.ts`), from
-`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The grant
-applies to each project's production and custom staging targets.
+`web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle
+(`packages/web-shared/src/lib/sts-secret-reader.ts`), from
+`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The runtime
+reader enrolls it on each project's exact production target only; the custom staging target keeps
+its environment values.
 
 `web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
 primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
 `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
 `packages/web-shared/src/lib/read-replicas.ts` that `packages/web-shared/src/lib/drizzle.ts`
-connects with. Production and each project's custom staging target grant them for reads under
-`SECRETS_SOURCE=sts`. A granted name that comes back `missing` is a configuration error for the
+connects with. Production grants them for reads; the runtime reader enrolls them on the exact
+production target only, and staging keeps its environment values. A
+granted name that comes back `missing` is a configuration error for the
 reader to report: a missing EU replica never routes EU reads to the primary. No other workload
 holds them: Workers reach the database through their Hyperdrive bindings.
 
@@ -1830,14 +1832,16 @@ window-checked. The caller's own run attempt never counts against `maxActive` or
 Decided by Igor 2026-11-27 (W5): this reads the design's §3 limits per run for these policies.
 
 **Kilo-Org/cloud's own deploys** (repository id `1145038391`, owner id `201822503`, each workflow
-pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE_STAGING` decides the
-`deploy-workers.yml` jobs whose target environment is `staging`, and
-`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones. Each falls back to the repo-wide
-`DEPLOY_TOKEN_SOURCE` while unset. The Cloud Agent runtime publisher and the catalog index select
-independently through `DEPLOY_TOKEN_SOURCE_RUNTIME` and `DEPLOY_TOKEN_SOURCE_CATALOG`, with no
-repo-wide fallback.
-`sts` runs each deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or
-`secret` keeps the stored-secret jobs as the rollback.
+pinned to `@refs/heads/main`). For manual and matrix Worker deploys,
+`DEPLOY_TOKEN_SOURCE_STAGING` and `DEPLOY_TOKEN_SOURCE_PRODUCTION` select the credential for
+their respective environments, falling back to `DEPLOY_TOKEN_SOURCE` if unset. `sts` selects
+the STS job; unset or `secret` selects the stored-secret job. The Cloud Agent runtime publisher
+and catalog index still select independently through `DEPLOY_TOKEN_SOURCE_RUNTIME` and
+`DEPLOY_TOKEN_SOURCE_CATALOG`, with no repo-wide fallback.
+
+The ordered Session Ingest → Cloud Agent and UTS → UTS Feed jobs always use STS. They fail
+closed if STS cannot supply a deploy token. Rolling back those jobs requires reverting the
+workflow; changing a credential selector does not affect them.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|

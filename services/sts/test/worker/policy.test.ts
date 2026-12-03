@@ -16,10 +16,7 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { loadPolicies } from '../../src/policy/load';
 import { policyFor, policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
-import {
-  WEB_CUSTOM_STAGING_SECRET_NAMES,
-  WEB_PRODUCTION_SECRET_NAMES,
-} from '../../../../apps/web/src/production-secret-names';
+import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -69,7 +66,9 @@ const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
 const WEB_CUSTOM_STAGING_SECRETS = [
   ...APP_SECRETS,
   'UTS_KILO_WEB_CLIENT_KEY',
-  ...WEB_CUSTOM_STAGING_SECRET_NAMES,
+  'UTS_BROWSER_COHORT_KEY',
+  'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
+  'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
 ];
 /** Staging STS serves the union of its Vercel targets; only the custom target grants the cohort key. */
 const WEB_STAGING_SECRETS = WEB_CUSTOM_STAGING_SECRETS;
@@ -1664,6 +1663,22 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
+    'git-token-service:github-user-authorizations.disconnect':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:github-user-authorizations.token':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:gitlab-credentials.resolve':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.repositories.read':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.workspace-access-token':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.pull-request.read':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.webhooks.ensure':
+      'receiver contract only; the Web grant is separate',
+    'git-token-service:bitbucket.webhooks.delete':
+      'receiver contract only; the Web grant is separate',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {

@@ -30,6 +30,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
@@ -778,12 +779,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     r2References?: Record<string, string>,
     expectedOrganizationId?: string | null
   ): Promise<IngestResult> {
-    const deletedRow = this.db
-      .select({ value: ingestMeta.value })
-      .from(ingestMeta)
-      .where(eq(ingestMeta.key, 'deleted'))
-      .get();
-    if (deletedRow?.value === 'true') {
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
       // Clean up any R2 blobs the caller uploaded for this now-deleted session
       if (r2References && expectedOrganizationId === undefined) {
         const keys = Object.values(r2References);
@@ -2304,7 +2300,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (maxBytes !== undefined && body instanceof Uint8Array && body.byteLength > maxBytes) {
       return 'too_large';
     }
-    if (this.isDeleted()) {
+    if ((await this.isRetired(params.kiloUserId, params.sessionId)) || this.isDeleted()) {
       await cancelBody();
       return false;
     }
@@ -2463,7 +2459,18 @@ export class SessionIngestDO extends DurableObject<Env> {
     await this.clearSessionData({ kiloUserId, sessionId });
   }
 
-  async clear(): Promise<void> {
+  private async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
+    if (this.isDeleted()) return true;
+    if (!(await readCommittedSessionRetirement(this.env, kiloUserId, sessionId))) return false;
+    writeIngestMetaValue(this.db, 'deleted', 'true');
+    return true;
+  }
+
+  async clear(identity?: { kiloUserId: string; sessionId: string }): Promise<void> {
+    if (identity) {
+      await this.clearSessionData(identity);
+      return;
+    }
     const meta = this.db
       .select()
       .from(ingestMeta)
@@ -2532,7 +2539,34 @@ export class SessionIngestDO extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
   }
 
-  private async wipeStorage(): Promise<void> {
+  async stageCloneR2Object(
+    kiloUserId: string,
+    sessionId: string,
+    key: string,
+    body: string
+  ): Promise<boolean> {
+    const name = `${kiloUserId}/${sessionId}`;
+    if (
+      !key.startsWith(`items/${name}/clone/`) ||
+      (this.ctx.id.name && this.ctx.id.name !== name)
+    ) {
+      throw new Error('Session R2 identity conflict');
+    }
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) return false;
+    const write = this.env.SESSION_INGEST_R2.put(key, body);
+    this.activeR2Writes.add(write);
+    try {
+      await write;
+      return !this.isDeleted();
+    } finally {
+      this.activeR2Writes.delete(write);
+    }
+  }
+
+  private async wipeStorage(kiloUserId: string, sessionId: string): Promise<void> {
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     // Capture the R2 keys first (synchronous SQLite). The SQLite wipe below must
     // never be separated from this key read by an R2 await: an R2 await opens the
     // Durable Object input gate, so a same-destination stageCloneBatch could commit
@@ -2544,13 +2578,12 @@ export class SessionIngestDO extends DurableObject<Env> {
       .all();
     const r2Keys = r2Rows.map(r => r.item_data_r2_key).filter((k): k is string => k !== null);
 
-    await this.ctx.storage.deleteAlarm();
-    if (this.isDeleted()) throw new Error('Session deleted');
     this.ctx.storage.transactionSync(() => {
       this.db.delete(ingestItems).run();
       this.db.delete(agentNotificationDispatch).run();
       this.db.delete(ingestMeta).run();
     });
+    await this.ctx.storage.deleteAlarm();
 
     // Delete the captured R2 objects last, after the SQLite wipe is complete.
     if (r2Keys.length > 0) {
@@ -2685,8 +2718,13 @@ export class SessionIngestDO extends DurableObject<Env> {
    * same rows and rewrites the same meta. A different stored source, destination,
    * or message cut is rejected without mutation.
    */
-  stageCloneBatch(params: StageCloneBatchParams): StageCloneBatchResult {
-    if (this.isDeleted()) throw new Error('Session deleted');
+  async stageCloneBatch(
+    kiloUserId: string,
+    params: StageCloneBatchParams
+  ): Promise<StageCloneBatchResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind === 'complete') {
@@ -2815,7 +2853,13 @@ export class SessionIngestDO extends DurableObject<Env> {
    * Idempotent for the same stage identity; a stage of another source,
    * destination, or cut is reported as a mismatch without mutation.
    */
-  stageCloneVerification(params: StageCloneVerificationParams): StageCloneVerificationResult {
+  async stageCloneVerification(
+    kiloUserId: string,
+    params: StageCloneVerificationParams
+  ): Promise<StageCloneVerificationResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind !== 'in_progress' || !isSameCloneStage(stage, params)) {
@@ -2838,7 +2882,13 @@ export class SessionIngestDO extends DurableObject<Env> {
     return { status: 'staged' };
   }
 
-  finalizeCloneStage(params: FinalizeCloneStageParams): FinalizeCloneStageResult {
+  async finalizeCloneStage(
+    kiloUserId: string,
+    params: FinalizeCloneStageParams
+  ): Promise<FinalizeCloneStageResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind === 'empty') {
@@ -2883,9 +2933,8 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   /** Delete every staged row, any R2 objects the stage wrote, and the clone state markers. */
-  async resetCloneStage(): Promise<void> {
-    if (this.isDeleted()) throw new Error('Session deleted');
-    await this.wipeStorage();
+  async resetCloneStage(kiloUserId: string, sessionId: string): Promise<void> {
+    await this.wipeStorage(kiloUserId, sessionId);
   }
 }
 

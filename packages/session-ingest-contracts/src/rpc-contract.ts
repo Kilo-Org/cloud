@@ -397,6 +397,12 @@ export const WORKSPACE_DELETING = 'workspace_deleting';
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */
 export const WORKSPACE_IDENTITY_CONFLICT = 'workspace_identity_conflict';
+export const PERSONAL_SESSION_TENANT_CONFLICT = 'personal_session_tenant_conflict';
+/**
+ * Stable retryable conflict returned when a personal session delete lost two
+ * write-write races; the caller may retry the same request.
+ */
+export const SESSION_DELETE_RETRY = 'session_delete_retry';
 
 export const deleteHostedWorkspaceSessionSchema = z
   .object({
@@ -404,6 +410,7 @@ export const deleteHostedWorkspaceSessionSchema = z
     workspaceId: cloudAgentWorktreeIdSchema,
     sessionId: sessionIdSchema,
     cloudAgentSessionId: cloudAgentSessionIdSchema,
+    requirePersonalSubtree: z.literal(true).optional(),
   })
   .strict();
 export type DeleteHostedWorkspaceSessionParams = z.input<typeof deleteHostedWorkspaceSessionSchema>;
@@ -424,6 +431,12 @@ export const assertHostedWorkspaceSessionDeletableSchema = z
 export type AssertHostedWorkspaceSessionDeletableParams = z.input<
   typeof assertHostedWorkspaceSessionDeletableSchema
 >;
+
+export const managedPersonalSessionDeleteSchema =
+  assertHostedWorkspaceSessionDeletableSchema.extend({
+    generation: z.uuid().nullable(),
+  });
+export type ManagedPersonalSessionDeleteParams = z.input<typeof managedPersonalSessionDeleteSchema>;
 
 export type AssertHostedWorkspaceSessionDeletableResult = {
   /** The workspace whose final-root invariant was checked, if any. */
@@ -1609,6 +1622,15 @@ export type SessionIngestRpcMethods = {
   assertHostedWorkspaceSessionDeletable: (
     params: AssertHostedWorkspaceSessionDeletableParams
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
+  prepareManagedPersonalSessionDelete: (
+    params: ManagedPersonalSessionDeleteParams
+  ) => Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>>;
+  confirmManagedPersonalSessionTeardown: (
+    params: ManagedPersonalSessionDeleteParams
+  ) => Promise<void>;
+  eraseManagedPersonalSession: (
+    params: AssertHostedWorkspaceSessionDeletableParams
+  ) => Promise<void>;
   resolveCloudAgentRootSessionForKiloSession: (
     params: ResolveCloudAgentRootSessionForKiloSessionParams
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;

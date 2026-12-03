@@ -34,9 +34,15 @@ The dismiss consumer is isolated from scheduled sync occupancy. The sync consume
 
 ## Secrets source
 
-The two internal routes check `x-internal-api-key` against `INTERNAL_API_SECRET`. The hourly notification sweep (`15 * * * *`) sends the same secret as `X-Internal-Secret` when dispatch is enabled and `WEB_INTERNAL_AUTH` is unset or `legacy`; under `sts` it sends a `web:security-notifications.dispatch` service token instead and reads no secret. `SECRETS_SOURCE` selects where both secret reads go (`src/secrets.ts`):
+The two internal command routes require scoped STS tokens from Web. The hourly notification sweep
+(`15 * * * *`) is independent: it sends `INTERNAL_API_SECRET` as `X-Internal-Secret` when dispatch
+is enabled and `WEB_INTERNAL_AUTH` is unset or `legacy`; under `sts` it sends a
+`web:security-notifications.dispatch` token instead and reads no secret. `SECRETS_SOURCE` selects
+where the sweep's shared key comes from (`src/secrets.ts`):
 
 - `secrets-store` (default, also when unset): the `INTERNAL_API_SECRET` Secrets Store binding, as before.
-- `sts`: the production STS bundle over the `STS` binding (`props.caller` `cloudflare-security-sync`). It never falls back to the Secrets Store. A keyless request reads no bundle. An ingress route's bundle read is bounded at 5 s, inside the web caller's 8 s whole-call budget, and answers the same refusal when it expires; the read keeps running and warms the isolate's bundle cache for later requests. A failed read answers a route with a generic `503` (`Retry-After: 30`, body `{"success":false,"error":"Internal key unavailable"}`) before the body is read, and skips that tick's dispatch in the sweep. Both log a fixed event with a fixed reason only. The read needs `services/sts/policy/cloudflare-security-sync.yaml` to grant `INTERNAL_API_SECRET`, resolved from `/shared`.
+- `sts`: the production STS bundle over the `STS` binding (`props.caller` `cloudflare-security-sync`).
+  It never falls back to the Secrets Store. A failed read skips that sweep's dispatch.
 
-Any other value refuses every read: the routes answer the same `503` and the sweep skips dispatch. Only the production block binds STS; `env.dev` keeps the Secrets Store source. Production sets `sts`; a rollback is this one variable back to `secrets-store` for this Worker alone, with the `INTERNAL_API_SECRET` binding left bound.
+Only production binds STS. `env.dev` keeps its own Secrets Store source for notifications.
+Changing this source does not change the command receiver's authentication.

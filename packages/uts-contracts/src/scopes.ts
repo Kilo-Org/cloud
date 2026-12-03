@@ -18,6 +18,9 @@ export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
 export const THIRD_PARTY_CLIENTS = 'third_party';
 
+/** The scoped browser permission to delete the caller's own personal session tree. */
+export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-personal';
+
 /** The roles of an organization membership (`uts.org_role`). */
 export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
 export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
@@ -383,6 +386,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
+  // Deleting the caller's own personal session tree: the web app and the CLI.
+  [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
+    requiresSession: true,
+  }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
@@ -426,6 +433,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // Deletes one personal hosted workspace session and its owned descendants. The mint names no
+  // organization, and the Worker refuses an organization session before any teardown.
+  'cloud-agent-next:hosted-workspace-sessions.delete-personal': firstPartyScope(
+    'cloud-agent-next',
+    [BFF],
+    { requiresSession: true }
+  ),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

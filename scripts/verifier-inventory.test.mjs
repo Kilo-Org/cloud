@@ -140,6 +140,7 @@ const SURFACES = [
     dir: 'services/session-sync',
     evidence: [
       ['services/session-sync/src/auth.ts', 'helper-call'],
+      // The erase route admits only scoped STS tokens.
       ['services/session-sync/src/internal.ts', 'primitive'],
     ],
   },
@@ -198,11 +199,13 @@ const SURFACES = [
   {
     entry: 'services/model-eval-ingest',
     dir: 'services/model-eval-ingest',
+    // The sync route calls the strict STS receiver.
     evidence: [['services/model-eval-ingest/src/index.ts', 'primitive']],
   },
   {
     entry: 'services/security-sync',
     dir: 'services/security-sync',
+    // Both Web control routes use the strict STS receiver.
     evidence: [['services/security-sync/src/index.ts', 'primitive']],
   },
   {
@@ -384,6 +387,11 @@ const EXCEPTIONS = {
   'packages/worker-utils/src/callback-token.ts': {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
+  },
+  'packages/worker-utils/src/git-token-assertion.ts': {
+    reason: 'The shared proof format signs in Web and verifies only at the Git Token receiver.',
+    signals: { 'helper-call': 1, primitive: 1, 'auth-library-import': 1 },
+    pins: ['export async function verifyGitUserAssertion(', "algorithms: ['EdDSA']"],
   },
   'packages/worker-utils/src/export-dispatch-target.ts': {
     reason:

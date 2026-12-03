@@ -43,7 +43,9 @@ export type TransactionalWipeInput = {
   locatorKey: string;
   generationKey: string;
   generation: number;
-  locator: unknown;
+  locator: WipeLocator | null;
+  retainKey?: (key: string) => boolean;
+  writeReceipt?: () => void;
   /** Deletes the application tables through Drizzle (synchronous `.run()`). */
   deleteApplicationTables: () => void;
 };
@@ -56,14 +58,20 @@ export type TransactionalWipeInput = {
  */
 export function runTransactionalWipe(input: TransactionalWipeInput): void {
   input.storage.transactionSync(() => {
-    input.storage.kv.put(input.locatorKey, input.locator);
+    if (input.locator !== null) input.storage.kv.put(input.locatorKey, input.locator);
     input.deleteApplicationTables();
     const keys: string[] = [];
     for (const [key] of input.storage.kv.list()) keys.push(key);
     for (const key of keys) {
-      if (key === input.locatorKey || key === input.generationKey) continue;
+      if (
+        (key === input.locatorKey && input.locator !== null) ||
+        key === input.generationKey ||
+        input.retainKey?.(key)
+      )
+        continue;
       input.storage.kv.delete(key);
     }
     input.storage.kv.put(input.generationKey, input.generation);
+    input.writeReceipt?.();
   });
 }

@@ -2903,8 +2903,15 @@
     {
       "idx": 414,
       "version": "7",
-      "when": 1796268462399,
-      "tag": "0414_security_finding_provider_repository_id",
+      "when": 1796262177915,
+      "tag": "0414_session_retirements",
+      "breakpoints": true
+    },
+    {
+      "idx": 415,
+      "version": "7",
+      "when": 1796267455230,
+      "tag": "0415_legacy_device_auth_issuance",
       "breakpoints": true
     }
   ]

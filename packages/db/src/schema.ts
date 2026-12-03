@@ -13842,6 +13842,7 @@ export const uts_account_import_checkpoint = web_uts_import_schema.table(
     mode: text({ enum: ['dry-run', 'canary', 'all'] }).notNull(),
     scan: text().notNull(),
     cursor: integer(),
+    high_water: integer(),
     finished: boolean().notNull().default(false),
     candidate_count: bigint({ mode: 'number' }).notNull().default(0),
     eligible_count: bigint({ mode: 'number' }).notNull().default(0),

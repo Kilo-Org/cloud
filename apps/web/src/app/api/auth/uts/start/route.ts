@@ -9,11 +9,9 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
-import type { BrowserCohortKeyring } from '@kilocode/web-shared/lib/uts-bff/web-browser-cohort-key';
 import {
   browserReservationIsLive,
   createBrowserBinding,
-  createLegacyBrowserBinding,
   isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,

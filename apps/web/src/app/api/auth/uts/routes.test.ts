@@ -19,11 +19,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
 
 import { createHash, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import {
-  kilocode_users,
-  web_browser_authorities,
-  web_browser_continuations,
-} from '@kilocode/db/schema';
+import { kilocode_users, web_browser_authorities } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { cookies } from 'next/headers';
@@ -34,7 +30,6 @@ import { encode } from 'next-auth/jwt';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
-  cleanupExpiredBrowserAuthorityRows,
   createBrowserBinding,
   type publishBrowserAuthority,
   readBrowserAuthority,
@@ -54,14 +49,12 @@ import {
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
-import { readBrowserCohortId, readBrowserCohortLaunch } from '@/lib/auth/browser-session-cohort';
 import { GET as start } from './start/route';
 import { GET as callback } from './callback/route';
 import { GET as session } from './session/route';
 import { POST as end } from './end/route';
 import { POST as revokeLegacy } from '../revoke-web-session/route';
 import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route';
-import { GET as reconcileViaCron } from '@/app/api/cron/uts-browser-retirement/route';
 
 const APP = 'http://localhost:3000';
 const REDIRECT_URI = `${APP}/api/auth/uts/callback`;

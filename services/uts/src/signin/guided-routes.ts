@@ -76,8 +76,13 @@ async function readRequest(request: Request, maxBytes: number): Promise<unknown>
 
 /** The `state` of a resumed `kilo-web` authorization, or null for any other return. */
 function webAuthorizationState(returnTo: string): string | null {
-  const url = URL.parse(returnTo, 'https://issuer.invalid');
-  if (url?.origin !== 'https://issuer.invalid' || url.pathname !== UTS_AUTHORIZE_PATH) return null;
+  let url: URL;
+  try {
+    url = new URL(returnTo, 'https://issuer.invalid');
+  } catch {
+    return null;
+  }
+  if (url.origin !== 'https://issuer.invalid' || url.pathname !== UTS_AUTHORIZE_PATH) return null;
   const [client, extraClient] = url.searchParams.getAll('client_id');
   const [state, extraState] = url.searchParams.getAll('state');
   return client === KILO_WEB_CLIENT_ID &&

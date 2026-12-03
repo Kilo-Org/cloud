@@ -350,9 +350,7 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
 
     beforeEach(() => {
       process.env.BITBUCKET_WORKSPACE_TOKEN_ISSUER = 'uts';
-      mockIntegrationRows = [
-        { subject: 'connector_1', metadata: { displayName: 'Acme', workflowGrantId: grantId } },
-      ];
+      mockIntegrationRows = [{ metadata: { displayName: 'Acme', workflowGrantId: grantId } }];
       mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-workflow-token' });
     });
 
@@ -368,13 +366,13 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
       expect(mockMintGitForgeToken).toHaveBeenCalledWith({
         grantId,
         scope: 'git-token-service:bitbucket.workspace-access-token',
-        userId: 'connector_1',
+        userId: releaseInput.userId,
         org: 'org_1',
         destination: 'https://token-service.example.com',
       });
       expect(mockGitTokenServiceAuth).toHaveBeenCalledWith(
         '/internal/bitbucket/workspace-access-token',
-        'connector_1',
+        releaseInput.userId,
         'org_1',
         expect.any(String),
         'uts-workflow-token'
@@ -384,7 +382,7 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
 
     it.each([
       ['no integration row', [], undefined, 'reconnect_required'],
-      ['no stored grant', [{ subject: 'connector_1', metadata: { displayName: 'Acme' } }], undefined, 'reconnect_required'],
+      ['no stored grant', [{ metadata: { displayName: 'Acme' } }], undefined, 'reconnect_required'],
       ['a refused mint', undefined, { kind: 'refused' }, 'reconnect_required'],
       ['an unavailable mint', undefined, { kind: 'unavailable' }, 'temporarily_unavailable'],
     ] as const)('ends at %s without a legacy release', async (_, rows, mint, status) => {

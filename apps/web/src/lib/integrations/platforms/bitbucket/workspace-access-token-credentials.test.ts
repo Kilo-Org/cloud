@@ -549,14 +549,27 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     ).resolves.toEqual([{ id: oauthIntegration.id, type: 'oauth' }]);
   });
 
-  it('rotates the fenced credential generation and atomically replaces cache and invalidation state', async () => {
+  it('rotates the credential generation, replaces the cache, and drops prior consent', async () => {
     const actor = await insertTestUser();
     const organization = await createTestOrganization('Rotation Organization', actor.id, 0);
     mockSuccessfulProviderValidation();
+    const grantId = 'c3e1599e-4917-4290-8545-53eb8599f17f';
     const connected = await connectBitbucketWorkspaceAccessToken({
       organizationId: organization.id,
       actorUserId: actor.id,
       accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => grantId,
+    });
+    const [bound] = await db
+      .select({
+        connector: platform_integrations.created_by_user_id,
+        metadata: platform_integrations.metadata,
+      })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integrationId));
+    expect(bound).toEqual({
+      connector: actor.id,
+      metadata: { displayName: 'Acme Workspace', workflowGrantId: grantId },
     });
     const [oldCredential] = await db
       .select()

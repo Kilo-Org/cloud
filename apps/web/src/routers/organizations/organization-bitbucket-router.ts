@@ -192,35 +192,32 @@ export const organizationBitbucketRouter = createTRPCRouter({
     .input(ConnectInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        // `BITBUCKET_WORKSPACE_TOKEN_ISSUER=enroll|uts`: the connecting member consents here, from
-        // their live browser session, to the durable grant that releases this workspace's token.
-        let workflowGrantId: string | undefined;
-        if (gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') !== 'legacy') {
-          const grant = ctx.headersList
-            ? await createGitForgeGrant(ctx.headersList, ctx.user.id, {
-                scopes: ['git-token-service:bitbucket.workspace-access-token'],
-                org: input.organizationId,
-              })
-            : ({ kind: 'unavailable' } as const);
-          if (grant.kind === 'denied') {
-            throw new TRPCError({
-              code: 'FORBIDDEN',
-              message: 'Sign in again to connect Bitbucket.',
-            });
-          }
-          if (grant.kind !== 'created') {
-            throw new TRPCError({
-              code: 'SERVICE_UNAVAILABLE',
-              message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
-            });
-          }
-          workflowGrantId = grant.grantId;
-        }
         return await connectBitbucketWorkspaceAccessToken({
           organizationId: input.organizationId,
           actorUserId: ctx.user.id,
           accessToken: input.accessToken,
-          workflowGrantId,
+          ...(gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'legacy'
+            ? {}
+            : {
+                createWorkflowGrant: async organizationId => {
+                  if (!ctx.headersList) throw new TRPCError({ code: 'FORBIDDEN' });
+                  const grant = await createGitForgeGrant(ctx.headersList, ctx.user.id, {
+                    scopes: ['git-token-service:bitbucket.workspace-access-token'],
+                    org: organizationId,
+                  });
+                  if (grant.kind === 'created') return grant.grantId;
+                  if (grant.kind === 'denied') {
+                    throw new TRPCError({
+                      code: 'FORBIDDEN',
+                      message: 'Sign in again to connect Bitbucket.',
+                    });
+                  }
+                  throw new TRPCError({
+                    code: 'SERVICE_UNAVAILABLE',
+                    message: 'Connecting Bitbucket is temporarily unavailable. Try again.',
+                  });
+                },
+              }),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);

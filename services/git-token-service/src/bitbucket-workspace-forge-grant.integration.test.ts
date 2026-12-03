@@ -78,7 +78,7 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
   const organizationId = randomUUID();
   const otherOrganizationId = randomUUID();
   const workspace = { uuid: randomUUID(), slug: 'acme-forge' };
-  const credential = 'synthetic-workspace-credential-for-local-tests';
+  const credential = 'ATCT-synthetic-workspace-credential-for-local-tests';
   const rsa = generateKeyPairSync('rsa', {
     modulusLength: 2048,
     publicKeyEncoding: { type: 'spki', format: 'pem' },

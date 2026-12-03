@@ -13,7 +13,7 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -227,24 +227,29 @@ const BITBUCKET_WORKSPACE_ACCESS_TOKEN_REQUEST_TIMEOUT_MS = 30_000;
 const BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
 
 /**
- * The durable grant stored on the organization's live workspace integration row and the member
- * who gave it. Null when the row is gone, belongs to another organization or carries no grant:
- * that integration was connected without consent and must be reconnected.
+ * The grant stored on the exact live workspace integration for the member who connected it.
+ * The caller cannot select a different grant subject or use consent from another workspace.
  */
-async function readWorkspaceGrant(
-  organizationId: string,
-  integrationId: string
-): Promise<{ grantId: string; subject: string } | null> {
+async function readWorkspaceGrant(input: {
+  userId: string;
+  organizationId: string;
+  integrationId: string;
+  expectedWorkspace: BitbucketWorkspace;
+}): Promise<string | undefined> {
   const [row] = await db
     .select({
-      subject: platform_integrations.created_by_user_id,
       metadata: platform_integrations.metadata,
     })
     .from(platform_integrations)
     .where(
       and(
-        eq(platform_integrations.id, integrationId),
-        eq(platform_integrations.owned_by_organization_id, organizationId),
+        eq(platform_integrations.id, input.integrationId),
+        eq(platform_integrations.owned_by_organization_id, input.organizationId),
+        eq(platform_integrations.created_by_user_id, input.userId),
+        eq(platform_integrations.platform_account_id, input.expectedWorkspace.uuid),
+        eq(platform_integrations.platform_account_login, input.expectedWorkspace.slug),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.auth_invalid_at),
         eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
         eq(
           platform_integrations.integration_type,
@@ -253,9 +258,8 @@ async function readWorkspaceGrant(
       )
     )
     .limit(1);
-  const grantId = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row?.metadata).data
+  return BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row?.metadata).data
     ?.workflowGrantId;
-  return row?.subject && grantId ? { grantId, subject: row.subject } : null;
 }
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [
@@ -351,29 +355,25 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
 
   let response: Response;
   try {
-    // `BITBUCKET_WORKSPACE_TOKEN_ISSUER=uts` releases only through the durable grant the
-    // connecting member gave: the token's subject is that member, never the caller. A refused
-    // mint or a row without the grant is final; nothing falls back to the signed assertion.
-    let subject = input.userId;
+    // Missing or refused consent ends the selected release without falling back.
     let utsBearer: string | undefined;
     if (gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'uts') {
-      const grant = await readWorkspaceGrant(input.organizationId, input.integrationId);
-      if (!grant) return { status: 'reconnect_required' };
+      const grantId = await readWorkspaceGrant(input);
+      if (!grantId) return { status: 'reconnect_required' };
       const minted = await mintGitForgeToken({
-        grantId: grant.grantId,
+        grantId,
         scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
-        userId: grant.subject,
+        userId: input.userId,
         org: input.organizationId,
         destination: GIT_TOKEN_SERVICE_API_URL,
       });
       if (minted.kind === 'refused') return { status: 'reconnect_required' };
       if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };
-      subject = grant.subject;
       utsBearer = minted.token;
     }
     const { headers } = await gitTokenServiceAuth(
       BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE_PATH,
-      subject,
+      input.userId,
       input.organizationId,
       body,
       utsBearer

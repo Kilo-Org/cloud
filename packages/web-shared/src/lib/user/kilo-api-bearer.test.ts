@@ -32,9 +32,11 @@ describe('kiloApiBearerAcceptance', () => {
 
   test('the policy module loads no verifier, feed or STS client code', async () => {
     await jest.isolateModulesAsync(async () => {
+      // The scope table itself now lives in `@kilocode/uts-contracts`, a plain contract module,
+      // so the policy module loads it by design. Everything that could reach a verifier,
+      // feed or STS client stays out of the graph.
       for (const name of [
         '@kilocode/verify',
-        '@kilocode/uts-contracts',
         '@kilocode/service-token-client',
         '@kilocode/web-shared/lib/user/kilo-api-uts-transport',
       ]) {

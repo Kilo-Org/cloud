@@ -28,6 +28,10 @@ STS-backed secrets live in Infisical under the service's workload folder and are
 
 Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
 
+### Web browser session cohort
+
+- `UTS_BROWSER_COHORT_KEY` - Web-only STS secret. Accepts a single key or a JSON object with `active` and optional `previous` keys. New signatures and retirement receipts use `active`; verification accepts either configured key. An assignment verified with `previous` is renewed with `active` without changing its cohort. Make both keys available to readers before promoting the new key, and keep the outgoing key until its launches, assignments, and retirement receipts have been renewed, completed, or expired. Rotating `NEXTAUTH_SECRET` does not affect those receipts. [SECRET]
+
 ### Personal Session Ingest
 
 - `SESSION_INGEST_READ_TOKEN_ISSUER` - Set to `uts` to use `session-ingest:sessions.read` for snapshot and message-page reads of personal sessions through the Web tRPC endpoint with a UTS browser session. Unset or any other value keeps the existing credential. [SERVER]

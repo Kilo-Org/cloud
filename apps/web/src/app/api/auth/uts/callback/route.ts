@@ -22,6 +22,10 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  prepareBrowserSessionRetirement,
+  reconcileBrowserSessionRetirements,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 const ROUTE = '/api/auth/uts/callback';
@@ -165,37 +169,44 @@ export async function GET(request: NextRequest): Promise<Response> {
   switch (outcome.kind) {
     case 'signed_in': {
       const [credential] = cookieValues(outcome.setCookies[0] ?? null, setup.cookies.session);
-      const setCookies =
-        claim && credential
-          ? await publishBrowserAuthority(
-              claim.authority,
-              claim.operation,
-              {
-                generation: crypto.randomUUID(),
-                family: 'uts',
-                userId: outcome.userId,
-                credential,
-                expiresAt: outcome.expiresAt,
-              },
-              secure,
-              cookieHeader
-            ).catch(() => null)
-          : null;
+      const generation = crypto.randomUUID();
+      const priorHandles = outcome.priorHandlesToEnd ?? [];
+      let setCookies: readonly string[] | null = null;
+      try {
+        if (claim && credential) {
+          const retirement =
+            priorHandles.length === 0
+              ? undefined
+              : await prepareBrowserSessionRetirement(setup.environment, generation, priorHandles);
+          setCookies = await publishBrowserAuthority(
+            claim.authority,
+            claim.operation,
+            {
+              generation,
+              family: 'uts',
+              userId: outcome.userId,
+              credential,
+              expiresAt: outcome.expiresAt,
+              ...(retirement === undefined ? {} : { retirement }),
+            },
+            secure,
+            cookieHeader
+          );
+        }
+      } catch {
+        // The publication and its retirement receipt commit together, or the original claim can retry.
+      }
       if (setCookies === null)
         return browserSessionResponse({
           status: 503,
           text: 'This browser could not confirm its sign-in.',
         });
-      const priorHandles = outcome.priorHandlesToEnd ?? [];
       if (priorHandles.length > 0) {
-        await runAfterResponse(async () => {
-          for (const handle of priorHandles) {
-            const ended = await setup.client.endSession(handle).catch(() => null);
-            if (ended?.kind !== 'ok' && ended?.kind !== 'invalid_session') {
-              warnExceptInTest('Could not retire the previous UTS browser session');
-            }
-          }
-        });
+        await runAfterResponse(() =>
+          reconcileBrowserSessionRetirements(setup, generation).catch(() =>
+            warnExceptInTest('Could not reconcile a replaced UTS browser session')
+          )
+        );
       }
       await recordAuthEvent(audit, {
         action: 'auth.sign_in',

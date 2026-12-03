@@ -19,7 +19,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
 
 import { createHash, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { kilocode_users, web_browser_authorities } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  web_browser_authorities,
+  web_browser_continuations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { cookies } from 'next/headers';
@@ -30,6 +34,7 @@ import { encode } from 'next-auth/jwt';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
+  cleanupExpiredBrowserAuthorityRows,
   createBrowserBinding,
   type publishBrowserAuthority,
   readBrowserAuthority,
@@ -49,12 +54,14 @@ import {
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
+import { readBrowserCohortId, readBrowserCohortLaunch } from '@/lib/auth/browser-session-cohort';
 import { GET as start } from './start/route';
 import { GET as callback } from './callback/route';
 import { GET as session } from './session/route';
 import { POST as end } from './end/route';
 import { POST as revokeLegacy } from '../revoke-web-session/route';
 import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route';
+import { GET as reconcileViaCron } from '@/app/api/cron/uts-browser-retirement/route';
 
 const APP = 'http://localhost:3000';
 const REDIRECT_URI = `${APP}/api/auth/uts/callback`;
@@ -481,6 +488,71 @@ describe('UTS browser session routes', () => {
     expect(response.status).toBe(303);
     expect(new URL(response.headers.get('location') ?? '').origin).toBe(uts.issuer);
     expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
+  });
+
+  test('recovery retries when its continuation could not persist', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected a current session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    const recover = () =>
+      start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, { cookie }));
+    await db.execute(sql`ALTER TABLE web_browser_continuations
+      ADD CONSTRAINT synthetic_recovery_availability CHECK (kind <> 'uts_start') NOT VALID`);
+    try {
+      const deferred = await recover();
+      expect(deferred.status).toBe(503);
+      expect(deferred.headers.getSetCookie().some(value => value.startsWith('kilo-web-tx-'))).toBe(
+        false
+      );
+      expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'recoverable' });
+    } finally {
+      await db.execute(
+        sql`ALTER TABLE web_browser_continuations DROP CONSTRAINT synthetic_recovery_availability`
+      );
+    }
+    const response = await recover();
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get('location') ?? '').origin).toBe(uts.issuer);
+    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
+  });
+
+  test('a cancelled recovery restarts on its own recovery binding', async () => {
+    const owner = await insertTestUser();
+    const recovered = await signIn(owner.id);
+    const before = await readBrowserAuthority(recovered.cookie, false);
+    if (before.kind !== 'current') throw new Error('Expected the original session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, before.authority.binding_hash));
+    const launch = (cookie: string) =>
+      start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, { cookie }));
+    const first = await launch(recovered.cookie);
+    expect(first.status).toBe(303);
+    const firstUrl = new URL(first.headers.get('location') ?? '');
+    const transaction = firstPair(first.headers.getSetCookie()[0]);
+    const query = new URLSearchParams({
+      iss: uts.issuer,
+      state: firstUrl.searchParams.get('state') ?? '',
+      error: 'access_denied',
+    });
+    const cancelled = await callback(
+      new NextRequest(`${REDIRECT_URI}?${query}`, {
+        headers: { cookie: `${recovered.binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(cancelled.status).toBe(400);
+    expect(cancelled.headers.getSetCookie().map(firstPair)).toEqual([`${pairName(transaction)}=`]);
+    const restarted = await launch(recovered.binding);
+    expect(restarted.status).toBe(303);
+    const restartUrl = new URL(restarted.headers.get('location') ?? '');
+    expect(restartUrl.origin).toBe(uts.issuer);
+    expect(restartUrl.searchParams.get('state')).not.toBe(firstUrl.searchParams.get('state'));
   });
 
   test('the session route reports status without account or credential data', async () => {

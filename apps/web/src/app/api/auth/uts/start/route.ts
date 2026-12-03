@@ -9,9 +9,12 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
+import type { BrowserCohortKeyring } from '@kilocode/web-shared/lib/uts-bff/web-browser-cohort-key';
 import {
   browserReservationIsLive,
   createBrowserBinding,
+  createLegacyBrowserBinding,
+  isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
@@ -68,6 +71,9 @@ export async function GET(request: NextRequest): Promise<Response> {
         text: 'Your sign-in has changed. Reload the account page.',
       });
     }
+    const recover =
+      selected.kind === 'recoverable' ||
+      (selected.kind === 'ended' && isBrowserStartRecovery(selected.authority));
     expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
     if (selected.kind === 'unbound') {
       return browserSessionResponse({
@@ -83,18 +89,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         setCookies: expiryCookies,
       });
     }
-    const recovered =
-      selected.kind === 'recoverable' && isAppOriginSubmission(setup, request)
-        ? await recoverBrowserAuthority(selected, cookieHeader, secure)
-        : undefined;
-    if (recovered !== undefined) expiryCookies = recovered.setCookies;
-    const authority =
-      selected.kind === 'unavailable'
-        ? undefined
-        : selected.kind === 'recoverable'
-          ? recovered?.authority
-          : selected.authority;
-    if (authority !== undefined && !browserReservationIsLive(authority)) {
+    const authority = selected.kind === 'unavailable' ? undefined : selected.authority;
+    if (
+      authority !== undefined &&
+      (recover ? isAppOriginSubmission(setup, request) : !browserReservationIsLive(authority))
+    ) {
       const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
       const pending =
         reauth.length === 0
@@ -108,15 +107,26 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
-        await storeBrowserContinuation(
-          state,
-          authority,
-          {
-            kind: 'uts_start',
-            ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
-          },
-          600
-        );
+        if (recover) {
+          const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
+          if (recovered === undefined) {
+            return browserSessionResponse({
+              status: 503,
+              text: 'This browser could not start sign-in yet.',
+            });
+          }
+          expiryCookies = recovered.setCookies;
+        } else {
+          await storeBrowserContinuation(
+            state,
+            authority,
+            {
+              kind: 'uts_start',
+              ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+            },
+            600
+          );
+        }
         started = pending;
       }
     }

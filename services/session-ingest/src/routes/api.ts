@@ -1623,7 +1623,8 @@ api.post('/user/web-subscription-ticket', c => mintWebTicket(c, true));
 
 async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) {
   const kiloUserId = c.get('user_id');
-  const utsSession = c.get('userBearer') === 'uts' ? c.get('utsSession') : undefined;
+  // A `live.connect` bearer's grant, or the verified grant Web's internal mint credential names.
+  const utsSession = c.get('utsSession');
   const now = Date.now();
   // The one-use ticket can never outlive the access token that authorized its issue.
   const expiresAt = utsSession

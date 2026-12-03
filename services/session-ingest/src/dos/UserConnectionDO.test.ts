@@ -668,6 +668,59 @@ describe('UserConnectionDO', () => {
       expect(legacy.send).toHaveBeenCalled();
     });
 
+    it('serves a UTS-scoped subscription socket frames but never commands, and ends it with its grant', async () => {
+      const fixture = await createUtsFixture();
+      const { doInstance, mockCtx } = setup({
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        WORKER_ENV: 'development',
+        UTS_FEED: fixture.feed,
+      });
+      const now = Math.floor(Date.now() / 1000);
+      const subscription = (connectionId: string, sid: string, expiresAt: number, checkBy?: number) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          replaced: 'subscription',
+          grant: { sub: 'usr_1', sid, issuedAt: now - 10, expiresAt },
+          ...(checkBy === undefined ? {} : { grantCheckBy: checkBy }),
+        });
+      const live = subscription('live', crypto.randomUUID(), now + 60, Date.now() + 30_000);
+      const expired = subscription('expired', crypto.randomUUID(), now - 1, Date.now() + 30_000);
+      const revoked = subscription('revoked', FIXTURE_REVOKED_SESSION, now + 60);
+      for (const ws of [live, expired, revoked]) mockCtx.addSocket(ws);
+      await doInstance.alarm();
+      expect(expired.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(revoked.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(live.close).not.toHaveBeenCalled();
+
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      expect(live.send).toHaveBeenCalled();
+      cli.send.mockClear();
+      await sendSubscribe(doInstance, live, 's1');
+      expect(allSent(cli)).toContainEqual(expect.objectContaining({ type: 'subscribe', sessionId: 's1' }));
+      live.send.mockClear();
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({ type: 'event', sessionId: 's1', event: 'message.updated', data: {} })
+      );
+      await flushAsync();
+      expect(JSON.stringify(allSent(live))).toContain('message.updated');
+
+      live.send.mockClear();
+      cli.send.mockClear();
+      await sendCommand(doInstance, live, { id: 'cmd-1', command: 'send_message', sessionId: 's1' });
+      expect(parseSent(live)).toMatchObject({
+        type: 'response',
+        id: 'cmd-1',
+        error: { code: 'COMMAND_NOT_ALLOWED' },
+      });
+      expect(cli.send).not.toHaveBeenCalled();
+      for (const ws of [expired, revoked]) expect(ws.send).not.toHaveBeenCalled();
+    });
+
     describe('scoped viewer boundary', () => {
       let signingFeed: Promise<UtsFixture> | undefined;
 

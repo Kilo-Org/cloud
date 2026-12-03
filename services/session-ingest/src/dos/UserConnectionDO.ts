@@ -2947,7 +2947,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private closeWebGrant(ws: WebSocket, reason: 'revoked' | 'unavailable'): void {
     const attachment = ws.deserializeAttachment() as WSAttachment | null;
-    if (attachment?.role !== 'web' || attachment.replaced) return;
+    if (attachment?.role !== 'web' || attachment.replaced === true) return;
     ws.serializeAttachment({ ...attachment, replaced: true });
     this.handleWebDisconnect(ws);
     ws.close(
@@ -2961,7 +2961,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const current = ws.deserializeAttachment() as WSAttachment | null;
     if (
       current?.role !== 'web' ||
-      current.replaced ||
+      current.replaced === true ||
       current.kiloUserId !== expected.sub ||
       current.grant?.sub !== expected.sub ||
       current.grant.sid !== expected.sid ||
@@ -2984,7 +2984,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const due: Promise<void>[] = [];
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       if (now >= this.webGrantRefreshAt(attachment) || now >= attachment.grant.expiresAt * 1000) {
         due.push(this.recheckWebGrant(ws, attachment.grant));
       }
@@ -3627,7 +3627,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     let nextAlarmAt: number | undefined;
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       const checkAt = Math.max(
         1,
         Math.min(attachment.grant.expiresAt * 1000, this.webGrantRefreshAt(attachment))

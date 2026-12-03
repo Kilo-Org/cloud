@@ -145,6 +145,8 @@ export type TRPCContext = {
    * procedures, rate limits and business records still act for `user`.
    */
   userBearerFamily?: 'uts';
+  /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
+  utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
   utsVerifiedScope?: KiloApiUtsScope;
   /**
    * The canonical organization a signed UTS credential names, for a target-bound Cloud Agent
@@ -394,6 +396,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     scopedUtsBrowserSession,
     userBearerFamily,
+    utsGrant,
     authFailedResponse,
     utsRefusal,
     utsBrowserRefusal,
@@ -449,6 +452,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
+    ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
     ...(userBearerFamily === 'uts' &&
       opts?.uts &&
       'scope' in opts.uts && { utsVerifiedScope: opts.uts.scope }),

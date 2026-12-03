@@ -136,7 +136,11 @@ function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketSto
 function makeApp() {
   const app = new Hono<{ Bindings: TestEnv; Variables: KiloJwtAuthVariables }>();
   app.on('GET', '/api/me', selectUtsUserRoute('read'));
-  app.on('POST', '/api/user/web-ticket', selectUtsUserRoute('connect'));
+  app.on(
+    'POST',
+    ['/api/user/web-ticket', '/api/user/web-subscription-ticket'],
+    selectUtsUserRoute('connect')
+  );
   app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
   app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
   app.use('/api/*', kiloJwtAuthMiddleware);
@@ -144,7 +148,7 @@ function makeApp() {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id') });
   });
-  app.post('/api/user/web-ticket', c =>
+  app.on('POST', ['/api/user/web-ticket', '/api/user/web-subscription-ticket'], c =>
     c.json({ user_id: c.get('user_id'), utsSession: c.get('utsSession') ?? null })
   );
   app.get('/api/instances/active', c => {
@@ -393,7 +397,9 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(legacySecret).not.toHaveBeenCalled();
   });
 
-  it('admits only a live.connect grant on the relay ticket mint, and the legacy arm beside it', async () => {
+  it.each(['/api/user/web-ticket', '/api/user/web-subscription-ticket'])(
+    'admits only a live.connect grant on the %s relay ticket mint, and the legacy arm beside it',
+    async path => {
     const fixture = await createUtsFixture('production');
     const env = {
       ...makeEnv(TEST_JWT_SECRET),
@@ -411,7 +417,7 @@ describe('kiloJwtAuthMiddleware', () => {
     });
     const minted = await request(liveConnect, {
       env,
-      path: '/api/user/web-ticket',
+      path,
       method: 'POST',
     }).response;
     expect(minted.status).toBe(200);
@@ -427,7 +433,7 @@ describe('kiloJwtAuthMiddleware', () => {
     });
     const cliTicket = await request(cliConnect, {
       env,
-      path: '/api/user/web-ticket',
+      path,
       method: 'POST',
     }).response;
     expect(cliTicket.status).toBe(403);
@@ -439,17 +445,54 @@ describe('kiloJwtAuthMiddleware', () => {
       client_id: 'kilo-web',
       scope: 'session-ingest:sessions.read',
     });
-    const wrongScope = await request(other, { env, path: '/api/user/web-ticket', method: 'POST' })
+    const wrongScope = await request(other, { env, path, method: 'POST' })
       .response;
     expect(wrongScope.status).toBe(403);
     const legacy = await signUserToken('pepper-current');
     const legacyTicket = await request(legacy, {
       env,
-      path: '/api/user/web-ticket',
+      path,
       method: 'POST',
     }).response;
     expect(legacyTicket.status).toBe(200);
-  });
+    }
+  );
+
+  it.each(['/api/user/web-ticket', '/api/user/web-subscription-ticket'])(
+    'records the verified grant a signed Web mint credential names on %s, and refuses one without that purpose',
+    async path => {
+      userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+      const now = Math.floor(Date.now() / 1000);
+      const relayGrant = { sid: crypto.randomUUID(), issuedAt: now - 5, expiresAt: now + 300 };
+      const { token } = await signModernKiloToken({
+        userId: 'usr_123',
+        secret: TEST_JWT_SECRET,
+        expiresInSeconds: 300,
+        audience: SESSION_INGEST_AUDIENCE,
+        tokenPurpose: 'internal-service',
+        credentialExchange: false,
+        extra: { relayGrant },
+      });
+      const minted = await request(token, { path, method: 'POST' }).response;
+      expect(minted.status).toBe(200);
+      expect(await minted.json()).toEqual({ user_id: 'usr_123', utsSession: relayGrant });
+
+      // A grant claim on a credential that is not Web's internal mint credential is refused.
+      const unscoped = await new SignJWT({ version: 3, kiloUserId: 'usr_123', relayGrant })
+        .setProtectedHeader({ alg: 'HS256' })
+        .setIssuedAt(now)
+        .setExpirationTime(now + 300)
+        .sign(new TextEncoder().encode(TEST_JWT_SECRET));
+      expect((await request(unscoped, { path, method: 'POST' }).response).status).toBe(401);
+
+      // An internal credential without a grant keeps the bare legacy ticket arm.
+      const bare = await request(await signModernInternalToken(SESSION_INGEST_AUDIENCE), {
+        path,
+        method: 'POST',
+      }).response;
+      expect(await bare.json()).toEqual({ user_id: 'usr_123', utsSession: null });
+    }
+  );
 
   it('keeps the legacy internal-service bearer on the instances route while both families are accepted', async () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });

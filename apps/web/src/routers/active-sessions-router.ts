@@ -184,9 +184,13 @@ function sessionIngestWorkerUrl(): string {
  */
 async function mintWebTicket(
   userId: string,
-  browser?: SessionIngestBrowserContext,
-  subscriptionOnly = false
+  lane: {
+    browser?: SessionIngestBrowserContext;
+    subscriptionOnly?: boolean;
+    relayGrant?: { sid: string; issuedAt: number; expiresAt: number };
+  } = {}
 ) {
+  const { browser, subscriptionOnly = false, relayGrant } = lane;
   const workerUrl = sessionIngestWorkerUrl();
   const budgetStart = Date.now();
   const signal = browser ? AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS) : undefined;
@@ -194,11 +198,21 @@ async function mintWebTicket(
     browser && signal
       ? await mintSessionIngestBrowserToken(browser, SESSION_INGEST_LIVE_CONNECT_SCOPE, signal)
       : null;
+  // A ticket bound to a verified UTS grant names it, so Session Ingest rechecks its revocation
+  // at redemption and on the open socket, and the ticket never outlives the grant's token.
+  const binding = scoped
+    ? { sid: scoped.sid, exp: scoped.exp }
+    : relayGrant
+      ? { sid: relayGrant.sid, exp: relayGrant.expiresAt }
+      : null;
   const token =
     scoped === null
       ? await generateBoundedInternalServiceToken(userId, {
           audience: SESSION_INGEST_AUDIENCE,
-          expiresIn: 60 * 60,
+          expiresIn: relayGrant
+            ? Math.min(60 * 60, Math.max(1, relayGrant.expiresAt - Math.floor(Date.now() / 1000)))
+            : 60 * 60,
+          ...(relayGrant && { relayGrant }),
         })
       : scoped.token;
   const url = `${workerUrl}/api/user/${subscriptionOnly ? 'web-subscription-ticket' : 'web-ticket'}`;
@@ -250,7 +264,7 @@ async function mintWebTicket(
         message: 'Session ingest is unavailable',
       });
     }
-    if (scoped && (response.status === 401 || response.status === 403)) {
+    if (binding && (response.status === 401 || response.status === 403)) {
       throw new TRPCError({
         code: response.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
         message: 'Session ingest refused the browser relay grant',
@@ -282,11 +296,11 @@ async function mintWebTicket(
     });
   }
   const { ticket, expiresAt, scope, sid } = parsed.data;
-  if (scoped !== null) {
+  if (binding !== null) {
     if (
       scope !== 'account' ||
-      sid !== scoped.sid ||
-      expiresAt > scoped.exp ||
+      sid !== binding.sid ||
+      expiresAt > binding.exp ||
       expiresAt <= Math.floor(Date.now() / 1000)
     ) {
       throw new TRPCError({
@@ -424,14 +438,20 @@ async function mintSessionIngestBrowserToken(
 }
 
 function mintRelayTicket(
-  ctx: SessionIngestBrowserContext & { interactiveUtsBrowser?: boolean; utsVerifiedScope?: string }
+  ctx: SessionIngestBrowserContext & {
+    interactiveUtsBrowser?: boolean;
+    utsVerifiedScope?: string;
+    utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
+  }
 ) {
+  // A verified UTS user bearer's grant travels with the mint, for both ticket kinds.
+  const relayGrant = ctx.utsGrant;
   // A read-only UTS caller gets a ticket whose socket may subscribe but never command.
   if (ctx.utsVerifiedScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead) {
-    return mintWebTicket(ctx.user.id, undefined, true);
+    return mintWebTicket(ctx.user.id, { subscriptionOnly: true, relayGrant });
   }
   const selected = process.env.LIVE_RELAY_TICKET_ISSUER === 'uts' && ctx.interactiveUtsBrowser;
-  return mintWebTicket(ctx.user.id, selected ? ctx : undefined);
+  return mintWebTicket(ctx.user.id, selected ? { browser: ctx } : { relayGrant });
 }
 
 export const activeSessionsRouter = createTRPCRouter({

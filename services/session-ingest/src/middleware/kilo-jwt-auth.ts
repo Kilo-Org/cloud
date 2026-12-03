@@ -15,6 +15,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
+import { RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
 import { signerOfTokenKid } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
@@ -74,6 +75,10 @@ export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsR
 const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
 const CLI_WEBSOCKET_PATH = '/api/user/cli';
 const WEB_WEBSOCKET_PATH = '/api/user/web';
+const RELAY_TICKET_MINT_PATHS: readonly string[] = [
+  '/api/user/web-ticket',
+  '/api/user/web-subscription-ticket',
+];
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
@@ -375,6 +380,18 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     }
   }
 
+  // Web's signed internal mint credential may name the verified UTS grant of its caller. Only the
+  // relay ticket mints read it, so the ticket records the grant and its redemption and socket
+  // recheck revocation exactly as for a `live.connect` ticket.
+  if (!deletionAudience && RELAY_TICKET_MINT_PATHS.includes(c.req.path) && c.req.method === 'POST') {
+    const claims = decodeJwt(token);
+    const relayGrant = RelayGrantClaimSchema.safeParse(claims.relayGrant);
+    if (claims.tokenPurpose === 'internal-service' && relayGrant.success) {
+      c.set('utsSession', relayGrant.data);
+    } else if (claims.relayGrant !== undefined) {
+      return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+    }
+  }
   c.set('user_id', auth.userId);
   c.set('deletionAudience', deletionAudience);
   return next();

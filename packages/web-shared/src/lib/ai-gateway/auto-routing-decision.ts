@@ -17,7 +17,14 @@ import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server'
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FRONTIER_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { autoRoutingCredential } from './auto-routing-sender';
+
+export type DecisionRoutingUsage = ReturnType<typeof toRoutingUsageMetadata>;
 
 export const EFFICIENT_DECISION_TIMEOUT_MS = 5_000;
 
@@ -47,6 +54,9 @@ export type EfficientDecisionParams = {
   clientRequestId: string | null;
   mode: string | null;
   userAgent: string | null;
+  /** The validated product feature, copied onto worker-written classifier usage. */
+  feature: string | null;
+  parentSessionId: string | null;
   deniedModelIds?: ReadonlyArray<string>;
 };
 
@@ -105,6 +115,8 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
     clientRequestId: params.clientRequestId,
     mode: params.mode,
     userAgent: params.userAgent,
+    ...(params.feature ? { feature: params.feature } : {}),
+    ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
     bodyBytes: params.bodyBytes,
   };
 }
@@ -238,12 +250,19 @@ async function postDecision(
   }
 }
 
+export type EfficientAutoDecisionResult = {
+  decision: AutoRoutingDecision | null;
+  costUsd: number;
+  /** The decision's reporting fields, read while the classifier result is still available. */
+  routingUsage: DecisionRoutingUsage;
+};
+
 // Worker-owned usage survives a lost response. Positive response costs belong
 // to legacy workers and must still be billed by the gateway during rollout.
 export async function fetchEfficientAutoDecision(
   params: EfficientDecisionParams,
   options: FetchEfficientDecisionOptions = {}
-): Promise<{ decision: AutoRoutingDecision | null; costUsd: number } | null> {
+): Promise<EfficientAutoDecisionResult | null> {
   const workerUrl = parseInternalServiceUrl(options.workerUrl ?? AUTO_ROUTING_WORKER_URL);
   if (!workerUrl) return null;
   // One deadline, started before the credential read so a cold mint counts inside it.
@@ -255,9 +274,14 @@ export async function fetchEfficientAutoDecision(
   if (!payload) return null;
 
   const outcome = await postDecision(payload, workerUrl, credential, signal, options);
-  return outcome.kind === 'ok'
-    ? { decision: outcome.response.decision, costUsd: outcome.response.cost }
-    : null;
+  if (outcome.kind !== 'ok') return null;
+  const tier =
+    params.router === 'frontier' ? KILO_AUTO_FRONTIER_MODEL.id : KILO_AUTO_EFFICIENT_MODEL.id;
+  return {
+    decision: outcome.response.decision,
+    costUsd: outcome.response.cost,
+    routingUsage: toRoutingUsageMetadata(tier, outcome.response),
+  };
 }
 
 export type CustomRouterDecisionOutcome =

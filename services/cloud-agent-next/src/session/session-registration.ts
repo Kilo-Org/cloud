@@ -54,6 +54,7 @@ import {
 } from '@kilocode/db/operation-ledger';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
 import {
+  cloudAgentWorktreeProvider,
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
   type CreateSessionForCloudAgentParams,
@@ -250,6 +251,7 @@ function unsupportedEgressMessage(
 
 export type SessionRegistrationContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
+  sidebarAdmission?: string;
   env: Env;
   /** The invocation's context, for a secret read's bundle revalidation. */
   executionCtx?: SecretsExecutionContext;
@@ -743,7 +745,7 @@ function ownershipRequestForCreate(
       ? {
           cloudAgentWorktreeLocation: {
             sandboxId: allocation.sandboxId,
-            provider: allocation.sandboxProvider,
+            provider: cloudAgentWorktreeProvider(allocation.sandboxProvider),
           },
         }
       : {}),
@@ -1343,7 +1345,7 @@ async function allocateNewSession(
           credentialId: enrollment.credentialId,
         },
       };
-    } else if (sandboxProvider === 'aws') {
+    } else if (sandboxProvider === 'aws-ec2') {
       let connection: Awaited<ReturnType<typeof fetchAwsByocConnection>>;
       try {
         connection = await fetchAwsByocConnection(
@@ -1361,7 +1363,7 @@ async function allocateNewSession(
       if (connection.setupStatus !== 'ready')
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'byoc_aws_not_ready' });
       sandboxProviderBinding = {
-        kind: 'aws',
+        kind: sandboxProvider,
         source: {
           kind: 'byoc',
           ...byocVercelOwnerFields(connection),
@@ -1884,9 +1886,11 @@ async function registerControlPlaneSession(
   return invoke(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
     stub =>
-      botOwnership === undefined
-        ? stub.registerSessionFromMetadata(input)
-        : stub.registerSessionFromMetadata(input, botOwnership)
+      ctx.sidebarAdmission !== undefined
+        ? stub.registerSessionFromMetadata(input, botOwnership, ctx.sidebarAdmission)
+        : botOwnership === undefined
+          ? stub.registerSessionFromMetadata(input)
+          : stub.registerSessionFromMetadata(input, botOwnership)
   );
 }
 
@@ -1999,7 +2003,8 @@ async function admitInitialTurn(
   return createWithInitialAdmissionReplay(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
     v2Input,
-    ctx.signal
+    ctx.signal,
+    ctx.sidebarAdmission
   );
 }
 
@@ -2335,6 +2340,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         workspaceUuid: repository.workspaceUuid,
         repositoryUuid: repository.repositoryUuid,
         bitbucketIntegrationId: repository.bitbucketIntegrationId,
+        reviewTarget: repository.reviewTarget,
         branch: repository.branch,
       };
     case 'git':

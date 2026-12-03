@@ -825,8 +825,8 @@ the new binding.
 A workload that runs as a bot account gets one short-lived UTS access token for that account at
 `POST /internal/bot-tokens` (`src/bot-token/`; design 5.3 and 6.5). The account is either an
 internal bot (`bot-internal-<slug>`, such as the bouncer watch or the auto-routing benchmark) or a
-per-organization product bot (`bot-webhook-<organization uuid>`, the id the webhook ingest creates
-for an organization). It replaces the web app's `/api/internal/bot-token` and its shared
+per-organization product bot (`bot-webhook-<organization uuid>` or `bot-ci-<organization uuid>`).
+It replaces the web app's `/api/internal/bot-token` and its shared
 `BOT_TOKEN_MINT_SECRET`. The wire contract is `bot-token.ts` in `@kilocode/uts-contracts`.
 
 - **Switch and allow-list.** The policies are the Worker var `BOT_TOKEN_POLICIES`, a JSON array
@@ -858,6 +858,12 @@ for an organization). It replaces the web app's `/api/internal/bot-token` and it
   "scope": "kilo-gateway:inference" }`: one account, one audience and one scope of it per call.
   The account is an internal bot id or a product bot id (`bot-webhook-<organization uuid>`). A
   workload that calls two services mints one token per audience.
+  The exact GitHub CI workloads for Docs Sync, Port Tracker and Landing Review instead send only
+  `{"audience":"kilo-gateway","scope":"kilo-gateway:inference"}`; UTS derives the account and
+  organization from the workload's policy. These policies must name the CI bot of the configured
+  `CI_BOT_PAYER_ORGANIZATION_ID` and grant no other scope. A Web administrator ensures the bot for
+  that organization through `admin.internalBotUsers.ensureCiBot`, which provisions the Web and UTS
+  records and membership. A blocked or removed account is not re-created by retrying the request.
 - **Answer.** `200 { access_token, token_type: "Bearer", expires_in, audience, scope }`, no refresh
   token. The token carries `sub` (the bot account), `client_id` and `req` (the workload), `org`
   (the policy's organization), `scope`, `aud`, `env`, `jti` and `bot_user: true`; no `sid`,

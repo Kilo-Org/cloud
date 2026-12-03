@@ -6,6 +6,7 @@ import {
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
+  UTS_CI_BOT_ACCOUNT_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
@@ -65,8 +66,12 @@ import { selectedOrganizationMobileCurrent } from './subjects/selected-organizat
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
+import { WORKTREE_GRANT_PATH } from '@kilocode/worker-utils/worktree-runtime-grant';
+import { SIDEBAR_GRANT_PATH } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { handleRuntimeDelegation } from './exchange/delegation-route';
 import { botRuntimeDelegations, issueBotRuntime } from './exchange/bot-runtime';
+import { handleWorktreeRuntimeGrant } from './exchange/worktree-runtime';
+import { handleWorkspaceSidebarGrant } from './exchange/workspace-sidebar';
 import { temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import { newExchangeWindows } from './exchange/limits';
@@ -76,6 +81,7 @@ import { deployedStsCallers } from './sts-callers';
 import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
+import { ensureCiBotAccount, handleCiBotAccount } from './bot-token/ci-account';
 import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
 import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
@@ -458,6 +464,27 @@ export async function handleRequest(
       });
     }
   }
+  if (pathname === WORKTREE_GRANT_PATH || pathname === SIDEBAR_GRANT_PATH) {
+    const worktree = pathname === WORKTREE_GRANT_PATH;
+    const enabled = worktree ? env.UTS_WORKTREE_RUNTIME_GRANTS : env.UTS_WORKSPACE_SIDEBAR_GRANTS;
+    if (enabled !== 'on') {
+      return jsonResponse({ error: 'not_found' }, 404);
+    }
+    const binding = identityStoreBinding(env);
+    const callers = mint.runtimeDelegationCallers;
+    if (oauth.kind !== 'ready' || binding.kind !== 'ready' || !oauth.deps.exchange || !callers) {
+      return temporarilyUnavailable();
+    }
+    const handleGrant = worktree ? handleWorktreeRuntimeGrant : handleWorkspaceSidebarGrant;
+    return await handleGrant(request, {
+      callers,
+      keys: oauth.deps.exchange.keys,
+      sign: oauth.deps.sign,
+      config,
+      connectionString: binding.connectionString,
+      ctx,
+    });
+  }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
@@ -553,6 +580,17 @@ export async function handleRequest(
   if (grantsLive !== null) return grantsLive;
   if (pathname === UTS_BOT_TOKEN_PATH) {
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
+  }
+  if (pathname === UTS_CI_BOT_ACCOUNT_PATH) {
+    const binding = identityStoreBinding(env);
+    return await handleCiBotAccount(
+      request,
+      [env.CI_BOT_PAYER_ORGANIZATION_ID, env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID],
+      mint.serviceTokens,
+      binding.kind === 'ready'
+        ? organizationId => ensureCiBotAccount(binding.connectionString, ctx, organizationId)
+        : null
+    );
   }
   if (pathname === UTS_SANDBOX_GRANT_PATH || pathname === UTS_SANDBOX_TOKEN_PATH) {
     const sandbox = await handleSandboxRequest(

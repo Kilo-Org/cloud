@@ -696,6 +696,14 @@ export const uts_web_authority_outbox = web_uts_authority_schema.table(
   ]
 );
 
+export const uts_web_authority_sender_fences = web_uts_authority_schema.table(
+  'uts_web_authority_sender_fences',
+  {
+    renewal_id: uuid().primaryKey(),
+    held_until: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  }
+);
+
 export const uts_web_authority_intents = web_uts_authority_schema.table(
   'uts_web_authority_intents',
   {

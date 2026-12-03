@@ -10,6 +10,7 @@ import {
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   userCanExportApiRequestLogs,
@@ -755,7 +756,7 @@ export const adminRouter = createTRPCRouter({
               google_user_email: kilocode_users.google_user_email,
             });
         const target = webAuthorityEnabled()
-          ? await db.transaction(async tx => {
+          ? await withWebAuthorityWriter(async tx => {
               const [updated] = await update(tx);
               if (updated)
                 await enqueueUserAuthority(tx, input.userId, {
@@ -792,7 +793,7 @@ export const adminRouter = createTRPCRouter({
         // The recipient comes from the revoking update itself, so no read
         // after the rotation can fail the action or skip the audit write.
         const revocation = webAuthorityEnabled()
-          ? await db.transaction(async tx => {
+          ? await withWebAuthorityWriter(async tx => {
               const updated = await revokeWebSessions(input.userId, tx);
               if (updated)
                 await enqueueUserAuthority(tx, input.userId, {
@@ -955,7 +956,7 @@ export const adminRouter = createTRPCRouter({
           });
         }
 
-        await db.transaction(async tx => {
+        await withWebAuthorityWriter(async tx => {
           await tx.execute(
             sql`SELECT pg_advisory_xact_lock(hashtextextended(${`release-email:${normalizeEmail(input.expectedEmail)}`}, 0))`
           );
@@ -1111,7 +1112,7 @@ export const adminRouter = createTRPCRouter({
         addAdminAuditMetadata({ blocking: isBlocking });
         let didTransition = false;
 
-        const previousBlock = await db.transaction(async tx => {
+        const previousBlock = await withWebAuthorityWriter(async tx => {
           const [current] = await tx
             .select({
               blocked_reason: kilocode_users.blocked_reason,
@@ -2208,7 +2209,7 @@ export const adminRouter = createTRPCRouter({
         }
 
         const updateAccess = async (serializeSuperadminRemoval: boolean) =>
-          db.transaction(async tx => {
+          withWebAuthorityWriter(async tx => {
             if (serializeSuperadminRemoval) {
               await lockSuperadminMembership(tx);
             }
@@ -2372,7 +2373,7 @@ export const adminRouter = createTRPCRouter({
           });
         }
 
-        const outcome = await db.transaction(async tx => {
+        const outcome = await withWebAuthorityWriter(async tx => {
           if (input.permissions.isSuperadmin !== undefined) {
             await lockSuperadminMembership(tx);
           }

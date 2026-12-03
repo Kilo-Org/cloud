@@ -15,6 +15,7 @@ identity:
     - Kilo-Org/kilocode/.github/workflows/nix-hashes.yml@refs/heads/main
     - Kilo-Org/kilocode/.github/workflows/prepare-jetbrains-release.yml@refs/heads/main
     - Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main
+    - Kilo-Org/kilocode/.github/workflows/v2-port-tracker.yml@refs/heads/main
   events:
     - push
     - workflow_dispatch

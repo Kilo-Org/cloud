@@ -22,9 +22,11 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const mockGetSession = jest.fn<(sessionId: string, organizationId?: string) => Promise<unknown>>();
 const mockListChildSessions = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockAuthorizeWorkspaceSidebar = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockClient = {
   getSession: mockGetSession,
   listChildSessions: mockListChildSessions,
+  authorizeWorkspaceSidebar: mockAuthorizeWorkspaceSidebar,
 };
 const mockCreateCloudAgentNextClient = jest.fn<() => typeof mockClient>(() => mockClient);
 const mockCreateControlTokenForRequest = jest.fn<
@@ -159,6 +161,7 @@ beforeEach(async () => {
   mockCreateControlTokenForRequest.mockResolvedValue({ token: 'scoped-worker-token' });
   mockListChildSessions.mockResolvedValue({ sessions: [] });
   mockGetSession.mockReset();
+  mockAuthorizeWorkspaceSidebar.mockReset();
 
   const userIds = [USER_ID, OTHER_USER_ID];
   await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.kilo_user_id, userIds));
@@ -187,6 +190,54 @@ beforeEach(async () => {
 });
 
 describe('scoped workspace folder moves', () => {
+  it('moves a worktree only after verifying the proof for its exact child and worktree', async () => {
+    const config = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SIDEBAR_AUTHORITY_ISSUER: 'uts',
+    });
+    try {
+      const folder = await createFolder();
+      const child = await insertWorkspaceSession();
+      const target = {
+        type: 'move',
+        childSessionId: child.cloudAgentSessionId,
+        worktreeId: child.worktreeId,
+      };
+      const input = {
+        organizationId: null,
+        cloudAgentSessionId: child.cloudAgentSessionId,
+        worktreeId: child.worktreeId,
+        folderId: folder.id,
+      };
+      const caller = callerFor(authorityFor(null));
+      mockAuthorizeWorkspaceSidebar
+        .mockResolvedValueOnce({ proof: 'fixture-exact-sidebar-proof' })
+        .mockRejectedValueOnce(
+          new TRPCClientError('Parent grant ended', {
+            result: {
+              error: { code: -32003, message: 'Parent grant ended', data: { code: 'FORBIDDEN' } },
+            },
+          })
+        );
+      await expect(caller.workspaceFolders.moveWorktree(input)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(await readWorktree(child.worktreeId)).toBeUndefined();
+      mockAuthorizeWorkspaceSidebar
+        .mockResolvedValueOnce({ proof: 'fixture-exact-sidebar-proof' })
+        .mockResolvedValueOnce({ verified: true });
+      await caller.workspaceFolders.moveWorktree(input);
+      expect(await readWorktree(child.worktreeId)).toMatchObject({ folder_id: folder.id });
+      expect(mockAuthorizeWorkspaceSidebar).toHaveBeenLastCalledWith({
+        operation: target,
+        proof: 'fixture-exact-sidebar-proof',
+      });
+      expect(mockGetSession).not.toHaveBeenCalled();
+    } finally {
+      config.restore();
+    }
+  });
+
   it.each([null, ORGANIZATION_ID] as const)(
     'moves a direct child workspace into a folder in scope %p',
     async organizationId => {

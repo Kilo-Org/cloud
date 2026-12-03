@@ -58,6 +58,9 @@ export type RoutingConstraints = z.infer<typeof RoutingConstraintsSchema>;
 
 export { isVirtualAutoModelId } from './virtual-auto-model';
 
+// The gateway bounds client header values to this length; a web-shared test keeps the two equal.
+export const MAX_PARENT_SESSION_ID_LENGTH = 500;
+
 // What the gateway mirrors to the auto-routing worker per request: the
 // already-normalized classifier input plus caller identity. The gateway
 // normalizes before sending so the multi-hundred-KB request body never
@@ -82,6 +85,25 @@ export const MirrorPayloadSchema = z.object({
   clientRequestId: z.string().trim().min(1).nullable(),
   mode: z.string().trim().min(1).nullable(),
   userAgent: z.string().nullable(),
+  // Usage attribution the worker copies onto its classifier usage: the gateway's validated product
+  // feature and the client's parent session id. Optional so an older gateway still decides, and a
+  // malformed or oversized value reads as unknown instead of rejecting the decision or the usage
+  // write (the feature lands in a uniquely indexed lookup table).
+  feature: z
+    .string()
+    .regex(/^[a-z0-9-]{1,64}$/)
+    .nullable()
+    .optional()
+    .catch(null),
+  parentSessionId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_PARENT_SESSION_ID_LENGTH)
+    .refine(value => value.isWellFormed() && !value.includes('\0'))
+    .nullable()
+    .optional()
+    .catch(null),
   // Size of the original request body, kept as an analytics dimension now
   // that the body itself is no longer mirrored.
   bodyBytes: z.number().int().nonnegative(),

@@ -1,5 +1,9 @@
 import type { TRPCError } from '@trpc/server';
-import { KILO_CLI_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_READ_SCOPE,
+  KILO_CLI_CLIENT_ID,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import {
   AuthContextError,
@@ -14,12 +18,13 @@ import {
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 /**
- * The `/api/trpc` procedures that accept a first-party UTS token, each with the one scope it
- * needs. Only ordinary self-scoped procedures whose scope is already registered belong here: never
- * an admin, step-up, test, debug, KiloClaw, credential, cross-resource or cost-incurring
- * procedure. Cloud Agent and session reads appear only where the registry entry itself admits
- * the mobile client, and those routes stay personal. Every other procedure takes the legacy
- * bearer only.
+ * The `/api/trpc` procedures that accept a UTS token, each with the one scope it needs. First-party
+ * scopes are for ordinary self-scoped procedures whose scope is already registered: never an admin,
+ * step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
+ * cost-incurring procedure — except the Cloud Agent and session reads that appear only where the
+ * registry entry itself admits the mobile client, and those routes stay personal. The delegated
+ * Kilo MCP read scope covers only the two global model queries its consent names. Every other
+ * procedure takes the legacy bearer only.
  */
 export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
@@ -32,6 +37,8 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+  'models.preferred': KILO_API_MCP_READ_SCOPE,
+  'models.providerNames': KILO_API_MCP_READ_SCOPE,
   // The mobile app's personal Cloud Agent history. Every route reads only the caller's own
   // personal (non-organization) sessions; organization transcript routes stay unlisted.
   'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -91,24 +98,35 @@ export function hostedRepositoryUtsPolicy(
  * listed procedure is not opted in and keeps the legacy bearer only, whatever the mode. A request
  * whose procedures all share one scope accepts a token for that scope. Any other request needs
  * more than one scope: a UTS token gets 403, and a legacy bearer follows the mode as on every
- * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). No procedure accepts a delegated token.
+ * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). Only a query takes the delegated MCP read scope,
+ * and only with a live session. A delegated MCP read token on a request with no listed procedure
+ * is verified and then refused with 403 (`presentedScope` is its unverified scope).
  */
 export function kiloApiUtsProcedurePolicy(
-  info: ControlPlaneRequestInfo | undefined
+  info: ControlPlaneRequestInfo | undefined,
+  presentedScope: string | null = null
 ): KiloApiUtsPolicy | undefined {
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
   for (const { path } of info?.calls ?? []) {
-    if (!Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)) {
+    let next = Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)
+      ? KILO_API_UTS_PROCEDURE_SCOPES[path]
+      : undefined;
+    if (next === KILO_API_MCP_READ_SCOPE && info?.type !== 'query') next = undefined;
+    if (next === undefined) {
       if (scope !== undefined) return KILO_API_UTS_MIXED_SCOPES;
       unlisted = true;
       continue;
     }
-    const next = KILO_API_UTS_PROCEDURE_SCOPES[path];
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
     scope = next;
   }
-  if (scope === undefined) return undefined;
+  if (scope === undefined) {
+    return presentedScope === KILO_API_MCP_READ_SCOPE
+      ? { scope: KILO_API_MCP_READ_SCOPE, requiresSession: true, refuseVerified: true }
+      : undefined;
+  }
+  if (scope === KILO_API_MCP_READ_SCOPE) return { scope, requiresSession: true };
   const allowedClients = KILO_API_UTS_CLIENT_ENFORCED_SCOPES.has(scope)
     ? utsScopeEntry(scope)?.allowedClients
     : undefined;

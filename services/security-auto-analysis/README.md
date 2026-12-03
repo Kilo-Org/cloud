@@ -22,6 +22,12 @@ The consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an ac
 
 - `CLOUD_AGENT_NEXT` — launches analysis sessions
 - `GIT_TOKEN_SERVICE` — resolves GitHub tokens for repo access (RPC via `GitTokenRPCEntrypoint`)
+- `STS` — mints `cloud-agent-next:session.prepare` for both analysis and remediation. The
+  customer bearer still identifies the user; the service token grants neither a balance
+  bypass nor access to another procedure.
+
+Deploy the broker policy and Cloud Agent receiver first. Verify both are live before deploying
+the sender without the shared key. If rolling back both, roll back the sender first.
 
 ## Local development
 

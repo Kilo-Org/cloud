@@ -8,7 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import { verifyGatewayUtsAccess } from './gateway-uts-access';
+import { verifyGatewayUtsAccess, type GatewayChatContext } from './gateway-uts-access';
 
 function configureVerifier(): Verifier<false> | null {
   const config = utsEnvironmentTransport();
@@ -34,15 +34,7 @@ function configureVerifier(): Verifier<false> | null {
 
 let state: Verifier<false> | null | undefined;
 
-export async function verifyGatewayUtsBearer(
-  authorization: string,
-  chat?: {
-    requestedOrganizationId: string | null;
-    allowBot: boolean;
-    allowBotRuntime: boolean;
-    allowCi: boolean;
-  }
-) {
+export async function verifyGatewayUtsBearer(authorization: string, chat?: GatewayChatContext) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
     return {

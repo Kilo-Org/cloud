@@ -1,4 +1,4 @@
-import { type ReactNode, createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
 
 import { MobileSessionShell } from '@/components/managed-session-shell';
@@ -33,16 +33,19 @@ vi.mock('@/lib/auth/auth-context', () => ({
 }));
 
 it('renders personal Changes in the managed shell without admitting hosted routes', async () => {
-  for (const [name, component] of [
-    ['session-changes/[session-id]', 'PersonalChanges'],
-    ['agent-chat/[session-id]', 'HostedUnavailable'],
-  ] as const) {
-    route.name = name;
-    const screen = await renderWithProviders(createElement(MobileSessionShell, { children: null }));
-    try {
-      expect(screen.renderer.toJSON()).toMatchObject({ type: component });
-    } finally {
-      screen.unmount();
-    }
+  route.name = 'session-changes/[session-id]';
+  const personal = await renderWithProviders(createElement(MobileSessionShell, null, null));
+  try {
+    expect(personal.renderer.toJSON()).toMatchObject({ type: 'PersonalChanges' });
+  } finally {
+    personal.unmount();
+  }
+
+  route.name = 'agent-chat/[session-id]';
+  const hosted = await renderWithProviders(createElement(MobileSessionShell, null, null));
+  try {
+    expect(hosted.renderer.toJSON()).toMatchObject({ type: 'HostedUnavailable' });
+  } finally {
+    hosted.unmount();
   }
 });

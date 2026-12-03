@@ -44,12 +44,14 @@ vi.mock('./uts-widget-key', () => ({
   createUtsWidgetKey: mocks.createKey,
   deleteUtsWidgetKey: mocks.deleteKey,
 }));
-vi.mock('./uts-protocol', () => ({
+vi.mock('./uts-record-schema', () => ({
   nativeWidgetKeySchema: {
     safeParse: (value: string) => ({ success: value.startsWith('native:') }),
   },
-  readScopedTokens: () => ({ subject: { userId: 'user', grantId: 'grant' }, tokens: new Map() }),
   refreshGrantSchema: { parse: (value: string) => value },
+}));
+vi.mock('./uts-protocol', () => ({
+  readScopedTokens: () => ({ subject: { userId: 'user', grantId: 'grant' }, tokens: new Map() }),
   requestUtsTokens: mocks.requestTokens,
   revokeMobileGrant: mocks.revoke,
   tokenSelection: (scopes: readonly string[]) =>

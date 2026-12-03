@@ -776,7 +776,15 @@ describe('queue', () => {
     );
 
     expect(ingest).toHaveBeenCalledTimes(1);
-    expect(ingest).toHaveBeenCalledWith(items, 'usr_batch', 'ses_batch', 1, 789, undefined, undefined);
+    expect(ingest).toHaveBeenCalledWith(
+      items,
+      'usr_batch',
+      'ses_batch',
+      1,
+      789,
+      undefined,
+      undefined
+    );
     expect(deleteObject).toHaveBeenCalledWith('staging/batch');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();

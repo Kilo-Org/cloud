@@ -672,7 +672,9 @@ function SessionChangesRow({
 }: Readonly<{ sessionId: string; onClose: () => void }>) {
   const { t } = useTranslation();
   const { utsUserId } = useAuth();
-  if (utsUserId === undefined) return null;
+  if (utsUserId === undefined) {
+    return null;
+  }
   const label = t('agentChat.sessionChanges.viewChanges');
   return (
     <ConfigureRow

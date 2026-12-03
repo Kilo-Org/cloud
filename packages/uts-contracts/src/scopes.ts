@@ -201,6 +201,7 @@ export const SESSION_INGEST_RENAME_NOTIFY_SCOPE = 'session-ingest:sessions.renam
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
   UTS_BOT_KEYS_MANAGE_SCOPE,
+  'git-token-service:github-user-authorizations.disconnect',
 ];
 
 /**
@@ -311,6 +312,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // resource checks; there is no generic write scope.
   'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
+  }),
+  'kilo-api:delivery.manage': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    accountOnly: true,
   }),
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,

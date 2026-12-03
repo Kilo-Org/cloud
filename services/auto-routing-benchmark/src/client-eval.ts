@@ -467,7 +467,7 @@ export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
         request,
         {
           source: { catalogEnv: env },
-          createJudge: async () => createDeciderJudge(await createSystemOneClient(env)),
+          createJudge: async () => createDeciderJudge(await createSystemOneClient(env, ctx)),
           writeUsage: usage => writeGraderUsage(env, usage, ctx),
         }
       )

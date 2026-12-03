@@ -36,7 +36,12 @@ import {
   DEVELOPMENT_FIXTURE_SCOPES,
   developmentScopes,
 } from '../../src/scopes/development-fixtures';
-import { clientScopeRefusal, credentialScopeCheck, orgScopeRefusal } from '../../src/scopes/policy';
+import {
+  accountOnlyRefusal,
+  clientScopeRefusal,
+  credentialScopeCheck,
+  orgScopeRefusal,
+} from '../../src/scopes/policy';
 import { importClosure } from './import-graph';
 import { firstPartyClientProblems, scopeRegistryProblems } from './scope-registry';
 
@@ -185,7 +190,7 @@ describe('the UTS scope registry', () => {
     }
   );
 
-  it('lets mobile bootstrap its account without granting unrelated Kilo API actions', () => {
+  it('limits mobile Kilo API grants to approved operations', () => {
     const mobile = { kind: 'first_party', clientId: 'kilo-mobile' } as const;
     const webApiScopes = Object.keys(UTS_SCOPE_REGISTRY).filter(scope =>
       scope.startsWith('kilo-api:')
@@ -194,6 +199,7 @@ describe('the UTS scope registry', () => {
       webApiScopes.filter(scope => clientScopeRefusal([scope], mobile, utsScopeEntry) === null)
     ).toEqual([
       KILO_API_PROFILE_READ_SCOPE,
+      'kilo-api:delivery.manage',
       'kilo-api:organizations.read',
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:home-widget.use',
@@ -438,6 +444,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.sessions.write',
       'kilo-api:credits.redeem',
+      'kilo-api:delivery.manage',
       'kilo-api:exa.search',
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',
@@ -452,6 +459,19 @@ describe('the UTS scope registry', () => {
       'kilo-api:sessions.write',
       'kilo-api:shell-security.analyze',
     ]);
+  });
+
+  it('issues delivery management only to a live mobile grant', () => {
+    const scope = 'kilo-api:delivery.manage';
+    expect(utsScopeEntry(scope)).toMatchObject({
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+      accountOnly: true,
+      delegable: false,
+    });
+    expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    expect(accountOnlyRefusal([scope], 'org-synthetic', utsScopeEntry)).toBe(scope);
+    expect(accountOnlyRefusal([scope], null, utsScopeEntry)).toBeNull();
   });
 
   it('lists the Kilo MCP catalog scope for third-party clients and the CLI, delegating only the Kilo API MCP read', () => {

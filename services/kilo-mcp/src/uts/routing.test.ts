@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { createMcpHandler } from '../index';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
 import type { CatalogRow, UtsForwardedAuth } from '../types';
 import { mcpAuthorizationRoute, utsChallenge, type McpUtsEnv } from './runtime';
@@ -23,11 +23,15 @@ function rpc(method: string, params: object = {}) {
   });
 }
 
-function caller(exchange: UtsForwardedAuth['kiloApiAuthorization']): UtsForwardedAuth {
+function caller(
+  exchange: UtsForwardedAuth['kiloApiAuthorization'],
+  canInvoke = false
+): UtsForwardedAuth {
   return {
     credential: 'uts',
     kiloUserId: subject,
     clientId: 'kilo-cli',
+    canInvoke,
     kiloApiAuthorization: exchange,
   };
 }
@@ -74,6 +78,98 @@ describe('UTS MCP route authority', () => {
       });
     }
   );
+
+  it('exchanges one invoke target and forwards it for an ordinary call', async () => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: 'ok' } }));
+    await expect(
+      fetchCatalogCall({
+        row: { ...row('models.list') },
+        auth: caller(exchange, true),
+        input: { country: 'RS' },
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).resolves.toBe('ok');
+    expect(exchange).toHaveBeenCalledWith('models.list');
+    expect(fetchImpl).toHaveBeenCalledWith(
+      `${webBaseUrl}/api/trpc/models.list?input=${encodeURIComponent(JSON.stringify({ country: 'RS' }))}`,
+      {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { Accept: 'application/json', Authorization: 'Bearer delegated' },
+      }
+    );
+  });
+
+  it.each([
+    { ...row('debug.badInputError'), debug: true as const },
+    row('kiloChat.getToken'),
+    row('organizations.seatPurchases'),
+    row('user.getAutocompleteMetrics'),
+    row('models.newQuery'),
+  ])('refuses $path even with the invoke consent', async deniedRow => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    await expect(
+      fetchCatalogCall({
+        row: deniedRow,
+        auth: caller(exchange, true),
+        input: undefined,
+        webBaseUrl,
+        fetchImpl: vi.fn<typeof fetch>(),
+      })
+    ).rejects.toThrow('cannot call');
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it('binds a global model read to its exact target on an invoke grant', async () => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    await fetchCatalogCall({
+      row: row('models.preferred'),
+      auth: caller(exchange, true),
+      input: undefined,
+      webBaseUrl,
+      fetchImpl: async () => Response.json({ result: { data: [] } }),
+    });
+    expect(exchange).toHaveBeenCalledWith('models.preferred');
+  });
+
+  it.each([row('user.getMe'), { ...row('agentProfiles.create'), kind: 'mutation' as const }])(
+    'preserves the retry delay for the typed pre-dispatch 503 on $path',
+    async procedure => {
+      const fetchImpl = async () =>
+        Response.json(
+          { error: { data: { bearerRefusal: { error: 'temporarily_unavailable' } } } },
+          { status: 503, headers: { 'retry-after': '7' } }
+        );
+      await expect(
+        fetchCatalogCall({
+          row: procedure,
+          auth: caller(async () => 'Bearer delegated', true),
+          input: {},
+          webBaseUrl,
+          fetchImpl,
+        })
+      ).rejects.toMatchObject({ data: { retryable: true, retryAfterSeconds: 7, httpStatus: 503 } });
+    }
+  );
+
+  it('does not promise a retry after an unmarked mutation failure with Retry-After', async () => {
+    const fetchImpl = async () =>
+      Response.json(
+        { error: { message: 'Upstream failure' } },
+        { status: 503, headers: { 'retry-after': '7' } }
+      );
+    await expect(
+      fetchCatalogCall({
+        row: { ...row('agentProfiles.create'), kind: 'mutation' },
+        auth: caller(async () => 'Bearer delegated', true),
+        input: {},
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).rejects.toMatchObject({ data: { ambiguous: true, httpStatus: 503 } });
+  });
 
   it.each([
     { route: row('models.list'), input: undefined },
@@ -171,15 +267,138 @@ describe('authorization server switch', () => {
     }
   );
 
-  it('leaves legacy discovery, registration and outstanding authorization to the provider', () => {
+  it('leaves legacy discovery, registration, consent and token exchange to the provider when the selector is off', () => {
     const request = (path: string) => new Request(`http://localhost:8815${path}`);
-    for (const path of [metadataPath, '/register', '/authorize']) {
+    for (const path of [
+      metadataPath,
+      '/register',
+      '/authorize',
+      '/authorize/status',
+      '/authorize/org',
+      '/token',
+    ]) {
       expect(mcpAuthorizationRoute(request(path), fixture)).toBeNull();
     }
+  });
+
+  it('refuses every legacy consent route in UTS mode, including status poll and org picker', () => {
     const env = { ...fixture, KILO_MCP_AUTHORIZATION_SERVER: 'uts' };
-    for (const path of ['/token', '/authorize/status', '/authorize/org']) {
-      expect(mcpAuthorizationRoute(request(path), env)).toBeNull();
+    const request = (path: string) => new Request(`http://localhost:8815${path}`);
+    for (const path of [
+      '/register',
+      '/authorize',
+      '/authorize/status',
+      '/authorize/org',
+      '/.well-known/oauth-protected-resource',
+    ]) {
+      expect(mcpAuthorizationRoute(request(path), env)?.status).toBe(404);
     }
+    // The token endpoint is the provider's, not a consent route.
+    expect(mcpAuthorizationRoute(request('/token'), env)).toBeNull();
+  });
+
+  describe('worker dispatch', () => {
+    const ctx = {
+      waitUntil: () => {},
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext;
+
+    function workerEnv(
+      store: { getPendingAuthorization: unknown },
+      authorizationServer: string | undefined
+    ): Env {
+      return {
+        WORKER_ENV: 'development',
+        WEB_BASE_URL: webBaseUrl,
+        ...(authorizationServer === undefined
+          ? {}
+          : { KILO_MCP_AUTHORIZATION_SERVER: authorizationServer }),
+        KILO_MCP_OAUTH_STORE: { getByName: () => store },
+      } as unknown as Env;
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each([
+      ['GET', '/authorize'],
+      ['GET', '/authorize/status?id=stored-legacy-flow'],
+      ['GET', '/authorize/org?id=stored-legacy-flow'],
+      ['POST', '/authorize/org?id=stored-legacy-flow'],
+      // Alias spellings reach the provider's default handler, never the
+      // legacy consent UI or its apps/web device pairing.
+      ['GET', '/authorize/status/'],
+      ['GET', '/authorize/organization'],
+    ])('UTS mode answers %s %s with 404 without the legacy store or Web', async (method, path) => {
+      const web = vi.fn<typeof fetch>();
+      vi.stubGlobal('fetch', web);
+      const store = { getPendingAuthorization: vi.fn(async () => null) };
+      const response = await worker.fetch(
+        new Request(`http://localhost:8815${path}`, {
+          method,
+          headers: { Cookie: 'kilo_mcp_flow=stored-legacy-flow' },
+        }),
+        workerEnv(store, 'uts'),
+        ctx
+      );
+      expect(response.status).toBe(404);
+      expect(store.getPendingAuthorization).not.toHaveBeenCalled();
+      expect(web).not.toHaveBeenCalled();
+    });
+
+    it('legacy mode still reaches the consent status handler for the same request', async () => {
+      const web = vi.fn<typeof fetch>();
+      vi.stubGlobal('fetch', web);
+      const store = { getPendingAuthorization: vi.fn(async () => null) };
+      const response = await worker.fetch(
+        new Request('http://localhost:8815/authorize/status?id=stored-legacy-flow', {
+          headers: { Cookie: 'kilo_mcp_flow=stored-legacy-flow' },
+        }),
+        workerEnv(store, undefined),
+        ctx
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: 'unknown' });
+      expect(store.getPendingAuthorization).toHaveBeenCalledWith('stored-legacy-flow');
+      expect(web).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, 'legacy'])(
+      'with the selector %s, a UTS invoke bearer is only checked as a legacy session and is refused',
+      async authorizationServer => {
+        // Web's legacy-only `/api/user` refuses every UTS token; no STS, UTS or procedure call follows.
+        const web = vi.fn<typeof fetch>(async () =>
+          Response.json({ error: 'no' }, { status: 401 })
+        );
+        vi.stubGlobal('fetch', web);
+        const segment = (value: object) =>
+          btoa(JSON.stringify(value)).replaceAll('=', '').replaceAll('+', '-').replaceAll('/', '_');
+        const bearer = `${segment({ alg: 'EdDSA', typ: 'at+jwt' })}.${segment({
+          aud: 'kilo-mcp',
+          scope: 'kilo-mcp:catalog.invoke',
+          sub: subject,
+        })}.signature`;
+        const response = await worker.fetch(
+          new Request(resource, {
+            method: 'POST',
+            headers: { ...headers, Authorization: `Bearer ${bearer}` },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name: 'call', arguments: { path: 'user.getMe' } },
+            }),
+          }),
+          workerEnv({ getPendingAuthorization: vi.fn() }, authorizationServer),
+          ctx
+        );
+        expect(response.status).toBe(401);
+        expect(response.headers.get('www-authenticate')).not.toContain('kilo-mcp:catalog');
+        expect(web).toHaveBeenCalledOnce();
+        expect(web.mock.calls[0]?.[0]).toBe(`${webBaseUrl}/api/user`);
+      }
+    );
   });
 
   it('advertises only UTS, does not alias registration, and uses no service calls for discovery', async () => {
@@ -192,7 +411,7 @@ describe('authorization server switch', () => {
     expect(await metadata.json()).toEqual({
       resource,
       authorization_servers: ['http://localhost:8800'],
-      scopes_supported: ['kilo-mcp:catalog.read'],
+      scopes_supported: ['kilo-mcp:catalog.read', 'kilo-mcp:catalog.invoke'],
       bearer_methods_supported: ['header'],
     });
     const dcr = mcpAuthorizationRoute(
@@ -240,4 +459,55 @@ it('exchanges with the pinned issuer, narrow resource and separate service ident
     expiresInSeconds: 300,
   });
   expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://localhost:8800/token');
+});
+
+it('exchanges one exact invoke target with the call scope', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+    if (typeof init?.body !== 'string') throw new Error('Expected a form body');
+    expect(Object.fromEntries(new URLSearchParams(init.body))).toEqual({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: 'mcp-user',
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      resource: webBaseUrl,
+      scope: 'kilo-api:mcp.call',
+      target: 'models.list',
+    });
+    return Response.json({
+      access_token: 'delegated',
+      issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      token_type: 'Bearer',
+      expires_in: 300,
+      scope: 'kilo-api:mcp.call',
+    });
+  });
+  const exchange = createUtsTokenExchange({
+    environment: 'development',
+    callerToken: async () => ({ status: 'ok', token: 'sts-kilo-mcp' }),
+    fetch: fetchImpl,
+  });
+  await expect(
+    exchange({
+      subjectToken: 'mcp-user',
+      signal: new AbortController().signal,
+      target: 'models.list',
+    })
+  ).resolves.toEqual({ status: 'issued', accessToken: 'delegated', expiresInSeconds: 300 });
+});
+
+it('refuses a malformed invoke target before calling UTS', async () => {
+  const fetchImpl = vi.fn<typeof fetch>();
+  const exchange = createUtsTokenExchange({
+    environment: 'development',
+    callerToken: async () => ({ status: 'ok', token: 'sts-kilo-mcp' }),
+    fetch: fetchImpl,
+  });
+  await expect(
+    exchange({
+      subjectToken: 'mcp-user',
+      signal: new AbortController().signal,
+      target: 'models.list,user.getMe',
+    })
+  ).resolves.toEqual({ status: 'failed' });
+  expect(fetchImpl).not.toHaveBeenCalled();
 });

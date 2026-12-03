@@ -83,8 +83,18 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
+        // The adapter's `info` names the calls but not the raw HTTP method; the MCP invoke policy
+        // needs both, and the method override decides whether a call may take that scope.
+        const info =
+          opts.info === undefined
+            ? undefined
+            : {
+                ...opts.info,
+                method: req.method,
+                methodOverride: req.headers.get('x-http-method-override'),
+              };
         const uts = await kiloApiUtsRequestPolicy(
-          opts.info,
+          info,
           req.headers.get('authorization'),
           req.method
         );

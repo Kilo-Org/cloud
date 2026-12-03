@@ -4,12 +4,15 @@ import type { User } from '@kilocode/db/schema';
 import type * as CloudAgentClientModule from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as ScopedBrowserReadModule from '@/lib/cloud-agent-next/scoped-browser-read';
 
-const mockCreateCloudAgentControlToken = jest.fn<(user: User, headers?: Headers) => Promise<string>>(
-  async () => 'legacy-control-token'
-);
-const mockGetMessageResult = jest.fn<CloudAgentClientModule.CloudAgentNextClient['getMessageResult']>();
-const mockQueryScopedMessageResult = jest.fn<typeof ScopedBrowserReadModule.queryScopedMessageResult>();
-const mockVerifyUserOwnsSessionV2ByCloudAgentId = jest.fn();
+const mockCreateCloudAgentControlToken = jest.fn<
+  (user: User, headers?: Headers) => Promise<string>
+>(async () => 'legacy-control-token');
+const mockGetMessageResult =
+  jest.fn<CloudAgentClientModule.CloudAgentNextClient['getMessageResult']>();
+const mockQueryScopedMessageResult =
+  jest.fn<typeof ScopedBrowserReadModule.queryScopedMessageResult>();
+const mockVerifyUserOwnsSessionV2ByCloudAgentId =
+  jest.fn<(...args: unknown[]) => Promise<{ kiloSessionId: string } | null>>();
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'legacy-control-token' })),
@@ -160,13 +163,15 @@ describe('cloudAgentNextRouter.getMessageResult request controls', () => {
     expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the legacy token for a delegated-authority caller', async () => {
-    await createCaller({
-      ...legacyContext(),
-      cloudAgentAuthority: worktreeAuthority,
-    }).getMessageResult({ cloudAgentSessionId: sessionId, messageId });
+  it('keeps the delegated-authority policy: denied before any credential', async () => {
+    await expect(
+      createCaller({
+        ...legacyContext(),
+        cloudAgentAuthority: worktreeAuthority,
+      }).getMessageResult({ cloudAgentSessionId: sessionId, messageId })
+    ).rejects.toBeInstanceOf(TRPCError);
     expect(mockQueryScopedMessageResult).not.toHaveBeenCalled();
-    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
+    expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
   });
 
   it('requires the worktree binding before choosing any credential', async () => {

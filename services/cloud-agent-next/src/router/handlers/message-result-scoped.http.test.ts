@@ -166,7 +166,10 @@ describe('scoped personal message result over the real Worker HTTP route', () =>
   it('reads the owning personal session with a scoped-only context', async () => {
     const res = await (
       await app()
-    ).fetch(request(await mintScoped(), { cloudAgentSessionId: sessionId, messageId }), await env());
+    ).fetch(
+      request(await mintScoped(), { cloudAgentSessionId: sessionId, messageId }),
+      await env()
+    );
     expect(res.status).toBe(200);
     const body = (await res.json()) as { result: { data: typeof answer } };
     expect(body.result.data).toEqual(answer);
@@ -189,7 +192,10 @@ describe('scoped personal message result over the real Worker HTTP route', () =>
     });
     const res = await (
       await app()
-    ).fetch(request(await mintScoped(), { cloudAgentSessionId: sessionId, messageId }), await env());
+    ).fetch(
+      request(await mintScoped(), { cloudAgentSessionId: sessionId, messageId }),
+      await env()
+    );
     expect(res.status).toBe(403);
     expect(getMessageResultStub).not.toHaveBeenCalled();
     expect(validateKiloTokenMock).not.toHaveBeenCalled();

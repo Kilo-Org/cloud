@@ -262,7 +262,7 @@ export async function queryScopedMessageResult(
     unavailable,
     signal
   );
-  return baseGetMessageResultNextOutputSchema.nullable().parse(
-    await query('getMessageResult', input)
-  );
+  return baseGetMessageResultNextOutputSchema
+    .nullable()
+    .parse(await query('getMessageResult', input));
 }

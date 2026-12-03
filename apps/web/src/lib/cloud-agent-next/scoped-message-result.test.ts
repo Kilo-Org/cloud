@@ -115,7 +115,10 @@ it.each([
 it('does not mint for a stale binding or a caller also carrying Authorization', async () => {
   const headersList = new Headers(ctx.headersList);
   headersList.set('authorization', 'Bearer fixture');
-  for (const invalid of [{ ...ctx, headersList }, { ...ctx, webSessionPepper: 'changed' }]) {
+  for (const invalid of [
+    { ...ctx, headersList },
+    { ...ctx, webSessionPepper: 'changed' },
+  ]) {
     await expect(queryScopedMessageResult(invalid, input, unavailable)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });

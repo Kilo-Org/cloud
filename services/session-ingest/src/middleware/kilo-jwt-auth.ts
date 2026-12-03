@@ -19,8 +19,10 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
+  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_INGEST_LIVE_COMMAND_SCOPE,
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
@@ -32,6 +34,7 @@ import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
+import { liveRosterEnabled } from '../services/live-roster';
 import { deleteScopeEnabled } from '../services/session-delete-policy';
 import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
@@ -57,11 +60,13 @@ export type KiloJwtAuthVariables = {
   deletionAudience?: boolean;
   utsRoute?: SessionIngestUtsRoute;
   userBearer?: 'uts';
-  /** The verified `live.connect` grant of a minted relay ticket (UTC seconds). */
+  /** The verified browser grant behind a relay or scoped command ticket (UTC seconds). */
   utsSession?: { sid: string; issuedAt: number; expiresAt: number };
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
   ticketSession?: TicketSession & { confirmedAt: number };
   utsUploadOrganizationId?: string | null;
+  /** The verified tenant of an `active-sessions.read` token: `null` is personal. */
+  utsOrganizationId?: string | null;
   /** The legacy bearer verified as a server-minted internal-service assertion. */
   internalAssertion?: boolean;
   /** The one root session and tenant a verified runtime Session Ingest token is bound to. */
@@ -114,12 +119,34 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
     .looseObject({ scopes_supported: z.array(z.string()) })
     .parse(await response.json());
   // Advertise each mutation scope exactly when its own route accepts the scoped bearer.
-  metadata.scopes_supported = metadata.scopes_supported.filter(
-    scope =>
-      (scope !== SESSION_INGEST_DELETE_SCOPE || deleteScopeEnabled(env)) &&
-      (scope !== SESSION_INGEST_RENAME_NOTIFY_SCOPE || renameArm(env) === 'ready')
-  );
+  const rosterEnabled = liveRosterEnabled(env);
+  metadata.scopes_supported = metadata.scopes_supported.filter(scope => {
+    if (scope === SESSION_INGEST_DELETE_SCOPE) return deleteScopeEnabled(env);
+    if (scope === SESSION_INGEST_RENAME_NOTIFY_SCOPE) return renameArm(env) === 'ready';
+    if (
+      scope === SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
+      scope === SESSION_INGEST_LIVE_COMMAND_SCOPE ||
+      scope === 'session-ingest:live.register'
+    )
+      return rosterEnabled;
+    return true;
+  });
   return Response.json(metadata, { headers: response.headers });
+}
+
+/**
+ * The tenant-scoped live roster route. One route accepts a personal token (no
+ * `org` claim) or an organization-bound token; when the request names an
+ * organization, the token's own organization must equal it.
+ */
+export function selectUtsActiveSessionsRoute() {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    const mode = c.env.USER_BEARER_ACCEPT;
+    if (mode && mode !== 'legacy-only' && c.req.raw.method === 'GET') {
+      c.set('utsRoute', 'active-sessions');
+    }
+    return next();
+  });
 }
 
 export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
@@ -379,10 +406,14 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     const ctx = requestContext(c);
     const bearerEnv = userBearerEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+    // Only this route reads a named organization; the library refuses a
+    // request organization on any other route.
+    const requestOrg =
+      route === 'active-sessions' ? (c.req.query('organizationId') ?? undefined) : undefined;
     const decision =
       route === 'dev-cli' || c.env.WORKER_ENV === 'development'
-        ? await developmentUserGate.decide(token, bearerEnv, route, waitUntil)
-        : await userGate.decide(token, bearerEnv, route, waitUntil);
+        ? await developmentUserGate.decide(token, bearerEnv, route, waitUntil, requestOrg)
+        : await userGate.decide(token, bearerEnv, route, waitUntil, requestOrg);
     if (decision.kind === 'refused') {
       console.warn({ event: 'session_ingest_user_bearer_refused', route, reason: decision.reason });
       if (
@@ -441,10 +472,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
       c.set('user_id', userId);
       c.set('userBearer', 'uts');
-      // The verified grant behind this token: `live.connect` mints a relay ticket from it, and
-      // the ticket carries it so redemption can recheck the same grant.
       const sid = decision.claims.sid;
-      if (route === 'connect' && !cliWebsocketUpgrade && typeof sid === 'string') {
+      if (
+        (route === 'connect' || route === 'live-command') &&
+        !cliWebsocketUpgrade &&
+        typeof sid === 'string'
+      ) {
         c.set('utsSession', {
           sid,
           issuedAt: decision.claims.iat,
@@ -452,6 +485,9 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         });
       }
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
+      if (route === 'active-sessions' || route === 'live-command') {
+        c.set('utsOrganizationId', decision.caller.org);
+      }
       if (route === 'runtime') {
         // The gate verified the signature, scope and workload; the root session is this token's
         // own claim, which UTS signed only for a parent lease bound to it.

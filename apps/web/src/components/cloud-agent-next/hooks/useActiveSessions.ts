@@ -3,7 +3,7 @@
  */
 
 import { useEffect, useMemo } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
   cliConnectionDataSchema,
@@ -12,6 +12,7 @@ import {
   type ActiveSessionWithConnectionData,
 } from '@kilocode/cloud-agent-sdk/schemas';
 import { useUserWebConnection } from '../CloudAgentProvider';
+import { activeSessionsListOptions } from '../active-sessions-query';
 
 /**
  * A live row as the sidebar needs it: the connection wire shape plus the
@@ -26,6 +27,8 @@ export type ActiveSession = ActiveSessionWithConnectionData & {
   updatedAt?: string;
   lastActivityAt?: string;
   statusUpdatedAt?: string;
+  scopedRosterWorktreeId?: string | null;
+  scopedRosterFence?: string;
 };
 
 type CliConnectionPayload = {
@@ -182,27 +185,67 @@ type ActiveSessionsQueryData = {
   sessions: ActiveSession[];
 };
 
-export function useActiveSessions(): {
+export function useActiveSessions({
+  organizationId,
+  tenant,
+  scoped,
+  paused,
+}: {
+  organizationId?: string;
+  tenant?: string | null;
+  scoped: boolean;
+  paused: boolean;
+}): {
   activeSessions: ActiveSession[];
   isLoading: boolean;
+  rosterError?: 'retryable' | 'refused';
+  retryRoster: () => void;
 } {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const sharedConnection = useUserWebConnection();
-  const activeSessionsQueryOptions = trpc.activeSessions.list.queryOptions();
+  const queryOptions = activeSessionsListOptions(trpc, { organizationId, tenant });
+  const suspended = paused || queryOptions.queryFn === skipToken;
   const activeSessionsQueryKey = useMemo(() => trpc.activeSessions.list.queryKey(), [trpc]);
-  const { data, isLoading, refetch } = useQuery({
-    ...activeSessionsQueryOptions,
-    refetchInterval: 10_000,
+  const { data, error, isLoading, refetch } = useQuery({
+    ...queryOptions,
+    enabled: !suspended,
+    retry: scoped
+      ? (count, error) => count < 2 && error.data?.code === 'SERVICE_UNAVAILABLE'
+      : undefined,
+    refetchInterval: query =>
+      scoped && query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
+        ? false
+        : 10_000,
     staleTime: 5_000,
   });
+  const rosterError =
+    scoped && !suspended && error
+      ? error.data?.code === 'SERVICE_UNAVAILABLE'
+        ? 'retryable'
+        : 'refused'
+      : undefined;
   const activeSessions = useMemo(
-    () => (data?.sessions ?? []).filter(isRootSession),
-    [data?.sessions]
+    () => (suspended || rosterError ? [] : (data?.sessions ?? []).filter(isRootSession)),
+    [data?.sessions, suspended, rosterError]
   );
 
   useEffect(() => {
-    if (!sharedConnection) return;
+    if (!sharedConnection || scoped || suspended) return;
+    if (organizationId !== undefined) {
+      // Relay events do not identify the organization. Refresh the exact roster instead of
+      // copying account-wide event payloads into the organization cache.
+      return sharedConnection.onSystemEvent(event => {
+        if (
+          event.event === 'sessions.list' ||
+          event.event === 'sessions.heartbeat' ||
+          event.event === 'cli.connected' ||
+          event.event === 'cli.disconnected'
+        ) {
+          void refetch({ cancelRefetch: false });
+        }
+      });
+    }
     let pendingLiveUpdate = Promise.resolve();
     const updateCachedSessions = (
       update: (sessions: ActiveSession[]) => ActiveSession[],
@@ -248,10 +291,22 @@ export function useActiveSessions(): {
         refreshActiveSessions();
       }
     });
-  }, [activeSessionsQueryKey, queryClient, refetch, sharedConnection]);
+  }, [
+    activeSessionsQueryKey,
+    organizationId,
+    queryClient,
+    refetch,
+    sharedConnection,
+    scoped,
+    suspended,
+  ]);
 
   return {
     activeSessions,
     isLoading,
+    rosterError,
+    retryRoster: () => {
+      if (!suspended) void refetch();
+    },
   };
 }

@@ -79,6 +79,9 @@ export class ClaudeBillingPayerStateParseError extends Error {
   }
 }
 
+/** The longest the payer-state read, which precedes the LLM call, waits for a cold STS mint. */
+export const PAYER_STATE_TOKEN_WAIT_MS = 2_000;
+
 export async function getAuthoritativeClaudeBillingState(
   owner: ClaudeBillingOwner
 ): Promise<ClaudeBillingPayerState | null> {
@@ -88,11 +91,12 @@ export async function getAuthoritativeClaudeBillingState(
     const granted = await getGrantedClaudeBillingConnection(owner, db);
     return claudeBillingPayerState(granted ? claudeBillingEffectiveConnection(granted) : null);
   }
-  // This read precedes the LLM call. Use a held STS token without waiting for a mint;
-  // if none is held, fail retryably while that mint serves the next request.
+  // This read precedes the LLM call. A held STS token is a memory read. A cold instance waits for
+  // one mint, bounded so a slow STS still fails retryably, instead of refusing every request that
+  // arrives before its first token.
   const credential = await webInternalStsCredential(
     STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
-    'held'
+    PAYER_STATE_TOKEN_WAIT_MS
   );
   if (credential.kind === 'unavailable') {
     throw new Error(

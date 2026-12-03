@@ -31,11 +31,13 @@ const DURABLE_OBJECTS = {
   bindings: [
     ...STAGING_DURABLE_OBJECTS.bindings,
     { name: 'CONNECTION_TICKET_DO', class_name: 'ConnectionTicketDO' },
+    { name: 'TENANT_CONNECTION_DO', class_name: 'TenantConnectionDO' },
   ],
 };
 const MIGRATIONS = [
   ...STAGING_MIGRATIONS,
   { tag: 'v3', new_sqlite_classes: ['ConnectionTicketDO'] },
+  { tag: 'v4', new_sqlite_classes: ['TenantConnectionDO'] },
 ];
 
 // Every binding kind Wrangler can attach; a block may hold only the kinds it names.
@@ -209,6 +211,7 @@ describe('session-ingest wrangler.jsonc', () => {
       '"notifications"',
       // No v3 class change and no ticket namespace until the isolated staging change.
       'ConnectionTicketDO',
+      'TenantConnectionDO',
       '"v3"',
     ]) {
       expect(rendered).not.toContain(absentValue);

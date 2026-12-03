@@ -180,12 +180,9 @@ describe('Cloud Agent Next caller transport', () => {
     );
 
     expect(bindingFetch).not.toHaveBeenCalled();
+    // The held bypass token serves both skip requests: one mint per audience and scope.
     expect(mint.mock.calls.flatMap(([request]) => request.tokens.map(token => token.scope))).toEqual(
-      [
-        'cloud-agent-next:session.update',
-        'cloud-agent-next:balance.bypass',
-        'cloud-agent-next:balance.bypass',
-      ]
+      ['cloud-agent-next:session.update', 'cloud-agent-next:balance.bypass']
     );
     const headers = urlFetch.mock.calls.map(([, init]) => init?.headers);
     expect(headers[0]).toMatchObject({

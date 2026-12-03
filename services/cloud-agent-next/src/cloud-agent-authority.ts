@@ -175,7 +175,11 @@ export function workspaceEgressFromMetadata(
  * their own expiry.
  */
 export function workspaceAuthorityFromAnchor(
-  seed: { metadata: SessionMetadata; authorization: unknown; sidebarParent?: WorkspaceParentBinding },
+  seed: {
+    metadata: SessionMetadata;
+    authorization: unknown;
+    sidebarParent?: WorkspaceParentBinding;
+  },
   now: number
 ): WorkspaceAuthorityRecord | undefined {
   const { metadata } = seed;

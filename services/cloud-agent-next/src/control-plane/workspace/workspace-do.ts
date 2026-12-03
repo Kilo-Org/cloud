@@ -208,7 +208,10 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     const operation = SidebarOperationSchema.parse(input.operation);
     if (operation.type === 'move') {
       const child = await this.readChildMetadata(input.authority, operation.childSessionId);
-      if (operation.childSessionId === record.workspaceSessionId || child?.workspace?.worktreeId !== operation.worktreeId) {
+      if (
+        operation.childSessionId === record.workspaceSessionId ||
+        child?.workspace?.worktreeId !== operation.worktreeId
+      ) {
         throw denied();
       }
     }

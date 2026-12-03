@@ -1442,14 +1442,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, validated.data);
     if (sealed.type === 'failure') return sealed.failure;
     const sidebarParent = await acceptSidebarParent(
-      this.env, this.ctx, sidebarAdmission, validated.data, sealed.authorization
+      this.env,
+      this.ctx,
+      sidebarAdmission,
+      validated.data,
+      sealed.authorization
     );
 
     await this.enqueue(async () => {
       if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
-      if (sidebarParent !== undefined) await this.ctx.storage.put('uts_sidebar_parent', sidebarParent);
+      if (sidebarParent !== undefined)
+        await this.ctx.storage.put('uts_sidebar_parent', sidebarParent);
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
       this.metadata = validated.data;
       if (sealed.authorization !== undefined) {
@@ -1533,7 +1538,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
     }
     const sidebarParent = await acceptSidebarParent(
-      this.env, this.ctx, sidebarAdmission, metadata, sealed.authorization
+      this.env,
+      this.ctx,
+      sidebarAdmission,
+      metadata,
+      sealed.authorization
     );
     await this.enqueue(async () => {
       // Finish seeding before metadata can make a registration retry return success.
@@ -1541,7 +1550,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
-      if (sidebarParent !== undefined) await this.ctx.storage.put('uts_sidebar_parent', sidebarParent);
+      if (sidebarParent !== undefined)
+        await this.ctx.storage.put('uts_sidebar_parent', sidebarParent);
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(metadata));
       this.metadata = metadata;
       if (sealed.authorization !== undefined) {

@@ -8,10 +8,19 @@ import { withDORetry } from '../../utils/do-retry.js';
 import { t } from '../auth.js';
 
 export const authorizeWorkspaceSidebar = t.procedure
-  .input(z.strictObject({ operation: SidebarOperationSchema, proof: z.string().min(1).max(8192).optional() }))
+  .input(
+    z.strictObject({
+      operation: SidebarOperationSchema,
+      proof: z.string().min(1).max(8192).optional(),
+    })
+  )
   .mutation(async ({ input, ctx }) => {
     const authority = ctx.cloudAgentAuthority;
-    if (!authority || ctx.userId !== authority.ownerId || ctx.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true') {
+    if (
+      !authority ||
+      ctx.userId !== authority.ownerId ||
+      ctx.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true'
+    ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
     }
     if (input.operation.type === 'move') {
@@ -25,14 +34,20 @@ export const authorizeWorkspaceSidebar = t.procedure
     try {
       return await withDORetry(
         () => getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId),
-        stub => stub.authorizeSidebar({ authority, ...input }),
+        async stub => await stub.authorizeSidebar({ authority, ...input }),
         'authorizeSidebar'
       );
     } catch (error) {
-      if (error instanceof Error && (error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED) ||
-        error.message.includes('Workspace authority denied'))) {
+      if (
+        error instanceof Error &&
+        (error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED) ||
+          error.message.includes('Workspace authority denied'))
+      ) {
         throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
       }
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Workspace authority is temporarily unavailable' });
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
     }
   });

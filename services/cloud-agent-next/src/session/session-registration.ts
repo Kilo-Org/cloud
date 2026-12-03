@@ -1736,9 +1736,10 @@ async function registerControlPlaneSession(
     { success: true } | { success: false; error: string }
   >(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub => ctx.sidebarAdmission === undefined
-      ? stub.registerSessionFromMetadata(input)
-      : stub.registerSessionFromMetadata(input, ctx.sidebarAdmission),
+    stub =>
+      ctx.sidebarAdmission === undefined
+        ? stub.registerSessionFromMetadata(input)
+        : stub.registerSessionFromMetadata(input, ctx.sidebarAdmission),
     'registerSessionFromMetadata'
   );
   return result.success ? { success: true } : { success: false, error: result.error };
@@ -1848,9 +1849,10 @@ async function admitInitialTurn(
   }
   return await withDORetry<DurableObjectStub<SandboxSessionV2>, SessionMessageAdmissionResult>(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub => ctx.sidebarAdmission === undefined
-      ? stub.createSessionWithInitialAdmission(v2Input)
-      : stub.createSessionWithInitialAdmission(v2Input, ctx.sidebarAdmission),
+    stub =>
+      ctx.sidebarAdmission === undefined
+        ? stub.createSessionWithInitialAdmission(v2Input)
+        : stub.createSessionWithInitialAdmission(v2Input, ctx.sidebarAdmission),
     'createSessionWithInitialAdmission'
   );
 }

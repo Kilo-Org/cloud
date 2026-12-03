@@ -27,7 +27,11 @@ export const SidebarOperationSchema = z.discriminatedUnion('type', [
 ]);
 
 export const SidebarGrantRequestSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('register'), parent: WorkspaceParentBindingSchema, admission: z.string().min(1).max(8192) }),
+  z.strictObject({
+    action: z.literal('register'),
+    parent: WorkspaceParentBindingSchema,
+    admission: z.string().min(1).max(8192),
+  }),
   z.strictObject({
     action: z.literal('verify'),
     parent: WorkspaceParentBindingSchema,
@@ -35,7 +39,11 @@ export const SidebarGrantRequestSchema = z.discriminatedUnion('action', [
     proof: z.string().min(1).max(8192),
   }),
   z.strictObject({ action: z.literal('revoke'), parent: WorkspaceParentBindingSchema }),
-  z.strictObject({ action: z.literal('derive'), parent: WorkspaceParentBindingSchema, operation: SidebarOperationSchema }),
+  z.strictObject({
+    action: z.literal('derive'),
+    parent: WorkspaceParentBindingSchema,
+    operation: SidebarOperationSchema,
+  }),
 ]);
 
 export const SidebarGrantProofSchema = z.strictObject({ token: z.string().min(1).max(8192) });
@@ -43,7 +51,12 @@ export const SidebarGrantProofSchema = z.strictObject({ token: z.string().min(1)
 export type WorkspaceParentBinding = z.infer<typeof WorkspaceParentBindingSchema>;
 export type SidebarOperation = z.infer<typeof SidebarOperationSchema>;
 
-export function sidebarOperationTarget(parent: WorkspaceParentBinding, operation: SidebarOperation) {
+export function sidebarOperationTarget(
+  parent: WorkspaceParentBinding,
+  operation: SidebarOperation
+) {
   const prefix = `${parent.workspaceSessionId}:${parent.authorizationId}`;
-  return operation.type === 'list' ? prefix : `${prefix}:${operation.childSessionId}:${operation.worktreeId}`;
+  return operation.type === 'list'
+    ? prefix
+    : `${prefix}:${operation.childSessionId}:${operation.worktreeId}`;
 }

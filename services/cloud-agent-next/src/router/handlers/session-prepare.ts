@@ -306,13 +306,14 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
       const sidebarAdmission = ctx.request.headers.get(SIDEBAR_PARENT_ADMISSION_HEADER);
-      if (sidebarAdmission !== null && (
-        ctx.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
-        ctx.cloudAgentAuthority !== undefined ||
-        ctx.botId !== undefined ||
-        sidebarAdmission.length === 0 ||
-        sidebarAdmission.length > 8192
-      )) {
+      if (
+        sidebarAdmission !== null &&
+        (ctx.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
+          ctx.cloudAgentAuthority !== undefined ||
+          ctx.botId !== undefined ||
+          sidebarAdmission.length === 0 ||
+          sidebarAdmission.length > 8192)
+      ) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
       }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);

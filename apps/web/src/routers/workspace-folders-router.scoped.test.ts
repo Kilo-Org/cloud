@@ -198,7 +198,11 @@ describe('scoped workspace folder moves', () => {
     try {
       const folder = await createFolder();
       const child = await insertWorkspaceSession();
-      const target = { type: 'move', childSessionId: child.cloudAgentSessionId, worktreeId: child.worktreeId };
+      const target = {
+        type: 'move',
+        childSessionId: child.cloudAgentSessionId,
+        worktreeId: child.worktreeId,
+      };
       const input = {
         organizationId: null,
         cloudAgentSessionId: child.cloudAgentSessionId,
@@ -208,10 +212,16 @@ describe('scoped workspace folder moves', () => {
       const caller = callerFor(authorityFor(null));
       mockAuthorizeWorkspaceSidebar
         .mockResolvedValueOnce({ proof: 'fixture-exact-sidebar-proof' })
-        .mockRejectedValueOnce(new TRPCClientError('Parent grant ended', {
-          result: { error: { code: -32003, message: 'Parent grant ended', data: { code: 'FORBIDDEN' } } },
-        }));
-      await expect(caller.workspaceFolders.moveWorktree(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        .mockRejectedValueOnce(
+          new TRPCClientError('Parent grant ended', {
+            result: {
+              error: { code: -32003, message: 'Parent grant ended', data: { code: 'FORBIDDEN' } },
+            },
+          })
+        );
+      await expect(caller.workspaceFolders.moveWorktree(input)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
       expect(await readWorktree(child.worktreeId)).toBeUndefined();
       mockAuthorizeWorkspaceSidebar
         .mockResolvedValueOnce({ proof: 'fixture-exact-sidebar-proof' })
@@ -219,7 +229,8 @@ describe('scoped workspace folder moves', () => {
       await caller.workspaceFolders.moveWorktree(input);
       expect(await readWorktree(child.worktreeId)).toMatchObject({ folder_id: folder.id });
       expect(mockAuthorizeWorkspaceSidebar).toHaveBeenLastCalledWith({
-        operation: target, proof: 'fixture-exact-sidebar-proof',
+        operation: target,
+        proof: 'fixture-exact-sidebar-proof',
       });
       expect(mockGetSession).not.toHaveBeenCalled();
     } finally {

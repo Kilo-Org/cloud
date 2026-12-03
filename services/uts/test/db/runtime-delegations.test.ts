@@ -304,10 +304,14 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
   const payload = await verify(lease.token, Math.floor(Date.now() / 1000), actor);
   expect(payload.scope).toBe(WORKTREE_RUNTIME_SCOPE);
   expect(payload.sid).toBe(binding.grantId);
-  expect(payload.target).toBe(`${binding.destinationSessionId}:${binding.destinationKiloSessionId}`);
+  expect(payload.target).toBe(
+    `${binding.destinationSessionId}:${binding.destinationKiloSessionId}`
+  );
   const renew = { action: 'renew', binding } as const;
   expect((await call(renew)).status).toBe(200);
-  expect((await call({ ...renew, binding: { ...binding, allocationId: randomUUID() } })).status).toBe(403);
+  expect(
+    (await call({ ...renew, binding: { ...binding, allocationId: randomUUID() } })).status
+  ).toBe(403);
   await owner.query(
     "UPDATE uts.browser_sessions SET status='revoked', revoked_at=now(), revoke_reason='sign_out' WHERE id=$1",
     [session]
@@ -365,15 +369,28 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
       }
     );
   expect((await call({ action: 'register', parent, admission })).status).toBe(204);
-  const operation = { type: 'move', childSessionId: `workspace_${randomUUID()}`, worktreeId: parent.worktreeId };
+  const operation = {
+    type: 'move',
+    childSessionId: `workspace_${randomUUID()}`,
+    worktreeId: parent.worktreeId,
+  };
   const derived = await call({ action: 'derive', parent, operation });
   expect(derived.status).toBe(200);
   const { token: proof } = SidebarGrantProofSchema.parse(await derived.json());
   const request = { action: 'verify', parent, operation, proof };
   expect((await call(request)).status).toBe(204);
   expect((await call({ ...request, operation: { type: 'list' } })).status).toBe(403);
-  expect((await call({ ...request, operation: { ...operation, worktreeId: `worktree_${randomUUID()}` } })).status).toBe(403);
-  expect((await call({ ...request, parent: { ...parent, authorizationId: randomUUID() } })).status).toBe(403);
+  expect(
+    (
+      await call({
+        ...request,
+        operation: { ...operation, worktreeId: `worktree_${randomUUID()}` },
+      })
+    ).status
+  ).toBe(403);
+  expect(
+    (await call({ ...request, parent: { ...parent, authorizationId: randomUUID() } })).status
+  ).toBe(403);
   expect((await call({ action: 'revoke', parent })).status).toBe(204);
   expect((await call(request)).status).toBe(403);
   expect((await call({ action: 'derive', parent, operation })).status).toBe(403);

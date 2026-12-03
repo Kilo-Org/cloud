@@ -857,7 +857,10 @@ export class CloudAgentNextClient {
   constructor(authToken: string, options: CloudAgentNextClientOptions = {}) {
     const admission = options.sidebarParentAdmission;
     if (admission !== undefined && new URL(CLOUD_AGENT_NEXT_API_URL).origin !== admission.origin) {
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Workspace authority is temporarily unavailable' });
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
     }
     // Create TRPC client - only uses httpLink for mutations/queries
     // (streaming is handled via WebSocketManager)
@@ -1263,8 +1266,13 @@ export class CloudAgentNextClient {
     });
   }
 
-  authorizeWorkspaceSidebar(input: { operation: SidebarOperation; proof?: string }): Promise<unknown> {
-    return this.request('authorizeWorkspaceSidebar', () => this.client.authorizeWorkspaceSidebar.mutate(input));
+  authorizeWorkspaceSidebar(input: {
+    operation: SidebarOperation;
+    proof?: string;
+  }): Promise<unknown> {
+    return this.request('authorizeWorkspaceSidebar', () =>
+      this.client.authorizeWorkspaceSidebar.mutate(input)
+    );
   }
 
   async getSandboxSelectionOptions(

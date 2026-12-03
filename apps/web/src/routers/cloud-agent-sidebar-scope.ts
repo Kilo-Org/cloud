@@ -74,10 +74,12 @@ async function revalidateScopedFolderAccess(
   if (process.env.SIDEBAR_AUTHORITY_ISSUER === 'uts') {
     let operation: SidebarOperation = { type: 'list' };
     if (procedure === 'workspaceFolders.moveWorktree') {
-      const target = z.object({
-        cloudAgentSessionId: workspaceSessionIdSchema,
-        worktreeId: cloudAgentWorktreeIdSchema,
-      }).safeParse(rawInput);
+      const target = z
+        .object({
+          cloudAgentSessionId: workspaceSessionIdSchema,
+          worktreeId: cloudAgentWorktreeIdSchema,
+        })
+        .safeParse(rawInput);
       if (!target.success) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'A child workspace is required' });
       }
@@ -87,20 +89,30 @@ async function revalidateScopedFolderAccess(
         worktreeId: target.data.worktreeId,
       };
     }
-    const derived = z.strictObject({ proof: z.string().min(1).max(8192) }).safeParse(
-      await client.authorizeWorkspaceSidebar({ operation }).catch(rethrowCloudAgentError)
-    );
+    const derived = z
+      .strictObject({ proof: z.string().min(1).max(8192) })
+      .safeParse(
+        await client.authorizeWorkspaceSidebar({ operation }).catch(rethrowCloudAgentError)
+      );
     if (!derived.success) {
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Workspace authority is temporarily unavailable' });
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
     }
     const verified = z.strictObject({ verified: z.literal(true) }).safeParse(
-      await client.authorizeWorkspaceSidebar({
-        operation,
-        proof: derived.data.proof,
-      }).catch(rethrowCloudAgentError)
+      await client
+        .authorizeWorkspaceSidebar({
+          operation,
+          proof: derived.data.proof,
+        })
+        .catch(rethrowCloudAgentError)
     );
     if (!verified.success) {
-      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Workspace authority is temporarily unavailable' });
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
     }
     return;
   }

@@ -30,16 +30,21 @@ export const WorktreeGrantBindingSchema = WorktreeGrantDestinationSchema.extend(
     z.strictObject({ type: z.literal('personal'), userId: subject }),
     z.strictObject({ type: z.literal('organization'), organizationId: z.uuid() }),
   ]),
-}).refine(value =>
-  value.sourceSessionId !== value.destinationSessionId &&
-  value.sourceKiloSessionId !== value.destinationKiloSessionId &&
-  (value.payer.type === 'personal'
-    ? value.organizationId === null && value.payer.userId === value.ownerId
-    : value.payer.organizationId === value.organizationId)
+}).refine(
+  value =>
+    value.sourceSessionId !== value.destinationSessionId &&
+    value.sourceKiloSessionId !== value.destinationKiloSessionId &&
+    (value.payer.type === 'personal'
+      ? value.organizationId === null && value.payer.userId === value.ownerId
+      : value.payer.organizationId === value.organizationId)
 );
 
 export const WorktreeGrantRequestSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('issue'), admission: z.string().min(1).max(8192), binding: WorktreeGrantBindingSchema }),
+  z.strictObject({
+    action: z.literal('issue'),
+    admission: z.string().min(1).max(8192),
+    binding: WorktreeGrantBindingSchema,
+  }),
   z.strictObject({ action: z.literal('renew'), binding: WorktreeGrantBindingSchema }),
   z.strictObject({ action: z.literal('revoke'), binding: WorktreeGrantBindingSchema }),
 ]);

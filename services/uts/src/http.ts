@@ -294,12 +294,13 @@ export async function handleRequest(
       return jsonResponse({ error: 'not_found' }, 404);
     }
     const binding = identityStoreBinding(env);
-    if (oauth.kind !== 'ready' || binding.kind !== 'ready' || !oauth.deps.exchange) {
+    const callers = mint.runtimeDelegationCallers;
+    if (oauth.kind !== 'ready' || binding.kind !== 'ready' || !oauth.deps.exchange || !callers) {
       return temporarilyUnavailable();
     }
     const handleGrant = worktree ? handleWorktreeRuntimeGrant : handleWorkspaceSidebarGrant;
     return await handleGrant(request, {
-      callers: mint.runtimeDelegationCallers,
+      callers,
       keys: oauth.deps.exchange.keys,
       sign: oauth.deps.sign,
       config,

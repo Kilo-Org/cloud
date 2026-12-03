@@ -14,7 +14,10 @@ import {
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { TRPCError } from '@trpc/server';
-import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED, isWorkspaceAnchorMetadata } from './cloud-agent-authority.js';
+import {
+  CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
+  isWorkspaceAnchorMetadata,
+} from './cloud-agent-authority.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { Env } from './types.js';
 
@@ -83,7 +86,11 @@ export async function acceptSidebarParent(
     organizationId: metadata.identity.orgId ?? null,
     deadline: Math.floor(Date.parse(authorization.delegationExpiresAt) / 1000),
   });
-  await callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, { action: 'register', parent, admission });
+  await callWorkspaceUtsGrant(env, ctx, SIDEBAR_GRANT_PATH, {
+    action: 'register',
+    parent,
+    admission,
+  });
   return parent;
 }
 

@@ -338,7 +338,7 @@ async function seedSession(
   return id;
 }
 
-function request(
+async function request(
   path: string,
   bearer: string | null,
   init: RequestInit & { service?: string } = {},
@@ -347,7 +347,7 @@ function request(
   const headers = new Headers(init.headers);
   if (bearer !== null) headers.set('Authorization', `Bearer ${bearer}`);
   if (init.service !== undefined) headers.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, init.service);
-  return app.request(`http://localhost:8821${path}`, { ...init, headers }, env);
+  return await app.request(`http://localhost:8821${path}`, { ...init, headers }, env);
 }
 
 async function mintWriteBearer(claims: { org?: string; sid?: string } = {}) {
@@ -561,12 +561,12 @@ describe('Session Ingest personal rename relay', () => {
       .update(cli_sessions_v2)
       .set({ title })
       .where(eq(cli_sessions_v2.session_id, id));
-    const foreign = await seedSession(null, otherUserId);
+    const foreign = await seedSession(null, { kilo_user_id: otherUserId });
     await client.db
       .update(cli_sessions_v2)
       .set({ title })
       .where(eq(cli_sessions_v2.session_id, foreign));
-    const org = await seedSession(null, userId, orgId);
+    const org = await seedSession(null, { organization_id: orgId });
     await client.db
       .update(cli_sessions_v2)
       .set({ title })
@@ -714,7 +714,7 @@ describe('Session Ingest personal rename relay', () => {
   });
 
   it('marks an offline organization notice and rechecks owner and tenant on replay', async () => {
-    const id = await seedSession(null, userId, orgId);
+    const id = await seedSession(null, { organization_id: orgId });
     const title = 'Organization offline title';
     await client.db
       .update(cli_sessions_v2)
@@ -794,7 +794,7 @@ describe('Session Ingest personal rename relay', () => {
   });
 
   it('refuses a stale organization notice and never overwrites a newer pending rename', async () => {
-    const id = await seedSession(null, userId, orgId);
+    const id = await seedSession(null, { organization_id: orgId });
     await client.db
       .update(cli_sessions_v2)
       .set({ title: 'Newer committed title' })
@@ -968,7 +968,7 @@ describe('Session Ingest personal rename relay', () => {
   });
 
   it('defers an unqualified entry that matches another tenant instead of replaying it', async () => {
-    const id = await seedSession(null, otherUserId);
+    const id = await seedSession(null, { kilo_user_id: otherUserId });
     await client.db
       .update(cli_sessions_v2)
       .set({ title: 'Other tenant title' })

@@ -440,21 +440,6 @@ export async function prepareActiveAnalysisRestart(
   const jobId = `manual-restart:${params.commandId}`;
 
   return db.transaction(async tx => {
-    const findingRows = await tx
-      .select({
-        id: security_findings.id,
-        status: security_findings.status,
-        analysisStatus: security_findings.analysis_status,
-        cloudAgentSessionId: security_findings.session_id,
-        ownedByOrganizationId: security_findings.owned_by_organization_id,
-        ownedByUserId: security_findings.owned_by_user_id,
-      })
-      .from(security_findings)
-      .where(eq(security_findings.id, params.findingId))
-      .for('update')
-      .limit(1);
-    const finding = findingRows[0];
-    if (!finding || finding.status !== 'open') return { status: 'no-op' };
     const queueRows = await tx
       .select({
         id: security_analysis_queue.id,
@@ -470,6 +455,21 @@ export async function prepareActiveAnalysisRestart(
       .limit(1);
     const queue = queueRows[0];
     if (!queue) return { status: 'no-op' };
+    const findingRows = await tx
+      .select({
+        id: security_findings.id,
+        status: security_findings.status,
+        analysisStatus: security_findings.analysis_status,
+        cloudAgentSessionId: security_findings.session_id,
+        ownedByOrganizationId: security_findings.owned_by_organization_id,
+        ownedByUserId: security_findings.owned_by_user_id,
+      })
+      .from(security_findings)
+      .where(eq(security_findings.id, params.findingId))
+      .for('update')
+      .limit(1);
+    const finding = findingRows[0];
+    if (!finding || finding.status !== 'open') return { status: 'no-op' };
 
     const expectedOrganizationId = params.owner.type === 'org' ? params.owner.id : null;
     const expectedUserId = params.owner.type === 'user' ? params.owner.id : null;
@@ -805,6 +805,18 @@ export async function setFindingPending(
     byte.toString(16).padStart(2, '0')
   ).join('');
   return db.transaction(async tx => {
+    const [queue] = await tx
+      .select({ id: security_analysis_queue.id })
+      .from(security_analysis_queue)
+      .where(
+        and(
+          eq(security_analysis_queue.finding_id, claim.findingId),
+          eq(security_analysis_queue.claim_token, claim.claimToken),
+          eq(security_analysis_queue.queue_status, 'pending')
+        )
+      )
+      .for('update');
+    if (!queue) return 'stale';
     const guard = and(
       eq(security_findings.id, claim.findingId),
       or(
@@ -819,48 +831,42 @@ export async function setFindingPending(
     const [finding] = await tx
       .select({
         attempt: sql<string | null>`${security_findings.analysis}->>'resultReadAttempt'`,
+        mode: sql<string | null>`${security_findings.analysis}->>'resultReadAuth'`,
       })
       .from(security_findings)
       .where(guard)
       .for('update');
     if (!finding) return 'stale';
-    const [queue] = await tx
-      .select({ id: security_analysis_queue.id })
-      .from(security_analysis_queue)
-      .where(
-        and(
-          eq(security_analysis_queue.finding_id, claim.findingId),
-          eq(security_analysis_queue.claim_token, claim.claimToken),
-          eq(security_analysis_queue.queue_status, 'pending')
-        )
-      )
-      .for('update');
-    if (!queue) return 'stale';
-    if (finding.attempt === attempt) return 'written';
+    const pinned = finding.attempt === attempt;
+    if (pinned && finding.mode === 'invalid') return 'invalid-selector';
+    if (pinned && options.phase === 'reserve') return 'written';
+    if (!pinned && options.phase === 'prepare') return 'stale';
     const selector = options.selector;
-    if (selector !== undefined && selector !== '' && selector !== 'legacy' && selector !== 'sts') {
-      return 'invalid-selector';
+    let mode = finding.mode;
+    if (!pinned) {
+      if (selector === 'sts') {
+        mode = z.uuidv4().safeParse(claim.claimToken).success ? 'sts' : null;
+      } else {
+        // Commit an invalid decision under the same locks as a valid pin. No
+        // replay may launch this claim while its failure is being settled.
+        mode =
+          selector === undefined || selector === '' || selector === 'legacy' ? null : 'invalid';
+      }
     }
-    const scoped = selector === 'sts' && z.uuidv4().safeParse(claim.claimToken).success;
-    const pending = analysis
-      ? sql`${JSON.stringify(analysis)}::jsonb - 'resultReadAttempt' - 'resultReadAuth'`
-      : null;
+    const pin = { resultReadAttempt: attempt, resultReadAuth: mode ?? undefined };
     await tx
       .update(security_findings)
       .set({
         analysis_status: 'pending',
         analysis_error: null,
-        analysis:
-          options.phase === 'prepare'
-            ? sql`${pending} || ${JSON.stringify({ resultReadAttempt: attempt, resultReadAuth: scoped ? 'sts' : undefined })}::jsonb`
-            : pending,
+        analysis: sql`${JSON.stringify({ ...analysis, ...pin })}::jsonb`,
         analysis_completed_at: null,
         session_id: null,
         cli_session_id: null,
         updated_at: sql`now()`.mapWith(String),
       })
       .where(guard);
-    return 'written';
+    return mode === 'invalid' ? 'invalid-selector' : 'written';
   });
 }
 

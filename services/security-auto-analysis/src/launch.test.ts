@@ -527,7 +527,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
           packageName: 'package-name',
         }),
       }),
-      { phase: 'prepare', selector: 'sts' }
+      { phase: 'prepare' }
     );
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},

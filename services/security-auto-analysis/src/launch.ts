@@ -265,6 +265,7 @@ export async function startSecurityAnalysis(
       { phase: 'reserve', selector }
     );
     if (pending === 'stale') {
+      await clearSupersededAnalysisStatus(params.db, params.lifecycleClaim);
       return { started: false, error: 'Finding was superseded during analysis' };
     }
     if (pending === 'invalid-selector') {
@@ -345,9 +346,9 @@ export async function startSecurityAnalysis(
     if (
       (await setFindingPending(params.db, params.lifecycleClaim, partialAnalysis, {
         phase: 'prepare',
-        selector,
       })) !== 'written'
     ) {
+      await clearSupersededAnalysisStatus(params.db, params.lifecycleClaim);
       return { started: false, error: 'Finding was superseded during analysis' };
     }
 

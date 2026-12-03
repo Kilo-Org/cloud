@@ -29,6 +29,7 @@ import { lockSessionRetirement } from '../../src/services/session-row';
 import { sendWithSessionRetirementFence } from '../../src/services/session-creation-fence';
 import type { SessionDeleteTransaction } from '../../src/services/session-delete-serialization';
 import worker from '../../src/index';
+import { readPersonalRelayLineage } from '../../src/services/personal-relay-sessions';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
@@ -99,6 +100,7 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
   getSessionIngestDO: (_env: unknown, params: { kiloUserId: string; sessionId: string }) => {
     const stream = () => new Response('{}').body;
     return {
+      isDeleted: () => false,
       getAllStream: stream,
       getLiveSharedSessionStream: stream,
       getSharedSessionStream: stream,
@@ -1108,6 +1110,75 @@ describe('Session Ingest personal browser deletion', () => {
 });
 
 describe('Session Ingest user bearer boundaries', () => {
+  it('registers a child only after the parent still passes tenant admission under lock', async () => {
+    const parentSessionId = await seedSession();
+    const sessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const locked = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const move = client.db.transaction(async tx => {
+      await tx
+        .update(cli_sessions_v2)
+        .set({ organization_id: orgId })
+        .where(eq(cli_sessions_v2.session_id, parentSessionId));
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+      if (!rows[0]) throw new Error('Missing fixture transaction PID');
+      locked.resolve(rows[0].pid);
+      await release.promise;
+    });
+    const holderPid = await locked.promise;
+    const created = request('/api/session', writeBearer, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId, parentSessionId }),
+    });
+    try {
+      let blocked = false;
+      for (let trial = 0; trial < 2000 && !blocked; trial++) {
+        const waiting = await client.db.execute(sql`
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+            AND wait_event_type = 'Lock' AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        `);
+        blocked = waiting.rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+    } finally {
+      release.resolve();
+      await Promise.all([move, created]);
+    }
+    expect((await created).status).toBe(404);
+    expect(
+      await client.db
+        .select()
+        .from(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.session_id, sessionId))
+    ).toEqual([]);
+  });
+
+  it('resolves a grandchild only while its full ancestry stays personal', async () => {
+    const root = await seedSession();
+    const child = await seedSession();
+    const grandchild = await seedSession();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ parent_session_id: root })
+      .where(eq(cli_sessions_v2.session_id, child));
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ parent_session_id: child })
+      .where(eq(cli_sessions_v2.session_id, grandchild));
+
+    expect(await readPersonalRelayLineage(client.db, userId, [grandchild, child])).toEqual(
+      new Map([
+        [grandchild, { id: grandchild, parent: child, root }],
+        [child, { id: child, parent: root, root }],
+      ])
+    );
+    await reclassify(root);
+    expect(await readPersonalRelayLineage(client.db, userId, [grandchild, child])).toEqual(
+      new Map()
+    );
+  });
+
   it('refuses UTS ingest before legacy or feed I/O when upload admission is off', async () => {
     const id = await seedSession();
     const legacyRead = vi.fn(async () => {

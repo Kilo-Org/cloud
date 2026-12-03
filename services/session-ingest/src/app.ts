@@ -12,6 +12,7 @@ import {
   kiloJwtAuthMiddleware,
   rejectUnscopedUtsBearer,
   rejectUtsBearerOnInvalidation,
+  selectUtsCliRoute,
   selectUtsUserRoute,
   userBearerMetadata,
   type KiloJwtAuthVariables,
@@ -146,7 +147,7 @@ app.get(webRouteCredentialMetadataPath, async (c, next) => {
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
 app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
-app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
+app.on('GET', '/api/user/cli', selectUtsCliRoute());
 app.on(
   'GET',
   [

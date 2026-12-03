@@ -19,6 +19,7 @@ import {
   type UtsScopeRegistry,
   type Verifier,
   type VerifySuccess,
+  type UtsTokenRecord,
   type WaitUntil,
 } from '@kilocode/verify';
 
@@ -172,6 +173,12 @@ export type UtsUserGate<Route extends string> = {
     waitUntil: WaitUntil,
     requestOrg?: string
   ): Promise<UserBearerDecision>;
+  /** Recheck an already authenticated record without retaining its bearer. */
+  checkTokenRecord(
+    record: UtsTokenRecord,
+    env: UserBearerEnv,
+    waitUntil: WaitUntil
+  ): Promise<RecordCheckResult>;
   /**
    * Re-checks a browser session or access-token record the Worker authenticated earlier (a
    * one-use ticket it redeemed, an attachment it already verified) against the held revocation
@@ -407,6 +414,16 @@ export function createUtsUserGate<Route extends string>(
         };
       }
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
+    },
+    async checkTokenRecord(record, env, waitUntil) {
+      if (!userBearerAcceptance(env.mode)?.uts) {
+        return { ok: false, status: 401, reason: 'invalid_record' };
+      }
+      const configured = utsConfig(env);
+      if ('error' in configured) {
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
+      }
+      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
     },
 
     async checkSession(record, env, ctx) {

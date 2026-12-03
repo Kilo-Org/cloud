@@ -1897,7 +1897,11 @@ export default {
           { status: 400, headers: { 'Cache-Control': 'no-store' } }
         );
       }
-      if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
+      // A UTS read must name its workflow grant; the handler matches it to the integration's.
+      if (
+        admission.kind === 'uts' &&
+        (admission.grantId === null || admission.expiresAt <= Math.floor(Date.now() / 1000))
+      ) {
         return Response.json(
           { error: 'unauthorized' },
           { status: 401, headers: { 'Cache-Control': 'no-store' } }
@@ -1912,7 +1916,7 @@ export default {
           },
           parsed.data,
           ctx,
-          admission.kind === 'uts' ? admission.grantId : undefined
+          admission.kind === 'uts' ? (admission.grantId ?? undefined) : undefined
         );
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch {
@@ -1987,9 +1991,26 @@ export default {
           { status: 400, headers: { 'Cache-Control': 'no-store' } }
         );
       }
+      if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
+        return Response.json(
+          { error: 'unauthorized' },
+          { status: 401, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
       try {
         const service = new GitHubUserAuthorizationService(env, ctx);
-        const result = await service.getUserAccessToken(authorization.kiloUserId, parsed.data);
+        const result =
+          admission.kind === 'uts'
+            ? await service.getUserAccessToken(authorization.kiloUserId, parsed.data, {
+                grantId: admission.grantId,
+              })
+            : await service.getUserAccessToken(authorization.kiloUserId, parsed.data);
+        if (result === 'grant_not_bound') {
+          return Response.json(
+            { error: 'grant_not_bound' },
+            { status: 403, headers: { 'Cache-Control': 'no-store' } }
+          );
+        }
         if (
           result.connected &&
           result.credentialSource === 'github_app' &&

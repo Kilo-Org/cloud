@@ -12,7 +12,8 @@ import {
   readGitLabForgeGrantBinding,
   type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
-import { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
+import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
+import { createGitForgeGrant, gitForgeIssuer, mintGitForgeToken } from '../git-forge-grants';
 import {
   mutateGitLabMetadataInTransaction,
   readGitLabMetadataInTransaction,
@@ -20,14 +21,12 @@ import {
 
 /**
  * `GITLAB_CREDENTIAL_TOKEN_ISSUER` selects how the web app authenticates a GitLab project-exact
- * credential read at the token service: unset or `legacy` keeps today's request, `uts` sends a
- * workflow token minted from the integration's `git-forge` grant and never falls back.
+ * credential read at the token service (`gitForgeIssuer` modes): unset or `legacy` keeps today's
+ * request, `enroll` also records grants while users enable projects, `uts` sends a workflow token
+ * minted from the integration's `git-forge` grant and never falls back.
  */
-export function gitLabCredentialIssuer(): 'legacy' | 'uts' {
-  const value = process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER;
-  if (value === undefined || value === '' || value === 'legacy') return 'legacy';
-  if (value === 'uts') return 'uts';
-  throw new Error('Invalid GITLAB_CREDENTIAL_TOKEN_ISSUER');
+export function gitLabCredentialIssuer() {
+  return gitForgeIssuer('GITLAB_CREDENTIAL_TOKEN_ISSUER');
 }
 
 export type GitLabForgeGrantEnrollment =
@@ -49,7 +48,7 @@ export async function enrollGitLabForgeGrant(
   userId: string,
   integrationId: string
 ): Promise<GitLabForgeGrantEnrollment> {
-  if (gitLabCredentialIssuer() !== 'uts') return 'off';
+  if (gitLabCredentialIssuer() === 'legacy') return 'off';
   const [integration] = await db
     .select({
       status: platform_integrations.integration_status,
@@ -187,6 +186,7 @@ export async function gitLabForgeBearer(
     scope: GITLAB_CREDENTIALS_READ_SCOPE,
     userId: binding.subject_user_id,
     org: binding.organization_id,
+    destination: GIT_TOKEN_SERVICE_API_URL,
   });
   if (minted.kind !== 'ok') return { kind: minted.kind };
   return {

@@ -8,12 +8,16 @@ import {
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
 import { evictGitHubUserAccessTokenCache } from './user-token-client';
+import { replaceGitHubForgeGrant } from './forge-grant';
 
 export async function storeGitHubIdentity(
   values: typeof user_github_app_tokens.$inferInsert,
   expected: GitHubIdentityPrecondition,
-  verifyCredential?: () => Promise<void>
+  verifyCredential?: () => Promise<void>,
+  forgeGrantConsent?: () => Promise<string | null>
 ) {
+  // The connect is the consent: a new connection replaces any earlier grant's binding.
+  const forgeGrantId = forgeGrantConsent === undefined ? undefined : await forgeGrantConsent();
   const stored = await db.transaction(async tx => {
     const existing = await lockGitHubIdentity(tx, values.kilo_user_id, expected);
     await lockGitHubGrant(tx, values.github_user_id);
@@ -50,6 +54,9 @@ export async function storeGitHubIdentity(
           .where(eq(user_github_app_tokens.id, current.id))
           .returning()
       : await tx.insert(user_github_app_tokens).values(values).returning();
+    if (forgeGrantId !== undefined) {
+      await replaceGitHubForgeGrant(tx, authorization.id, forgeGrantId);
+    }
     return {
       status: 'connected',
       githubLogin: authorization.github_login,

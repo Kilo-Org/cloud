@@ -85,6 +85,7 @@ type TestBindings = {
   USER_BEARER_ACCEPT?: string;
   SESSION_INGEST_UTS_RENAME_NOTIFY?: string;
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
+  STS_ENVIRONMENT?: string;
 };
 
 function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
@@ -4296,9 +4297,9 @@ describe('api routes', () => {
       });
 
     function tenantRow(organizationId: string | null) {
-      const { db, selectResult } = makeDbFakes();
+      const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
-      selectResult.mockResolvedValueOnce([{ organizationId }]);
+      fns.selectResult.mockResolvedValueOnce([{ organizationId }]);
     }
 
     it('classifies a personal row from SQL even when the access cache says organization', async () => {

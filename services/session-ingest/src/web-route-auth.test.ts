@@ -107,7 +107,7 @@ beforeEach(() => {
         expect(table).toBe(cli_sessions_v2);
         if ('organizationId' in columns && !('kiloSessionId' in columns)) {
           // The rename cutover's primary tenant read.
-          return { from: () => ({ where: () => ({ limit: async () => authorizedSessions }) }) };
+          return { where: () => ({ limit: async () => authorizedSessions }) };
         }
         if ('title' in columns) {
           return {

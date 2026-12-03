@@ -9,6 +9,7 @@ import {
   type BitbucketOrganizationRepositoryListResult,
 } from '@/lib/integrations/platforms/bitbucket/oauth-integration';
 import { listBitbucketRepositories } from '@/lib/integrations/platforms/bitbucket/repository-cache';
+import type { ForgeBrowserSession } from '@/lib/integrations/platforms/bitbucket/forge-token-mint';
 import {
   readCachedBitbucketWorkspaceAccessTokenRepositories,
   refreshBitbucketWorkspaceAccessTokenRepositoriesForMember,
@@ -33,28 +34,33 @@ async function findBitbucketIntegrationType(organizationId: string) {
 export async function fetchBitbucketRepositoriesForOrganization(
   organizationId: string,
   kiloUserId: string,
-  forceRefresh = false
+  forceRefresh = false,
+  mint?: ForgeBrowserSession
 ): Promise<BitbucketOrganizationRepositoryListResult> {
   const canonicalOrganizationId = z.uuid().safeParse(organizationId);
   if (!canonicalOrganizationId.success) return { status: 'invalid_request' };
+  // The organization reaches the token client verbatim; only the UTS mint canonicalizes it.
+  const canonicalOrganization = canonicalOrganizationId.data;
 
-  const integrationType = await findBitbucketIntegrationType(canonicalOrganizationId.data);
+  const integrationType = await findBitbucketIntegrationType(canonicalOrganization);
   if (integrationType === 'workspace_access_token') {
     if (forceRefresh) {
       return refreshBitbucketWorkspaceAccessTokenRepositoriesForMember({
-        organizationId: canonicalOrganizationId.data,
+        organizationId: canonicalOrganization,
         kiloUserId,
+        mint,
       });
     }
     return readCachedBitbucketWorkspaceAccessTokenRepositories({
-      organizationId: canonicalOrganizationId.data,
+      organizationId: canonicalOrganization,
     });
   }
   if (integrationType === 'oauth') {
     return listBitbucketRepositories({
-      owner: { type: 'org', id: canonicalOrganizationId.data },
+      owner: { type: 'org', id: canonicalOrganization },
       kiloUserId,
       forceRefresh,
+      mint,
     });
   }
   if (integrationType) return { status: 'reconnect_required' };

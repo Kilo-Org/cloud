@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build src/ec2-host.ts --target=node --outfile=dist/host.mjs",
+    "build": "bun build src/stack-proxy.ts --target=node --outfile=dist/stack-proxy.mjs",
     "test": "vitest run",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/sandbox-egress/src"

@@ -15,7 +15,11 @@ import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { fetchBitbucketRepositoriesForOrganization as FetchForOrganization } from '@/lib/cloud-agent/bitbucket-integration-helpers';
-import type { BitbucketRepositoryListResult } from './token-service-client';
+import type {
+  BitbucketRepositoryListOutcome,
+  BitbucketRepositoryListResult,
+} from './token-service-client';
+import type { ForgeBrowserSession } from './forge-token-mint';
 import type * as TokenServiceClientModule from './token-service-client';
 import type {
   getBitbucketWorkspaceAccessTokenStatus as GetStatus,
@@ -24,14 +28,25 @@ import type {
 } from './workspace-access-token-repository-cache';
 
 const mockFetchBitbucketRepositoriesFromTokenService =
-  jest.fn<(kiloUserId: string, organizationId: string) => Promise<BitbucketRepositoryListResult>>();
+  jest.fn<
+    (
+      kiloUserId: string,
+      organizationId: string
+    ) => Promise<BitbucketRepositoryListResult | BitbucketRepositoryListOutcome>
+  >();
 
 jest.mock('./token-service-client', () => ({
   BitbucketRepositorySchema:
     jest.requireActual<typeof TokenServiceClientModule>('./token-service-client')
       .BitbucketRepositorySchema,
-  fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService:
-    mockFetchBitbucketRepositoriesFromTokenService,
+  // Tests may state a plain 200 result or an outcome carrying refusal provenance.
+  fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome: async (
+    kiloUserId: string,
+    organizationId: string
+  ) => {
+    const answer = await mockFetchBitbucketRepositoriesFromTokenService(kiloUserId, organizationId);
+    return 'result' in answer ? answer : { result: answer, refusal: false };
+  },
 }));
 
 const WORKSPACE_UUID = '11111111-1111-4111-8111-111111111111';
@@ -52,6 +67,16 @@ const REFRESHED_REPOSITORY = {
   fullName: 'acme/web',
   private: false,
 };
+
+function mintSession(userId: string): ForgeBrowserSession {
+  return {
+    userId,
+    headersList: new Headers(),
+    scopedUtsBrowserSession: true,
+    webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+    webSessionPepper: 'pepper',
+  };
+}
 
 let fetchBitbucketRepositoriesForOrganization: typeof FetchForOrganization;
 let getBitbucketWorkspaceAccessTokenStatus: typeof GetStatus;
@@ -711,6 +736,86 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
       expect(new Date(winner?.syncedAt ?? '').toISOString()).toBe(WINNER_CACHED_AT);
     }
   );
+
+  it('returns a client refusal before reconciling with a newer cache', async () => {
+    const integration = await insertStaticIntegration(organization.id, user.id);
+    mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+      await db.transaction(async tx => {
+        await tx
+          .update(platform_access_token_credentials)
+          .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
+          .where(eq(platform_access_token_credentials.platform_integration_id, integration.id));
+        await tx
+          .update(platform_integrations)
+          .set({
+            repositories: [
+              {
+                id: REFRESHED_REPOSITORY.id,
+                name: REFRESHED_REPOSITORY.name,
+                full_name: REFRESHED_REPOSITORY.fullName,
+                private: REFRESHED_REPOSITORY.private,
+              },
+            ],
+            repositories_synced_at: WINNER_CACHED_AT,
+          })
+          .where(eq(platform_integrations.id, integration.id));
+      });
+      // An HTTP 403 on the UTS token reaches the cache as a refusal.
+      return { result: { status: 'not_connected' as const }, refusal: true };
+    });
+
+    await expect(
+      refreshBitbucketWorkspaceAccessTokenRepositories({
+        organizationId: organization.id,
+        kiloUserId: user.id,
+        expectedIntegrationId: integration.id,
+        authority: 'member',
+        mint: mintSession(user.id),
+      })
+    ).resolves.toEqual({ status: 'not_connected' });
+  });
+
+  it('reconciles an ordinary not_connected listing result with a newer cache', async () => {
+    const integration = await insertStaticIntegration(organization.id, user.id);
+    mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+      await db.transaction(async tx => {
+        await tx
+          .update(platform_access_token_credentials)
+          .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
+          .where(eq(platform_access_token_credentials.platform_integration_id, integration.id));
+        await tx
+          .update(platform_integrations)
+          .set({
+            repositories: [
+              {
+                id: REFRESHED_REPOSITORY.id,
+                name: REFRESHED_REPOSITORY.name,
+                full_name: REFRESHED_REPOSITORY.fullName,
+                private: REFRESHED_REPOSITORY.private,
+              },
+            ],
+            repositories_synced_at: WINNER_CACHED_AT,
+          })
+          .where(eq(platform_integrations.id, integration.id));
+      });
+      // A 200 listing body that reports not_connected is the provider's state, not a refusal.
+      return { result: { status: 'not_connected' as const }, refusal: false };
+    });
+
+    await expect(
+      refreshBitbucketWorkspaceAccessTokenRepositories({
+        organizationId: organization.id,
+        kiloUserId: user.id,
+        expectedIntegrationId: integration.id,
+        authority: 'member',
+        mint: mintSession(user.id),
+      })
+    ).resolves.toEqual({
+      status: 'available',
+      repositories: [REFRESHED_REPOSITORY],
+      syncedAt: WINNER_CACHED_AT,
+    });
+  });
 
   it.each([
     ['provider failure', { status: 'reconnect_required' } as const],

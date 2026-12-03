@@ -3,8 +3,6 @@ import { vi } from 'vitest';
 import type { Env } from '../../src/types.js';
 import { EC2_TEST_CONFIG } from './aws-ec2.js';
 import { awsEc2Ref, type AwsEc2Workspace } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
-import { hashSandboxCredential } from '../../src/sandbox-control/credential.js';
-import { mintAwsEc2EgressCredential } from '../../src/egress/aws-credential.js';
 import { grant, logicalId } from '../../src/scm-broker/test-fixtures.js';
 import { createAwsSandboxEgress } from '../../src/egress/aws-sandbox-context.js';
 
@@ -20,11 +18,8 @@ type AwsEgressFixtureContext = SandboxContext & {
 
 const generation = '22222222-2222-4222-8222-222222222222';
 const allocationId = '11111111-1111-4111-8111-111111111111';
-const secret = 'worker-signing-test';
-const credential = 'a'.repeat(64);
 export async function awsEgressFixture(options: { now?: () => number } = {}) {
   let now = options.now?.() ?? Date.now();
-  const expiresAt = Math.floor((now + 86_400_000) / 1000) * 1000;
   const config = { ...EC2_TEST_CONFIG };
   const scope = grant();
   scope.provider = 'aws-ec2';
@@ -39,11 +34,7 @@ export async function awsEgressFixture(options: { now?: () => number } = {}) {
     phase: 'starting',
     instanceId,
     createdForAllocation: allocationId,
-    allocation: {
-      id: allocationId,
-      startedAt: now,
-      egress: { expiresAt, identityHash: await hashSandboxCredential(credential) },
-    },
+    allocation: { id: allocationId, startedAt: now, granted: true },
   };
   const context: AwsEgressFixtureContext = {
     sandboxId: logicalId,
@@ -62,14 +53,7 @@ export async function awsEgressFixture(options: { now?: () => number } = {}) {
     audit: true,
     workspace,
   };
-  const proof = {
-    credential: mintAwsEc2EgressCredential(
-      { sandboxId: logicalId, allocationId, generation, instanceId, stackId: config.stackId },
-      secret,
-      expiresAt
-    ),
-    identity: credential,
-  };
+  const proof = { instanceId, allocationId };
   const resolveEc2Configuration = vi.fn(async () => config);
   const resolve = vi.fn<ScmAdmissionDependencies['resolve']>(async ({ grant: current }) => {
     const credential = current.scm?.capability?.credential;
@@ -98,7 +82,6 @@ export async function awsEgressFixture(options: { now?: () => number } = {}) {
     } as unknown as Parameters<typeof createAwsSandboxEgress>[0]['operationStorage'],
     readPolicy: () => ({ allowlist: context.allowlist, audit: context.audit }),
     resolveEc2Configuration,
-    signingSecret: async () => secret,
     now: () => options.now?.() ?? now,
   });
   return {

@@ -137,6 +137,12 @@ const utsGate = createUtsUserGate({
       feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
+    // The interactive Bitbucket repository listing: one organization-bound browser proof.
+    bitbucketRepositories: {
+      scope: 'git-token-service:bitbucket.repositories.read',
+      requiresSession: true,
+      org: 'required',
+    },
   },
 });
 type UtsGateRoute =
@@ -146,7 +152,8 @@ type UtsGateRoute =
   | 'gitlabCredentials'
   | 'bitbucketCodeReviewPullRequest'
   | 'bitbucketCodeReviewWebhookEnsure'
-  | 'bitbucketCodeReviewWebhookDelete';
+  | 'bitbucketCodeReviewWebhookDelete'
+  | 'bitbucketRepositories';
 
 /**
  * The routes that accept a UTS user assertion beside the web app's STS workload token. Each row
@@ -204,6 +211,11 @@ const UTS_ASSERTION_ROUTES: Partial<
     gate: 'bitbucketCodeReviewWebhookDelete',
     acceptVar: 'BITBUCKET_CODE_REVIEW_BEARER_ACCEPT',
     workflow: true,
+  },
+  '/internal/bitbucket/repositories': {
+    gate: 'bitbucketRepositories',
+    acceptVar: 'USER_BEARER_ACCEPT',
+    workflow: false,
   },
 };
 
@@ -297,6 +309,21 @@ export async function admitGitAssertion(
           claims.req !== undefined
     ) {
       return refused(401, 'unauthorized');
+    }
+    if (utsRoute.gate === 'bitbucketRepositories') {
+      // The proof carries no body digest, so this route admits it only for an empty body.
+      if (decision.caller.org === null) return refused(401, 'unauthorized');
+      const bytes =
+        request.body === null
+          ? new Uint8Array()
+          : await readBoundedBytes(request.body, GIT_TOKEN_REQUEST_MAX_BYTES).catch(() => null);
+      if (!bytes || bytes.length !== 0) return refused(400, 'invalid_request');
+      observeInternalAuth('git-token-service', route.label, 'sts', workload);
+      return {
+        kind: 'uts',
+        actor: { kiloUserId: decision.caller.userId, organizationId: decision.caller.org },
+        expiresAt: decision.claims.exp,
+      };
     }
     observeInternalAuth('git-token-service', route.label, 'sts', workload);
     return {

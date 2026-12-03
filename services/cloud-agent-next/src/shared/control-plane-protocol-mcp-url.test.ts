@@ -14,8 +14,9 @@ function parse(url: string) {
 }
 
 describe('cloudAgentMcp URL schema', () => {
-  it('accepts the production endpoint and local dev endpoints', () => {
+  it('accepts the production endpoint and the dev endpoints', () => {
     expect(parse('https://mcp.kiloapps.io/mcp').success).toBe(true);
+    expect(parse('https://dev-mcp-1.trycloudflare.com/mcp').success).toBe(true);
     expect(parse('http://localhost:8815/mcp').success).toBe(true);
     expect(parse('http://127.0.0.1:11715/mcp').success).toBe(true);
     expect(parse('http://host.docker.internal:11715/mcp').success).toBe(true);
@@ -26,5 +27,8 @@ describe('cloudAgentMcp URL schema', () => {
     expect(parse('http://example.com:8815/mcp').success).toBe(false);
     expect(parse('https://localhost:8815/mcp').success).toBe(false);
     expect(parse('http://host.docker.internal:11715/other').success).toBe(false);
+    expect(parse('http://dev-mcp-1.trycloudflare.com/mcp').success).toBe(false);
+    expect(parse('https://dev-mcp-1.trycloudflare.com:8443/mcp').success).toBe(false);
+    expect(parse('https://a.b.trycloudflare.com/mcp').success).toBe(false);
   });
 });

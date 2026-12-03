@@ -263,6 +263,15 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
 }
 
 const senderFlag = 'GIT_TOKEN_SERVICE_SENDER_AUTH';
+
+// One UTS fixture for the whole file: the receiver gate caches its verifier (and its feed
+// binding) per environment on first use, exactly as one Worker isolate does in production.
+// A second fixture would mint tokens the cached verifier cannot resolve.
+let sharedUts: UtsFixture | undefined;
+async function utsFixture(): Promise<UtsFixture> {
+  sharedUts ??= await createUtsFixture();
+  return sharedUts;
+}
 let savedEnv: NodeJS.ProcessEnv;
 beforeEach(() => {
   savedEnv = process.env;
@@ -271,6 +280,7 @@ beforeEach(() => {
   delete process.env.VERCEL_TARGET_ENV;
   delete process.env.GITHUB_DISCONNECT_TOKEN_ISSUER;
   delete process.env.GITHUB_USER_TOKEN_ISSUER;
+  delete process.env.GIT_FORGE_TOKEN_ISSUER;
   mockServingEnvironment = null;
 });
 afterEach(async () => {
@@ -526,7 +536,7 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   process.env[senderFlag] = 'sts';
   process.env.GITHUB_DISCONNECT_TOKEN_ISSUER = 'uts';
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
-  const uts = await sharedUts;
+  const uts = await utsFixture();
   const browserScope = 'git-token-service:github-user-authorizations.disconnect';
   const sid = crypto.randomUUID();
   const claims = {
@@ -619,6 +629,146 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   expect(expired.status).toBe(401);
   expect(expired.headers.get('Cache-Control')).toBe('no-store');
   expect(mockDisconnect).not.toHaveBeenCalled();
+});
+
+it('lists Bitbucket repositories only with the Web STS caller token and an exact browser UTS proof', async () => {
+  const listScope = 'git-token-service:bitbucket.repositories.read';
+  const disconnectScope = 'git-token-service:github-user-authorizations.disconnect';
+  process.env[senderFlag] = 'sts';
+  process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+  const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
+  const uts = await utsFixture();
+  const sid = crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    aud: 'git-token-service',
+    scope: listScope,
+    sub: userId,
+    sid,
+    org: organizationId,
+    client_id: 'kilo-web',
+    iat: now,
+    exp: now + 240,
+  };
+  const token = await uts.mint(claims);
+  const browserMint = jest.fn(async () => ({
+    kind: 'ok',
+    value: { token, sessionDeadline: now + 3600 },
+  }));
+  mockDestination = 'http://localhost:8802';
+  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
+  env.WORKER_ENV = uts.environment;
+  env.UTS_FEED = uts.feed;
+  mockBrowserSetup.mockReturnValue({
+    environment: uts.environment,
+    issuer: uts.issuer,
+    client: { mintAccountTokenWithDeadline: browserMint },
+  });
+  mockBrowserAuthority.mockResolvedValue({
+    kind: 'current',
+    authority: { family: 'uts', user_id: userId },
+    credential: 'fixture-cookie',
+  });
+  const listing = { status: 'available', repositories: [] };
+  mockList.mockResolvedValue(listing);
+  const session = {
+    userId,
+    headersList: new Headers({ cookie: 'browser=fixture' }),
+    scopedUtsBrowserSession: true,
+    webSessionId: sid,
+    webSessionPepper: 'fixture-binding',
+  };
+
+  await expect(
+    fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
+  ).resolves.toEqual(listing);
+  expect(browserMint).toHaveBeenCalledWith('fixture-browser-handle', {
+    scope: listScope,
+    org: organizationId,
+  });
+  expect(mockList).toHaveBeenCalledWith(expect.anything(), org, undefined, undefined);
+  expect(mockReadSecret).not.toHaveBeenCalled();
+  expect(nextAuthGet).not.toHaveBeenCalled();
+  const captured = sent[0]?.headers;
+  if (!captured) throw new Error('Missing listing request');
+  expect(captured.get(GIT_TOKEN_USER_ASSERTION_HEADER) === token).toBe(true);
+  expect(captured.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(true);
+  expect(captured.has('authorization')).toBe(false);
+  mockList.mockClear();
+
+  const send = async (headers: Headers, path: GitTokenRoute = bbList, body?: string) =>
+    (await worker.fetch(new Request(`${origin}${path}`, { method: 'POST', headers, body }), env))
+      .status;
+  const withProof = async (fixtureClaims: Parameters<UtsFixture['mint']>[0]) => {
+    const headers = new Headers(captured);
+    headers.set(GIT_TOKEN_USER_ASSERTION_HEADER, await uts.mint(fixtureClaims));
+    return headers;
+  };
+  const noWorkload = new Headers(captured);
+  noWorkload.delete(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+  expect(await send(noWorkload)).toBe(401);
+  const otherRoute = new Headers(captured);
+  otherRoute.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${await mint(bbToken)}`);
+  expect(await send(otherRoute, bbToken)).toBe(401);
+  expect(await send(await withProof({ ...claims, sub: FIXTURE_REVOKED_SUBJECT }))).toBe(401);
+  expect(await send(await withProof({ ...claims, org: undefined }))).toBe(403);
+  expect(await send(await withProof({ ...claims, sid: undefined }))).not.toBe(200);
+  expect(await send(await withProof({ ...claims, scope: disconnectScope }))).not.toBe(200);
+  expect(await send(captured, bbList, '{}')).toBe(400);
+  env.USER_BEARER_ACCEPT = undefined;
+  expect(await send(captured)).toBe(401);
+  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
+  expect(mockList).not.toHaveBeenCalled();
+
+  // The proof bound is strict: a live proof just under 2048 characters lists, and a value of
+  // exactly 2048 characters is refused before the gate. Base64url cannot produce every length, so
+  // the 2048-character value extends the signature of the longest live proof under the bound.
+  let longest: string | undefined;
+  for (let pad = 1; pad < 1600; pad++) {
+    const candidate = await uts.mint({ ...claims, sid: `${sid}${'s'.repeat(pad)}` });
+    if (candidate.length >= 2048) break;
+    longest = candidate;
+  }
+  if (!longest || longest.length < 2045) throw new Error('Missing proof near the bound');
+  const nearBound = new Headers(captured);
+  nearBound.set(GIT_TOKEN_USER_ASSERTION_HEADER, longest);
+  expect(await send(nearBound)).toBe(200);
+  expect(mockList).toHaveBeenCalledTimes(1);
+  mockList.mockClear();
+  const atBound = new Headers(captured);
+  atBound.set(GIT_TOKEN_USER_ASSERTION_HEADER, longest.padEnd(2048, 'A'));
+  expect(await send(atBound)).toBe(401);
+  expect(mockList).not.toHaveBeenCalled();
+
+  // A selected UTS call never downgrades to the legacy sender.
+  delete process.env[senderFlag];
+  const before = sent.length;
+  await expect(
+    fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
+  ).resolves.toEqual({ status: 'not_connected' });
+  expect(sent).toHaveLength(before);
+
+  // Another user's browser authority refuses before any request.
+  process.env[senderFlag] = 'sts';
+  mockBrowserAuthority.mockResolvedValueOnce({
+    kind: 'current',
+    authority: { family: 'uts', user_id: 'other-user' },
+    credential: 'fixture-cookie',
+  });
+  await expect(
+    fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
+  ).resolves.toEqual({ status: 'not_connected' });
+  expect(sent).toHaveLength(before);
+
+  // With the issuer off the same call keeps the signed-user STS arm and the same actor.
+  delete process.env.GIT_FORGE_TOKEN_ISSUER;
+  mockReadSecret.mockClear();
+  await expect(
+    fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
+  ).resolves.toEqual(listing);
+  expect(mockList).toHaveBeenCalledWith(expect.anything(), org, undefined, undefined);
+  expect(sent.at(-1)?.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER) === token).toBe(false);
+  expect(mockReadSecret).toHaveBeenCalled();
 });
 
 it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound proofs without dispatch', async () => {

@@ -2,9 +2,13 @@ import { z } from 'zod';
 import {
   AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_TAGS,
-  awsEc2SnapshotIdSchema,
+  awsEc2ImageIdSchema,
   type AwsEc2ByocConfiguration,
 } from '@kilocode/worker-utils/aws-ec2';
+import {
+  awsStackProxyEgress,
+  type AwsStackProxyEgressPolicy,
+} from '../aws-stack-proxy/egress-grants.js';
 import {
   awsEc2Ref,
   createAwsEc2Lifecycle,
@@ -20,13 +24,14 @@ import type { SnapshotRestoreRequest } from '../sandbox-control/snapshots.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { resolveAwsEc2ByocConfiguration } from './aws-credential-resolver.js';
-import { createAwsEc2RuntimeAccess, prepareAwsEc2Host } from './aws-ec2-runtime.js';
+import { createAwsEc2RuntimeAccess } from './aws-ec2-runtime.js';
 import type { ByocSource } from './owner.js';
 
 const STARTUP_WINDOW_MS = 10 * 60_000;
 
+/** A captured image carries the host image's launcher, so a new host image invalidates it. */
 export function awsEc2FilesystemBase(connectionId: string, config: AwsEc2ByocConfiguration) {
-  return `aws-ec2-ebs:v1:${connectionId}/${config.installation}`;
+  return `aws-ec2-image:v1:${connectionId}/${config.installation}/${config.imageId}`;
 }
 
 function parseRef(ref: string) {
@@ -43,6 +48,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
   source: ByocSource;
   sandboxId: string;
   storage: AwsEc2WorkspaceStorage;
+  egress: Omit<AwsStackProxyEgressPolicy, 'build'>;
 }): ProviderAdapter {
   const configuration = () => resolveAwsEc2ByocConfiguration(input.env, input.source, input.ctx);
   const runtime = createAwsEc2RuntimeAccess(input.env);
@@ -51,21 +57,23 @@ export function createByocAwsEc2ProviderAdapter(input: {
     storage: input.storage,
     configuration,
     runtime,
-    prepareHost: workspace => prepareAwsEc2Host(input.env, input.sandboxId, workspace),
+    egress: awsStackProxyEgress(input.env, input.egress),
   });
   async function restoreId(snapshot: SnapshotRestoreRequest, config: AwsEc2ByocConfiguration) {
     if (snapshot.provider !== 'aws-ec2') throw new ProviderSnapshotCreationError('provenance');
     if (snapshot.baseImage !== awsEc2FilesystemBase(input.source.credentialId, config))
       throw new ProviderSnapshotCreationError('image_mismatch');
-    const id = awsEc2SnapshotIdSchema.safeParse(snapshot.snapshotId).data;
+    const id = awsEc2ImageIdSchema.safeParse(snapshot.snapshotId).data;
     if (!id) throw new ProviderSnapshotCreationError('provenance');
     const { ec2 } = await runtime(config);
-    const source = await ec2.findSnapshot(config, { id });
-    if (!source) throw new ProviderSnapshotCreationError('missing');
+    const source = await ec2.findImage(config, { id });
+    if (!source || source.state === 'deregistered')
+      throw new ProviderSnapshotCreationError('missing');
     if (source.state === 'pending') throw new ProviderSnapshotCreationError('transient');
     if (
-      source.state !== 'completed' ||
-      source.encrypted !== true ||
+      source.state !== 'available' ||
+      source.snapshots.length !== 1 ||
+      !source.snapshots[0].encrypted ||
       !z.uuid().safeParse(source.tags.get(AWS_EC2_TAGS.generation)).success ||
       !z.uuid().safeParse(source.tags.get(AWS_EC2_TAGS.capture)).success ||
       (snapshot.kind === 'workspace' &&
@@ -81,8 +89,8 @@ export function createByocAwsEc2ProviderAdapter(input: {
         throw new ProviderCreationError('invalid_configuration');
       const config = await configuration();
       await (await runtime(config)).verifyLaunch();
-      const snapshotId = intent.snapshot && (await restoreId(intent.snapshot, config));
-      return { providerRef: await controller.reserve(intent.intentId, snapshotId, config) };
+      const imageId = intent.snapshot && (await restoreId(intent.snapshot, config));
+      return { providerRef: await controller.reserve(intent.intentId, imageId, config) };
     },
     async launch(ref, startup, options) {
       return controller.launch(ref, startup, options?.deadlineAt ?? Date.now() + STARTUP_WINDOW_MS);
@@ -90,12 +98,6 @@ export function createByocAwsEc2ProviderAdapter(input: {
     reconcileLaunch: ref => controller.reconcileLaunch(ref),
     validateWrapperAdmission: ref => controller.validateAdmission(ref),
     confirmAdmission: ref => controller.confirmAdmission(ref),
-    async allocationDeadline(ref) {
-      const workspace = await controller.read();
-      if (!workspace || awsEc2Ref(workspace) !== ref || !workspace.allocation.egress)
-        return undefined;
-      return { at: workspace.allocation.egress.expiresAt, reason: 'provider_lifetime_exhausted' };
-    },
     describeRuntime(ref) {
       const parsed = parseRef(ref);
       if (!parsed || parsed.sandboxId !== input.sandboxId) return undefined;
@@ -115,11 +117,15 @@ export function createByocAwsEc2ProviderAdapter(input: {
       if (!id) return 'terminal';
       return (await controller.retireAllocation(id)) === 'ready' ? 'terminal' : 'retryable';
     },
-    async ensureLeaseAtLeast(ref, ms) {
+    async ensureLeaseAtLeast(ref) {
       const workspace = await controller.read();
-      if (!workspace || awsEc2Ref(workspace) !== ref || workspace.phase !== 'active')
-        throw new ProviderStoppedError();
-      if (!workspace.allocation.egress || Date.now() + ms >= workspace.allocation.egress.expiresAt)
+      // An EC2 allocation has no provider lifetime; it lasts while the VM runs with its grant.
+      if (
+        !workspace ||
+        awsEc2Ref(workspace) !== ref ||
+        workspace.phase !== 'active' ||
+        !workspace.allocation.granted
+      )
         throw new ProviderStoppedError();
     },
     async ensureBillingAdmission() {},

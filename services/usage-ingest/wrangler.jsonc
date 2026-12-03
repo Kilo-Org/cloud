@@ -51,9 +51,6 @@
     // The one `env` claim the STS canary verify route accepts; matches STS_URL's environment.
     "STS_ENVIRONMENT": "production",
     "WEB_STS_CANARY_URL": "https://app.kilo.ai/api/internal/sts-canary",
-    // Production admits only STS publish tokens after the publisher switch; the writer selects STS.
-    // The named staging block keeps its legacy publish default.
-    "USAGE_INGEST_PUBLISH_AUTH": "sts",
   },
   "queues": {
     "producers": [

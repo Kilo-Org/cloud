@@ -30,6 +30,7 @@ import {
 import type { WebhookDeliveryMessage } from '../../src/util/queue';
 import { serviceClaims, signToken, testSigner, type TestSigner } from '../unit/sts-token-fixture';
 import { observeCallbackQueue } from '../__tests__/callback-test-worker';
+import { mintFixtureServiceTokens } from '../cloud-agent-sts-fixture';
 
 const ownerId = 'callback-fixture-user';
 const namespace = `user/${ownerId}`;
@@ -39,7 +40,6 @@ const callbackPath = '/api/callbacks/execution';
 const receiver = `${receiverOrigin}${callbackPath}`;
 const issuer = 'https://sts.kiloapps.io';
 const callbackSecret = crypto.randomUUID();
-const internalSecret = crypto.randomUUID();
 const wire: { headers: Headers; status: number }[] = [];
 let deliveryFault: { requestId: string; beforeReceiver: boolean } | undefined;
 let signer: TestSigner;
@@ -252,7 +252,7 @@ async function dispatch(
       WEBHOOK_AGENT_URL: receiverOrigin,
       ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => callbackSecret },
-      INTERNAL_API_SECRET: { get: async () => internalSecret },
+      STS: { mintTokens: mintFixtureServiceTokens },
       WEBHOOK_TOKEN_CACHE: {
         get: async () => FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
         put: async () => undefined,

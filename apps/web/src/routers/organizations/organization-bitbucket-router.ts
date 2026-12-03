@@ -255,8 +255,19 @@ export const organizationBitbucketRouter = createTRPCRouter({
 
   selectWorkspace: organizationBillingProcedure
     .input(SelectWorkspaceInputSchema)
-    .mutation(({ ctx, input }) =>
-      runBitbucketWrite(
+    .mutation(({ ctx, input }) => {
+      // Only a browser request through a UTS session carries the mint context.
+      const mint =
+        ctx.scopedUtsBrowserSession === true && ctx.headersList
+          ? {
+              userId: ctx.user.id,
+              headersList: ctx.headersList,
+              scopedUtsBrowserSession: true,
+              webSessionId: ctx.webSessionId,
+              webSessionPepper: ctx.webSessionPepper,
+            }
+          : undefined;
+      return runBitbucketWrite(
         ctx,
         input.organizationId,
         'select_workspace',
@@ -267,20 +278,33 @@ export const organizationBitbucketRouter = createTRPCRouter({
             kiloUserId: ctx.user.id,
             workspaceUuid: input.workspaceUuid,
             workspaceSlug: input.workspaceSlug,
+            ...(mint === undefined ? {} : { mint }),
           })
-      )
-    ),
+      );
+    }),
 
   refreshRepositories: organizationBillingProcedure
     .input(ExistingIntegrationInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
+        // Only a browser request through a UTS session carries the mint context.
+        const mint =
+          ctx.scopedUtsBrowserSession === true && ctx.headersList
+            ? {
+                userId: ctx.user.id,
+                headersList: ctx.headersList,
+                scopedUtsBrowserSession: true,
+                webSessionId: ctx.webSessionId,
+                webSessionPepper: ctx.webSessionPepper,
+              }
+            : undefined;
         const integration = await findOrganizationBitbucketIntegration(input);
         if (integration.integrationType === 'oauth') {
           return await refreshBitbucketOAuthRepositories({
             owner: { type: 'org', id: input.organizationId },
             kiloUserId: ctx.user.id,
             expectedIntegrationId: input.integrationId,
+            ...(mint === undefined ? {} : { mint }),
           });
         }
 
@@ -290,6 +314,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
           kiloUserId: ctx.user.id,
           expectedIntegrationId: input.integrationId,
           authority: ctx.organizationAccess.kind === 'member' ? 'member' : 'staff',
+          ...(mint === undefined ? {} : { mint }),
         });
       } catch (error) {
         rethrowBitbucketMutationError(error);

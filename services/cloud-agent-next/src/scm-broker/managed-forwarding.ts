@@ -3,7 +3,10 @@ import {
   GITHUB_TASK_CAPABILITY_PREFIX,
   MAX_GITHUB_TASK_JSON_BYTES,
 } from '@kilocode/worker-utils/scm-capability-contract';
-import { readBoundedBodyBytes, readBoundedRequestBodyBytes } from '../bounded-request-body.js';
+import {
+  consumeBoundedRequestBodyBytes,
+  readBoundedRequestBodyBytes,
+} from '../bounded-request-body.js';
 import {
   GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS,
   GITHUB_RATE_LIMIT_MAX_RETRY_TOTAL_WAIT_MS,
@@ -168,7 +171,7 @@ async function handleManagedGitHubOutbound(
       request.body &&
       (mediaType === 'application/json' || mediaType === GITHUB_LFS_CONTENT_TYPE)
     ) {
-      requestBody = await readBoundedBodyBytes(request.body, MAX_GITHUB_TASK_JSON_BYTES);
+      requestBody = await consumeBoundedRequestBodyBytes(request, MAX_GITHUB_TASK_JSON_BYTES);
       if (requestBody === undefined) {
         logDiagnostic(
           'warn',
@@ -219,7 +222,8 @@ async function handleManagedGitHubOutbound(
       );
     } else if (request.method === 'POST') {
       const bodyBytes =
-        requestBody ?? (await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES));
+        requestBody ??
+        (await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES));
       if (bodyBytes === undefined) {
         // Over the replay cap: forward once unchanged and return the real response.
         response = await forwardRedeemedRequest(request, headersToApply);

@@ -80,8 +80,7 @@ export function webAuthorityEnabled(): boolean {
  *
  * A writer takes the lock shared and keeps it to commit; renewal takes it
  * exclusive, so no writer can insert work between the emptiness read and the
- * heartbeat acceptance. A renewal that already returned false cannot undo a
- * later accepted one — it never publishes.
+ * heartbeat acceptance.
  */
 const senderFenceKey = 'web-uts-authority-sender';
 
@@ -89,14 +88,24 @@ export async function acquireWebAuthoritySenderFence(tx: DrizzleTransaction): Pr
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
   );
-  // A renewal publishes its acceptance window as a durable row before the
-  // request can leave this process, so a writer still honors the window when the
-  // renewing process died mid-request. The wait is bounded by the window itself.
-  await tx.execute(sql`
-    SELECT pg_sleep(greatest(0, least(16, extract(epoch FROM max(held_until) - clock_timestamp()))))
+  // Capture the active windows after taking the shared lock. Later renewals
+  // cannot send a heartbeat until this transaction releases that lock.
+  const { rows } = await tx.execute<{ held_until: string }>(sql`
+    SELECT max(held_until)::text AS held_until
     FROM web_uts_authority.uts_web_authority_sender_fences
     HAVING max(held_until) > clock_timestamp()
   `);
+  const heldUntil = rows[0]?.held_until;
+  if (heldUntil === undefined) return;
+  for (;;) {
+    const { rows: waited } = await tx.execute(sql`
+      WITH remaining AS MATERIALIZED (
+        SELECT extract(epoch FROM ${heldUntil}::timestamptz - clock_timestamp()) AS seconds
+      )
+      SELECT pg_sleep(seconds) FROM remaining WHERE seconds > 0
+    `);
+    if (waited.length === 0) return;
+  }
 }
 
 /** Publishes one renewal's acceptance window before its heartbeat can leave. */
@@ -105,14 +114,16 @@ export async function armWebAuthoritySenderFence(
   untilMs: number
 ): Promise<void> {
   await db.execute(sql`
+    WITH expired AS (
+      DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+      WHERE held_until <= clock_timestamp()
+    )
     INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
     VALUES (${renewalId}::uuid, to_timestamp(${untilMs} / 1000.0))
-    ON CONFLICT (renewal_id) DO UPDATE
-    SET held_until = greatest(uts_web_authority_sender_fences.held_until, EXCLUDED.held_until)
   `);
 }
 
-/** Owner-only close: the renewal removes only its own row, inside its transaction. */
+/** Removes a known-unused renewal window by ID. */
 export async function clearWebAuthoritySenderFence(
   tx: DrizzleTransaction,
   renewalId: string

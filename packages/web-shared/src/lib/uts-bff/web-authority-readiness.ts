@@ -1,7 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { setTimeout as sleep } from 'node:timers/promises';
 import {
   uts_web_authority_intents,
   uts_web_authority_outbox,
@@ -72,38 +71,35 @@ export async function withWebAuthorityReadiness<T>(
   await armWebAuthoritySenderFence(renewalId, acceptBy + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS);
   return db.transaction(async tx => {
     await lockWebAuthoritySenderFence(tx);
-    try {
-      const exclude = (
-        stream: 'organization' | 'user',
-        intent:
-          | typeof uts_web_authority_intents.intent_id
-          | typeof uts_web_organization_authority_intents.intent_id
-      ) => (allowed?.stream === stream ? sql`WHERE ${intent} <> ${allowed.intentId}` : sql``);
-      const { rows } = await tx.execute<{ settled: boolean; generation: string }>(sql`
-        SELECT NOT (
-          EXISTS (SELECT 1 FROM ${uts_web_authority_outbox}) OR
-          EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude('user', uts_web_authority_intents.intent_id)}) OR
-          EXISTS (SELECT 1 FROM ${uts_web_organization_authority_intents} ${exclude('organization', uts_web_organization_authority_intents.intent_id)})
-        ) AS settled, txid_current()::text AS generation
-      `);
-      const state = rows[0];
-      if (!state?.settled || signal.aborted) return;
-      const result = await heartbeat(signal, {
-        accept_by: acceptBy,
-        generation: Number(state.generation),
-      });
-      if (result === undefined) {
-        // A lost response cannot prove the receiver did not renew. Never release
-        // the writer fence while that in-flight renewal could still be fresh.
-        await sleep(Math.max(0, acceptBy + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS - Date.now()));
-      }
-      const { rows: timely } = await tx.execute<{ open: boolean }>(sql`
-        SELECT clock_timestamp() < to_timestamp(${acceptBy} / 1000.0) AS open
-      `);
-      if (result !== 'accepted' || signal.aborted || timely[0]?.open !== true) return;
-      return guarded();
-    } finally {
+    const exclude = (
+      stream: 'organization' | 'user',
+      intent:
+        | typeof uts_web_authority_intents.intent_id
+        | typeof uts_web_organization_authority_intents.intent_id
+    ) => (allowed?.stream === stream ? sql`WHERE ${intent} <> ${allowed.intentId}` : sql``);
+    const { rows } = await tx.execute<{ settled: boolean; generation: string }>(sql`
+      SELECT NOT (
+        EXISTS (SELECT 1 FROM ${uts_web_authority_outbox}) OR
+        EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude('user', uts_web_authority_intents.intent_id)}) OR
+        EXISTS (SELECT 1 FROM ${uts_web_organization_authority_intents} ${exclude('organization', uts_web_organization_authority_intents.intent_id)})
+      ) AS settled, txid_current()::text AS generation
+    `);
+    const state = rows[0];
+    const result =
+      state?.settled && !signal.aborted
+        ? await heartbeat(signal, { accept_by: acceptBy, generation: Number(state.generation) })
+        : 'refused';
+    if (result === 'refused') {
       await clearWebAuthoritySenderFence(tx, renewalId);
+      return;
     }
+
+    // Both acceptance and a lost response can leave the receiver ready. The
+    // durable row fences writers on the primary's clock after this transaction.
+    if (result !== 'accepted' || signal.aborted) return;
+    const { rows: timely } = await tx.execute<{ open: boolean }>(sql`
+      SELECT clock_timestamp() < to_timestamp(${acceptBy} / 1000.0) AS open
+    `);
+    if (timely[0]?.open === true && !signal.aborted) return guarded();
   });
 }

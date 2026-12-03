@@ -7,7 +7,7 @@ SET LOCAL ROLE uts_owner;
 -- renewal is accepted only when the receiver's own clock still has room before
 -- that cutoff and the generation is monotone; the stored cutoff is absolute, so
 -- a transaction that commits late cannot extend freshness past it. The legacy
--- `bulk_import_ready` entry points keep their behaviour.
+-- `bulk_import_ready` reader keeps its behaviour.
 ALTER TABLE uts.web_authority_readiness ADD COLUMN generation bigint NOT NULL DEFAULT 0
   CHECK (generation BETWEEN 0 AND 9007199254740991);
 
@@ -31,12 +31,14 @@ BEGIN
   IF cutoff <= clock_timestamp() OR cutoff > clock_timestamp() + interval '15250 milliseconds'
     OR p_generation < prior.generation THEN
     RETURN QUERY SELECT false, prior.generation,
-      floor(extract(epoch FROM prior.fresh_until) * 1000)::bigint;
+      CASE WHEN isfinite(prior.fresh_until)
+        THEN floor(extract(epoch FROM prior.fresh_until) * 1000)::bigint END;
     RETURN;
   END IF;
   IF p_generation = prior.generation THEN
     RETURN QUERY SELECT prior.fresh_until = cutoff, prior.generation,
-      floor(extract(epoch FROM prior.fresh_until) * 1000)::bigint;
+      CASE WHEN isfinite(prior.fresh_until)
+        THEN floor(extract(epoch FROM prior.fresh_until) * 1000)::bigint END;
     RETURN;
   END IF;
   UPDATE uts.web_authority_readiness SET fresh_until = cutoff, generation = p_generation
@@ -76,7 +78,8 @@ RETURNS TABLE (fresh boolean, generation bigint, fresh_until_ms bigint)
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT ready.fresh_until > clock_timestamp(), ready.generation,
-    floor(extract(epoch FROM ready.fresh_until) * 1000)::bigint
+    CASE WHEN isfinite(ready.fresh_until)
+      THEN floor(extract(epoch FROM ready.fresh_until) * 1000)::bigint END
   FROM uts.web_authority_readiness AS ready
   WHERE ready.environment = p_environment AND ready.generation = p_generation
 $$;

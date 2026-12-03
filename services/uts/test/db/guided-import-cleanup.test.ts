@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { applyMigrations, loadMigrations } from '../../scripts/migrator';
-import { TestDatabase } from './harness';
+import { TestDatabase, renewWebReadiness } from './harness';
 
 it.each(['fresh', 'upgraded'] as const)(
   'reaps unlocked stale attempts without waiting for an expired import (%s database)',
@@ -32,6 +32,7 @@ it.each(['fresh', 'upgraded'] as const)(
           applied: [upgrade[migrationIndex]?.name],
           alreadyApplied: predecessor.map(({ name }) => name),
         });
+        await applyMigrations(admin, upgrade.slice(migrationIndex + 1));
       }
 
       const [live, held] = [randomUUID(), randomUUID()].sort();
@@ -76,7 +77,7 @@ it.each(['fresh', 'upgraded'] as const)(
         VALUES ('development', $1, $2, '/', now())`,
         [flow, randomBytes(32)]
       );
-      await owner.query("SELECT uts.bulk_import_ready('development', true)");
+      await renewWebReadiness(owner, 'development');
 
       const importer = await db.connect('uts_app_a');
       const cleaner = await db.connect('uts_app_b');

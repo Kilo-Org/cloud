@@ -503,7 +503,7 @@ describe('durable Web authority hold', () => {
     }
   });
 
-  it('keeps a writer fenced through the cutoff when renewal times out', async () => {
+  it('keeps writers fenced on the primary clock after losing the heartbeat response', async () => {
     const subject = await setup();
     const abort = new AbortController();
     const requestStarted = Promise.withResolvers<number>();
@@ -518,7 +518,7 @@ describe('durable Web authority hold', () => {
         return undefined;
       }
     );
-    let writer: Promise<number> | undefined;
+    let writer: Promise<boolean | undefined> | undefined;
     try {
       const cutoff = await Promise.race([
         requestStarted.promise,
@@ -531,12 +531,15 @@ describe('durable Web authority hold', () => {
         const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
         writerStarted.resolve(rows[0].pid);
         await acquireWebAuthoritySenderFence(tx);
-        const acquiredAt = Date.now();
+        const { rows: acquired } = await tx.execute<{ expired: boolean }>(sql`
+          SELECT clock_timestamp() >=
+            to_timestamp(${cutoff + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS} / 1000.0) AS expired
+        `);
         await tx
           .update(kilocode_users)
           .set({ blocked_reason: 'fixture write' })
           .where(eq(kilocode_users.id, subject));
-        return acquiredAt;
+        return acquired[0]?.expired;
       });
       const pid = await writerStarted.promise;
       let waiting = false;
@@ -548,9 +551,14 @@ describe('durable Web authority hold', () => {
         if (!waiting) await sleep(2);
       }
       expect(waiting).toBe(true);
-      abort.abort();
-      await expect(renewal).resolves.toBe(false);
-      expect(await writer).toBeGreaterThanOrEqual(cutoff + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS);
+      const skew = jest.spyOn(Date, 'now').mockReturnValue(cutoff + 60_000);
+      try {
+        abort.abort();
+        await expect(renewal).resolves.toBe(false);
+      } finally {
+        skew.mockRestore();
+      }
+      expect(await writer).toBe(true);
       expect(await mutationState(subject)).toBe('fixture write');
     } finally {
       abort.abort();
@@ -574,16 +582,42 @@ describe('durable Web authority hold', () => {
     }
   }, 15_000);
 
-  it('closes its own durable window before the renewal transaction commits', async () => {
-    const heartbeat = jest.fn(async () => 'accepted' as const);
-    await expect(
-      renewWebAuthorityReadiness(AbortSignal.timeout(5000), async () => undefined, heartbeat)
-    ).resolves.toBe(true);
-    const { rows } = await db.execute<{ count: number }>(sql`
-      SELECT count(*)::int AS count
-      FROM web_uts_authority.uts_web_authority_sender_fences
-      WHERE held_until > clock_timestamp()
-    `);
-    expect(rows[0]?.count).toBe(0);
-  });
+  it.each(['accepted', 'refused'] as const)(
+    'only drops the durable window immediately if the heartbeat is refused (%s)',
+    async result => {
+      const expired = randomUUID();
+      await armWebAuthoritySenderFence(expired, 1);
+      let heldUntil: number | undefined;
+      try {
+        await expect(
+          renewWebAuthorityReadiness(
+            AbortSignal.timeout(5000),
+            async () => undefined,
+            async (_signal, request) => {
+              heldUntil = request.accept_by + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS;
+              return result;
+            }
+          )
+        ).resolves.toBe(result === 'accepted');
+        if (heldUntil === undefined) throw new Error('No heartbeat was sent');
+        const { rows } = await db.execute(sql`
+          SELECT 1 FROM web_uts_authority.uts_web_authority_sender_fences
+          WHERE held_until = to_timestamp(${heldUntil} / 1000.0)
+            AND held_until > clock_timestamp()
+        `);
+        expect(rows).toHaveLength(result === 'accepted' ? 1 : 0);
+        const prior = await db.execute(sql`
+          SELECT 1 FROM web_uts_authority.uts_web_authority_sender_fences
+          WHERE renewal_id = ${expired}::uuid
+        `);
+        expect(prior.rows).toEqual([]);
+      } finally {
+        await db.execute(sql`
+          DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+          WHERE renewal_id = ${expired}::uuid
+            OR held_until = to_timestamp(${heldUntil ?? 0} / 1000.0)
+        `);
+      }
+    }
+  );
 });

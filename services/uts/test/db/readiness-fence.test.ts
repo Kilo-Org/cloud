@@ -71,6 +71,20 @@ it('refuses a cutoff the database clock has already passed or cannot accept', as
   expect(await committed(generation)).toBeUndefined();
 });
 
+it('refuses a stale first heartbeat and reports the environment as not fresh', async () => {
+  const result = await app.query('SELECT * FROM uts.renew_web_authority_readiness($1, $2, $3)', [
+    'development',
+    await cutoff(-1),
+    1,
+  ]);
+  expect(result.rows).toEqual([{ ready: false, generation: 0n, fresh_until_ms: null }]);
+  const state = await app.query('SELECT * FROM uts.web_authority_readiness_state($1, $2)', [
+    'development',
+    0,
+  ]);
+  expect(state.rows).toEqual([{ fresh: false, generation: 0n, fresh_until_ms: null }]);
+});
+
 it('keeps the pinned read and retires only the legacy boolean writer', async () => {
   await owner.query("UPDATE uts.web_authority_readiness SET fresh_until = '-infinity'");
   expect(

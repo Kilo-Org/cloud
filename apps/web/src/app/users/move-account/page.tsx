@@ -9,8 +9,10 @@ import {
   guidedPagePath,
   guidedPreviousSignInPath,
   MOVE_ACCOUNT_PATH,
+  GUIDED_SIGNUP_PATH,
 } from '@/lib/auth/guided-migration-config';
 import { getGuidedMigrationScreen } from '@/lib/auth/guided-migration';
+import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { ChooseMethodButton } from './actions';
 import { Guidance as GuidedLayout } from './guidance';
 import { GuidedPasskeyProof } from './passkey-proof';
@@ -141,9 +143,12 @@ export default async function MoveAccountPage({
           message="We're moving to a new sign-in system. Use your previous sign-in method once to move your account."
         >
           <ActionLink href={previous}>Use previous sign-in</ActionLink>
-          <Link href="/users/move-account/signup" className="underline">
-            Create an account
-          </Link>
+          {/* A new account comes only from a verified email, which needs email sign-ups. */}
+          {!isEmailSignupDisabled() && (
+            <Link href={guidedPagePath(GUIDED_SIGNUP_PATH, flowId)} className="underline">
+              Create an account
+            </Link>
+          )}
         </Guidance>
       );
     case 'another':
@@ -164,7 +169,9 @@ export default async function MoveAccountPage({
           title="Continue with company sign-in."
           message="Your organization requires its sign-in page. Continue there to move your account."
         >
-          <ChooseMethodButton href={`${previous}&sso=true`}>Continue with SSO</ChooseMethodButton>
+          <ChooseMethodButton href={`${previous}${flowId ? '&' : '?'}sso=true`}>
+            Continue with SSO
+          </ChooseMethodButton>
         </Guidance>
       );
     case 'passkey-proof':

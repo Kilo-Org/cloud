@@ -18,7 +18,7 @@ beforeEach(() => {
     VERCEL: undefined,
     VERCEL_ENV: undefined,
     VERCEL_TARGET_ENV: undefined,
-    UTS_GUIDED_ACCOUNT_MIGRATION: 'on',
+    UTS_BROWSER_SESSIONS: 'on',
   });
 });
 
@@ -57,7 +57,7 @@ it.each([
 });
 
 it('keeps the completion ingress absent unless the feature is enabled', async () => {
-  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'off';
+  process.env.UTS_BROWSER_SESSIONS = 'off';
   expect(GET().status).toBe(404);
   expect(
     (await POST(request(uts, new URLSearchParams({ completion_token: receipt })))).status

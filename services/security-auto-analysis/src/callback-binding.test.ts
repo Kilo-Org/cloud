@@ -22,6 +22,7 @@ const ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const PROOF = '0b7e4c1a-2d3f-4a5b-8c6d-7e8f9a0b1c2d';
 const OTHER_PROOF = '1b7e4c1a-2d3f-4a5b-8c6d-7e8f9a0b1c2d';
 const CALLER = { caller: 'cloud-agent-next' };
+const LEGACY_AND_BINDING = 'legacy-and-binding';
 const ADDITIVE = 'legacy-binding-and-sts';
 const ORIGIN = 'http://127.0.0.1:8082';
 let issuer: string;
@@ -104,7 +105,7 @@ describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind 
       ? { queueStatus: 'running', findingStatus: 'running', claimToken: PROOF }
       : { status: 'running', tokenHash: await hashToken(PROOF) };
 
-  it.each(['legacy-and-binding', 'binding-only', ADDITIVE])(
+  it.each([LEGACY_AND_BINDING, 'binding-only', ADDITIVE])(
     'enqueues a running attempt with the proof under %s',
     async mode => {
       const { env, limit, send, sendBatch } = setup(mode);
@@ -131,7 +132,7 @@ describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind 
   it.each([undefined, {}, { caller: 'web' }, { ...CALLER, extra: true }])(
     'refuses malformed caller props before touching state: %j',
     async props => {
-      const { send, sendBatch } = setup('binding-only');
+      const { send, sendBatch } = setup(LEGACY_AND_BINDING);
       const request = bindingRequest({ target, payload });
       const parseBody = vi.spyOn(request, 'json');
       await expect(send(props, request)).resolves.toBe(401);
@@ -140,6 +141,13 @@ describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind 
       expect(sendBatch).not.toHaveBeenCalled();
     }
   );
+
+  it('refuses a binding caller in a misconfigured receiver before touching state', async () => {
+    const { send, sendBatch } = setup('invalid');
+    await expect(send(CALLER, bindingRequest({ target, payload }))).resolves.toBe(500);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
 
   it('is dormant by default and respects the ingress pause', async () => {
     await expect(setup().send(CALLER, bindingRequest({ target, payload }))).resolves.toBe(404);
@@ -267,8 +275,8 @@ describe.each(['analysis', 'remediation'] as const)('%s HTTP callback', kind => 
     expect(sendBatch).toHaveBeenCalledOnce();
   });
 
-  it('accepts legacy HMAC without changing its queue contract in additive mode', async () => {
-    const { send, sendBatch } = setup(ADDITIVE);
+  it.each([LEGACY_AND_BINDING, ADDITIVE])('accepts legacy HMAC under %s', async mode => {
+    const { send, sendBatch } = setup(mode);
     await expect(send(undefined, request(await legacy()))).resolves.toBe(202);
     expect(getWorkerDb).not.toHaveBeenCalled();
     expect(sendBatch.mock.calls[0]?.[0][0]?.body).toEqual({
@@ -278,9 +286,24 @@ describe.each(['analysis', 'remediation'] as const)('%s HTTP callback', kind => 
     });
   });
 
+  it('refuses HTTP callbacks without credentials in dual mode', async () => {
+    const { send, sendBatch } = setup(LEGACY_AND_BINDING);
+    await expect(send(undefined, request({}))).resolves.toBe(401);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
+
+  it('refuses valid legacy credentials in a misconfigured receiver', async () => {
+    const { send, sendBatch } = setup('invalid');
+    await expect(send(undefined, request(await legacy()))).resolves.toBe(500);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
+
   it('does not admit STS before activation or when ingress is paused', async () => {
     const headers = await bearer();
     await expect(setup().send(undefined, request(headers))).resolves.toBe(401);
+    await expect(setup(LEGACY_AND_BINDING).send(undefined, request(headers))).resolves.toBe(401);
     await expect(setup(ADDITIVE, 'false').send(undefined, request(headers))).resolves.toBe(503);
     expect(getWorkerDb).not.toHaveBeenCalled();
   });

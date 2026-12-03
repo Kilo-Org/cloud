@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   web_browser_authorities,
@@ -563,6 +563,45 @@ async function lockContinuationAuthority(
   return matched !== undefined;
 }
 
+/**
+ * A guided account move proved the previous sign-in in the middle of this browser's own Web
+ * authorization, and that proof published a newer generation. UTS names the exact
+ * authorization it will resume (`state`) from its guided continuation. Re-parent only that
+ * pending start, on this binding, to the current generation of the proved account, and bind it
+ * to that account. Every other pending start keeps its generation and stays stale.
+ */
+export async function carryGuidedWebSignIn(
+  cookieHeader: string | null,
+  secure: boolean,
+  state: string,
+  ownerId: string
+): Promise<'carried' | 'none' | 'unavailable'> {
+  const selected = await readBrowserAuthority(cookieHeader, secure);
+  if (selected.kind === 'unavailable') return 'unavailable';
+  if (selected.kind !== 'current') return 'none';
+  const { authority } = selected;
+  if (authority.family !== 'nextauth' || authority.user_id !== ownerId) return 'none';
+  return db.transaction(async tx => {
+    if (!(await lockContinuationAuthority(tx, authority))) return 'none';
+    const carried = await tx
+      .update(web_browser_continuations)
+      .set({ generation: authority.generation, facts: { expected_subject: ownerId } })
+      .where(
+        and(
+          eq(web_browser_continuations.proof_hash, hash(state)),
+          eq(web_browser_continuations.binding_hash, authority.binding_hash),
+          ne(web_browser_continuations.generation, authority.generation),
+          eq(web_browser_continuations.kind, 'uts_start'),
+          isNull(web_browser_continuations.user_id),
+          isNull(web_browser_continuations.facts),
+          gt(web_browser_continuations.expires_at, sql`now()`)
+        )
+      )
+      .returning({ proof: web_browser_continuations.proof_hash });
+    return carried.length === 1 ? 'carried' : 'none';
+  });
+}
+
 export async function attachBrowserEnrollment(
   tx: DrizzleTransaction,
   proof: BrowserContinuation,
@@ -996,7 +1035,6 @@ export async function releaseBrowserAuthority(
       )
     );
 }
-const ambiguousWebSignIn = Symbol('more than one pending Web sign-in to carry');
 export async function publishBrowserAuthority(
   expected: BrowserAuthority,
   operation: string,
@@ -1008,8 +1046,7 @@ export async function publishBrowserAuthority(
     expiresAt: string;
   },
   secure: boolean,
-  cookieHeader: string | null,
-  carryWebSignIn = false
+  cookieHeader: string | null
 ): Promise<readonly string[] | null> {
   const now = Date.now();
   const originalBindingExpiry = Date.parse(expected.binding_expires_at);
@@ -1070,31 +1107,7 @@ export async function publishBrowserAuthority(
         )
       )
       .returning({ generation: web_browser_authorities.generation });
-    if (row !== undefined && carryWebSignIn) {
-      // A guided previous-method proof publishes a new generation in the middle of this
-      // browser's own pending Web sign-in. Carry that one sign-in to the new generation and bind
-      // it to the proved account, so the resumed authorization can finish only as that account.
-      // Every other continuation stays at the old generation and is refused as stale.
-      const carried = await tx
-        .update(web_browser_continuations)
-        .set({ generation, facts: { expected_subject: publication.userId } })
-        .where(
-          and(
-            eq(web_browser_continuations.binding_hash, expected.binding_hash),
-            eq(web_browser_continuations.generation, expected.generation),
-            eq(web_browser_continuations.kind, 'uts_start'),
-            isNull(web_browser_continuations.user_id),
-            isNull(web_browser_continuations.facts),
-            gt(web_browser_continuations.expires_at, sql`now()`)
-          )
-        )
-        .returning({ proof: web_browser_continuations.proof_hash });
-      if (carried.length > 1) throw ambiguousWebSignIn;
-    }
     return row;
-  }).catch((error: unknown) => {
-    if (error === ambiguousWebSignIn) return undefined;
-    throw error;
   });
   if (published === undefined) return null;
   const name = `${SESSION_COOKIE_PREFIX}${generation}`;

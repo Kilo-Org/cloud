@@ -227,8 +227,7 @@ test('the handler reserves the original stored generation before account effects
     receipt,
     expect.objectContaining({ family: 'nextauth', userId: account.id }),
     true,
-    cookie,
-    false
+    cookie
   );
 });
 

@@ -17,6 +17,8 @@ import {
   UTS_SSO_CALLBACK_PATH,
   UtsGuidedProviderSchema,
   utsProviderCallbackPath,
+  KILO_WEB_CLIENT_ID,
+  UTS_AUTHORIZE_PATH,
 } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
@@ -70,6 +72,21 @@ async function readRequest(request: Request, maxBytes: number): Promise<unknown>
   } catch {
     return null;
   }
+}
+
+/** The `state` of a resumed `kilo-web` authorization, or null for any other return. */
+function webAuthorizationState(returnTo: string): string | null {
+  const url = URL.parse(returnTo, 'https://issuer.invalid');
+  if (url?.origin !== 'https://issuer.invalid' || url.pathname !== UTS_AUTHORIZE_PATH) return null;
+  const [client, extraClient] = url.searchParams.getAll('client_id');
+  const [state, extraState] = url.searchParams.getAll('state');
+  return client === KILO_WEB_CLIENT_ID &&
+    extraClient === undefined &&
+    extraState === undefined &&
+    state !== undefined &&
+    isRandomCredential(state)
+    ? state
+    : null;
 }
 
 export async function handleGuidedInternalRequest(
@@ -130,7 +147,13 @@ export async function handleGuidedInternalRequest(
       const { resume_token: token, ...input } = parsed.body.data;
       const hash = await sha256(token);
       const prepared = await guided(store => store.prepareResume(input, hash));
-      return jsonResponse({ status: prepared ? 'prepared' : 'denied' }, 200);
+      if (!prepared) return jsonResponse({ status: 'denied' }, 200);
+      const stored = await guided(store => store.readContinuationReturn(input.flow_id));
+      const webState = stored === null ? null : webAuthorizationState(plainReturnPath(stored));
+      return jsonResponse(
+        { status: 'prepared', ...(webState === null ? {} : { web_authorization_state: webState }) },
+        200
+      );
     }
     if (parsed.kind === 'claim') {
       const { intent_id: intentId, completion_token: completionToken } = parsed.body.data;

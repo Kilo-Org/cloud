@@ -14,6 +14,8 @@ import {
   handleGuidedMigrationAction,
   type GuidedResult,
 } from '@/lib/auth/guided-migration';
+import { carryGuidedWebSignIn } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 
 export async function POST(request: NextRequest) {
   const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
@@ -48,6 +50,17 @@ export async function POST(request: NextRequest) {
           : undefined,
     });
     if (action.success) result = await handleGuidedMigrationAction(action.data, flowId);
+    if (result.kind === 'resume' && result.webSignIn) {
+      // The resumed authorization must still finish on this browser after the proof's new
+      // generation; an unavailable carry waits for the next attempt.
+      const carried = await carryGuidedWebSignIn(
+        request.headers.get('cookie'),
+        NEXTAUTH_URL.startsWith('https://'),
+        result.webSignIn.state,
+        result.webSignIn.ownerId
+      );
+      if (carried === 'unavailable') result = { kind: 'settling' };
+    }
   } catch {
     result = { kind: 'settling' };
   }

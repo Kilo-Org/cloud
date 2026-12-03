@@ -448,7 +448,13 @@ export type GuidedResult =
         | 'settling';
     }
   | { kind: 'launch'; url: string; token: string }
-  | { kind: 'resume'; intentId: string; token: string }
+  | {
+      kind: 'resume';
+      intentId: string;
+      token: string;
+      /** The Web app's own interrupted authorization, carried to the proved account's session. */
+      webSignIn?: { state: string; ownerId: string };
+    }
   | {
       kind: 'passkey-options';
       challengeId: string;
@@ -534,7 +540,16 @@ export async function handleGuidedMigrationAction(
       resume_token: resumeToken,
       kind: flow.claimedAttemptId ? 'provider' : 'mailbox',
     });
-    if (prepared?.status === 'prepared') return { kind: 'resume', intentId, token: resumeToken };
+    if (prepared?.status === 'prepared') {
+      return {
+        kind: 'resume',
+        intentId,
+        token: resumeToken,
+        ...(prepared.web_authorization_state === undefined
+          ? {}
+          : { webSignIn: { state: prepared.web_authorization_state, ownerId: context.userId } }),
+      };
+    }
     return { kind: prepared?.status === 'denied' ? 'failed' : 'settling' };
   }
   if (action.action === 'resume') return { kind: 'failed' };

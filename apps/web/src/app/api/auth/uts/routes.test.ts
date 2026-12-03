@@ -33,6 +33,7 @@ import {
   createBrowserBinding,
   type publishBrowserAuthority,
   readBrowserAuthority,
+  carryGuidedWebSignIn,
   readBrowserContinuation,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -346,15 +347,29 @@ describe('UTS browser session routes', () => {
     expect(forged.headers.getSetCookie()).toEqual([]);
   });
 
-  describe('a guided previous-method proof in the middle of a Web sign-in', () => {
-    /** Starts a Web sign-in, then publishes the guided proof's legacy session on that binding. */
-    async function guidedProofDuringSignIn(owner: string, guidedMove: boolean) {
-      const { started, binding } = await startWithBinding();
+  describe('a guided previous-method proof in the middle of Web sign-ins', () => {
+    const START = `${APP}/api/auth/uts/start?callbackPath=/profile`;
+    type PendingSignIn = { transaction: string; state: string; challenge: string };
+    /** One pending Web sign-in started on `binding`: its transaction cookie, state and challenge. */
+    function pending(started: Response): PendingSignIn {
       const transaction = firstPair(started.headers.getSetCookie()[0]);
       const { verifier } = JSON.parse(
         Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
       ) as { verifier: string };
-      const state = new URL(started.headers.get('Location') ?? '').searchParams.get('state') ?? '';
+      return {
+        transaction,
+        state: new URL(started.headers.get('Location') ?? '').searchParams.get('state') ?? '',
+        challenge: createHash('sha256').update(verifier).digest('base64url'),
+      };
+    }
+    /**
+     * Two pending Web sign-ins on one binding (the one the guided move interrupted and an
+     * unrelated one), then the previous-method proof's legacy session for `owner`.
+     */
+    async function proofDuringSignIns(owner: string) {
+      const { started, binding } = await startWithBinding();
+      const interrupted = pending(started);
+      const unrelated = pending(await start(navigation(START, { cookie: binding })));
       const initial = await readBrowserAuthority(binding, false);
       if (initial.kind !== 'initial') throw new Error('Expected an initial browser binding');
       const operation = `guided-proof-${randomUUID()}`;
@@ -367,17 +382,17 @@ describe('UTS browser session routes', () => {
         navigation(`${APP}/api/auth/uts/legacy-complete`, { cookie: binding }),
         initial.authority,
         operation,
-        { user, method: 'email', isNewUser: false, ...(guidedMove ? { guidedMove } : {}) },
+        { user, method: 'email', isNewUser: false },
         false
       );
       const sessionCookie = proved.headers.getSetCookie()[0];
       if (proved.status !== 200 || !sessionCookie) throw new Error('Expected a guided session');
-      const cookie = `${binding}; ${firstPair(sessionCookie)}; ${transaction}`;
-      const challenge = createHash('sha256').update(verifier).digest('base64url');
-      const complete = (subject: string) => {
+      const browser = `${binding}; ${firstPair(sessionCookie)}`;
+      const complete = (signIn: PendingSignIn, subject: string) => {
+        const cookie = `${browser}; ${signIn.transaction}`;
         const query = new URLSearchParams({
-          code: uts.issueCode(subject, REDIRECT_URI, challenge),
-          state,
+          code: uts.issueCode(subject, REDIRECT_URI, signIn.challenge),
+          state: signIn.state,
           iss: uts.issuer,
         });
         browserSends(cookie);
@@ -387,7 +402,9 @@ describe('UTS browser session routes', () => {
           })
         );
       };
-      return { complete, state };
+      const carry = (state: string, ownerId = owner) =>
+        carryGuidedWebSignIn(browser, false, state, ownerId);
+      return { interrupted, unrelated, complete, carry, oldGeneration: generation };
     }
     const issuedAuthority = (response: Response) =>
       response.headers
@@ -395,35 +412,57 @@ describe('UTS browser session routes', () => {
         .map(firstPair)
         .filter(pair => pair.startsWith('kilo-web-authority-') && !pair.endsWith('='));
 
-    test('the resumed sign-in finishes once as the proved account', async () => {
+    test('only the linked sign-in moves, then finishes once as the proved account', async () => {
       const owner = await insertTestUser();
-      const { complete, state } = await guidedProofDuringSignIn(owner.id, true);
-      const finished = await complete(owner.id);
+      const { interrupted, unrelated, complete, carry, oldGeneration } = await proofDuringSignIns(
+        owner.id
+      );
+      expect(await carry(interrupted.state)).toBe('carried');
+      expect(await carry(interrupted.state)).toBe('none');
+      expect(await readBrowserContinuation(unrelated.state, 'uts_start')).toMatchObject({
+        generation: oldGeneration,
+        facts: null,
+      });
+      const finished = await complete(interrupted, owner.id);
       expect(finished.status).toBe(303);
       expect(finished.headers.get('Location')).toBe(`${APP}/profile`);
       expect(issuedAuthority(finished)).toHaveLength(1);
-      expect(await readBrowserContinuation(state, 'uts_start')).toBeUndefined();
-      const replay = await complete(owner.id);
+      expect(await readBrowserContinuation(interrupted.state, 'uts_start')).toBeUndefined();
+      const replay = await complete(interrupted, owner.id);
       expect(replay.status).toBe(400);
       expect(issuedAuthority(replay)).toEqual([]);
+      expect(await readBrowserContinuation(unrelated.state, 'uts_start')).toMatchObject({
+        generation: oldGeneration,
+        facts: null,
+      });
     });
 
-    test('the resumed sign-in refuses a different account', async () => {
+    test('the moved sign-in refuses a different account', async () => {
       const owner = await insertTestUser();
       const other = await insertTestUser();
-      const { complete } = await guidedProofDuringSignIn(owner.id, true);
-      const refused = await complete(other.id);
+      const { interrupted, complete, carry } = await proofDuringSignIns(owner.id);
+      expect(await carry(interrupted.state)).toBe('carried');
+      const refused = await complete(interrupted, other.id);
       expect(refused.status).not.toBe(303);
       expect(issuedAuthority(refused)).toEqual([]);
     });
 
-    test('an ordinary legacy publication leaves the earlier sign-in stale', async () => {
+    test('without the exact link every pending sign-in stays stale', async () => {
       const owner = await insertTestUser();
-      const { complete, state } = await guidedProofDuringSignIn(owner.id, false);
-      const stale = await complete(owner.id);
-      expect(stale.status).toBe(400);
-      expect(issuedAuthority(stale)).toEqual([]);
-      expect(await readBrowserContinuation(state, 'uts_start')).toBeDefined();
+      const other = await insertTestUser();
+      const { interrupted, unrelated, complete, carry, oldGeneration } = await proofDuringSignIns(
+        owner.id
+      );
+      expect(await carry(interrupted.state, other.id)).toBe('none');
+      expect(await carry('x'.repeat(43))).toBe('none');
+      for (const signIn of [interrupted, unrelated]) {
+        const stale = await complete(signIn, owner.id);
+        expect(stale.status).toBe(400);
+        expect(issuedAuthority(stale)).toEqual([]);
+        expect(await readBrowserContinuation(signIn.state, 'uts_start')).toMatchObject({
+          generation: oldGeneration,
+        });
+      }
     });
   });
 

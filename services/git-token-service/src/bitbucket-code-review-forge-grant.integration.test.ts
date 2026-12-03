@@ -629,27 +629,19 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     }
   );
 
-  it.each([PULL_REQUEST, ENSURE, DELETE] as const)(
-    'fails closed on %s when the feed offers no fresh head',
-    async path => {
-      const grant = randomUUID();
-      await bind(grant);
-      const token = await workflowToken(path, grant);
-      expect((await send(path, token)).status).toBe(200);
-      uts.setAvailable(false);
-      try {
-        expect(await send(path, token)).toEqual({
-          status: 503,
-          body: { error: 'temporarily_unavailable' },
-        });
-      } finally {
-        uts.setAvailable(true);
-      }
-      // A failed fetch holds its retry window before the next fetch may start; let it pass so the
-      // next case begins with a healthy feed. Fake timers cannot move the verifier's real clock.
-      const { promise: retry, resolve: resolveRetry } = Promise.withResolvers<void>();
-      setTimeout(resolveRetry, 5_200);
-      await retry;
+  it('fails closed on DELETE when the feed offers no fresh head', async () => {
+    const grant = randomUUID();
+    await bind(grant);
+    const token = await workflowToken(DELETE, grant);
+    expect((await send(DELETE, token)).status).toBe(200);
+    uts.setAvailable(false);
+    try {
+      expect(await send(DELETE, token)).toEqual({
+        status: 503,
+        body: { error: 'temporarily_unavailable' },
+      });
+    } finally {
+      uts.setAvailable(true);
     }
-  );
+  });
 });

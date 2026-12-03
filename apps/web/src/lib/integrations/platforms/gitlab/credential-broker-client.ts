@@ -1,9 +1,8 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { GITLAB_CREDENTIAL_BROKER_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateBoundedInternalServiceToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
 
 const GITLAB_CREDENTIAL_RESPONSE_MAX_BYTES = 16_384;
 const GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS = 30_000;
@@ -99,27 +98,20 @@ export async function fetchGitLabCredential(
   if (!parsedSelector.success) return { status: 'invalid_request' };
   if (!GIT_TOKEN_SERVICE_API_URL) return { status: 'temporarily_unavailable' };
 
-  let serviceToken: string;
-  try {
-    serviceToken = await generateBoundedInternalServiceToken(actor.userId, {
-      expiresIn: TOKEN_EXPIRY.fiveMinutes,
-      audience: GITLAB_CREDENTIAL_BROKER_AUDIENCE,
-      organizationId: actor.organizationId,
-    });
-  } catch {
-    return { status: 'temporarily_unavailable' };
-  }
+  const path = '/internal/gitlab/credentials';
+  const body = JSON.stringify(parsedSelector.data);
 
   let response: Response;
   try {
-    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}/internal/gitlab/credentials`, {
+    const { headers } = await gitTokenServiceAuth(path, actor.userId, actor.organizationId, body);
+    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
-        Authorization: `Bearer ${serviceToken}`,
+        ...headers,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(parsedSelector.data),
+      body,
       redirect: 'error',
       signal: AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS),
     });

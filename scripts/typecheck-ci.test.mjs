@@ -289,6 +289,9 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // The pin job runs Wrangler with an STS token. Fetch its lockfile-pinned tools
   // without trusting dependency caches another workflow can write.
   'deploy-workers.yml:deploy-pinned-version',
+  // The UTS migration launcher runs these trees with the identity store's admin
+  // login, so no shared cache another workflow can write feeds them.
+  'uts-production-migrations.yml:build',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);

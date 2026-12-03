@@ -43,43 +43,23 @@ jobs:
           workload: ci-kilo-app-changelog-history
           secrets: MCP_CATALOG_TOKEN_SECRET
 
-      # The same mint the MCP catalog job runs: the shared
-      # `MCP_CATALOG_TOKEN_SECRET` is exchanged for a one-hour token that
-      # belongs to the internal benchmarking bot account, never a maintainer's
-      # login. continue-on-error: the rewrite step below fails on its own when
-      # the token is empty, with a message that names the missing credential.
+      # The token belongs to the internal benchmarking bot account. The rewrite
+      # step reports a missing token if minting fails. The service-token arm
+      # never retries with the shared secret.
       - name: Mint changelog token
         id: mint
         continue-on-error: true
         env:
-          MCP_CATALOG_TOKEN_SECRET: ${{ steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}
-          WEB_API_BASE_URL: https://app.kilo.ai
-        run: |
-          set -euo pipefail
-          response=$(mktemp)
-          trap 'rm -f "$response"' EXIT
-          status=$(printf 'Authorization: Bearer %s\n' "$MCP_CATALOG_TOKEN_SECRET" |
-            curl -q -sS --proto '=https' -H @- -o "$response" -w '%{http_code}' \
-              -X POST "$WEB_API_BASE_URL/api/internal/mcp-catalog/token" \
-              -H 'content-type: application/json' -d '{}')
-          if [ "$status" != 200 ]; then
-            echo "::error::The changelog token mint returned HTTP $status"
-            exit 1
-          fi
-          token=$(jq -r '.token' "$response" 2>/dev/null)
-          if [ -z "$token" ] || [ "$token" = "null" ]; then
-            echo "::error::The changelog token mint returned no token"
-            exit 1
-          fi
-          echo "::add-mask::$token"
-          echo "token=$token" >> "$GITHUB_OUTPUT"
+          MCP_CATALOG_MINT_AUTH: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}
+          MCP_CATALOG_TOKEN_SECRET: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE != 'service-token' && (steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}
+        run: bash scripts/ci/mcp-catalog-token.sh
 
       - name: Rewrite the shipped sections
         env:
           KILO_CHANGELOG_API_KEY: ${{ steps.mint.outputs.token }}
         run: |
           set +e
-          node scripts/kilo-app-changelog-rewrite-history.mjs 2>&1 | tee "$RUNNER_TEMP/kilo-app-history.log"
+          env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL node scripts/kilo-app-changelog-rewrite-history.mjs 2>&1 | tee "$RUNNER_TEMP/kilo-app-history.log"
           status=${PIPESTATUS[0]}
           if [ "$status" -eq 0 ]; then
             exit 0

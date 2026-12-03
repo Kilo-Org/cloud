@@ -58,7 +58,7 @@ jobs:
     needs: [stage-secure-proxy, vercel-cli]
     # Guard: privileged workflow. Only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    # No Axiom dataset is requested for this promotion.
+    # This caller requests no Axiom dataset or annotation token.
     permissions:
       contents: read
       id-token: write

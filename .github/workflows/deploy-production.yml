@@ -266,16 +266,15 @@ jobs:
     secrets:
       CLOUDFLARE_API_TOKEN: >-
         ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
-        ((needs.detect-workers.outputs.matrix != '' && needs.detect-workers.outputs.matrix != '[]') ||
-        needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true' ||
-        needs.detect-workers.outputs.deploy-uts-feed-after-uts == 'true') && secrets.CLOUDFLARE_API_TOKEN || '' }}
+        needs.detect-workers.outputs.matrix != '' && needs.detect-workers.outputs.matrix != '[]' &&
+        secrets.CLOUDFLARE_API_TOKEN || '' }}
       CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: >-
         ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
-        (contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') || needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true') &&
+        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') &&
         secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID || '' }}
       CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: >-
         ${{ (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
-        (contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') || needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true') &&
+        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') &&
         secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY || '' }}
       SENTRY_AUTH_TOKEN: >-
         ${{ (vars.SENTRY_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') &&

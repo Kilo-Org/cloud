@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   CustomRouterPoolPinsRequestSchema,
   benchmarkProjectId,
@@ -135,6 +136,7 @@ function env() {
     BENCH_DB: db,
     KILO_WEB_API_BASE_URL: 'https://web.test',
     INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+    STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   };
 }
 
@@ -384,6 +386,7 @@ describe('paid billing outbox', () => {
           INTERNAL_API_SECRET_PROD: { get: secret },
           WEB_INTERNAL_AUTH: 'sts',
           STS: {
+            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
             async mintTokens(request) {
               minted.push(request);
               return {

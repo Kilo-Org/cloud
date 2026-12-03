@@ -29,6 +29,16 @@ export const STS_SECURE_PROXY_FORWARD = {
   scope: 'ai-gateway-secure-proxy:request.forward',
 } as const;
 
+export const STS_BYOK_KMS_CREATE = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.create',
+} as const;
+
+export const STS_BYOK_KMS_DECRYPT = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.decrypt',
+} as const;
+
 /** A publisher (the AI Gateway or the web app) sends usage to Usage Ingest's publisher routes. */
 export const STS_USAGE_PUBLISH = {
   audience: 'usage-ingest',
@@ -134,12 +144,6 @@ export const STS_BOUNCER_SIGNUP_DECIDE = {
   scope: 'bouncer:signup.decide',
 } as const;
 
-/** The signup-history import job writes signup history to Bouncer; no app holds this scope. */
-export const STS_BOUNCER_SIGNUP_HISTORY = {
-  audience: 'bouncer',
-  scope: 'bouncer:signup.history',
-} as const;
-
 /**
  * Security Auto Analysis pushes a finding's lifecycle event to the web app's
  * `POST /api/internal/security-agent/notifications`. Only the `security-auto-analysis` workload
@@ -225,8 +229,8 @@ export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
 } as const;
 
 /**
- * The AI gateway in the US region reads a Claude payer state from the Frankfurt web app's primary
- * (`/api/internal/claude-billing/payer-state`). Only the `ai-gateway` workload may send it.
+ * Authorizes the web app's `/api/internal/claude-billing/payer-state` route. Only the `ai-gateway`
+ * workload may send it.
  */
 export const STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ = {
   audience: 'web',
@@ -374,6 +378,44 @@ export const STS_USER_DATA_EXPORT_DOWNLOAD = {
   scope: 'user-data-export:internal.download',
 } as const;
 
+/** These scopes authenticate Web as the caller, not the user or organization it acts for. */
+export const STS_GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
+
+export const STS_GIT_TOKEN_SERVICE_ROUTES = {
+  '/internal/github-user-authorizations/disconnect': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:github-user-authorizations.disconnect',
+  },
+  '/internal/github-user-authorizations/token': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:github-user-authorizations.token',
+  },
+  '/internal/gitlab/credentials': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:gitlab-credentials.resolve',
+  },
+  '/internal/bitbucket/repositories': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.repositories.read',
+  },
+  '/internal/bitbucket/workspace-access-token': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.workspace-access-token',
+  },
+  '/internal/bitbucket/code-review/pull-request': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.pull-request.read',
+  },
+  '/internal/bitbucket/code-review/webhooks/ensure': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.webhooks.ensure',
+  },
+  '/internal/bitbucket/code-review/webhooks/delete': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.webhooks.delete',
+  },
+} as const;
+
 /**
  * The web app invalidates a user's session access at Session Ingest's service-only
  * `POST /internal/session-access/invalidate`. Only the `web` workload may send it. UTS's user
@@ -383,6 +425,11 @@ export const STS_USER_DATA_EXPORT_DOWNLOAD = {
 export const STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE = {
   audience: 'session-ingest',
   scope: 'session-ingest:session-access.invalidate',
+} as const;
+
+export const STS_SESSION_INGEST_ACCOUNT_ERASURE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:account-erasure.delete-leaf',
 } as const;
 
 /** Web reads the active-session list; the user assertion is verified separately. */
@@ -395,6 +442,11 @@ export const STS_SESSION_INGEST_ACTIVE_SESSIONS_READ = {
 export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = {
   audience: 'session-ingest',
   scope: 'session-ingest:session-rename.notify',
+} as const;
+
+export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:security-analysis.result.read',
 } as const;
 
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
@@ -502,6 +554,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
 export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
   audience: 'ai-gateway',
   scope: 'ai-gateway:auto-routing.denied-models.read',
+} as const;
+
+/** A persisted benchmark assignment forwarded by the Benchmark Worker. */
+export const STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:benchmark-case.inference',
 } as const;
 
 /**
@@ -714,6 +772,13 @@ export const STS_WEB_MCP_CATALOG_TOKEN_MINT = {
   scope: 'web:mcp-catalog-token.mint',
 } as const;
 
+export const STS_WEB_MODELS_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:models-health.read',
+} as const;
+
+export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
+
 /** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
 export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   audience: 'web',
@@ -753,6 +818,17 @@ export const STS_UTS_ACCOUNTS_READ = {
   scope: 'uts:accounts.read',
 } as const;
 
+/**
+ * The notifications Worker asks UTS which mobile delivery registrations' grants are live
+ * (`POST /internal/grants/live`) before it sends to one, and the web app asks before a
+ * registration replaces another account's row. Only the production `notifications` and `web`
+ * workloads are granted it; UTS checks the workload again.
+ */
+export const STS_UTS_GRANTS_LIVE_READ = {
+  audience: 'uts',
+  scope: 'uts:grants.live.read',
+} as const;
+
 export const STS_UTS_ACCOUNTS_GUIDED_START = {
   audience: 'uts',
   scope: 'uts:accounts.guided.start',
@@ -766,6 +842,46 @@ export const STS_UTS_ACCOUNTS_GUIDED_CLAIM = {
 export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
   audience: 'uts',
   scope: 'uts:accounts.guided.resume',
+} as const;
+
+/**
+ * The Cloud Agent workload issues one sandbox grant at launch
+ * (`POST /internal/sandbox-grants`, `packages/uts-contracts` `UTS_SANDBOX_GRANT_ISSUE_SCOPE`).
+ * Registered so a policy can grant it; no shipped policy grants it yet.
+ */
+export const STS_UTS_SANDBOX_GRANT_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:sandbox-grant.issue',
+} as const;
+
+/**
+ * The same workload's sandbox broker mints one token per destination scope
+ * (`POST /internal/sandbox-tokens`, `UTS_SANDBOX_TOKEN_MINT_SCOPE`). Registered so a policy can
+ * grant it; no shipped policy grants it yet.
+ */
+export const STS_UTS_SANDBOX_TOKEN_MINT = {
+  audience: 'uts',
+  scope: 'uts:sandbox-token.mint',
+} as const;
+
+export const STS_UTS_RUNTIME_HANDLE_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:runtime-handle.issue',
+} as const;
+
+export const STS_UTS_RUNTIME_HANDLE_VERIFY = {
+  audience: 'uts',
+  scope: 'uts:runtime-handle.verify',
+} as const;
+
+export const STS_UTS_PREVIEW_SESSION_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:preview-session.issue',
+} as const;
+
+export const STS_UTS_PREVIEW_SESSION_VERIFY = {
+  audience: 'uts',
+  scope: 'uts:preview-session.verify',
 } as const;
 
 /**
@@ -822,6 +938,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+      STS_WEB_MODELS_HEALTH_READ.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
     ],
@@ -836,15 +953,27 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:browser-sessions.end',
       'uts:api-credentials.revoke',
       'uts:token-exchange',
+      'uts:delegation-renew',
       'uts:bot-token.mint',
+      'uts:workflow-token.mint',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
       STS_UTS_ACCOUNTS_GUIDED_START.scope,
       STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
       STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
+      STS_UTS_GRANTS_LIVE_READ.scope,
+      STS_UTS_SANDBOX_GRANT_ISSUE.scope,
+      STS_UTS_SANDBOX_TOKEN_MINT.scope,
+      STS_UTS_RUNTIME_HANDLE_ISSUE.scope,
+      STS_UTS_RUNTIME_HANDLE_VERIFY.scope,
+      STS_UTS_PREVIEW_SESSION_ISSUE.scope,
+      STS_UTS_PREVIEW_SESSION_VERIFY.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
+  [STS_BYOK_KMS_CREATE.audience]: {
+    scopes: [STS_BYOK_KMS_CREATE.scope, STS_BYOK_KMS_DECRYPT.scope],
+  },
   o11y: {
     scopes: [
       STS_O11Y_API_METRICS_WRITE.scope,
@@ -870,7 +999,6 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_BOUNCER_DECIDE.scope,
       STS_BOUNCER_USAGE_WRITE.scope,
       STS_BOUNCER_SIGNUP_DECIDE.scope,
-      STS_BOUNCER_SIGNUP_HISTORY.scope,
     ],
   },
   'webhook-agent-ingest': {
@@ -897,11 +1025,16 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'user-data-export': {
     scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
   },
+  [STS_GIT_TOKEN_SERVICE_AUDIENCE]: {
+    scopes: Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope),
+  },
   'session-ingest': {
     scopes: [
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
       STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
     ],
   },
   'model-eval-ingest': {
@@ -919,7 +1052,12 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
-  'ai-gateway': { scopes: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope] },
+  'ai-gateway': {
+    scopes: [
+      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope,
+      STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope,
+    ],
+  },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,

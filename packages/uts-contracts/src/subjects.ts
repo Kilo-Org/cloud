@@ -33,7 +33,11 @@ export const UTS_ACCOUNT_IMPORT_PATH = '/internal/accounts/import';
 export const UTS_IMPORT_REPLAY_HEADER = 'UTS-Import-Replay';
 export const UTS_EXACT_IMPORT_REPLAY = 'exact_active_import';
 export const UTS_EXACT_MAILBOX_REPLAY = 'exact_active_mailbox';
-export type ImportReplayMode = typeof UTS_EXACT_IMPORT_REPLAY | typeof UTS_EXACT_MAILBOX_REPLAY;
+export const UTS_EXACT_PORTABLE_REPLAY = 'exact_active_portable';
+export type ImportReplayMode =
+  | typeof UTS_EXACT_IMPORT_REPLAY
+  | typeof UTS_EXACT_MAILBOX_REPLAY
+  | typeof UTS_EXACT_PORTABLE_REPLAY;
 export const UTS_AUTHORITY_PATH_PREFIX = '/internal/authority/';
 export const UTS_UNCONFIRMED_MAILBOX_PATH = `${UTS_AUTHORITY_PATH_PREFIX}email-unconfirmed`;
 export const UTS_APP_EVENTS_READ_PATH = '/internal/app-events/read';
@@ -283,6 +287,18 @@ export const AccountImportRequestSchema = z
   );
 export type AccountImportRequest = z.infer<typeof AccountImportRequestSchema>;
 
+export function canAttestPortableImport(snapshot: AccountImportRequest): boolean {
+  return (
+    snapshot.status === 'active' &&
+    snapshot.verified_identities.every(
+      identity => identity.legacy_provider_subject === undefined
+    ) &&
+    snapshot.verified_identities.some(
+      identity => identity.verified_email === snapshot.primary_email
+    )
+  );
+}
+
 /**
  * `imported` and `already_imported` are 200. `retry_later` (409 with `Retry-After`) means the SSO
  * connection is not synced yet. `refused` (409) is final for this snapshot: `deleted` (the subject
@@ -302,7 +318,9 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('already_imported'),
     account_id: SubjectSchema,
-    replay_attestation: z.enum([UTS_EXACT_IMPORT_REPLAY, UTS_EXACT_MAILBOX_REPLAY]).optional(),
+    replay_attestation: z
+      .enum([UTS_EXACT_IMPORT_REPLAY, UTS_EXACT_MAILBOX_REPLAY, UTS_EXACT_PORTABLE_REPLAY])
+      .optional(),
   }),
   z.strictObject({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
   z.strictObject({
@@ -328,6 +346,12 @@ export const UTS_AUTHORITY_SCOPE = 'uts:authority.sync';
 export const UTS_ACCOUNT_IMPORT_SCOPE = 'uts:accounts.import';
 export const UTS_APP_EVENTS_SCOPE = 'uts:app-events.read';
 
+export const UTS_GUIDED_IMPORT_STATUS_PATH = '/internal/accounts/import/status';
+export const GuidedImportStatusRequestSchema = z.strictObject({
+  app_user_id: SubjectSchema.refine(id => !id.startsWith('uts_')),
+});
+export const GuidedImportStatusAnswerSchema = z.strictObject({ imported: z.boolean() });
+
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
  * exactly the given id. It reads the read replica's `uts_read.accounts` view, so it reports what
@@ -343,6 +367,32 @@ export type AccountCheckRequest = z.infer<typeof AccountCheckRequestSchema>;
 /** The one boolean the route answers: the id is never echoed. */
 export const AccountCheckAnswerSchema = z.strictObject({ exists: z.boolean() });
 export type AccountCheckAnswer = z.infer<typeof AccountCheckAnswerSchema>;
+
+/**
+ * `POST /internal/grants/live`, scope `uts:grants.live.read`, for the notifications Worker (before a
+ * send) and the web app (before a registration replaces another account's row): which of the given exact (user, sid) pairs name a live `kilo-mobile` refresh grant of that user
+ * now. It reads the primary, answers only pairs it was given, and never lists grants. Over
+ * `UTS_GRANTS_LIVE_MAX_PAIRS` pairs is a 400: a caller treats the pairs it could not ask about as
+ * not live.
+ */
+export const UTS_GRANTS_LIVE_PATH = '/internal/grants/live';
+export const UTS_GRANTS_LIVE_SCOPE = 'uts:grants.live.read';
+export const UTS_GRANTS_LIVE_WORKLOADS = ['notifications', 'web'] as const;
+export const UTS_GRANTS_LIVE_MAX_PAIRS = 200;
+
+export const GrantPairSchema = z.strictObject({ user_id: SubjectSchema, sid: z.uuid() });
+export type GrantPair = z.infer<typeof GrantPairSchema>;
+
+export const GrantsLiveRequestSchema = z.strictObject({
+  pairs: z.array(GrantPairSchema).min(1).max(UTS_GRANTS_LIVE_MAX_PAIRS),
+});
+export type GrantsLiveRequest = z.infer<typeof GrantsLiveRequestSchema>;
+
+/** The live subset of the asked pairs, each exactly as asked. */
+export const GrantsLiveAnswerSchema = z.strictObject({
+  live: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS),
+});
+export type GrantsLiveAnswer = z.infer<typeof GrantsLiveAnswerSchema>;
 
 const AuthorityCommon = {
   operation_id: z.uuid(),

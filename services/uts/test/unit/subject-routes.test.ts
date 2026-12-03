@@ -71,6 +71,9 @@ function deps(stub: Stub = {}): InternalDeps & {
     async importAccount() {
       return { outcome: 'imported' };
     },
+    async readGuidedImportStatus() {
+      return false;
+    },
     async syncPrimaryEmail() {
       return { outcome: 'retry_later', error: 'email_taken' };
     },

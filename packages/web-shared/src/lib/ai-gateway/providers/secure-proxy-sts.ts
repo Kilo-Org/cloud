@@ -8,11 +8,6 @@ import {
 } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
- * The STS side of `SECURE_PROXY_SENDER_AUTH=sts`. `secure-proxy-sender.ts` imports this module only
- * for an STS send, so a `legacy` deployment never loads it.
- */
-
-/**
  * How long a cold instance waits for its first forward token. A fresh Vercel instance holds none,
  * and instances start all day, so without a wait the first proxied call of every instance would
  * answer 503 and a release's 5xx check would trip. The wait counts inside the request's upstream

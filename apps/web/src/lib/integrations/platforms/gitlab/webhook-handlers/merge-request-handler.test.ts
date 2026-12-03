@@ -426,7 +426,7 @@ describe('project-bound GitLab webhook reviews', () => {
     mockGetAgentConfigForOwner.mockResolvedValue({
       is_enabled: true,
       projectSelected: true,
-      branchExclusions: { excluded_base_branches: ['main'] },
+      branchExclusions: { excluded_base_branches: ['feature/widgets'] },
     });
     mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
     mockCancelSupersededReviewsForPR.mockImplementation(async (scope, excludeSha) =>
@@ -807,7 +807,7 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
   });
 
-  it('skips an excluded target branch after cancelling a superseded review', async () => {
+  it('skips an excluded source branch after cancelling a superseded review', async () => {
     const integrationId = 'integration-1';
     mockGetIntegrationById.mockResolvedValue({
       id: integrationId,
@@ -818,7 +818,7 @@ describe('handleMergeRequestCodeReview', () => {
       is_enabled: true,
       projectSelected: true,
       branchExclusions: {
-        excluded_base_branches: ['main'],
+        excluded_base_branches: ['feature/widgets'],
       },
     });
     mockCancelSupersededReviewsForPR.mockResolvedValue([
@@ -873,14 +873,14 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCreateCodeReview).not.toHaveBeenCalled();
   });
 
-  it('bypasses the merge-commit migration for an excluded target branch', async () => {
+  it('bypasses the merge-commit migration for an excluded source branch', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({
       is_enabled: true,
       projectSelected: true,
       branchExclusions: {
         repository_excluded_base_branches: [
-          { repository_id: 123, repo_full_name: 'acme/widgets', branches: ['main'] },
+          { repository_id: 123, repo_full_name: 'o/widgets', branches: ['feature/widgets'] },
         ],
       },
     });
@@ -901,13 +901,13 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCreateCodeReview).not.toHaveBeenCalled();
   });
 
-  it('creates a review for an unmatched target branch', async () => {
+  it('creates a review when only the target branch is listed', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({
       is_enabled: true,
       projectSelected: true,
       branchExclusions: {
-        excluded_base_branches: ['release'],
+        excluded_base_branches: ['main'],
       },
     });
 

@@ -1,5 +1,5 @@
 {
-  "id": "429d3128-f8c2-4a86-b643-22f307a1defc",
+  "id": "538f336a-c579-4cd2-8a58-6ecaefecee7f",
   "prevId": "db56f03b-f622-4212-95dd-cf3f58c0ad8d",
   "version": "7",
   "dialect": "postgresql",
@@ -6414,6 +6414,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "gitlab_instance_url": {
+          "name": "gitlab_instance_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_repository_id": {
+          "name": "provider_repository_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "session_id": {
           "name": "session_id",
           "type": "text",
@@ -6619,6 +6631,80 @@
           "isUnique": true,
           "where": "\"cloud_agent_code_reviews\".\"platform_integration_id\" IS NOT NULL\n        AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')\n        AND (\"cloud_agent_code_reviews\".\"manual_config\" IS NULL OR \"cloud_agent_code_reviews\".\"manual_config\"->>'outputMode' = 'provider')",
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_code_reviews_webhook_integration_repo_pr_sha_identity": {
+          "name": "UQ_code_reviews_webhook_integration_repo_pr_sha_identity",
+          "columns": [
+            {
+              "expression": "platform_integration_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repo_full_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "pr_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "head_sha",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "(CASE WHEN \"platform\" = 'gitlab' THEN COALESCE(\"provider_repository_id\", '') ELSE '' END)",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"cloud_agent_code_reviews\".\"manual_config\" IS NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "UQ_code_reviews_active_publisher_instance": {
+          "name": "UQ_code_reviews_active_publisher_instance",
+          "columns": [
+            {
+              "expression": "platform_integration_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repo_full_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "pr_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "COALESCE(\"gitlab_instance_url\", '')",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"cloud_agent_code_reviews\".\"platform_integration_id\" IS NOT NULL\n        AND \"cloud_agent_code_reviews\".\"status\" IN ('pending', 'queued', 'running')\n        AND (\"cloud_agent_code_reviews\".\"manual_config\" IS NULL OR \"cloud_agent_code_reviews\".\"manual_config\"->>'outputMode' = 'provider')",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },
@@ -41653,37 +41739,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "grant_id": {
-          "name": "grant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "grant_revision": {
-          "name": "grant_revision",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "grant_expires_at": {
-          "name": "grant_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "retired_at": {
-          "name": "retired_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "operation_sequence": {
-          "name": "operation_sequence",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         },
         "created_at": {
           "name": "created_at",

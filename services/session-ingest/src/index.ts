@@ -8,5 +8,13 @@ export { app } from './app';
 
 import { app } from './app';
 import { queue } from './queue-consumer';
+import type { Env } from './env';
+import { drainSessionErases } from './services/session-erasure';
 
-export default { fetch: app.fetch, queue };
+export default {
+  fetch: app.fetch,
+  queue,
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await drainSessionErases(env, Date.now() + 20_000);
+  },
+};

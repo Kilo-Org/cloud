@@ -14,6 +14,8 @@ export type HonoContext = {
     utsAllocationOffersUserId?: string;
     utsAllocationOffersOrganizationId?: string;
     utsSoleWorktreeDeleteUserId?: string;
+    utsSessionDeleteUserId?: string;
+    utsHostedWorkspaceDeleteUserId?: string;
     userId?: string;
     authToken?: string;
     botId?: string;

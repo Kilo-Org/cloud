@@ -1,9 +1,12 @@
 import {
+  KILO_WEB_CLIENT_ID,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
+  workflowScopeEligible,
   type FeedReaderBinding,
   type UtsEnvironment,
   type UtsScopeEntry as UtsRegistryEntry,
@@ -19,6 +22,7 @@ import {
   type UtsScopeRegistry,
   type Verifier,
   type VerifySuccess,
+  type UtsTokenRecord,
   type WaitUntil,
 } from '@kilocode/verify';
 
@@ -129,6 +133,13 @@ export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
   org: 'forbidden' | 'required' | 'optional';
+  /**
+   * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
+   * token for this route, from a fixed per-service list. A delegated token is accepted only when
+   * its one `act.sub` is on this list; every other route refuses a token that acts for a user on
+   * another party's behalf.
+   */
+  actorWorkloads?: readonly string[];
 };
 
 export type UtsUserCaller = {
@@ -172,6 +183,12 @@ export type UtsUserGate<Route extends string> = {
     waitUntil: WaitUntil,
     requestOrg?: string
   ): Promise<UserBearerDecision>;
+  /** Recheck an already authenticated record without retaining its bearer. */
+  checkTokenRecord(
+    record: UtsTokenRecord,
+    env: UserBearerEnv,
+    waitUntil: WaitUntil
+  ): Promise<RecordCheckResult>;
   /**
    * Re-checks a browser session or access-token record the Worker authenticated earlier (a
    * one-use ticket it redeemed, an attachment it already verified) against the held revocation
@@ -318,8 +335,20 @@ export function createUtsUserGate<Route extends string>(
     }
     const caller = result.caller;
     if (caller.sessionId === null) return challenged('session_required', metadataUrl);
-    // No route of these Workers accepts a token that acts for a user on another party's behalf.
-    if (caller.actor !== null) return challenged('delegation', metadataUrl, route.scope);
+    // A delegated token acts for a user at another party's request. Only a route that names the
+    // workloads of its durable workflow grants admits one, and only a single hop.
+    if (caller.actor !== null) {
+      const actor = caller.actor;
+      if (
+        !result.claims.workflow_grant ||
+        result.claims.req !== actor.sub ||
+        route.actorWorkloads === undefined ||
+        actor.act !== undefined ||
+        !route.actorWorkloads.includes(actor.sub)
+      ) {
+        return challenged('delegation', metadataUrl, route.scope);
+      }
+    }
     if (route.org === 'forbidden' && caller.org !== null) {
       return refused(403, 'org_mismatch', 'org_forbidden');
     }
@@ -335,10 +364,19 @@ export function createUtsUserGate<Route extends string>(
     // The registry names the clients that may hold the scope and caps its token lifetime; UTS
     // enforces both at mint, and the route repeats them so a registry change reaches both sides.
     const entry = registry(route.scope);
-    if (entry === null || !entry.allowedClients.includes(caller.clientId)) {
+    if (
+      entry === null ||
+      (caller.actor === null
+        ? !entry.allowedClients.includes(caller.clientId)
+        : caller.clientId !== KILO_WEB_CLIENT_ID || !workflowScopeEligible(route.scope, entry))
+    ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }
-    if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
+    const lifetimeLimit =
+      caller.actor === null
+        ? entry.maxLifetimeSeconds
+        : Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
+    if (result.claims.exp - result.claims.iat > lifetimeLimit) {
       return challenged('lifetime', metadataUrl);
     }
     return {
@@ -407,6 +445,16 @@ export function createUtsUserGate<Route extends string>(
         };
       }
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
+    },
+    async checkTokenRecord(record, env, waitUntil) {
+      if (!userBearerAcceptance(env.mode)?.uts) {
+        return { ok: false, status: 401, reason: 'invalid_record' };
+      }
+      const configured = utsConfig(env);
+      if ('error' in configured) {
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
+      }
+      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
     },
 
     async checkSession(record, env, ctx) {

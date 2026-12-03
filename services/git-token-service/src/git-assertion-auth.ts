@@ -323,6 +323,7 @@ export async function admitGitAssertion(
         kind: 'uts',
         actor: { kiloUserId: decision.caller.userId, organizationId: decision.caller.org },
         expiresAt: decision.claims.exp,
+        grantId: null,
       };
     }
     observeInternalAuth('git-token-service', route.label, 'sts', workload);

@@ -21,7 +21,12 @@ import {
 import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import { createGitForgeGrant, gitForgeIssuer, mintGitForgeToken } from '../git-forge-grants';
-import type { GitLabCredentialActor } from './credential-broker-client';
+
+/** The actor a GitLab credential or forge-grant request is resolved for. */
+export type GitLabCredentialActor = {
+  userId: string;
+  organizationId?: string;
+};
 
 const selectionSchema = z.looseObject({
   repository_selection_mode: z.literal('selected'),

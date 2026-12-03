@@ -308,7 +308,7 @@ export async function buildSessionMetadataFromRegistration(
       // Pinned repository IDs use the broker's installation-only authorization.
       // Only a workspace with a GitHub repository of its own gets the task policy.
       ...(input.hostedGitHubRepositories ||
-      input.workspace?.sandboxProvider === 'aws' ||
+      input.workspace?.sandboxProvider === 'aws-ec2' ||
       (repository?.type === 'github' && repository.githubRepositoryId !== undefined) ||
       !hasGitHubRepository(input.repository, environment.reference)
         ? {}

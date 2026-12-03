@@ -982,6 +982,39 @@ describe('browser-session API', () => {
     expect(sessions.calls).toHaveLength(1);
   });
 
+  it.each(['cloud-agent-next:worktrees.chat.create', 'cloud-agent-next:workspaces.parent.register'])(
+    'mints %s for a personal workspace and leaves an organization to the statement',
+    async scope => {
+      const resource = 'http://localhost:8794';
+      const personal = fakeSessions({
+        mint: async () => ({
+          ...minted([scope]),
+          outcome: 'issued',
+          sessionId: SESSION_ID,
+          sessionDeadline: session().idleExpiresAt,
+        }),
+      });
+      const ok = await call(
+        formRequest(path('token'), await fields('token', { scope, resource })),
+        webDeps(personal)
+      );
+      expect(ok.status).toBe(200);
+      const token = decodeJwt(BrowserSessionTokenSchema.parse(await ok.json()).access_token);
+      expect(token).toMatchObject({ scope, sid: SESSION_ID });
+      expect(token.org).toBeUndefined();
+      expect(personal.calls.map(entry => entry.input)).toMatchObject([{ scope, orgId: null }]);
+
+      const org = crypto.randomUUID();
+      const outsider = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
+      const refused = await call(
+        formRequest(path('token'), await fields('token', { scope, resource, org })),
+        webDeps(outsider)
+      );
+      expect(refused.status).toBe(403);
+      expect(outsider.calls.map(entry => entry.input)).toMatchObject([{ scope, orgId: org }]);
+    }
+  );
+
   it('answers a step-up scope without a recent passkey with the RFC 9470 challenge', async () => {
     const sessions = fakeSessions({ mint: async () => ({ outcome: 'step_up_required' }) });
     const response = await call(

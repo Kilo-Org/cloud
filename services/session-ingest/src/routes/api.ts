@@ -20,6 +20,7 @@ import {
 import { STS_SESSION_INGEST_ACCOUNT_ERASURE } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import {
+  cloudAgentSessionIdSchema,
   DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE,
   getSessionMessagesSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
@@ -77,9 +78,12 @@ import { clearSessionLocalState } from '../services/session-local-state';
 import {
   runSessionDeleteTransaction,
   SessionDeleteRaceError,
-  type SessionDeleteTransaction,
 } from '../services/session-delete-serialization';
 import { lockSessionRetirement } from '../services/session-row';
+import {
+  commitPersonalSessionErase,
+  type PersonalSessionEraseOutcome,
+} from '../services/personal-session-tree';
 import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
@@ -236,99 +240,6 @@ type SessionDeletedRow = Pick<
   | 'created_on_platform'
 >;
 
-/**
- * The owned personal subtree for the scoped arm. A node has one parent, so the
- * only cycle this traversal can reach runs through the root; stopping an edge
- * that returns to the root terminates it without an ancestor array.
- */
-function ownedPersonalSessionTree(kiloUserId: string, sessionId: string) {
-  return sql`
-    WITH RECURSIVE tree AS (
-      SELECT
-        session_id,
-        parent_session_id,
-        kilo_user_id,
-        organization_id,
-        0 AS depth
-      FROM ${cli_sessions_v2}
-      WHERE session_id = ${sessionId} AND kilo_user_id = ${kiloUserId}
-      UNION ALL
-      SELECT
-        c.session_id,
-        c.parent_session_id,
-        c.kilo_user_id,
-        c.organization_id,
-        t.depth + 1
-      FROM ${cli_sessions_v2} c
-      INNER JOIN tree t ON c.parent_session_id = t.session_id AND c.kilo_user_id = t.kilo_user_id
-      WHERE c.session_id <> ${sessionId}
-    )
-  `;
-}
-
-/**
- * The owned personal subtree rooted at `sessionId`, child rows first. The
- * parent edge makes every reachable row unique, and the order is computed once
- * here. The root's parent appears in the result exactly when the tree closes a
- * cycle through the root, which is rejected. The rows are locked for update, so
- * a concurrent insert or reclassification cannot slip between validation and
- * the delete.
- */
-async function loadPersonalSessionTree(
-  tx: SessionDeleteTransaction,
-  kiloUserId: string,
-  sessionId: string
-): Promise<{ kind: 'not_found' } | { kind: 'workspace_conflict' } | { kind: 'ok'; ids: string[] }> {
-  const tree = await tx.execute<{ session_id: string; parent_session_id: string | null }>(sql`
-    ${ownedPersonalSessionTree(kiloUserId, sessionId)}
-    SELECT session_id, parent_session_id FROM tree ORDER BY depth DESC, session_id
-  `);
-  if (tree.rows.length === 0) return { kind: 'not_found' };
-  const rootParent = tree.rows.find(row => row.session_id === sessionId)?.parent_session_id ?? null;
-  if (rootParent !== null && tree.rows.some(row => row.session_id === rootParent)) {
-    return { kind: 'not_found' };
-  }
-  const ids = tree.rows.map(row => row.session_id);
-  await lockSessionRetirement(tx, kiloUserId, ids);
-  if (!(await canCreateCliSessionForUser(tx, kiloUserId, 'share'))) return { kind: 'not_found' };
-  const rows = await tx
-    .select({
-      session_id: cli_sessions_v2.session_id,
-      organization_id: cli_sessions_v2.organization_id,
-      cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
-      cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
-      cloud_agent_session_scope_id: cli_sessions_v2.cloud_agent_session_scope_id,
-    })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-        sql`${cli_sessions_v2.session_id} = ANY(${sql.param(ids)}::text[])`
-      )
-    )
-    .orderBy(cli_sessions_v2.session_id)
-    .for('update');
-  if (rows.length !== ids.length || rows.some(row => row.organization_id !== null)) {
-    return { kind: 'not_found' };
-  }
-  if (
-    rows.some(
-      row =>
-        row.cloud_agent_session_id !== null ||
-        row.cloud_agent_worktree_id !== null ||
-        row.cloud_agent_session_scope_id !== null
-    )
-  ) {
-    return { kind: 'workspace_conflict' };
-  }
-  return { kind: 'ok', ids };
-}
-
-type PersonalDeleteOutcome =
-  | { kind: 'not_found' }
-  | { kind: 'workspace_conflict' }
-  | { kind: 'deleted'; ids: string[]; rows: SessionDeletedRow[] };
-
 async function resumePersonalSessionEraseIfRetired(
   c: Context<ApiContext>,
   kiloUserId: string,
@@ -368,39 +279,13 @@ async function finishPersonalSessionErase(
 async function deletePersonalSessionTree(
   c: Context<ApiContext>,
   kiloUserId: string,
-  sessionId: string
+  sessionId: string,
+  expectedCloudSessionId?: z.input<typeof cloudAgentSessionIdSchema>
 ) {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-  let deleted: PersonalDeleteOutcome;
+  let deleted: PersonalSessionEraseOutcome;
   try {
-    deleted = await runSessionDeleteTransaction(db, async tx => {
-      const tree = await loadPersonalSessionTree(tx, kiloUserId, sessionId);
-      if (tree.kind !== 'ok') return tree;
-      // The set delete fires the foreign-key and constraint checks first.
-      const rows = await tx
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-            sql`${cli_sessions_v2.session_id} = ANY(${sql.param(tree.ids)}::text[])`
-          )
-        )
-        .returning({
-          session_id: cli_sessions_v2.session_id,
-          parent_session_id: cli_sessions_v2.parent_session_id,
-          organization_id: cli_sessions_v2.organization_id,
-          git_url: cli_sessions_v2.git_url,
-          git_branch: cli_sessions_v2.git_branch,
-          created_on_platform: cli_sessions_v2.created_on_platform,
-        });
-      await tx.execute(sql`
-        INSERT INTO ${cli_session_retirements}
-          (kilo_user_id, session_id, erase_root_session_id, erase_after)
-        SELECT ${kiloUserId}, id, ${sessionId}, now()
-        FROM unnest(${sql.param(tree.ids)}::text[]) AS sessions(id)
-      `);
-      return { kind: 'deleted', ids: tree.ids, rows } as const;
-    });
+    deleted = await commitPersonalSessionErase(db, kiloUserId, sessionId, expectedCloudSessionId);
   } catch (error) {
     if (error instanceof SessionDeleteRaceError) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
@@ -827,6 +712,23 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
     },
     200
   );
+});
+
+api.delete('/session/:sessionId/managed-personal', async c => {
+  const session = z
+    .object({ sessionId: sessionIdSchema, cloudAgentSessionId: cloudAgentSessionIdSchema })
+    .safeParse({
+      sessionId: c.req.param('sessionId'),
+      cloudAgentSessionId: c.req.query('cloudAgentSessionId'),
+    });
+  if (!session.success) return c.json({ success: false, error: 'Invalid session identity' }, 400);
+  const kiloUserId = c.get('user_id');
+  const { sessionId, cloudAgentSessionId } = session.data;
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  if (await isWorktreeSessionDeleting(db, kiloUserId, sessionId)) {
+    return c.json({ success: false, error: 'worktree_deleting' }, 409);
+  }
+  return deletePersonalSessionTree(c, kiloUserId, sessionId, cloudAgentSessionId);
 });
 
 api.delete('/session/:sessionId', async c => {

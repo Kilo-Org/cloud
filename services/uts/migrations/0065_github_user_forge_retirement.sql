@@ -1,5 +1,46 @@
 SET LOCAL ROLE uts_owner;
 
+CREATE OR REPLACE FUNCTION uts.token_lifetimes(p_scopes text[]) RETURNS jsonb
+LANGUAGE sql
+IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT to_jsonb(ARRAY(
+    SELECT CASE
+      WHEN uts.is_personal_runtime_control_scope(item.scope) THEN '60'
+      WHEN item.scope IN (
+        'user-data-export:exports.dispatch',
+        'user-data-export:exports.download',
+        'git-token-service:github-user-authorizations.disconnect',
+        'git-token-service:github-user-authorizations.read',
+        'pages-dev:tools.use',
+        'kilo-api:mcp.read',
+        'cloud-agent-next:review-session.start',
+        'cloud-agent-next:review-session.resume',
+        'cloud-agent-next:security-analysis.control',
+        'kilo-gateway:security-analysis.inference',
+        'cloud-agent-next:webhook.creator.execute',
+        'cloud-agent-next:webhook.personal.execute',
+        'cloud-agent-next:webhook.org-bot.execute',
+        'kilo-gateway:slack.inference',
+        'kilo-gateway:github-bot.inference',
+        'cloud-agent-next:slack.session.launch',
+        'cloud-agent-next:slack.session.continue',
+        'cloud-agent-next:github-bot.session.launch',
+        'cloud-agent-next:github-bot.session.continue',
+        'cloud-agent-next:discord.session.launch',
+        'cloud-agent-next:discord.session.continue',
+        'kilo-gateway:kiloclaw.runtime.inference',
+        'cloud-agent-next:worktrees.chat.create',
+        'cloud-agent-next:workspaces.parent.register'
+      ) THEN '300'
+      ELSE '600'
+    END
+    FROM unnest($1) WITH ORDINALITY AS item(scope, position)
+    ORDER BY item.position
+  ))
+$$;
+
 CREATE FUNCTION uts.revoke_github_user_forge_grant(p_environment text, p_grant uuid)
 RETURNS TABLE (outcome text, feed_entries jsonb)
 LANGUAGE plpgsql

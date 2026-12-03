@@ -32,9 +32,9 @@ describe('journalDeliveryVersions', () => {
   });
 
   it('opens a journal that owes only the given versions', async () => {
-    await expect(
-      journalDeliveryVersions('u1', { activity: [{ ...activity('a', '1'), sessionId: 's' }] })
-    ).resolves.toBe(true);
+    // A lookup row also names its session; the journal keeps only the version.
+    const observed = { ...activity('a', '1'), sessionId: 's' };
+    await expect(journalDeliveryVersions('u1', { activity: [observed] })).resolves.toBe(true);
 
     expect(store.record).toEqual({
       ...grant,

@@ -6,6 +6,7 @@ import {
   platform_access_token_credentials,
   platform_integrations,
 } from '@kilocode/db/schema';
+import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
 import { decryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
 import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -396,6 +397,10 @@ class DrizzleBitbucketWorkspaceAccessTokenAuthorizationStore implements Bitbucke
           fence,
           reason,
           at
+        );
+        await fenceInstallationWorkGrants(
+          tx,
+          updated.map(row => row.id)
         );
         return updated.length === 1;
       }

@@ -1,6 +1,10 @@
 import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import {
+  activeCanonicalGitHubInstallation,
+  reviewWorkflowGitHubConnection,
+} from '@/lib/integrations/db/predicates';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
 import { githubForgeGrantRetirementPending } from '@/lib/integrations/platforms/github/forge-grant';
@@ -126,20 +130,6 @@ async function pendingWebRevocation(
   return match !== undefined;
 }
 
-function activeGitHubInstallation() {
-  return and(
-    eq(integrations.integration_type, 'app'),
-    isNull(integrations.suspended_at),
-    isNull(integrations.github_disconnected_at),
-    eq(installations.installation_id, integrations.platform_installation_id),
-    sql`${installations.github_app_type} = COALESCE(${integrations.github_app_type}, 'standard')`,
-    eq(installations.lifecycle_state, 'active'),
-    isNull(installations.suspended_at),
-    isNull(installations.auth_invalid_at),
-    isNull(installations.deleted_at)
-  );
-}
-
 async function activeFinding(input: WorkGrantLink): Promise<boolean> {
   const [, findingId, attemptId] = input.target.split(':');
   const appType = sql<'standard' | 'lite'>`COALESCE(${integrations.github_app_type}, 'standard')`;
@@ -190,7 +180,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
         sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
         sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
         or(
-          activeGitHubInstallation(),
+          activeCanonicalGitHubInstallation(),
           and(
             eq(integrations.integration_type, 'app'),
             isNull(integrations.github_installation_id),
@@ -260,8 +250,7 @@ function reviewRepositoryAccess() {
     ),
     and(
       eq(integrations.platform, 'github'),
-      activeGitHubInstallation(),
-      eq(integrations.github_connection_role, 'workflow'),
+      reviewWorkflowGitHubConnection(),
       sql`${numericId} IS NOT NULL`,
       sql`(${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${numericId}))
         OR ${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id})))`,

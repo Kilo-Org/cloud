@@ -36,7 +36,7 @@ scopes:
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
 # events; bouncer:signup.decide for signup), beside the legacy key while Bouncer runs
-# STS_AUTH=dual. The web app makes no signup-history call, so it holds no bouncer:signup.history.
+# STS_AUTH=dual.
 # The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
 # retry), its session access invalidation at Session Ingest (session-ingest), its manual sync and
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
@@ -53,6 +53,8 @@ scopes:
 # protocol's one token one audience and one scope, and refuses a second entry for an audience
 # (MintRequestSchema); both scopes share the uts audience, so the web app asks for each in its own
 # mint request and STS has no per-policy exact-request restriction to add.
+# Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
+# sid) liveness read a mobile delivery registration makes before it replaces another account's row.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
 # those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Its credential selector
@@ -155,6 +157,7 @@ environmentGrants:
       - uts:accounts.import
       - uts:accounts.read
       - uts:work-grant.revoke
+      - uts:grants.live.read
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read

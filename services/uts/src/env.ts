@@ -187,6 +187,16 @@ export type Env = {
   UTS_WORKTREE_RUNTIME_GRANTS?: string;
   UTS_WORKSPACE_SIDEBAR_GRANTS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
+  /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
+  UTS_SANDBOX_GRANT_ROUTES?: string;
+  /** `on` serves the runtime Session Ingest mint (src/session-ingest-runtime/); else 404. */
+  UTS_SESSION_INGEST_RUNTIME_MINT?: string;
+  UTS_PREVIEW_SESSION_ROUTES?: string;
+  /**
+   * `on` serves Cloud Agent runtime delegation: its exchange, renew and revoke routes, and its cron
+   * step. Absent or `off` answers before any SQL.
+   */
+  UTS_RUNTIME_DELEGATION_MODE?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */

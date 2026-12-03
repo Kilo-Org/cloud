@@ -43,6 +43,7 @@ import {
 } from '../../session/session-registration.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { preflightSessionCreation } from './session-creation-preflight.js';
+import { botGrantDenied } from '../../bot-work-grant.js';
 
 type SessionPrepareHandlers = {
   prepareSession: typeof prepareSessionHandler;
@@ -156,6 +157,9 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       repo: input.githubRepo,
       githubAccessPurpose: input.githubAccessPurpose ?? 'workflow',
       ...(input.githubIntegrationId ? { githubIntegrationId: input.githubIntegrationId } : {}),
+      ...(input.githubRepositoryId !== undefined
+        ? { githubRepositoryId: input.githubRepositoryId }
+        : {}),
       ...(input.allowUserAuthorization === undefined
         ? {}
         : { allowUserAuthorization: input.allowUserAuthorization }),
@@ -308,19 +312,32 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
+      if (
+        ctx.botWorkGrant &&
+        (input.autoInitiate === true ||
+          (input.kilocodeOrganizationId ?? null) !== ctx.botWorkGrant.binding.organizationId ||
+          (input.createdOnPlatform !== undefined &&
+            input.createdOnPlatform !== ctx.botWorkGrant.platform))
+      )
+        throw botGrantDenied();
       const sidebarAdmission = ctx.request.headers.get(SIDEBAR_PARENT_ADMISSION_HEADER);
       if (
         sidebarAdmission !== null &&
         (ctx.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
           ctx.cloudAgentAuthority !== undefined ||
           ctx.botId !== undefined ||
+          ctx.botWorkGrant !== undefined ||
           sidebarAdmission.length === 0 ||
           sidebarAdmission.length > 8192)
       ) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
       }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
-      const request = prepareInputToSessionCreateRequest({ ...input, callbackTarget });
+      const request = prepareInputToSessionCreateRequest({
+        ...input,
+        callbackTarget,
+        createdOnPlatform: ctx.botWorkGrant?.platform ?? input.createdOnPlatform,
+      });
       if (ctx.cloudAgentAuthority) {
         request.parentCloudAgentSessionId = ctx.cloudAgentAuthority.parentSessionId;
         if (request.options?.operationKey === undefined) {
@@ -353,6 +370,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
         authToken: ctx.authToken,
         botId: ctx.botId,
         cloudAgentAuthority: ctx.cloudAgentAuthority,
+        botWorkGrant: ctx.botWorkGrant,
         ...(sidebarAdmission === null ? {} : { sidebarAdmission }),
       };
       const billingOrigin = {
@@ -372,7 +390,10 @@ const prepareSessionHandler = internalApiProtectedProcedure
             })
           : input.autoInitiate === true
             ? await startNewSession(requestWithProfile, registrationContext, billingOrigin)
-            : await registerNewSession(requestWithProfile, registrationContext, billingOrigin);
+            : await registerNewSession(requestWithProfile, registrationContext, {
+                ...billingOrigin,
+                signal: ctx.request.signal,
+              });
       if (sidebarAdmission !== null && 'replayed' in result && result.replayed === true) {
         await withDORetry(
           () => getSandboxSessionStub(ctx.env, ctx.userId, result.cloudAgentSessionId),

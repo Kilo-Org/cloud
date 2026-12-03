@@ -284,6 +284,10 @@ export function oauthService(
         sessions: webSessionAccess(binding.connectionString, ctx),
         sign: signer,
         scopes,
+        workspaceAdmission: {
+          worktree: env.UTS_WORKTREE_RUNTIME_GRANTS === 'on',
+          sidebar: env.UTS_WORKSPACE_SIDEBAR_GRANTS === 'on',
+        },
         publish,
         // The authority check stays closed until the identity store holds SSO authority data. The
         // bridge verifies only under its own key set, so it also needs `KILO_WEB_BRIDGE_JWKS`.
@@ -320,12 +324,14 @@ export function oauthService(
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };
               },
-              get runtime() {
-                return {
-                  store: runtimeDelegations(binding.connectionString, ctx),
-                  pepper: (id: string) => delegationPepper(secrets, id),
-                };
-              },
+              ...(env.UTS_RUNTIME_DELEGATION_MODE === 'on'
+                ? {
+                    runtime: {
+                      store: runtimeDelegations(binding.connectionString, ctx),
+                      pepper: (id: string) => delegationPepper(secrets, id),
+                    },
+                  }
+                : {}),
             },
       homeWidget: homeWidgetService(env),
       ci: ciExchange(env, config, scopes, binding.connectionString, ctx),

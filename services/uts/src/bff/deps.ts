@@ -49,6 +49,7 @@ export type WebClientDeps = {
   sessions: WebSessionAccess;
   sign: SignerAccess;
   scopes: ScopeRegistry;
+  workspaceAdmission?: { worktree: boolean; sidebar: boolean };
   publish: FeedPublish;
   bridge: LegacyBridge;
   /** Per-isolate call windows of each session handle (src/bff/limits.ts). */

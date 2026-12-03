@@ -1,6 +1,6 @@
 {
   "auto-routing": {
-    "secrets": ["AUTO_ROUTING_DECISION_SECRET", "O11Y_CF_AE_API_TOKEN", "OPENROUTER_API_KEY"],
+    "secrets": ["AUTO_ROUTING_DECISION_SECRET", "INTERNAL_API_SECRET", "OPENROUTER_API_KEY"],
     "scopes": [
       "auto-routing-benchmark:routing-tables.read",
       "auto-routing-benchmark:client-eval.execute",
@@ -9,7 +9,7 @@
     ]
   },
   "auto-routing-benchmark": {
-    "secrets": ["OPENROUTER_API_KEY"],
+    "secrets": ["BOT_TOKEN_MINT_SECRET", "INTERNAL_API_SECRET", "OPENROUTER_API_KEY"],
     "scopes": [
       "web:auto-routing.pool-pins.write",
       "web:usage.receipts.read",
@@ -60,8 +60,14 @@
       "webhook-agent-ingest:execution.callback",
       "security-auto-analysis:analysis.callback",
       "security-auto-analysis:remediation.callback",
+      "uts:runtime-handle.issue",
+      "uts:runtime-handle.verify",
+      "uts:preview-session.issue",
+      "uts:preview-session.verify",
       "uts:token-exchange",
-      "uts:delegation-renew"
+      "uts:delegation-renew",
+      "uts:sandbox-grant.issue",
+      "uts:sandbox-token.mint"
     ]
   },
   "uts": {
@@ -76,6 +82,11 @@
       "uts:accounts.read",
       "user-data-export:internal.dispatch",
       "user-data-export:internal.download",
+      "model-eval-ingest:internal.call",
+      "security-auto-analysis:internal.call",
+      "security-sync:manual-sync.enqueue",
+      "security-sync:dismiss-finding.enqueue",
+      "session-sync:internal.call",
       "kilo-chat:messages.post-as-user",
       "session-ingest:session-access.invalidate",
       "o11y:alerting.read",

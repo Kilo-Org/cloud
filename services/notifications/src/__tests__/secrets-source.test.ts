@@ -1,6 +1,7 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as dbClient from '@kilocode/db/client';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import type { BundleResult } from '@kilocode/sts-contracts';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
@@ -444,7 +445,24 @@ describe('glanceable delivery secrets source', () => {
 
   async function sendLiveActivity(env: object) {
     const ctx = createExecutionContext();
-    await glanceableDeliveryDeps(env as never, ctx).sendIosLiveActivity(
+    const deps = glanceableDeliveryDeps(env as never, ctx);
+    // A Live Activity goes only to a target a registration read returned: one legacy row here.
+    const rows = [
+      {
+        token: 'activity-fixture',
+        kind: 'ios_activity',
+        id: 'row-fixture',
+        updated_at: '2026-12-03T00:00:00.000Z',
+        superseded_at: null,
+        utsSid: null,
+      },
+    ];
+    const read = vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue({
+      select: () => ({ from: () => ({ where: () => ({ orderBy: async () => rows }) }) }),
+    } as never);
+    await deps.listIosActivityTokens('user-fixture', null);
+    read.mockRestore();
+    await deps.sendIosLiveActivity(
       [{ token: 'activity-fixture', event: 'update' }],
       { status: 'happy' },
       undefined,

@@ -51,10 +51,22 @@ declare type GitTokenService = {
     orgId?: string;
     expectedIntegrationId?: string;
   }): Promise<GitTokenForRepoResult>;
+  getTokenForRepositoryId(params: {
+    repositoryId: number;
+    userId: string;
+    orgId?: string;
+    expectedIntegrationId: string;
+  }): Promise<GitTokenForRepoResult>;
   getToken(
     installationId: string,
     appType?: 'standard' | 'lite',
     expectedIntegrationId?: string
+  ): Promise<string>;
+  getRepositoryToken(
+    installationId: string,
+    appType: 'standard' | 'lite',
+    expectedIntegrationId: string,
+    repositoryId: number
   ): Promise<string>;
 };
 
@@ -95,6 +107,8 @@ declare type CloudflareEnv = {
   KILOCODE_BACKEND_BASE_URL: string;
   SESSION_INGEST_WORKER_URL: string;
   ENVIRONMENT: string;
+  STS_ENVIRONMENT?: string;
+  STS_RESOURCE_ORIGIN?: string;
   SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker' | 'web';
   SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: string;
   SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: string;

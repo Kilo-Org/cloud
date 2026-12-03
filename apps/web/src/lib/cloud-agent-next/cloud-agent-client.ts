@@ -91,6 +91,7 @@ import {
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   readCloudAgentErrorFields,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
@@ -556,8 +557,7 @@ export class CloudAgentBillingError extends Error {
 }
 
 /**
- * The worker answers these six codes, and a 404, to a delete the caller may
- * report itself instead of swallowing.
+ * Delete failures the caller can act on instead of treating deletion as unconfirmed.
  */
 const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'NOT_FOUND',
@@ -566,6 +566,7 @@ const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'UNAUTHORIZED',
   'PRECONDITION_FAILED',
   'BAD_REQUEST',
+  'SERVICE_UNAVAILABLE',
 ]);
 
 function isDeleteSessionFailureVisible(error: unknown): boolean {
@@ -1323,6 +1324,17 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      if (
+        normalizedError instanceof TRPCClientError &&
+        readCloudAgentErrorFields(normalizedError).code === 'SERVICE_UNAVAILABLE' &&
+        normalizedError.message === UNCONFIRMED_SESSION_REGISTRATION_MESSAGE
+      ) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+          cause: normalizedError,
+        });
+      }
 
       console.log('[CloudAgentNextClient.prepareSession] Request failed', {
         elapsed: Date.now() - startTime,

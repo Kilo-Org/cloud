@@ -542,7 +542,7 @@ async function isStoredReviewTypeStillSelected(params: {
  * The sweep hands a pull request without a review to the handler, which applies
  * every configuration rule. A restart reaches no handler, so it repeats the
  * rules a stored review can outlive: a repository the owner removed from the
- * selected set, a target branch the owner excluded from automatic reviews, a bot
+ * selected set, a source branch the owner excluded from automatic reviews, a bot
  * pull request the owner asks to skip, and a review type the current
  * configuration no longer selects. A manual review keeps the request a person
  * made and is not subject to any of them.
@@ -569,12 +569,10 @@ async function admitRestart(params: {
     return { admitted: false, reason: 'repository_not_selected' };
   }
 
-  // Mirror the handler: an excluded target branch is refused before the bot rule, so a bot pull
-  // request on an excluded branch reports the branch exclusion. The match uses the exact stored
-  // branch and the exact repository ID, never the display name.
+  // Match the handler's precedence: an excluded branch takes priority over the bot rule.
   const branchExclusionScope = automatedReviewBranchExclusion(config, {
     repositoryId: params.pull.baseRepoId,
-    baseBranch: params.pull.baseRef,
+    headBranch: params.pull.headRef,
   });
   if (branchExclusionScope !== null) {
     return { admitted: false, reason: 'branch_excluded', exclusionScope: branchExclusionScope };

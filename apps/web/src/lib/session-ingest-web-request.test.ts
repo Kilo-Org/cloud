@@ -4,6 +4,8 @@ import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: (...args: unknown[]) => mockSignUser(...args),
+  generatePurposeLabelledInternalServiceToken: (...args: unknown[]) =>
+    mockSignPurposeLabelled(...args),
 }));
 jest.mock('@vercel/functions', () => ({ getCache: jest.fn(() => ({})), waitUntil: jest.fn() }));
 jest.mock('@kilocode/service-token-client/vercel', () => ({
@@ -18,8 +20,12 @@ const ORIGIN = 'https://ingest.kilosessions.ai';
 const USER_ID = 'usr_fixture';
 const SESSION_ID = 'ses_12345678901234567890123456';
 const fixtureUserAssertion = 'fixture-user-assertion';
+const fixturePurposeAssertion = 'fixture-purpose-assertion';
 const fixtureServiceToken = 'fixture-service-token';
 const mockSignUser = jest.fn<Promise<string>, unknown[]>(async () => fixtureUserAssertion);
+const mockSignPurposeLabelled = jest.fn<Promise<string>, unknown[]>(
+  async () => fixturePurposeAssertion
+);
 const mockGetToken = jest.fn<Promise<string>, [ServiceTokenRequest, unknown]>();
 const mockCreateTokens = jest.fn((_options: { stsUrl: string }) => ({ get: mockGetToken }));
 
@@ -28,6 +34,7 @@ const originalEnv = process.env;
 async function clients(
   options: {
     mode?: string;
+    renameMode?: string;
     url?: string;
     env?: string;
     target?: string;
@@ -37,6 +44,9 @@ async function clients(
     ...originalEnv,
     VERCEL_ENV: options.env ?? 'production',
     VERCEL_TARGET_ENV: options.target ?? 'production',
+    ...(options.renameMode === undefined
+      ? {}
+      : { SESSION_INGEST_RENAME_SENDER_AUTH: options.renameMode }),
   };
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
@@ -56,7 +66,19 @@ async function clients(
         signal,
       }),
     rename: () =>
-      notifyCliSessionRenamed({ userId: USER_ID, sessionId: SESSION_ID, title: 'Renamed' }),
+      notifyCliSessionRenamed({
+        credential: USER_ID,
+        sessionId: SESSION_ID,
+        title: 'Renamed',
+        organizationId: null,
+      }),
+    renameScoped: () =>
+      notifyCliSessionRenamed({
+        credential: { token: 'fixture-uts-browser-token' },
+        sessionId: SESSION_ID,
+        title: 'Renamed',
+        organizationId: null,
+      }),
   };
 }
 
@@ -64,6 +86,7 @@ let fetchMock: jest.SpiedFunction<typeof fetch>;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSignPurposeLabelled.mockReset().mockResolvedValue(fixturePurposeAssertion);
   mockGetToken.mockReset().mockResolvedValue(fixtureServiceToken);
   fetchMock = jest.spyOn(globalThis, 'fetch');
   jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -87,6 +110,8 @@ it.each([undefined, 'legacy', 'sts'])(
     await expect(client.rename()).resolves.toEqual({ delivered: true });
     expect(mockSignUser.mock.calls).toEqual([
       [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
+    ]);
+    expect(mockSignPurposeLabelled.mock.calls).toEqual([
       [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -96,11 +121,17 @@ it.each([undefined, 'legacy', 'sts'])(
     expect(list?.[1]?.method).toBeUndefined();
     expect(rename?.[0]).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
     expect(rename?.[1]?.method).toBe('POST');
-    expect(rename?.[1]?.body).toBe(JSON.stringify({ title: 'Renamed' }));
+    expect(rename?.[1]?.body).toBe(JSON.stringify({ title: 'Renamed', organization_id: null }));
     expect(new Headers(rename?.[1]?.headers).get('content-type')).toBe('application/json');
+    // The rename relay names internal-service provenance even with bounded issuance off.
+    expect(new Headers(list?.[1]?.headers).get('authorization')).toBe(
+      `Bearer ${fixtureUserAssertion}`
+    );
+    expect(new Headers(rename?.[1]?.headers).get('authorization')).toBe(
+      `Bearer ${fixturePurposeAssertion}`
+    );
     for (const call of [list, rename]) {
       const headers = new Headers(call?.[1]?.headers);
-      expect(headers.get('authorization')).toBe(`Bearer ${fixtureUserAssertion}`);
       expect(headers.has('x-internal-secret')).toBe(false);
       expect(headers.get('x-kilo-service-authorization')).toBe(
         mode === 'sts' ? `Bearer ${fixtureServiceToken}` : null
@@ -131,6 +162,34 @@ it.each([
   const client = await clients({ mode: 'sts', ...options });
   await expect(client.list()).rejects.toThrow();
   await expect(client.rename()).rejects.toThrow();
+  expect(mockGetToken).not.toHaveBeenCalled();
+  expect(mockSignUser).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('sends the scoped browser bearer beside the required STS rename proof', async () => {
+  const client = await clients({ mode: 'legacy', renameMode: 'sts' });
+  fetchMock.mockResolvedValueOnce(Response.json({ delivered: true }));
+
+  await expect(client.renameScoped()).resolves.toEqual({ delivered: true });
+
+  expect(mockSignUser).not.toHaveBeenCalled();
+  expect(mockGetToken.mock.calls.map(([request]) => request)).toEqual([
+    { audience: 'session-ingest', scope: 'session-ingest:session-rename.notify' },
+  ]);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchMock.mock.calls[0] ?? [];
+  expect(url).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
+  const headers = new Headers(init?.headers);
+  expect(headers.get('authorization')).toBe('Bearer fixture-uts-browser-token');
+  expect(headers.get('x-kilo-service-authorization')).toBe(`Bearer ${fixtureServiceToken}`);
+  expect(init?.redirect).toBe('error');
+});
+
+it('refuses the scoped browser bearer when the rename sender is not sts', async () => {
+  const client = await clients({ mode: 'sts', renameMode: 'legacy' });
+
+  await expect(client.renameScoped()).rejects.toThrow('must be sts');
   expect(mockGetToken).not.toHaveBeenCalled();
   expect(mockSignUser).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();

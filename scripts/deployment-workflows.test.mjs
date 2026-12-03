@@ -169,7 +169,7 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
   for (const [job, selector] of [
     ['deploy-manual', 'inputs.worker'],
     ['deploy-changed', 'matrix.worker'],
-    ['deploy-cloud-agent-after-session-ingest', undefined],
+    ['deploy-cloud-agent-after-dependencies-sts', undefined],
   ]) {
     const steps = workers.jobs[job].steps;
     const deploy = steps.find(step => step.id === (selector ? 'deploy' : 'deploy-cloud-agent'));
@@ -200,9 +200,11 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
 test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
   const file = 'cloud-agent-sentry-sourcemaps.yml';
   const jobs = Object.keys(workers.jobs).filter(id =>
-    /^(deploy-manual|deploy-changed|deploy-cloud-agent-after-session-ingest)(-sts)?$/.test(id)
+    /^(?:(?:deploy-manual|deploy-changed)(?:-sts)?|deploy-cloud-agent-after-dependencies-sts)$/.test(
+      id
+    )
   );
-  assert.equal(jobs.length, 6);
+  assert.equal(jobs.length, 5);
   const callers = readdirSync(new URL('../.github/workflows/', import.meta.url))
     .filter(name => /\.ya?ml$/.test(name))
     .flatMap(name => {
@@ -439,7 +441,7 @@ test('both upload attempts preserve prepared commands and append artifacts only 
   for (const job of [
     'deploy-manual',
     'deploy-changed',
-    'deploy-cloud-agent-after-session-ingest',
+    'deploy-cloud-agent-after-dependencies-sts',
   ]) {
     const uploads = workers.jobs[job].steps.filter(step =>
       step.uses?.startsWith('cloudflare/wrangler-action@')
@@ -448,7 +450,7 @@ test('both upload attempts preserve prepared commands and append artifacts only 
     for (const step of uploads) {
       const expression = step.with.command.match(/^\$\{\{ (.*?) \}\}/)[1];
       const selectedWorkers =
-        job === 'deploy-cloud-agent-after-session-ingest'
+        job === 'deploy-cloud-agent-after-dependencies-sts'
           ? ['services/cloud-agent-next']
           : ['services/cloud-agent-next', 'services/usage-ingest', 'services/other-worker'];
       for (const worker of selectedWorkers) {
@@ -1130,7 +1132,7 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
         .slice(3, -2)
         .replaceAll('needs.detect-workers', 'needs["detect-workers"]')
         .replaceAll(
-          /\.(deploy-cloud-agent-after-session-ingest|deploy-uts-feed-after-uts)\b/g,
+          /\.(deploy-cloud-agent-after-session-(?:ingest|sync)|deploy-uts-feed-after-uts)\b/g,
           '["$1"]'
         ),
       context
@@ -1144,13 +1146,24 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
     assert.equal(pipeline.jobs['detect-workers'].secrets, undefined);
     const inputs = pipeline.jobs['deploy-workers'].secrets;
     assert.deepEqual(Object.keys(inputs), names);
-    for (const [source, global, sentrySource, cloudAgent, ordered, ref, delivered] of [
+    for (const [
+      source,
+      global,
+      sentrySource,
+      cloudAgent,
+      ordered,
+      ref,
+      delivered,
+      sync = false,
+    ] of [
       ['sts', '', 'sts', true, false, 'main', []],
       ['sts', '', 'secret', true, false, 'main', ['SENTRY_AUTH_TOKEN']],
       ['', 'sts', 'sts', false, false, 'main', []],
       ['secret', 'sts', 'secret', false, false, 'main', ['CLOUDFLARE_API_TOKEN']],
       ['secret', '', 'secret', true, false, 'main', names],
       ['secret', '', 'sts', true, false, 'branch', names],
+      ['secret', '', 'secret', false, false, 'main', ['SENTRY_AUTH_TOKEN'], true],
+      ['sts', '', 'sts', false, false, 'main', [], true],
       [
         'secret',
         '',
@@ -1158,7 +1171,9 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
         false,
         true,
         'main',
-        environment === 'PRODUCTION' ? names : ['CLOUDFLARE_API_TOKEN'],
+        environment === 'PRODUCTION'
+          ? ['CLOUDFLARE_API_TOKEN', 'SENTRY_AUTH_TOKEN']
+          : ['CLOUDFLARE_API_TOKEN'],
       ],
     ]) {
       const context = {
@@ -1170,8 +1185,11 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
         needs: {
           'detect-workers': {
             outputs: {
-              matrix: JSON.stringify([cloudAgent ? 'services/cloud-agent-next' : 'services/uts']),
+              matrix: JSON.stringify(
+                sync ? [] : [cloudAgent ? 'services/cloud-agent-next' : 'services/uts']
+              ),
               'deploy-cloud-agent-after-session-ingest': String(ordered),
+              'deploy-cloud-agent-after-session-sync': String(sync),
             },
           },
         },
@@ -1186,8 +1204,8 @@ test('deploy callers forward only the rollback secrets needed by the selected Wo
     for (const [matrix, cloudAgent, uts, expected] of [
       ['[]', 'false', 'false', ''],
       ['', 'false', 'false', ''],
-      ['[]', 'true', 'false', secrets.CLOUDFLARE_API_TOKEN],
-      ['[]', 'false', 'true', secrets.CLOUDFLARE_API_TOKEN],
+      ['[]', 'true', 'false', ''],
+      ['[]', 'false', 'true', ''],
     ]) {
       const context = {
         vars: { [`DEPLOY_TOKEN_SOURCE_${environment}`]: 'secret' },
@@ -2500,19 +2518,12 @@ test('every Worker deploy job retries a failed dependency install at most three 
       mode: 0o755,
     });
     const installRuns = [];
-    for (const job of [
-      'deploy-manual',
-      'deploy-changed',
-      'deploy-session-ingest',
-      'deploy-cloud-agent-after-session-ingest',
-      'deploy-uts',
-      'deploy-uts-feed-after-uts',
-    ]) {
+    for (const job of ['deploy-manual', 'deploy-changed', ...ORDERED_WORKER_DEPLOYS]) {
       installRuns.push(
         ...workers.jobs[job].steps.filter(step => (step.run ?? '').includes('pnpm install'))
       );
     }
-    assert.equal(installRuns.length, 6);
+    assert.equal(installRuns.length, 7);
 
     for (const { run } of installRuns) {
       for (const [failures, status, calls, sleeps] of [
@@ -2553,10 +2564,11 @@ test('every Worker deploy job installs only the Worker closure and the root proj
   for (const [job, workingDirectory] of [
     ['deploy-manual', '${{ inputs.worker }}'],
     ['deploy-changed', '${{ matrix.worker }}'],
-    ['deploy-session-ingest', 'services/session-ingest'],
-    ['deploy-cloud-agent-after-session-ingest', 'services/cloud-agent-next'],
-    ['deploy-uts', 'services/uts'],
-    ['deploy-uts-feed-after-uts', 'services/uts-feed'],
+    ['deploy-session-ingest-sts', 'services/session-ingest'],
+    ['deploy-session-sync-sts', 'services/session-sync'],
+    ['deploy-cloud-agent-after-dependencies-sts', 'services/cloud-agent-next'],
+    ['deploy-uts-sts', 'services/uts'],
+    ['deploy-uts-feed-after-uts-sts', 'services/uts-feed'],
   ]) {
     const installs = workers.jobs[job].steps.filter(step =>
       (step.run ?? '').includes('pnpm install')
@@ -2746,6 +2758,10 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
     assert.equal(
       deploy.with.deploy_cloud_agent_after_session_ingest,
       '${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest }}'
+    );
+    assert.equal(
+      deploy.with.deploy_cloud_agent_after_session_sync,
+      '${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}'
     );
     assert.equal(
       deploy.with.deploy_uts_feed_after_uts,
@@ -3140,10 +3156,11 @@ test('every Worker deployment path retries a deploy once', () => {
   for (const [name, deployName, deployId] of [
     ['deploy-manual', 'Deploy to Cloudflare Workers', 'deploy'],
     ['deploy-changed', 'Deploy to Cloudflare Workers', 'deploy'],
-    ['deploy-session-ingest', 'Deploy to Cloudflare Workers', 'deploy'],
-    ['deploy-cloud-agent-after-session-ingest', 'Deploy cloud-agent-next', 'deploy-cloud-agent'],
-    ['deploy-uts', 'Deploy uts', 'deploy'],
-    ['deploy-uts-feed-after-uts', 'Deploy uts-feed', 'deploy'],
+    ['deploy-session-ingest-sts', 'Deploy to Cloudflare Workers', 'deploy'],
+    ['deploy-session-sync-sts', 'Deploy to Cloudflare Workers', 'deploy'],
+    ['deploy-cloud-agent-after-dependencies-sts', 'Deploy cloud-agent-next', 'deploy-cloud-agent'],
+    ['deploy-uts-sts', 'Deploy uts', 'deploy'],
+    ['deploy-uts-feed-after-uts-sts', 'Deploy uts-feed', 'deploy'],
   ]) {
     const steps = workers.jobs[name].steps;
     const first = steps.findIndex(step => step.name === deployName);
@@ -3174,19 +3191,19 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
     '${{ jobs.detect-changes.outputs.matrix }}'
   );
 
-  const ingest = workers.jobs['deploy-session-ingest'];
+  const ingest = workers.jobs['deploy-session-ingest-sts'];
   assert.equal(ingest.needs, undefined);
-  assert.equal(
-    ingest.if,
-    `github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_ingest == 'true' && (${WORKERS_TOKEN_SOURCE}) != 'sts'`
-  );
+  assert.equal(jobRuns(ingest, { vars: {}, target_environment: 'production' }), true);
   assert.equal(ingest.environment, '${{ inputs.target_environment }}');
   assert.equal(ingest['timeout-minutes'], 25);
 
-  const ordered = workers.jobs['deploy-cloud-agent-after-session-ingest'];
-  assert.deepEqual([ordered.needs].flat(), ['deploy-session-ingest']);
+  const ordered = workers.jobs['deploy-cloud-agent-after-dependencies-sts'];
+  assert.deepEqual([ordered.needs].flat(), [
+    'deploy-session-ingest-sts',
+    'deploy-session-sync-sts',
+  ]);
   assert.match(ordered.if, /deploy_cloud_agent_after_session_ingest == 'true'/);
-  assert.match(ordered.if, /needs\.deploy-session-ingest\.result == 'success'/);
+  assert.match(ordered.if, /needs\.deploy-session-ingest-sts\.result == 'success'/);
   assert.equal(ordered.environment, '${{ inputs.target_environment }}');
 
   // The order is a job dependency, so no job holds a runner while it waits: no
@@ -3218,7 +3235,7 @@ test('the ordered production path takes both workers out of the parallel matrix'
   assert.ok(start >= 0 && end > start, 'the matrix filter must exist');
   const loop = script.slice(start, end + reassignment.length);
 
-  const filter = (changed, ordered, utsOrdered = 'false') =>
+  const filter = (changed, ordered, utsOrdered = 'false', syncOrdered = 'false') =>
     execFileSync(
       'bash',
       [
@@ -3230,6 +3247,7 @@ test('the ordered production path takes both workers out of the parallel matrix'
         [
           `DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST=${ordered}`,
           `DEPLOY_UTS_FEED_AFTER_UTS=${utsOrdered}`,
+          `DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC=${syncOrdered}`,
           `CHANGED=(${changed.map(dir => `'${dir}'`).join(' ')})`,
           loop,
           'printf "%s\\n" "${CHANGED[@]}"',
@@ -3256,6 +3274,30 @@ test('the ordered production path takes both workers out of the parallel matrix'
     'the ordered UTS path owns both UTS workers'
   );
   assert.deepEqual(filter(['services/uts-feed'], 'false', 'false'), ['services/uts-feed']);
+  assert.deepEqual(
+    filter(['services/session-sync', 'services/cloud-agent-next'], 'false', 'false', 'true'),
+    [],
+    'the ordered Session Sync path owns both workers'
+  );
+  assert.deepEqual(filter(['services/session-sync', 'services/cloud-agent-next'], 'false'), [
+    'services/session-sync',
+    'services/cloud-agent-next',
+  ]);
+  assert.deepEqual(
+    filter(
+      [
+        'services/session-ingest',
+        'services/session-sync',
+        'services/cloud-agent-next',
+        'services/scim-sync',
+      ],
+      'true',
+      'false',
+      'true'
+    ),
+    ['services/scim-sync'],
+    'both prerequisites and Cloud Agent leave the matrix together'
+  );
 });
 
 test('the UTS feed Worker deploys after the UTS mint Worker job when both change', () => {
@@ -3295,18 +3337,15 @@ test('the UTS feed Worker deploys after the UTS mint Worker job when both change
   assert.equal(decide(['services/uts-feedback', 'services/uts']), 'false');
   assert.equal(decide([]), 'false');
 
-  const mint = workers.jobs['deploy-uts'];
+  const mint = workers.jobs['deploy-uts-sts'];
   assert.equal(mint.needs, undefined);
-  assert.equal(
-    mint.if,
-    `github.repository == 'Kilo-Org/cloud' && inputs.deploy_uts_feed_after_uts == 'true' && (${WORKERS_TOKEN_SOURCE}) != 'sts'`
-  );
+  assert.equal(jobRuns(mint, { vars: {}, target_environment: 'production' }), true);
   assert.equal(mint.environment, '${{ inputs.target_environment }}');
 
-  const feed = workers.jobs['deploy-uts-feed-after-uts'];
-  assert.deepEqual([feed.needs].flat(), ['deploy-uts']);
+  const feed = workers.jobs['deploy-uts-feed-after-uts-sts'];
+  assert.deepEqual([feed.needs].flat(), ['deploy-uts-sts']);
   assert.match(feed.if, /deploy_uts_feed_after_uts == 'true'/);
-  assert.match(feed.if, /needs\.deploy-uts\.result == 'success'/);
+  assert.match(feed.if, /needs\.deploy-uts-sts\.result == 'success'/);
   assert.equal(feed.environment, '${{ inputs.target_environment }}');
 
   for (const [job, dir] of [
@@ -3976,11 +4015,14 @@ const mcpCatalog = workflow('kilo-mcp-catalog');
 const STS_TWINS = [
   [workers, 'deploy-manual'],
   [workers, 'deploy-changed'],
-  [workers, 'deploy-session-ingest'],
-  [workers, 'deploy-cloud-agent-after-session-ingest'],
-  [workers, 'deploy-uts'],
-  [workers, 'deploy-uts-feed-after-uts'],
   [runtimePublish, 'publish'],
+];
+const ORDERED_WORKER_DEPLOYS = [
+  'deploy-session-ingest-sts',
+  'deploy-session-sync-sts',
+  'deploy-cloud-agent-after-dependencies-sts',
+  'deploy-uts-sts',
+  'deploy-uts-feed-after-uts-sts',
 ];
 // Workers use their target's switch; runtime publication and the catalog index select independently.
 const WORKERS_TOKEN_SOURCE =
@@ -4010,7 +4052,6 @@ function asSecretJob(job) {
   const copy = structuredClone(job);
   delete copy.if;
   delete copy.permissions;
-  if (copy.needs !== undefined) copy.needs = copy.needs.replace(/-sts$/, '');
   copy.steps = copy.steps
     .filter(step => !STS_ONLY_STEPS.has(step.name))
     .map(step => {
@@ -4055,13 +4096,9 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     delete legacy.if;
     delete legacy.permissions;
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
-    // The same condition, with the switch flipped and the ordered predecessor's twin.
+    // The same condition, with the switch flipped.
     assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} condition: ${job.if}`);
-    assert.equal(
-      twin.if.replace(/ == 'sts'$/, " != 'sts'"),
-      job.if.replace(/(deploy-session-ingest|deploy-uts)\.result/, '$1-sts.result'),
-      `${id}-sts condition`
-    );
+    assert.equal(twin.if.replace(/ == 'sts'$/, " != 'sts'"), job.if, `${id}-sts condition`);
   }
 });
 
@@ -4178,6 +4215,7 @@ function evaluateExpression(expression, context) {
 
 /** Everything the deploy conditions gate on besides the switch, satisfied, so it decides alone. */
 const satisfiedConditions = {
+  cancelled: false,
   github: {
     repository: 'Kilo-Org/cloud',
     ref: 'refs/heads/main',
@@ -4187,13 +4225,13 @@ const satisfiedConditions = {
     worker: 'services/session-ingest',
     worker_matrix: '["services/session-ingest"]',
     deploy_cloud_agent_after_session_ingest: 'true',
+    deploy_cloud_agent_after_session_sync: 'true',
     deploy_uts_feed_after_uts: 'true',
     target_environment: 'production',
   },
   needs: {
-    'deploy-session-ingest': { result: 'success' },
-    'deploy-uts': { result: 'success' },
     'deploy-session-ingest-sts': { result: 'success' },
+    'deploy-session-sync-sts': { result: 'success' },
     'deploy-uts-sts': { result: 'success' },
     admit: { outputs: { needed: 'true' } },
     'catalog-merge': { outputs: { catalog: 'true' } },
@@ -4343,14 +4381,17 @@ test('the STS twins check the switch their environment reads, and only exactly `
 });
 
 test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stored deploy secrets', () => {
-  const twins = [
+  const deployers = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
+    ...ORDERED_WORKER_DEPLOYS.map(id => [workers, id]),
     [mcpCatalog, 'catalog-index-sts'],
   ];
   for (const file of [workers, runtimePublish, mcpCatalog]) {
     assert.equal(file.permissions['id-token'], undefined, 'no workflow-level id-token');
     for (const [id, job] of Object.entries(file.jobs)) {
-      const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
+      const sts = deployers.some(
+        ([deployFile, deployId]) => deployFile === file && deployId === id
+      );
       const pinned = file === workers && id === 'deploy-pinned-version';
       const bundleReader =
         (file === workers && id === 'upload-cloud-agent-sentry') ||
@@ -4364,24 +4405,31 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);
-        assert.ok(job.if.endsWith(` (${tokenSource(file)}) == 'sts'`), `${id} runs only on sts`);
+        if (!ORDERED_WORKER_DEPLOYS.includes(id)) {
+          assert.ok(job.if.endsWith(` (${tokenSource(file)}) == 'sts'`), `${id} runs only on sts`);
+        }
       } else if (STORED_DEPLOY_SECRET.test(text)) {
         // P2-9: a stored deploy secret sits only in a job that `sts` skips.
         assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} is skipped on sts`);
       }
     }
   }
-  for (const [file, id] of twins) {
+  for (const [file, id] of deployers) {
     const steps = file.jobs[id].steps;
-    const names = steps.map(step => step.name);
-    assert.equal(names[0], 'Check DEPLOY_TOKEN_SOURCE', `${id} checks the exact value first`);
-    // The step validates the same value the condition compared.
-    assert.equal(
-      steps[0].env.DEPLOY_TOKEN_SOURCE,
-      `\${{ ${tokenSource(file)} }}`,
-      `${id} checks the switch it ran on`
-    );
-    assert.match(steps[0].run, /\[\[ \$DEPLOY_TOKEN_SOURCE != sts \]\]/);
+    if (!ORDERED_WORKER_DEPLOYS.includes(id)) {
+      assert.equal(
+        steps[0].name,
+        'Check DEPLOY_TOKEN_SOURCE',
+        `${id} checks the exact value first`
+      );
+      // The step validates the same value the condition compared.
+      assert.equal(
+        steps[0].env.DEPLOY_TOKEN_SOURCE,
+        `\${{ ${tokenSource(file)} }}`,
+        `${id} checks the switch it ran on`
+      );
+      assert.match(steps[0].run, /\[\[ \$DEPLOY_TOKEN_SOURCE != sts \]\]/);
+    }
     const mint = steps.findIndex(step => step.id === 'sts');
     const helper =
       file === runtimePublish ? PUBLISHER_STS_HELPER : 'bash scripts/ci/sts-deploy-token.sh';
@@ -4407,15 +4455,14 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
     assert.equal(revoke.run, `${helper} revoke "$TOKEN_ID"`);
     assert.equal(revoke.env.STS_ENVIRONMENT, steps[mint].env.STS_ENVIRONMENT);
   }
-  // Every Worker deploy step of a twin runs after the inherit step, which rewrites the config the
-  // deploy reads.
-  for (const [file, id] of STS_TWINS.filter(([file]) => file === workers)) {
-    const steps = file.jobs[`${id}-sts`].steps;
+  // Every STS deploy step runs after the inherit step, which rewrites the config it reads.
+  for (const [, id] of deployers.filter(([file]) => file === workers)) {
+    const steps = workers.jobs[id].steps;
     const inherit = steps.findIndex(step => step.name === 'Inherit Secrets Store bindings');
-    assert.ok(inherit > 0, `${id}-sts inherits its Secrets Store bindings`);
+    assert.ok(inherit > 0, `${id} inherits its Secrets Store bindings`);
     steps.forEach((step, index) => {
       if (step.uses?.startsWith('cloudflare/wrangler-action@') || step.run === 'pnpm run deploy') {
-        assert.ok(index > inherit, `${id}-sts: ${step.name} deploys after the inherit step`);
+        assert.ok(index > inherit, `${id}: ${step.name} deploys after the inherit step`);
       }
     });
   }
@@ -4425,7 +4472,7 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
   for (const id of [
     'deploy-manual-sts',
     'deploy-changed-sts',
-    'deploy-cloud-agent-after-session-ingest-sts',
+    'deploy-cloud-agent-after-dependencies-sts',
   ]) {
     const steps = workers.jobs[id].steps;
     const at = predicate => steps.findIndex(predicate);
@@ -4497,9 +4544,9 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
   );
 });
 
-test('the STS twins name the right STS for each target environment', () => {
-  for (const [file, id] of STS_TWINS.filter(([file]) => file === workers)) {
-    const mint = file.jobs[`${id}-sts`].steps.find(step => step.id === 'sts');
+test('the STS Worker deploys name the right STS for each target environment', () => {
+  for (const id of WORKER_DEPLOY_JOBS.filter(job => job.endsWith('-sts'))) {
+    const mint = workers.jobs[id].steps.find(step => step.id === 'sts');
     assert.equal(mint.env.STS_ENVIRONMENT, '${{ inputs.target_environment }}', id);
   }
   // A target environment is production or staging (the dispatch choice and both callers).
@@ -5041,12 +5088,11 @@ test('ci-deploy-cloud-staging reads only the zones of staging custom domains', (
 
 const WORKER_DEPLOY_JOBS = [
   'deploy-manual',
+  'deploy-manual-sts',
   'deploy-changed',
-  'deploy-session-ingest',
-  'deploy-cloud-agent-after-session-ingest',
-  'deploy-uts',
-  'deploy-uts-feed-after-uts',
-].flatMap(id => [id, `${id}-sts`]);
+  'deploy-changed-sts',
+  ...ORDERED_WORKER_DEPLOYS,
+];
 
 test('every Worker deploy path gates its upload on the built bundle hash', () => {
   // The matrix selects candidates by source change; most of them would upload a
@@ -6173,4 +6219,108 @@ test('the db-gate script reads the busy run again after a 503 and stops on a ref
     refused.output,
     new RegExp(`refused GET /v1/runs/${RUN_C}: HTTP 403 status=denied reason=identity_rejected`)
   );
+});
+
+test('Session Sync ordering follows the selected matrix, including broad detection', () => {
+  const detect = workers.jobs['detect-changes'];
+  assert.equal(
+    detect.outputs['deploy-cloud-agent-after-session-sync'],
+    '${{ steps.set-matrix.outputs.deploy-cloud-agent-after-session-sync }}'
+  );
+  assert.equal(
+    workers.on.workflow_call.outputs['deploy-cloud-agent-after-session-sync'].value,
+    '${{ jobs.detect-changes.outputs.deploy-cloud-agent-after-session-sync }}'
+  );
+  assert.equal(
+    workers.on.workflow_call.inputs.deploy_cloud_agent_after_session_sync.default,
+    'false'
+  );
+
+  // The flag reads the selected workers, not the narrow affected set, so a broad
+  // detection that selects both Workers still orders them.
+  const script = detect.steps.find(step => step.id === 'set-matrix').run;
+  const start = script.indexOf('DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC=false');
+  const end = script.indexOf('echo "deploy-cloud-agent-after-session-sync=');
+  assert.ok(start >= 0 && end > start, 'the Session Sync order decision must exist');
+  const decide = changed =>
+    execFileSync(
+      'bash',
+      [
+        '--noprofile',
+        '--norc',
+        '-eo',
+        'pipefail',
+        '-c',
+        [
+          `CHANGED=(${changed.map(dir => `'${dir}'`).join(' ')})`,
+          script.slice(start, end),
+          'echo "$DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC"',
+        ].join('\n'),
+      ],
+      { encoding: 'utf8' }
+    ).trim();
+  assert.equal(decide(['services/session-sync', 'services/cloud-agent-next']), 'true');
+  assert.equal(
+    decide(['services/scim-sync', 'services/cloud-agent-next', 'services/session-sync']),
+    'true'
+  );
+  assert.equal(decide(['services/session-sync']), 'false');
+  assert.equal(decide(['services/cloud-agent-next']), 'false');
+  assert.equal(decide(['services/session-sync-extra', 'services/cloud-agent-next']), 'false');
+  assert.equal(decide([]), 'false');
+});
+
+test('Cloud Agent deploy requires every selected prerequisite to succeed', () => {
+  const sync = workers.jobs['deploy-session-sync-sts'];
+  assert.equal(sync.needs, undefined);
+  assert.equal(
+    sync.if,
+    "github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_sync == 'true'"
+  );
+  assert.equal(sync.environment, '${{ inputs.target_environment }}');
+  const deploys = sync.steps.filter(step => step.uses?.startsWith('cloudflare/wrangler-action@'));
+  assert.equal(deploys.length, 2);
+  for (const step of deploys) assert.equal(step.with.workingDirectory, 'services/session-sync');
+  assert.equal(
+    sync.steps.find(step => step.name === 'Checkout code').with.ref,
+    '${{ inputs.source_sha || github.sha }}'
+  );
+
+  const job = workers.jobs['deploy-cloud-agent-after-dependencies-sts'];
+  for (const vars of [{}, { DEPLOY_TOKEN_SOURCE: 'secret' }, { DEPLOY_TOKEN_SOURCE: 'sts' }]) {
+    const runs = (ingest, sync, ingestResult, syncResult, cancelled = false) => {
+      const value = evaluateExpression(job.if, {
+        github: { repository: 'Kilo-Org/cloud' },
+        inputs: {
+          deploy_cloud_agent_after_session_ingest: ingest,
+          deploy_cloud_agent_after_session_sync: sync,
+          target_environment: 'production',
+        },
+        needs: {
+          'deploy-session-ingest-sts': { result: ingestResult },
+          'deploy-session-sync-sts': { result: syncResult },
+        },
+        vars,
+        cancelled,
+      });
+      return value !== '' && value !== false && value !== undefined && value !== null;
+    };
+    const where = `deploy-cloud-agent-after-dependencies-sts (${vars.DEPLOY_TOKEN_SOURCE ?? 'unset'})`;
+    assert.equal(runs('false', 'true', 'skipped', 'success'), true, where);
+    assert.equal(runs('true', 'false', 'success', 'skipped'), true, where);
+    assert.equal(runs('true', 'true', 'success', 'success'), true, where);
+    assert.equal(runs('false', 'false', 'skipped', 'skipped'), false, where);
+    assert.equal(runs('true', 'true', 'success', 'success', true), false, where);
+    for (const failed of ['failure', 'skipped', 'cancelled']) {
+      assert.equal(runs('false', 'true', 'skipped', failed), false, `${where}: sync ${failed}`);
+      assert.equal(runs('true', 'false', failed, 'skipped'), false, `${where}: ingest ${failed}`);
+      assert.equal(runs('true', 'true', 'success', failed), false, `${where}: sync ${failed}`);
+      assert.equal(runs('true', 'true', failed, 'success'), false, `${where}: ingest ${failed}`);
+    }
+  }
+
+  // The isolated Sentry upload waits for the renamed job and runs when only Session Sync orders it.
+  const upload = workers.jobs['upload-cloud-agent-sentry'];
+  assert.ok(upload.needs.includes('deploy-cloud-agent-after-dependencies-sts'));
+  assert.match(upload.if, /inputs\.deploy_cloud_agent_after_session_sync == 'true'/);
 });

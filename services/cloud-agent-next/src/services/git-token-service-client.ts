@@ -166,6 +166,8 @@ type IssueCloudAgentGitHubSessionCapabilityParams = {
   orgId?: string;
   expectedIntegrationId?: string;
   allowUserAuthorization: boolean;
+  /** Immutable GitHub repository ID; the broker then mints a token restricted to it. */
+  repositoryId?: number;
 };
 
 type IssueCloudAgentGitHubSessionCapabilityResult =

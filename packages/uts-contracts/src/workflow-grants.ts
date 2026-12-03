@@ -47,6 +47,8 @@ export function workflowScopeEligible(scope: string, entry: UtsScopeEntry): bool
     !entry.privileged &&
     entry.subjects.kind !== 'staff' &&
     entry.audience !== UTS_ACCOUNT_AUDIENCE &&
+    // A runtime-lease scope is minted only from its live parent lease, never from a grant.
+    entry.issuance !== 'runtime_lease' &&
     (entry.delegable ||
       (entry.issuance === 'grant' && entry.allowedClients.includes(KILO_WEB_CLIENT_ID)))
   );

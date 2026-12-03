@@ -17,9 +17,9 @@ export const FIXTURE_REVOKED_SUBJECT = 'uts-fixture-revoked-subject';
 /** A subject in `blocked_accounts`. */
 export const FIXTURE_BLOCKED_SUBJECT = 'uts-fixture-blocked-subject';
 /** A session id in `revoked_sids`. */
-export const FIXTURE_REVOKED_SESSION = 'uts-fixture-revoked-session';
+export const FIXTURE_REVOKED_SESSION = '732dd913-4c40-4996-8d1d-0cdeed6a77af';
 /** The session id tokens carry unless a test names another. */
-export const FIXTURE_SESSION = 'uts-fixture-live-session';
+export const FIXTURE_SESSION = 'f15358d0-b1a0-4db6-bbef-4dc7c3acfe91';
 /** The client id tokens carry unless a test names another. */
 export const FIXTURE_CLIENT = 'kilo-cli';
 
@@ -72,13 +72,24 @@ export type FixtureClaims = {
   sid?: string | undefined;
   org?: string | undefined;
   act?: { sub: string; client_id?: string; act?: { sub: string; client_id?: string } } | undefined;
-  req?: string;
+  amr?: string[];
+  cloud_session?: string;
+  /** A workload request or delegation target; no user route accepts one. */
+  req?: string | undefined;
   iat?: number;
   exp?: number;
   iss?: string;
   /** `true` only on a bot token, which UTS mints without `sid` (`bot-token.ts`). */
   bot_user?: true;
+  /** Only on a runtime Session Ingest token. */
+  root_session_id?: string | undefined;
   workflow_grant?: true;
+  /** The bot launch installation target or its reserved workspace session. */
+  target?: string;
+  /** The durable workflow grant a bot reservation is minted under. */
+  workflow_root?: string;
+  /** Overrides the generated JWT id; a bot launch derives its session id from it. */
+  jti?: string;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */
   env?: string | undefined;
 };
@@ -207,20 +218,30 @@ export async function createUtsFixture(
 /**
  * A scope registry holding `scopes`, each a first-party grant scope that is session-bound, not
  * PAT-eligible and not delegable, in the shape of the phase 3 registry entries, so a gate under
- * test controls its allowed clients and organization binding.
+ * test controls its allowed clients and organization binding. `runtimeLease` makes it a
+ * runtime-lease scope instead: no client, delegable, 5 minutes.
  */
 export function fixtureScopeRegistry(
   scopes: Readonly<
-    Record<string, { allowedClients: readonly string[]; orgMember?: boolean; delegable?: boolean }>
+    Record<
+      string,
+      {
+        allowedClients: readonly string[];
+        orgMember?: boolean;
+        delegable?: boolean;
+        runtimeLease?: boolean;
+      }
+    >
   >
 ): (scope: string) => UtsRegistryEntry | null {
   return scope => {
     const entry = Object.hasOwn(scopes, scope) ? scopes[scope] : undefined;
     if (entry === undefined) return null;
     const orgMember = entry.orgMember === true;
+    const runtimeLease = entry.runtimeLease === true;
     return {
       audience: scope.slice(0, scope.indexOf(':')),
-      maxLifetimeSeconds: 600,
+      maxLifetimeSeconds: runtimeLease ? 300 : 600,
       allowedClients: entry.allowedClients,
       subjects: orgMember ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
       thirdPartySafe: false,
@@ -229,8 +250,8 @@ export function fixtureScopeRegistry(
       privileged: false,
       requiresSession: true,
       requiresOrgClaim: orgMember,
-      delegable: entry.delegable ?? false,
-      issuance: 'grant',
+      delegable: entry.delegable ?? runtimeLease,
+      issuance: runtimeLease ? 'runtime_lease' : 'grant',
       delegatesTo: [],
       consentText: null,
     };

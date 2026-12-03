@@ -196,6 +196,31 @@ describe('personal runtime control transport', () => {
     expect(legacy).not.toHaveBeenCalled();
   });
 
+  it('preserves the scoped Worker reauthorization refusal without trying the previous issuer', async () => {
+    mockMint.mockResolvedValue({
+      kind: 'ok',
+      value: await tokenWith({
+        scope: 'cloud-agent-next:questions.answer',
+        cloud_session: target.sessionId,
+        amr: ['passkey'],
+      }),
+    });
+    const message = 'Runtime access expired. Your reply was not sent.';
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json(
+        {
+          error: { message, code: -32001, data: { code: 'UNAUTHORIZED', httpStatus: 401 } },
+        },
+        { status: 401 }
+      )
+    );
+    await expect(
+      controlPersonalRuntime(ctx, 'answerQuestion', target, output, legacy)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
   it('does not downgrade when the issuer is unavailable', async () => {
     mockMint.mockResolvedValue({ kind: 'unavailable' });
     const fetch = jest

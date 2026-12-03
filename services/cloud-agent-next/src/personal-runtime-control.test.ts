@@ -48,7 +48,7 @@ const mint = (claims: Partial<FixtureClaims> = {}) => {
   });
 };
 
-function fixture() {
+function fixture(worktreeId: string | null = target.worktreeId) {
   const getMetadata = vi.fn().mockResolvedValue(
     CurrentSessionMetadataSchema.parse({
       lifecycle: { version: 1, timestamp: 1 },
@@ -56,7 +56,7 @@ function fixture() {
       identity: { userId: owner, sessionId },
       auth: { kiloSessionId: target.kiloSessionId },
       workspace: {
-        worktreeId: target.worktreeId,
+        ...(worktreeId === null ? {} : { worktreeId }),
         sandboxProvider: 'vercel',
         sandboxId: 'ses-0123456789abcdef',
       },
@@ -145,6 +145,7 @@ function fixture() {
     stop,
     answer,
     admitAnswerContinuation,
+    getRuntimeAuthorizationStatus,
   };
 }
 
@@ -167,6 +168,18 @@ it('cancels the queued message on the canonical runtime without supplying a lega
   expect(cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(messageId);
   expect(legacyContext).toHaveBeenCalledExactlyOnceWith(undefined);
   expect(legacySecret).not.toHaveBeenCalled();
+});
+
+it('cancels on an owned standalone root but refuses a foreign standalone owner', async () => {
+  const { call, cancelQueuedMessage, getMetadata } = fixture(null);
+  vi.mocked(queryPersonalRuntimeControlTarget).mockImplementation(async (_, userId) =>
+    userId === owner ? { kiloSessionId: target.kiloSessionId, worktreeId: null } : null
+  );
+  expect((await call(await mint({ sub: 'other-owner' }))).status).toBe(403);
+  expect(getMetadata).not.toHaveBeenCalled();
+  expect(cancelQueuedMessage).not.toHaveBeenCalled();
+  expect((await call(await mint())).status).toBe(200);
+  expect(cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(messageId);
 });
 
 it.each([
@@ -261,6 +274,48 @@ it('admits a funded settled reply after the scoped balance and model checks', as
       intent,
     });
     expect(legacyContext).toHaveBeenCalledExactlyOnceWith(undefined);
+  } finally {
+    fetchBalance.mockRestore();
+  }
+});
+
+it.each([
+  ['expired', 401, 'UNAUTHORIZED'],
+  ['revoked', 403, 'FORBIDDEN'],
+] as const)('does not continue a settled reply with %s authority', async (state, status, code) => {
+  const { call, answer, admitAnswerContinuation, getRuntimeAuthorizationStatus, legacySecret } =
+    fixture();
+  const operation = 'answerQuestion';
+  const bearer = await mint({ scope: PERSONAL_RUNTIME_CONTROL_SCOPES[operation] });
+  answer.mockResolvedValueOnce({
+    result: 'continuation',
+    intent: {
+      turn: { type: 'prompt', prompt: 'yes' },
+      agent: { mode: 'code', model: 'test/model' },
+    },
+  });
+  getRuntimeAuthorizationStatus.mockResolvedValueOnce({ state, id: 'expired-runtime' });
+  const fetchBalance = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  try {
+    const response = await call(bearer, {
+      path: `/trpc/${operation}`,
+      body: { sessionId, questionId: 'question', answers: [['yes']] },
+    });
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({
+      error: {
+        message:
+          state === 'expired'
+            ? 'Runtime access expired. Your reply was not sent.'
+            : 'Runtime authorization denied',
+        data: { code },
+      },
+    });
+    expect(fetchBalance).toHaveBeenCalledOnce();
+    expect(legacySecret).not.toHaveBeenCalled();
+    expect(admitAnswerContinuation).not.toHaveBeenCalled();
   } finally {
     fetchBalance.mockRestore();
   }

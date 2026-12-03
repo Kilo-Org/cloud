@@ -152,9 +152,11 @@ export async function answerWithAdmission(params: {
       executionCtx: params.ctx,
       userId: params.userId,
       authToken,
-      ...((utsWriteBearer !== undefined || personalRuntimeControl !== undefined) && {
-        utsWrite: true,
-      }),
+      ...(personalRuntimeControl
+        ? { utsWrite: 'personal-runtime-control' }
+        : utsWriteBearer !== undefined
+          ? { utsWrite: true }
+          : {}),
     },
     'kilo.answer',
     () =>

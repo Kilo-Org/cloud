@@ -132,7 +132,7 @@ export async function validatePersonalRuntimeControl(
         metadata.identity.orgId === undefined &&
         metadata.identity.botId === undefined &&
         metadata.auth.kiloSessionId === target.kiloSessionId &&
-        metadata.workspace?.worktreeId === target.worktreeId
+        (metadata.workspace?.worktreeId ?? null) === target.worktreeId
       )
         allowedKiloSessionId = target.kiloSessionId;
     }

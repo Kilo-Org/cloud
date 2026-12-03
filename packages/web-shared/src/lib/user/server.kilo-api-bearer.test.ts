@@ -90,7 +90,7 @@ const PROFILE_READ = KILO_API_UTS_SCOPES.profileRead;
 /** Registered for `kilo-api`, but no opted-in route accepts it. */
 const OTHER_READ = 'kilo-api:other.read';
 const CREDITS_REDEEM = KILO_API_UTS_SCOPES.creditsRedeem;
-/** Registered for delegation to Kilo MCP, which no `kilo-api` route accepts yet. */
+/** The delegated scope is not accepted on the first-party route under test. */
 const MCP_READ = 'kilo-api:mcp.read';
 const ROUTE: RequiredPermissions = { adminOnly: false, uts: { scope: PROFILE_READ } };
 const RESOURCE_METADATA = `resource_metadata="${APP_ORIGIN}/.well-known/oauth-protected-resource"`;

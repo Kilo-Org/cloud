@@ -379,7 +379,7 @@ export const githubAppsRouter = createTRPCRouter({
     .input(GitHubIdentityPreconditionSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        await disconnectGitHubUserAuthorization(ctx.user.id, input);
+        await disconnectGitHubUserAuthorization(ctx.user.id, input, ctx);
       } catch (error) {
         if (error instanceof GitHubIdentityConflictError)
           throw new TRPCError({ code: 'CONFLICT', message: 'connection_conflict' });

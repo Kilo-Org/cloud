@@ -7,11 +7,15 @@ import {
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   UTS_SANDBOX_GRANT_PATH,
   UTS_SANDBOX_TOKEN_PATH,
+  UTS_WORKFLOW_GRANTS_PATH,
+  UTS_WORKFLOW_TOKENS_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
 import { handleAccountCheckRequest, replicaAccountCheck } from './account/check';
 import { isBrowserSessionPath } from './bff/routes';
+import { webClientKeys } from './bff/client-auth';
+import { type HandleWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest } from './account/routes';
 import { identityStoreAccount } from './account/store';
@@ -56,6 +60,14 @@ import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
 import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
+import { workflowTokenPolicies } from './workflow-grants/policy';
+import {
+  type WorkflowGrantDeps,
+  type WorkflowTokenDeps,
+  handleWorkflowGrantRequest,
+  handleWorkflowTokenRequest,
+} from './workflow-grants/routes';
+import { workflowGrantAccess } from './workflow-grants/store';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -91,6 +103,9 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
 
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
+
+/** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
+const workflowWindows: HandleWindows = new Map();
 
 /**
  * The bot-token mint of this environment's `BOT_TOKEN_POLICIES` (src/bot-token/). Its store
@@ -144,6 +159,48 @@ function sandboxRouteDeps(
     now: () => Date.now(),
   };
   return { status: 'on', deps };
+}
+
+/**
+ * The workflow-grant consent route (src/workflow-grants/): the policies come from
+ * `WORKFLOW_TOKEN_POLICIES`, so the route is off until an environment names them, and the store
+ * waits for the identity store's primary config.
+ */
+function workflowGrantDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): WorkflowGrantDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    keys: () => webClientKeys(env),
+    grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
+    scopes: mint.scopes,
+    policies: workflowTokenPolicies(env, mint.scopes),
+    windows: workflowWindows,
+    now: Date.now,
+  };
+}
+
+/** The unattended workflow-token mint; the same policies gate it and narrow the caller. */
+function workflowTokenDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): WorkflowTokenDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    callers: mint.botTokenCallers,
+    scopes: mint.scopes,
+    sign: mint.signer ?? signerAccess(env, config),
+    grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
+    policies: workflowTokenPolicies(env, mint.scopes),
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  };
 }
 
 /**
@@ -325,6 +382,16 @@ export async function handleRequest(
       sandboxRouteDeps(env, ctx, config, mint)
     );
     if (sandbox !== null) return sandbox;
+  }
+  if (pathname === UTS_WORKFLOW_GRANTS_PATH) {
+    return await handleWorkflowGrantRequest(
+      request,
+      pathname,
+      workflowGrantDeps(env, ctx, config, mint)
+    );
+  }
+  if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
+    return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
   }
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);

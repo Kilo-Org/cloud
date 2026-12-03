@@ -17,7 +17,7 @@ import {
 import { TestDatabase } from './harness';
 
 /**
- * The sandbox grant statements (migration 0046, `uts.issue_sandbox_grant` and
+ * The sandbox grant statements (migration 0047, `uts.issue_sandbox_grant` and
  * `uts.mint_sandbox_token`) through the Worker's own store, run as the app login: the binding,
  * the retry, the membership and account rules, the scope and lifetime checks, and the revocation
  * entry an ended grant writes.

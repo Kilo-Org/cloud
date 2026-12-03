@@ -195,6 +195,7 @@ export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.rea
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
   UTS_BOT_KEYS_MANAGE_SCOPE,
+  'git-token-service:github-user-authorizations.disconnect',
 ];
 
 /**
@@ -306,6 +307,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
+  'kilo-api:delivery.manage': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    accountOnly: true,
+  }),
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,
   }),
@@ -386,7 +391,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
-  [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+  // Deleting the caller's own personal session tree: the web app and the CLI.
+  [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
@@ -432,6 +438,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // Deletes one personal hosted workspace session and its owned descendants. The mint names no
+  // organization, and the Worker refuses an organization session before any teardown.
+  'cloud-agent-next:hosted-workspace-sessions.delete-personal': firstPartyScope(
+    'cloud-agent-next',
+    [BFF],
+    { requiresSession: true }
+  ),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

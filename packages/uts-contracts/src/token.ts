@@ -78,6 +78,7 @@ export const UtsAccessTokenClaimsSchema = z
     env: UtsEnvironmentSchema,
     bot_user: z.literal(true).optional(),
     sandbox_grant: z.literal(true).optional(),
+    workflow_grant: z.literal(true).optional(),
   })
   .refine(
     claims => audienceOfScope(claims.scope) === claims.aud,

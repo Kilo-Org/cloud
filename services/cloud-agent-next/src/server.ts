@@ -29,6 +29,7 @@ import {
 } from './telemetry/report-consumer.js';
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
+import { reconcilePersonalSessionDeletes } from './router/handlers/hosted-workspace-mutations.js';
 import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
@@ -42,6 +43,7 @@ import {
 } from './kilo-facade/user-kilo-facade.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { isControlSession } from './session-identity.js';
+import { redeemUtsEntryTicket, selectsUtsEntryTicket } from './uts-entry-ticket.js';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
@@ -212,6 +214,37 @@ async function handleTerminalWebSocket(
   if (!ticket) {
     logger.withFields({ cloudAgentSessionId }).warn('/terminal: Missing ticket');
     return new Response('Missing ticket', { status: 401 });
+  }
+
+  if (selectsUtsEntryTicket(env, ticket)) {
+    if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
+    const redeemed = await redeemUtsEntryTicket(env, ticket, {
+      purpose: 'terminal',
+      cloudAgentSessionId,
+      ptyId,
+    });
+    if (redeemed instanceof Response) {
+      logger.withFields({ cloudAgentSessionId }).warn('/terminal: UTS ticket refused');
+      return redeemed;
+    }
+    try {
+      await requireCurrentSessionAccess({
+        env,
+        kiloUserId: redeemed.userId,
+        cloudAgentSessionId,
+        expectedOrganizationId: redeemed.organizationId,
+      });
+    } catch (error) {
+      return projectSessionAccessHttpError(error);
+    }
+    const forwardRequest = createTerminalForwardRequest(request, '/terminal/browser', ptyId);
+    try {
+      return await getSandboxSessionStub(env, redeemed.userId, cloudAgentSessionId).fetch(
+        forwardRequest
+      );
+    } catch (error) {
+      return webSocketUnavailable(error, '/terminal', 'upgrade');
+    }
   }
 
   const nextAuthSecret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(
@@ -887,6 +920,35 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     return c.text('Missing ticket', 401);
   }
 
+  if (selectsUtsEntryTicket(c.env, ticket)) {
+    if (!isControlSession(cloudAgentSessionId)) return c.text('Not found', 404);
+    const redeemed = await redeemUtsEntryTicket(c.env, ticket, {
+      purpose: 'stream',
+      cloudAgentSessionId,
+    });
+    if (redeemed instanceof Response) {
+      logger.withFields({ cloudAgentSessionId }).warn('/stream: UTS ticket refused');
+      return redeemed;
+    }
+    try {
+      await requireCurrentSessionAccess({
+        env: c.env,
+        kiloUserId: redeemed.userId,
+        cloudAgentSessionId,
+        expectedOrganizationId: redeemed.organizationId,
+      });
+    } catch (error) {
+      return projectSessionAccessHttpError(error);
+    }
+    try {
+      return await getSandboxSessionStub(c.env, redeemed.userId, cloudAgentSessionId).fetch(
+        c.req.raw
+      );
+    } catch (error) {
+      return webSocketUnavailable(error, '/stream', 'upgrade');
+    }
+  }
+
   const nextAuthSecret = await readCloudAgentNextSecret(
     c.env,
     'NEXTAUTH_SECRET',
@@ -1084,6 +1146,8 @@ app.use(
       utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
       utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
       utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
+      utsSessionDeleteUserId: c.get('utsSessionDeleteUserId'),
+      utsHostedWorkspaceDeleteUserId: c.get('utsHostedWorkspaceDeleteUserId'),
       botId: c.get('botId'),
       validatedSessionAccess: c.get('validatedSessionAccess'),
       request: c.req.raw,
@@ -1180,11 +1244,16 @@ const worker = {
       return;
     }
     if (OUTCOME_AGGREGATE_CRONS.has(controller.cron)) {
-      try {
-        await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);
-      } finally {
-        await runCloudAgentOpenStockCollection(env);
-      }
+      await Promise.all([
+        reconcilePersonalSessionDeletes(env),
+        (async () => {
+          try {
+            await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);
+          } finally {
+            await runCloudAgentOpenStockCollection(env);
+          }
+        })(),
+      ]);
       return;
     }
     logger.warn('Cloud Agent scheduled handler received an unrecognized cron', {

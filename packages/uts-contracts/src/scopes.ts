@@ -196,6 +196,7 @@ export const AUTO_ROUTING_UTS_SCOPES = {
 
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
+export const KILO_API_WATCH_CATALOG_SCOPE = 'kilo-api:bouncer-watch-catalog.read';
 /** The web app's custom-router REST reads (`/api/auto-routing/custom-routers`). */
 export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
 
@@ -291,7 +292,7 @@ function firstPartyScope(
   };
 }
 
-function benchmarkCatalogScope(audience: string): UtsScopeEntry {
+function botCatalogScope(audience: string): UtsScopeEntry {
   return {
     ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
     issuance: 'bot_mint',
@@ -337,8 +338,9 @@ const personalRuntimeControlScope = firstPartyScope('cloud-agent-next', [BFF], {
 });
 
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
-  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_GATEWAY_AUDIENCE),
-  [KILO_API_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_API_AUDIENCE),
+  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_GATEWAY_AUDIENCE),
+  [KILO_API_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
+  [KILO_API_WATCH_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // The routes check that the caller is an owner or admin of the organization in the path.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,

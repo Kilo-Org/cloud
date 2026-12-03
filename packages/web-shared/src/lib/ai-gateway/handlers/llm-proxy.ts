@@ -180,7 +180,7 @@ export async function handleLlmProxyRequest(
         : path === '/messages'
           ? 'messages'
           : path === '/responses'
-            ? 'other-chat'
+            ? 'responses'
             : undefined;
   const gatewayBearer = benchmark
     ? undefined

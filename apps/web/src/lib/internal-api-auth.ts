@@ -6,6 +6,7 @@ import {
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
+  STS_WEB_PR_MAINTENANCE_DISPATCH,
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
   STS_WEB_MODELS_HEALTH_READ,
@@ -278,6 +279,7 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  */
 type ReceiverEdge = {
   switch?: string;
+  localLegacy?: true;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
   grants: readonly [ServiceGrant, ...ServiceGrant[]];
@@ -299,6 +301,11 @@ const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-be
 const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
 
 const RECEIVER_EDGES = {
+  pr_maintenance_dispatch: {
+    localLegacy: true,
+    legacyHeaders: SECRET_HEADERS,
+    grants: [{ scope: STS_WEB_PR_MAINTENANCE_DISPATCH.scope, ...CLOUD_AGENT_NEXT }],
+  },
   bot_session_callback: {
     switch: 'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
     legacyHeaders: ['x-bot-callback-token'],
@@ -471,6 +478,13 @@ export const SECURITY_NOTIFICATIONS_SCOPES = {
 export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'sts'; scope: string };
 
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
+  if (
+    edge.localLegacy &&
+    process.env.NODE_ENV !== 'production' &&
+    process.env.VERCEL !== '1' &&
+    process.env.VERCEL_ENV !== 'production'
+  )
+    return 'legacy';
   if (edge.switch === undefined) return 'sts';
   const value = process.env[edge.switch];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';

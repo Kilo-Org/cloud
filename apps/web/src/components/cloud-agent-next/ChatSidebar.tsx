@@ -294,7 +294,7 @@ const SessionRow = memo(function SessionRow({
             {session.chatKind === 'maintenance' && (
               <MaintenanceBadge pinned={session.isMaintenancePinned} />
             )}
-            <SessionPrIndicator session={session} />
+            {session.chatKind !== 'maintenance' && <SessionPrIndicator session={session} />}
             <span className="group/session-actions relative flex h-5 w-8 shrink-0 items-center justify-center">
               {isDeleting ? (
                 <LoaderCircle

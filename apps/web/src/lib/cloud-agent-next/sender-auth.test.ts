@@ -8,6 +8,7 @@ import type * as Trpc from './cloud-agent-client';
 import type * as Internal from './cloud-agent-internal-api';
 import type * as ReviewBilling from '@/lib/code-reviews/compute-billing';
 import type * as ContainerBilling from '@/lib/cloud-agent/compute-billing-mode';
+import { STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE } from '@kilocode/sts-contracts';
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),
@@ -70,6 +71,21 @@ function wireRequest(fetch: jest.SpiedFunction<typeof globalThis.fetch>) {
 }
 
 describe('Cloud Agent Next Web sender', () => {
+  it('does not allow the legacy sender selection for production maintenance', async () => {
+    const { mint, legacyRead } = harness({ CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH: 'legacy' });
+    const { cloudAgentInternalAuth } = await import('./sender-auth');
+    await expect(
+      cloudAgentInternalAuth(base, STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE, true)
+    ).resolves.toEqual({
+      headers: {
+        'content-type': 'application/json',
+        [actionHeader]: 'Bearer cloud-agent-next:pr-maintenance.manage',
+      },
+      redirect: 'error',
+    });
+    expect(mint).toHaveBeenCalledWith('production', STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE);
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
   const prepare = (client: Trpc.CloudAgentNextClient) =>
     client.prepareSession({
       prompt: 'fixture',

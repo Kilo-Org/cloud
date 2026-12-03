@@ -58,6 +58,8 @@ import { isInteractiveSessionOrigin } from '../../../src/shared/control-plane-pe
 import { createMaintenanceExecution, type MaintenanceExecution } from './maintenance-execution.js';
 import { createMaintenanceGit } from './maintenance-git.js';
 import {
+  MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH,
   MAINTENANCE_PUBLICATION_EVENT,
   type MaintenanceOutcome,
 } from '../../../src/shared/pr-maintenance.js';
@@ -499,7 +501,18 @@ export function createTurnManager(deps: TurnManagerDeps) {
       if (turn.maintenanceFinishing) return;
       const messageId = lastReceivedMessageId(turn);
       turn.maintenanceFinishing = (async () => {
-        if (status !== 'completed') await abortKilo(turn.route);
+        if (status !== 'completed') {
+          const confirmed = await abortKilo(turn.route);
+          if (
+            status === 'cancelled' &&
+            !confirmed &&
+            turn.prompts.some(prompt => prompt.dispatched && prompt.abort.signal.aborted)
+          ) {
+            log('pr_maintenance_native_stop_unconfirmed');
+            turn.maintenanceFinishing = undefined;
+            return;
+          }
+        }
         try {
           turn.maintenanceOutcome = await maintenance.finish(messageId);
         } catch {
@@ -788,10 +801,18 @@ export function createTurnManager(deps: TurnManagerDeps) {
     turn.submitting = turn.submitting
       .then(() => submitPayloadInner(turn, pending, prompts))
       .catch(error => {
+        if (pending.abort.signal.aborted && turn.maintenance) return;
         const message = error instanceof Error ? error.message : String(error);
         log(`turn: prompt submission failed - ${message}`);
         if (turns.get(turn.route.sessionId) === turn) {
-          sendOutcome(turn, 'failed', 'prompt_failed');
+          sendOutcome(
+            turn,
+            'failed',
+            message === MAINTENANCE_ASSESSMENT_HEAD_CHANGED ||
+              message === MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH
+              ? message
+              : 'prompt_failed'
+          );
         }
       });
   }
@@ -801,7 +822,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
     pending: PendingPrompt,
     prompts: PendingPrompt[]
   ): Promise<void> {
-    const isCurrent = () => turns.get(turn.route.sessionId) === turn && turn.prompts === prompts;
+    const isCurrent = () =>
+      turns.get(turn.route.sessionId) === turn &&
+      turn.prompts === prompts &&
+      (!turn.maintenance || !pending.abort.signal.aborted);
     if (!isCurrent()) {
       // The turn already reached a terminal outcome (Stop, failure or restart),
       // which settled everything the wrapper received. Sending it again would
@@ -1875,7 +1899,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           directory: root?.directory ?? route.directory,
           env: deps.runtimes.get(route.runtimeKey)?.env,
         })
-          .abortOwnedRebase(route.maintenance.attemptId)
+          .quitOwnedRebase(route.maintenance.attemptId)
           .catch(() => emitWarning(sessionId, 'Maintenance rebase cleanup failed.'));
       }
       if (routes.get(sessionId) !== route) return;
@@ -1902,8 +1926,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
     abort(sessionId: string): void {
       interruptedFinalizations.get(sessionId)?.abort.abort(new Error('aborted'));
       const route = routes.get(sessionId);
-      if (route !== undefined) void abortKilo(route);
       const turn = turns.get(sessionId);
+      if (turn?.maintenance) {
+        turn.maintenance.fencePublication();
+        for (const prompt of turn.prompts) prompt.abort.abort(new Error('aborted'));
+      } else if (route !== undefined) void abortKilo(route);
       if (turn === undefined) return;
       turn.stepAbort?.abort(new Error('aborted'));
       sendOutcome(turn, 'cancelled');

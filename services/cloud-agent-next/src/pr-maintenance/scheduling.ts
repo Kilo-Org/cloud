@@ -1,7 +1,9 @@
 import type { z } from 'zod';
+import { STS_WEB_PR_MAINTENANCE_DISPATCH } from '@kilocode/sts-contracts';
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import { webInternalCredential } from '../web-internal-auth.js';
 import { readBoundedBody } from '../utils/read-bounded-body.js';
 import { maintenanceDispatchResponseSchema, maintenanceScheduleSchema } from './contracts.js';
 
@@ -33,22 +35,33 @@ export async function dispatchDueMaintenance(
   watchId?: string,
   ctx?: ExecutionContext
 ): Promise<void> {
-  const secret = await readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET', ctx).catch(() => null);
-  if (!secret || !env.KILOCODE_BACKEND_BASE_URL) {
+  if (!env.KILOCODE_BACKEND_BASE_URL) {
     throw new Error('maintenance_dispatch_configuration_unavailable');
   }
-  const response = await fetch(
-    new URL('/api/internal/cloud-agent/pr-maintenance/dispatch', env.KILOCODE_BACKEND_BASE_URL),
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-internal-api-key': secret,
-      },
-      body: JSON.stringify({ ...(watchId ? { watchId } : {}), limit: 20 }),
-      signal: AbortSignal.timeout(PR_MAINTENANCE_DISPATCH_TIMEOUT_MS),
-    }
+  const url = new URL(
+    '/api/internal/cloud-agent/pr-maintenance/dispatch',
+    env.KILOCODE_BACKEND_BASE_URL
   );
+  const credential = await webInternalCredential({
+    auth: env.ENVIRONMENT === 'production' ? 'sts' : 'legacy',
+    sts: env.STS,
+    url: url.href,
+    token: STS_WEB_PR_MAINTENANCE_DISPATCH,
+    legacySecret: () => readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET', ctx),
+    ctx,
+  });
+  if (credential.kind === 'unavailable')
+    throw new Error(`maintenance_dispatch_auth_${credential.reason}`);
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...credential.headers,
+    },
+    body: JSON.stringify({ ...(watchId ? { watchId } : {}), limit: 20 }),
+    signal: AbortSignal.timeout(PR_MAINTENANCE_DISPATCH_TIMEOUT_MS),
+    redirect: 'error',
+  });
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(`maintenance_dispatch_http_${response.status}`);

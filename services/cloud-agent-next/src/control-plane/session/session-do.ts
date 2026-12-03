@@ -2851,15 +2851,50 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async stop(): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     await this.initialized;
     return this.enqueue(async () => {
-      if (this.metadata?.chat?.kind === 'maintenance') {
-        await this.ctx.storage.put(MAINTENANCE_STOPPED_AT_KEY, Date.now());
-        await this.clearPendingInteractions();
+      const chat = this.metadata?.chat;
+      if (chat?.kind === 'maintenance') {
+        await this.ctx.storage.put({
+          [MAINTENANCE_STOPPED_AT_KEY]: Date.now(),
+          ...(chat.initialMessageId
+            ? {
+                [MAINTENANCE_STOP_TOMBSTONE_KEY]: {
+                  watchId: chat.watchId,
+                  attemptId: chat.attemptId,
+                  messageId: chat.initialMessageId,
+                },
+              }
+            : {}),
+        });
+        return this.stopMaintenanceWork();
       }
       const botLaunch =
         this.metadata?.auth.botRuntime === true ||
         (this.registration === null && (await this.botRuntime.hasReservation()));
       return botLaunch ? this.stopBotRuntime() : this.stopRegisteredWork();
     });
+  }
+
+  private async stopMaintenanceWork(): Promise<
+    { interrupted: boolean } | { state: 'workspace-stop-retry' }
+  > {
+    await this.clearPendingInteractions();
+    const queued = this.messages
+      .filter(message => message.state === 'queued')
+      .map(message => message.messageId);
+    this.worktreeChanges.markInterrupted();
+    await this.settleMessages(queued, 'cancelled', 'interrupted');
+    if (!this.messages.some(message => message.state === 'accepted'))
+      return { interrupted: queued.length > 0 };
+    const peer = this.sandboxPeer();
+    if (peer !== null) {
+      await withDORetry(
+        () => this.sandboxPeer() ?? peer,
+        current => current.abort({ sessionId: this.sessionId }),
+        'session.maintenance_abort',
+        this.sandboxRpcConfig(this.transportPass())
+      ).catch(() => undefined);
+    }
+    return { state: 'workspace-stop-retry' };
   }
 
   private async stopBotRuntime(): Promise<
@@ -3142,25 +3177,29 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     watchId: string;
     attemptId: string;
     messageId: string;
-  }): Promise<{ stopped: boolean }> {
+  }): Promise<{ stopped: boolean; retry?: true }> {
     await this.initialized;
     const identity = maintenanceStopIdentitySchema.parse(input);
-    const stopped = await this.enqueue(async () => {
+    return this.enqueue(async () => {
       if (
         this.metadata !== null &&
         (this.metadata.chat?.kind !== 'maintenance' ||
           this.metadata.chat.watchId !== identity.watchId ||
-          this.metadata.chat.attemptId !== identity.attemptId)
+          this.metadata.chat.attemptId !== identity.attemptId ||
+          (this.metadata.chat.initialMessageId !== undefined &&
+            this.metadata.chat.initialMessageId !== identity.messageId))
       )
-        return false;
+        return { stopped: false };
       await this.ctx.storage.put({
         [MAINTENANCE_STOP_TOMBSTONE_KEY]: identity,
         [MAINTENANCE_STOPPED_AT_KEY]: Date.now(),
       });
-      return true;
+      if (this.registration !== null) {
+        const result = await this.stopMaintenanceWork();
+        if ('state' in result) return { stopped: true, retry: true as const };
+      }
+      return { stopped: true };
     });
-    if (stopped && this.registration !== null) await this.stop();
-    return { stopped };
   }
 
   async cancelQueuedMessage(messageId: string): Promise<{ dropped: boolean }> {
@@ -3656,7 +3695,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             this.metadata,
             this.messages,
             event
-          )
+          ).catch(error => {
+            logger
+              .withFields({
+                event: 'pr_maintenance_outcome_retention_failed',
+                source: 'publication',
+              })
+              .warn('Maintenance publication retention failed');
+            throw error;
+          })
         ) {
           if (receiptKey !== undefined) this.ctx.storage.kv.put(receiptKey, index + 1);
           continue;
@@ -3739,7 +3786,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           );
         } catch {
           logger
-            .withFields({ sessionId: this.sessionId, messageId: parsed.lastMessageId })
+            .withFields({ event: 'pr_maintenance_outcome_retention_failed', source: 'outcome' })
             .warn(
               'Maintenance outcome retention failed; settling the message without retained evidence'
             );

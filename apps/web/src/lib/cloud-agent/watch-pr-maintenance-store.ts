@@ -14,6 +14,8 @@ import {
 } from '@kilocode/db/schema';
 import {
   watchPrLiveAttemptStatuses,
+  MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH,
   type WatchPrMaintenancePolicy,
   type WatchPrMaintenanceResult,
   type WatchPrProblem,
@@ -406,7 +408,11 @@ export async function finishMaintenanceAttempt(
         reason: result.publication.reason,
       });
     }
-    const publicationPause = publicationBlocked && !leaseFailure;
+    const reassessHead = leaseFailure || reason === MAINTENANCE_ASSESSMENT_HEAD_CHANGED;
+    const checkoutNeedsAttention = reason === MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH;
+    if (reason === MAINTENANCE_ASSESSMENT_HEAD_CHANGED || checkoutNeedsAttention)
+      warnExceptInTest('pr_maintenance_preflight_rejected', { reason });
+    const publicationPause = publicationBlocked && !reassessHead;
     const verificationIncomplete =
       result?.publication.status === 'published' &&
       !result.verification.some(check => check.outcome === 'passed');
@@ -422,7 +428,7 @@ export async function finishMaintenanceAttempt(
               : 'watching',
         lifecycle_reason: missingStructuredResult
           ? reason
-          : leaseFailure
+          : reassessHead
             ? 'remote_head_changed_reassessing'
             : publicationPause
               ? 'publication_unverified'
@@ -430,13 +436,19 @@ export async function finishMaintenanceAttempt(
                 ? 'maintenance_verification_failed'
                 : verificationIncomplete
                   ? 'maintenance_verification_unavailable'
-                  : deferredConflict
-                    ? 'waiting_for_clean_checkout'
-                    : reason,
-        ...(stillEnabled && (publicationPause || verificationBlocked || missingStructuredResult)
+                  : checkoutNeedsAttention
+                    ? 'maintenance_precondition_changed'
+                    : deferredConflict
+                      ? 'waiting_for_clean_checkout'
+                      : reason,
+        ...(stillEnabled &&
+        (publicationPause ||
+          verificationBlocked ||
+          missingStructuredResult ||
+          checkoutNeedsAttention)
           ? { status: 'paused', generation: current.generation + 1 }
           : {}),
-        ...(leaseFailure ? { last_assessed_at: null } : {}),
+        ...(reassessHead ? { last_assessed_at: null } : {}),
         ...(stillEnabled && (incomplete || newerEvents || deferredConflict)
           ? { pending_revision: Math.max(current.pending_revision, attempt.pending_revision + 1) }
           : {}),
@@ -445,6 +457,7 @@ export async function finishMaintenanceAttempt(
           !publicationPause &&
           !verificationBlocked &&
           !missingStructuredResult &&
+          !checkoutNeedsAttention &&
           (newerEvents || incomplete || deferredConflict)
             ? new Date(
                 Date.now() +

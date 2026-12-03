@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type { Env } from '../types.js';
 import {
   consumeMaintenanceQueue,
@@ -23,6 +24,36 @@ afterEach(() => {
 });
 
 describe('durable maintenance scheduling', () => {
+  it('uses only the dispatch scope at the production Web origin', async () => {
+    const { env } = fixture();
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued',
+        audience,
+        scope,
+        token: 'synthetic-sts-token',
+        jti: 'fixture-token',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ scheduled: [] }));
+    vi.stubGlobal('fetch', fetcher);
+    await dispatchDueMaintenance({
+      ...env,
+      ENVIRONMENT: 'production',
+      KILOCODE_BACKEND_BASE_URL: 'https://app.kilo.ai',
+      STS: { mintTokens } as unknown as Env['STS'],
+    });
+    expect(mintTokens).toHaveBeenCalledWith({
+      tokens: [{ audience: 'web', scope: 'web:pr-maintenance.dispatch' }],
+    });
+    const [url, init] = fetcher.mock.calls[0];
+    const request = new Request(url, init);
+    expect(request.headers.get('authorization')).toBe('Bearer synthetic-sts-token');
+    expect(request.headers.has('x-internal-api-key')).toBe(false);
+    expect(request.redirect).toBe('error');
+  });
   it('keeps the Worker request alive beyond the bounded web dispatch maximum', async () => {
     const { env } = fixture();
     const deadline = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(new AbortController().signal);

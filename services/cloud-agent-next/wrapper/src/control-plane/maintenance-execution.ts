@@ -1,5 +1,7 @@
 import { createServer } from 'node:http';
 import {
+  MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH,
   watchPrMaintenanceResultSchema,
   type MaintenanceChat,
   type MaintenanceOutcome,
@@ -179,17 +181,36 @@ export function createMaintenanceExecution(
     if (rebaseOperation) await rebaseOperation.catch(() => undefined);
     server.closeAllConnections();
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
-    await commands.abortOwnedRebase(input.chat.attemptId);
+    await commands.quitOwnedRebase(input.chat.attemptId);
   }
 
   return {
+    fencePublication() {
+      abort.abort(new Error('maintenance_turn_terminal'));
+    },
     async prompt(messageId: string, prompt: string) {
       latestMessageId = messageId;
       receivedMessages.add(messageId);
       while (receivedMessages.size > 32)
         receivedMessages.delete(receivedMessages.keys().next().value ?? '');
       preparing ??= prepare();
-      return `${prompt}\n\n${(await preparing).replaceAll('__KILO_MAINTENANCE_MESSAGE__', messageId)}`;
+      const instructions = await preparing;
+      if (
+        messageId === input.chat.initialMessageId &&
+        observedHeadSha !== undefined &&
+        observedHeadSha !== input.chat.publication.observedHeadSha
+      ) {
+        throw new Error(MAINTENANCE_ASSESSMENT_HEAD_CHANGED);
+      }
+      if (messageId === input.chat.initialMessageId) {
+        const branch = await commands.exec(
+          ['symbolic-ref', '--quiet', '--short', 'HEAD'],
+          abort.signal
+        );
+        if (branch.exitCode !== 0 || branch.stdout.trim() !== input.chat.publication.headRef)
+          throw new Error(MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH);
+      }
+      return `${prompt}\n\n${instructions.replaceAll('__KILO_MAINTENANCE_MESSAGE__', messageId)}`;
     },
     observe(activity: HarnessActivity) {
       if (activity.type === 'message') {

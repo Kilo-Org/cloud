@@ -3,6 +3,8 @@ import { dispatchWatchPrMaintenance } from '@/lib/cloud-agent/watch-pr-maintenan
 import { enablePullRequestAutoFixWorkspaces } from '@/lib/cloud-agent/pr-auto-fix';
 import { after } from 'next/server';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import type * as StsContracts from '@kilocode/sts-contracts';
 
 jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({ warnExceptInTest: jest.fn() }));
@@ -12,7 +14,16 @@ jest.mock('@/lib/cloud-agent/pr-auto-fix', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
-  readInternalApiSecret: async () => 'synthetic-internal-secret',
+  readInternalApiSecret: jest.fn(async () => 'synthetic-internal-secret'),
+}));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
+  STS_URL:
+    jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts').STS_ISSUERS.production,
+}));
+jest.mock('@kilocode/web-shared/lib/constants', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/constants'),
+  APP_URL: 'https://app.kilo.ai',
 }));
 jest.mock('@/lib/cloud-agent/watch-pr-maintenance', () => ({
   dispatchWatchPrMaintenance: jest.fn(async () => undefined),
@@ -29,6 +40,18 @@ function request(body: unknown, authorized = true) {
   });
 }
 beforeEach(() => jest.clearAllMocks());
+afterEach(() => jest.restoreAllMocks());
+
+it('rejects the legacy key in production without reading the secret', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  expect((await POST(request({}))).status).toBe(401);
+  expect(readInternalApiSecret).not.toHaveBeenCalled();
+  expect(dispatchWatchPrMaintenance).not.toHaveBeenCalled();
+});
 
 it('authenticates before parsing or dispatching work', async () => {
   const response = await POST(request({}, false));

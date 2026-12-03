@@ -5,11 +5,12 @@ import { Bot, Clock, Cloud, GitBranch, Monitor, Puzzle, Terminal } from 'lucide-
 import type { StoredSession } from './types';
 import { formatDistanceToNow } from 'date-fns';
 import Link from 'next/link';
+import { MaintenanceBadge } from '@/components/cloud-agent-next/MaintenanceBadge';
 
 export type SessionsListItem = Pick<
   StoredSession,
   'sessionId' | 'createdAt' | 'createdOnPlatform' | 'prompt' | 'mode'
-> & { repository: string | null };
+> & { repository: string | null; chatKind?: 'user' | 'maintenance'; isMaintenancePinned?: boolean };
 
 export type SessionsListProps<T extends SessionsListItem = SessionsListItem> = {
   sessions: T[];
@@ -122,6 +123,9 @@ export function SessionsList<T extends SessionsListItem>({
                       {session.prompt}
                     </CardTitle>
                     {badge}
+                    {session.chatKind === 'maintenance' && (
+                      <MaintenanceBadge pinned={session.isMaintenancePinned} />
+                    )}
                   </div>
                   {session.repository && (
                     <CardDescription className="mt-1 flex items-center gap-2">

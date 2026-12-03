@@ -8,6 +8,7 @@ import { createMaintenanceExecution } from './maintenance-execution.js';
 import { createMaintenanceRebase } from './maintenance-rebase.js';
 import { git as runGit } from '../utils.js';
 import {
+  MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
   MAINTENANCE_PUBLICATION_EVENT,
   type MaintenanceChat,
   type MaintenanceOutcome,
@@ -108,8 +109,8 @@ afterEach(async () => {
 });
 
 describe('connected maintenance turn behavior', () => {
-  it.each(['stop', 'failure', 'completion', 'release', 'shutdown'] as const)(
-    'allows an independent user sibling and cleans the owned rebase on %s',
+  it.each(['stop', 'failure', 'completion', 'release', 'shutdown', 'stale_head'] as const)(
+    'protects stale prompts and sibling edits: %s',
     async terminalPath => {
       const value = await fixture();
       const prompts: string[] = [];
@@ -117,13 +118,18 @@ describe('connected maintenance turn behavior', () => {
       let autoCommits = 0;
       const interruptStarted = Promise.withResolvers<void>();
       const interruptReleased = Promise.withResolvers<void>();
+      let interrupts = 0;
+      const logs: string[] = [];
       const client = {
         submit: async (input: { sessionId: string }) => {
           prompts.push(input.sessionId);
         },
         interrupt: async () => {
           interruptStarted.resolve();
-          if (terminalPath === 'stop') await interruptReleased.promise;
+          if (terminalPath === 'stop' && ++interrupts === 1) {
+            await interruptReleased.promise;
+            return false;
+          }
           return true;
         },
       } as unknown as Harness;
@@ -147,6 +153,7 @@ describe('connected maintenance turn behavior', () => {
         emit: frame => {
           frames.push(frame);
         },
+        log: message => logs.push(message),
         runAutoCommit: async () => {
           autoCommits += 1;
           throw new Error('Must not auto-commit maintenance');
@@ -157,7 +164,7 @@ describe('connected maintenance turn behavior', () => {
         kiloSessionId: 'ses_maintenance',
         directory: value.checkout,
         attemptId: 'route_attempt',
-        maintenance: value.chat,
+        maintenance: { ...value.chat, initialMessageId: 'msg_maintenance' },
       };
       const waitUntil = async (predicate: () => boolean) => {
         const deadline = Date.now() + 5000;
@@ -165,6 +172,12 @@ describe('connected maintenance turn behavior', () => {
         expect(predicate()).toBe(true);
       };
       try {
+        if (terminalPath === 'stale_head') {
+          await writeFile(path.join(value.seed, 'advanced.txt'), 'New remote work\n');
+          git(value.seed, 'add', 'advanced.txt');
+          git(value.seed, 'commit', '-m', 'advance remote after assessment');
+          git(value.seed, 'push', 'origin', 'feature/fix');
+        }
         turns.registerRoute(spec);
         turns.submit(spec.sessionId, {
           messageId: 'msg_maintenance',
@@ -172,6 +185,15 @@ describe('connected maintenance turn behavior', () => {
           agent: { mode: 'code', model: 'test/model' },
           finalization: { autoCommit: true },
         });
+        if (terminalPath === 'stale_head') {
+          await waitUntil(() => frames.some(frame => frame.type === 'session.outcome'));
+          expect(prompts).toEqual([]);
+          expect(frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
+            status: 'failed',
+            reason: MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+          });
+          return;
+        }
         await waitUntil(() => prompts.includes(spec.kiloSessionId));
         turns.observeKiloEvent({
           type: MAINTENANCE_PUBLICATION_EVENT,
@@ -205,6 +227,8 @@ describe('connected maintenance turn behavior', () => {
         const conflict = await startConflict(value);
         await writeFile(conflict.marker, attemptId);
         await writeFile(path.join(value.checkout, 'user-unfinished.txt'), 'user work\n');
+        await writeFile(path.join(value.checkout, 'conflict.txt'), 'sibling tracked edit\n');
+        const index = git(value.checkout, 'ls-files', '-u');
         turns.observeActivity({
           nativeRuntimeId: 'rt',
           activity: {
@@ -225,6 +249,9 @@ describe('connected maintenance turn behavior', () => {
               finalization: { autoCommit: true },
             });
             interruptReleased.resolve();
+            await waitUntil(() => logs.includes('pr_maintenance_native_stop_unconfirmed'));
+            expect(frames.some(frame => frame.type === 'session.outcome')).toBe(false);
+            turns.abort(spec.sessionId);
           } else
             turns.observeKiloEvent({
               type: terminalPath === 'completion' ? 'session.turn.close' : 'session.error',
@@ -241,7 +268,11 @@ describe('connected maintenance turn behavior', () => {
             )
           );
         }
-        expect(git(value.checkout, 'branch', '--show-current')).toBe('feature/fix');
+        expect(git(value.checkout, 'branch', '--show-current')).toBe('');
+        expect(git(value.checkout, 'ls-files', '-u')).toBe(index);
+        expect(await readFile(path.join(value.checkout, 'conflict.txt'), 'utf8')).toBe(
+          'sibling tracked edit\n'
+        );
         expect(await readFile(path.join(value.checkout, 'user-unfinished.txt'), 'utf8')).toBe(
           'user work\n'
         );
@@ -364,6 +395,7 @@ describe('maintenance Git evidence and rebase ownership', () => {
     const value = await conflictingRebase();
     await writeFile(value.marker, watchId);
     await writeFile(path.join(value.checkout, 'user-unfinished.txt'), 'preserve\n');
+    await writeFile(path.join(value.checkout, 'conflict.txt'), 'preserve tracked change\n');
     const commands = createMaintenanceGit({ directory: value.checkout, env });
     await createMaintenanceRebase({ ...value.chat, recoverableAttemptIds: [] }, commands).recover();
     expect(git(value.checkout, 'branch', '--show-current')).toBe('');
@@ -371,7 +403,10 @@ describe('maintenance Git evidence and rebase ownership', () => {
       { ...value.chat, recoverableAttemptIds: [watchId] },
       commands
     ).recover();
-    expect(git(value.checkout, 'branch', '--show-current')).toBe('feature/fix');
+    expect(git(value.checkout, 'branch', '--show-current')).toBe('');
+    expect(await readFile(path.join(value.checkout, 'conflict.txt'), 'utf8')).toBe(
+      'preserve tracked change\n'
+    );
     expect(await readFile(path.join(value.checkout, 'user-unfinished.txt'), 'utf8')).toBe(
       'preserve\n'
     );
@@ -547,15 +582,18 @@ describe('maintenance Git evidence and rebase ownership', () => {
     );
   });
 
-  it('aborts an owned unfinished rebase and preserves unrelated user files', async () => {
+  it('quits an owned unfinished rebase without rewriting HEAD, index or worktree', async () => {
     const value = await conflictingRebase();
     await writeFile(value.marker, attemptId);
     await writeFile(path.join(value.checkout, 'user-unfinished.txt'), 'leave me\n');
+    const head = git(value.checkout, 'rev-parse', 'HEAD');
+    const index = git(value.checkout, 'ls-files', '-u');
     expect(
-      await createMaintenanceGit({ directory: value.checkout, env }).abortOwnedRebase(attemptId)
-    ).toBe('aborted');
-    expect(git(value.checkout, 'branch', '--show-current')).toBe('feature/fix');
-    expect(git(value.checkout, 'rev-parse', 'HEAD')).toBe(value.chat.publication.observedHeadSha);
+      await createMaintenanceGit({ directory: value.checkout, env }).quitOwnedRebase(attemptId)
+    ).toBe('quit');
+    expect(git(value.checkout, 'branch', '--show-current')).toBe('');
+    expect(git(value.checkout, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(value.checkout, 'ls-files', '-u')).toBe(index);
     expect(await readFile(path.join(value.checkout, 'user-unfinished.txt'), 'utf8')).toBe(
       'leave me\n'
     );
@@ -566,16 +604,16 @@ describe('maintenance Git evidence and rebase ownership', () => {
       )
     ).toBe(false);
     expect(
-      await createMaintenanceGit({ directory: value.checkout, env }).abortOwnedRebase(attemptId)
+      await createMaintenanceGit({ directory: value.checkout, env }).quitOwnedRebase(attemptId)
     ).toBe('not_owned');
   });
 
   it('never aborts a user or another attempt rebase', async () => {
     const value = await conflictingRebase();
     const commands = createMaintenanceGit({ directory: value.checkout, env });
-    expect(await commands.abortOwnedRebase(attemptId)).toBe('not_owned');
+    expect(await commands.quitOwnedRebase(attemptId)).toBe('not_owned');
     await writeFile(value.marker, watchId);
-    expect(await commands.abortOwnedRebase(attemptId)).toBe('not_owned');
+    expect(await commands.quitOwnedRebase(attemptId)).toBe('not_owned');
     expect(git(value.checkout, 'branch', '--show-current')).toBe('');
     expect(await readFile(value.marker, 'utf8')).toBe(watchId);
   });
@@ -599,7 +637,7 @@ describe('maintenance Git evidence and rebase ownership', () => {
     expect(await commands.observe(value.chat.publication)).toBe(
       value.chat.publication.observedHeadSha
     );
-    expect(await commands.abortOwnedRebase(attemptId)).toBe('cleared');
+    expect(await commands.quitOwnedRebase(attemptId)).toBe('cleared');
   });
 });
 

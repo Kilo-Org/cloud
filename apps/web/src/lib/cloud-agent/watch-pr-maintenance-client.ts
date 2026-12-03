@@ -1,8 +1,10 @@
 import 'server-only';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE } from '@kilocode/sts-contracts';
+import { cloudAgentInternalAuth } from '@/lib/cloud-agent-next/sender-auth';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { RuntimeTokens } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   watchPrMaintenanceResultSchema,
@@ -56,11 +58,11 @@ async function call<T>(
   timeoutMs = 25_000
 ): Promise<T> {
   const baseUrl = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
-  const secret = baseUrl ? await readInternalApiSecret() : '';
-  if (!baseUrl || !secret) throw new Error('Maintenance runtime is not configured');
+  if (!baseUrl) throw new Error('Maintenance runtime is not configured');
+  const auth = await cloudAgentInternalAuth(baseUrl, STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE, true);
   const response = await fetch(new URL(`/internal/pr-maintenance/${operation}`, baseUrl), {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-internal-api-key': secret },
+    ...auth,
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -163,5 +165,8 @@ export function stopMaintenanceChat(
       attemptId: input.attemptId,
     },
     maintenanceStatusSchema.nullable()
-  );
+  ).catch(error => {
+    warnExceptInTest('pr_maintenance_stop_delivery_retry');
+    throw error;
+  });
 }

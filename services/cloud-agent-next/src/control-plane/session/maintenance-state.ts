@@ -194,7 +194,7 @@ export async function readMaintenanceAttemptResult(
     outcome =>
       outcome.publication.status === 'published' &&
       (workspace?.status === 'observed'
-        ? !workspace.dirty &&
+        ? (outcome.messageId === latestId || !workspace.dirty) &&
           outcome.publication.pushedHeadSha === workspace.headSha &&
           outcome.publication.remoteHeadSha === workspace.remoteHeadSha &&
           Date.parse(workspace.verifiedAt) >= Date.parse(outcome.publication.verifiedAt)

@@ -210,6 +210,8 @@ export function SessionsPageContent() {
     created_on_platform: string;
     cloud_agent_session_id: string | null;
     cloud_agent_worktree_id: string | null;
+    chat_kind: 'user' | 'maintenance';
+    is_maintenance_pinned: boolean;
   }): SessionWithSource => {
     const repository = extractRepoFromGitUrl(session.git_url) ?? null;
     const prompt = session.title || 'Untitled';
@@ -219,6 +221,8 @@ export function SessionsPageContent() {
       createdOnPlatform: session.created_on_platform,
       cloudAgentSessionId: session.cloud_agent_session_id,
       worktreeId: session.cloud_agent_worktree_id,
+      chatKind: session.chat_kind,
+      isMaintenancePinned: session.is_maintenance_pinned,
       prompt,
       repository,
       sessionId: session.session_id,

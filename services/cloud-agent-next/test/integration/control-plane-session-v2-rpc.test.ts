@@ -1128,6 +1128,53 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     });
   });
 
+  it('retries a maintenance chat Stop until its outcome arrives without cancelling sibling preparation', async () => {
+    const { stub, peer, sessionId, sessionMetadata, sandboxSelection } =
+      await setupGeneratedTitleSession();
+    const identity = {
+      watchId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      messageId: messageId(),
+    };
+    sessionMetadata.chat = {
+      kind: 'maintenance',
+      watchId: identity.watchId,
+      attemptId: identity.attemptId,
+      initialMessageId: identity.messageId,
+      publication: {
+        repoUrl: 'https://github.com/example/widgets',
+        headRef: 'feature',
+        baseRef: 'main',
+        observedHeadSha: 'a'.repeat(40),
+        baseSha: 'b'.repeat(40),
+      },
+    };
+    peer.prepareView = peer.view('ready');
+    await stub.createSessionWithInitialAdmission({
+      metadata: sessionMetadata,
+      sandboxSelection,
+      message: promptPayload(identity.messageId),
+    });
+    peer.workspacePreparing = true;
+    expect(await stub.stop()).toEqual({ state: 'workspace-stop-retry' });
+    expect(await stub.stopMaintenanceBeforeRegistration(identity)).toEqual({
+      stopped: true,
+      retry: true,
+    });
+    expect(peer.abortCalls).toEqual([sessionId, sessionId]);
+    expect(peer.cancelWorkspaceCalls).toEqual([]);
+    expect(peer.workspacePreparing).toBe(true);
+    expect(await stub.getMessageResult(identity.messageId)).toMatchObject({
+      result: { status: 'running' },
+    });
+    await stub.onOutcome({ sessionId, status: 'cancelled', lastMessageId: identity.messageId });
+    expect(await stub.stopMaintenanceBeforeRegistration(identity)).toEqual({ stopped: true });
+    expect(await stub.getMessageResult(identity.messageId)).toMatchObject({
+      result: { status: 'interrupted' },
+    });
+    expect(peer.abortCalls).toEqual([sessionId, sessionId]);
+  });
+
   it('retains wrapper Git evidence by exact message and never applies it to a continuation', async () => {
     const { stub, peer, sessionId, sessionMetadata, sandboxSelection } =
       await setupGeneratedTitleSession();

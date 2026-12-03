@@ -12,6 +12,7 @@ import {
   type CloudAgentPrMaintenanceAttempt,
 } from '@kilocode/db/schema';
 import {
+  MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
   watchPrMaintenancePolicySchema,
   watchPrPolicyV1Schema,
   type WatchPrMaintenanceResult,
@@ -565,6 +566,36 @@ it.each([
     lifecycle_reason: 'remote_head_changed_reassessing',
   });
   expect(Date.parse(current?.next_run_at ?? '')).toBeGreaterThan(Date.now());
+});
+
+it('invalidates assessment when the wrapper refuses the stale first prompt', async () => {
+  await dispatchDue();
+  const attempt = await currentAttempt();
+  jest.mocked(maintenanceChatStatus).mockResolvedValue(
+    status({
+      message: {
+        messageId: attempt.message_id,
+        status: 'failed',
+        failureCode: MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+      },
+    })
+  );
+  await dispatchDue();
+  expect(await currentAttempt()).toMatchObject({
+    status: 'failed',
+    reason: MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  });
+  expect(
+    await db.query.cloud_agent_pr_watches.findFirst({
+      where: eq(cloud_agent_pr_watches.id, watch.id),
+    })
+  ).toMatchObject({
+    status: 'watching',
+    last_assessed_at: null,
+    lifecycle_reason: 'remote_head_changed_reassessing',
+  });
+  expect(startMaintenanceChat).toHaveBeenCalledTimes(1);
+  expect(scheduleWatchPr).toHaveBeenCalled();
 });
 
 it('clears an existing observation-only timer without re-arming it on later dispatch ticks', async () => {

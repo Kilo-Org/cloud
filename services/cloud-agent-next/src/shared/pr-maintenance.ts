@@ -11,6 +11,10 @@ export {
   watchPrPublicationEvidenceSchema,
   watchPrOwnedRebaseEvidenceSchema,
 };
+export {
+  MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH,
+} from './pr-maintenance-contracts.js';
 export type {
   WatchPrMaintenanceResult,
   WatchPrPublicationEvidence,
@@ -32,6 +36,7 @@ export const maintenanceChatSchema = z
     kind: z.literal('maintenance'),
     watchId: z.uuid(),
     attemptId: z.uuid(),
+    initialMessageId: z.string().min(1).max(128).optional(),
     publication: maintenancePublicationTargetSchema,
     allowRebase: z.boolean().optional(),
     parentCommitSha: repository.shape.parentCommitSha.optional(),

@@ -6,6 +6,7 @@ import {
   STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ,
   STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ,
   STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
+  STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE,
   STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
 } from '@kilocode/sts-contracts';
 import {
@@ -38,7 +39,7 @@ import type { Env } from './types.js';
  * derived from the request.
  */
 type InternalRouteContract = ServiceContract & {
-  family: 'byoc' | 'code-review' | 'containers' | 'streams' | 'widgets';
+  family: 'byoc' | 'code-review' | 'containers' | 'pr-maintenance' | 'streams' | 'widgets';
   label: string;
 };
 
@@ -47,6 +48,12 @@ type InternalRouteContract = ServiceContract & {
  * `web` calls these routes today, so only `web` is admitted.
  */
 export const INTERNAL_ROUTES = {
+  prMaintenance: {
+    scope: STS_CLOUD_AGENT_NEXT_PR_MAINTENANCE.scope,
+    workloads: ['web'],
+    family: 'pr-maintenance',
+    label: 'pr_maintenance_manage',
+  },
   /** `GET /internal/code-review/billing/:type/:id` */
   codeReviewBillingRead: {
     scope: STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ.scope,

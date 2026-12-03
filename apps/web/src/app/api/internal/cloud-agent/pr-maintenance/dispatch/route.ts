@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { after } from 'next/server';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { authorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import { dispatchWatchPrMaintenance } from '@/lib/cloud-agent/watch-pr-maintenance';
 import { enablePullRequestAutoFixWorkspaces } from '@/lib/cloud-agent/pr-auto-fix';
 
@@ -14,8 +14,12 @@ const inputSchema = z
   .strict();
 
 export async function POST(request: Request) {
-  const denied = await authorizeInternalApiRequest(request, 'cloud-agent-pr-maintenance-dispatch');
-  if (denied) return denied;
+  const auth = await authorizeInternalRouteRequest(
+    request,
+    'pr_maintenance_dispatch',
+    'cloud-agent-pr-maintenance-dispatch'
+  );
+  if (auth instanceof Response) return auth;
   let body: unknown;
   try {
     body = await request.json();

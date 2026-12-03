@@ -19,19 +19,12 @@ import {
 } from './contracts.js';
 import { maintenanceContext, startMaintenanceChat } from './start.js';
 import { scheduleMaintenance } from './scheduling.js';
-import { checkInternalApiKey } from '../internal-service-auth.js';
-import { requestContext } from '../request-context.js';
+import { requireInternalApi } from '../internal-route-auth.js';
 
 export function registerMaintenanceRoutes(app: Hono<HonoContext>) {
   app.post('/internal/pr-maintenance/:action', async (c: Context<HonoContext>) => {
-    const key = await checkInternalApiKey(
-      c.req.header('x-internal-api-key'),
-      c.env,
-      requestContext(c)
-    );
-    if (key === 'unconfigured')
-      return c.json({ error: 'maintenance_authentication_unavailable' }, 503);
-    if (key === 'mismatch') return c.json({ error: 'Unauthorized' }, 401);
+    const denied = await requireInternalApi(c, 'prMaintenance');
+    if (denied) return denied;
     const body = await readBoundedBody(c.req.raw, 1_500_000);
     if (body === null) return c.json({ error: 'maintenance_request_too_large' }, 413);
     let input: unknown;
@@ -100,11 +93,12 @@ export function registerMaintenanceRoutes(app: Hono<HonoContext>) {
               attemptId: parsed.data.attemptId,
               messageId,
             };
-            await withDORetry(
+            const stopped = await withDORetry(
               () => getSandboxSessionStub(c.env, userId, cloudAgentSessionId),
               stub => stub.stopMaintenanceBeforeRegistration(identity),
               'stopMaintenanceBeforeRegistration'
             );
+            if (stopped.retry) return c.json({ error: 'workspace_stop_retry' }, 503);
             return c.json(
               await withDORetry(
                 () => getSandboxSessionStub(c.env, userId, cloudAgentSessionId),

@@ -60,7 +60,7 @@ export function createMaintenanceGit(options: MaintenanceGitOptions) {
       .toLowerCase();
     if (canonical !== repoUrl) throw new Error('maintenance_remote_identity_changed');
   }
-  async function abortOwnedRebase(attemptId: string): Promise<'not_owned' | 'cleared' | 'aborted'> {
+  async function quitOwnedRebase(attemptId: string): Promise<'not_owned' | 'cleared' | 'quit'> {
     const marker = await gitPath('kilo-maintenance-rebase');
     let owner: string;
     try {
@@ -78,12 +78,13 @@ export function createMaintenanceGit(options: MaintenanceGitOptions) {
       if (exists) rebasing = true;
     }
     if (rebasing) {
-      const result = await exec(['rebase', '--abort']);
+      const result = await exec(['rebase', '--quit']);
       if (result.exitCode !== 0 || result.terminationReason)
-        throw new Error('maintenance_rebase_abort_failed');
+        throw new Error('maintenance_rebase_quit_failed');
+      console.warn(JSON.stringify({ event: 'maintenance_rebase_quit_checkout_preserved' }));
     }
     if ((await readFile(marker, 'utf8').catch(() => '')).trim() === attemptId) await unlink(marker);
-    return rebasing ? 'aborted' : 'cleared';
+    return rebasing ? 'quit' : 'cleared';
   }
   async function observe(target: MaintenanceChat['publication'], signal?: AbortSignal) {
     await validateRemote(target.repoUrl, signal);
@@ -201,7 +202,7 @@ export function createMaintenanceGit(options: MaintenanceGitOptions) {
     observe,
     snapshot,
     publish,
-    abortOwnedRebase,
+    quitOwnedRebase,
   };
 }
 

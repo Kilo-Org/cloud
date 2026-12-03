@@ -49,7 +49,12 @@ const emptyStatus = {
   result: null,
   publication: null,
 };
-function request(action: string, body: unknown, key = env.INTERNAL_API_SECRET) {
+function request(
+  action: string,
+  body: unknown,
+  key = env.INTERNAL_API_SECRET,
+  bindings: Env = env
+) {
   const app = new Hono<HonoContext>();
   registerMaintenanceRoutes(app);
   return app.request(
@@ -62,7 +67,7 @@ function request(action: string, body: unknown, key = env.INTERNAL_API_SECRET) {
       },
       body: JSON.stringify(body),
     },
-    env
+    bindings
   );
 }
 beforeEach(() => {
@@ -70,6 +75,15 @@ beforeEach(() => {
 });
 
 describe('internal maintenance routes', () => {
+  it('rejects a valid legacy key in production before invoking maintenance', async () => {
+    const response = await request('status', owner, env.INTERNAL_API_SECRET, {
+      ...env,
+      ENVIRONMENT: 'production',
+      STS_ENVIRONMENT: 'production',
+    });
+    expect(response.status).toBe(401);
+    expect(mocks.status).not.toHaveBeenCalled();
+  });
   it('authenticates before reading or dispatching maintenance work', async () => {
     expect((await request('status', owner, 'wrong-key')).status).toBe(401);
     expect(mocks.status).not.toHaveBeenCalled();
@@ -97,6 +111,18 @@ describe('internal maintenance routes', () => {
       ...identity,
       messageId: owner.messageId,
     });
+  });
+
+  it('returns a retryable failure for an unconfirmed bound Stop', async () => {
+    mocks.stopBeforeRegistration.mockResolvedValue({ stopped: true, retry: true });
+    const response = await request('stop', {
+      ...owner,
+      watchId: '22222222-2222-4222-8222-222222222222',
+      attemptId: '33333333-3333-4333-8333-333333333333',
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'workspace_stop_retry' });
+    expect(mocks.status).not.toHaveBeenCalled();
   });
 
   it('returns the durable stop marker after stopping a waiting maintenance chat', async () => {

@@ -185,6 +185,27 @@ describe('bounded maintenance attempt results', () => {
     });
   });
 
+  it('retains same-message publication when a tracked edit leaves both published SHAs unchanged', async () => {
+    const { storage } = fixture();
+    const messages = [{ messageId: 'first' }];
+    await retainMaintenanceOutcome(
+      storage,
+      metadata,
+      'first',
+      outcome('first', {
+        publication,
+        result,
+        workspace: { ...workspace, dirty: true },
+      }),
+      messages
+    );
+    expect(await readMaintenanceAttemptResult(storage, messages)).toMatchObject({
+      publication,
+      result,
+      publicationMessageId: 'first',
+    });
+  });
+
   it('does not let a no-change result hide later unpublished work without an earlier push', async () => {
     const { storage } = fixture();
     const messages = [{ messageId: 'first' }, { messageId: 'followup' }];

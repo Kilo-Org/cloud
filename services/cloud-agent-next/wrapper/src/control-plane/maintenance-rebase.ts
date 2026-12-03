@@ -56,7 +56,7 @@ export function createMaintenanceRebase(chat: MaintenanceChat, git: MaintenanceG
     const current = await owner();
     if (!current) return;
     if (current !== chat.attemptId && !chat.recoverableAttemptIds?.includes(current)) return;
-    await git.abortOwnedRebase(current);
+    await git.quitOwnedRebase(current);
     await unlink(await git.gitPath('kilo-maintenance-rebase-state')).catch(() => undefined);
   }
   async function finishRebase(state: z.infer<typeof rebaseStateSchema>) {

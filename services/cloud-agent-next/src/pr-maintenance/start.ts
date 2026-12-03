@@ -74,6 +74,7 @@ export async function startMaintenanceChat(env: Env, input: MaintenanceStart) {
         kind: 'maintenance',
         watchId: input.watchId,
         attemptId: input.attemptId,
+        initialMessageId: input.messageId,
         publication: input.publication,
         allowRebase: input.allowRebase ?? false,
         parentCommitSha: input.parentCommitSha ?? null,

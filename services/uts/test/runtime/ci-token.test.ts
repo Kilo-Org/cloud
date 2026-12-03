@@ -613,7 +613,11 @@ describe('Gateway CI inference', () => {
         `Bearer ${token}`,
         verifier,
         { waitUntil: promise => background.push(promise) },
-        ci && { ci: true, payer: ci.payer, requestedOrganizationId: ci.requestedOrganizationId ?? null }
+        ci && {
+          ci: true,
+          payer: ci.payer,
+          requestedOrganizationId: ci.requestedOrganizationId ?? null,
+        }
       );
       await Promise.all(background);
       return result;

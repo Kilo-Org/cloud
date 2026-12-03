@@ -94,7 +94,9 @@ describe('delivery grant liveness', () => {
     expect(requests).toEqual([]);
   });
 
-  it.each<[string, { workerEnv?: string; issued?: boolean; answer: (pairs: GrantPair[]) => Response }]>([
+  it.each<
+    [string, { workerEnv?: string; issued?: boolean; answer: (pairs: GrantPair[]) => Response }]
+  >([
     ['staging, which asks nowhere', { workerEnv: 'staging', answer: liveOnly }],
     ['STS refused', { issued: false, answer: liveOnly }],
     ['a 503', { answer: () => new Response(null, { status: 503 }) }],

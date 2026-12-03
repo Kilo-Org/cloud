@@ -5,7 +5,11 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
-import { KILO_WEB_CLIENT_ID, PERSONAL_RUNTIME_CONTROL_SCOPES, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_CLIENT_ID,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -49,20 +53,29 @@ export async function POST(request: Request): Promise<Response> {
   const currentVerifier = balanceVerifier();
   if (!currentVerifier) return status(503);
   const { operation, sessionId } = parsed.data;
-  const result = await currentVerifier.verify(authorization, {
-    issuer: 'uts',
-    scope: PERSONAL_RUNTIME_CONTROL_SCOPES[operation],
-    requiresSession: true,
-  }, { waitUntil });
+  const result = await currentVerifier.verify(
+    authorization,
+    {
+      issuer: 'uts',
+      scope: PERSONAL_RUNTIME_CONTROL_SCOPES[operation],
+      requiresSession: true,
+    },
+    { waitUntil }
+  );
   if (!result.ok) return status(result.status, result.headers);
   if (result.credential !== 'access_token' || result.caller.kind !== 'user') return status(401);
   const { caller, claims } = result;
   if (
-    caller.clientId !== KILO_WEB_CLIENT_ID || caller.org !== null || caller.actor !== null ||
-    claims.req !== undefined || claims.bot_user !== undefined || claims.cloud_session !== sessionId ||
+    caller.clientId !== KILO_WEB_CLIENT_ID ||
+    caller.org !== null ||
+    caller.actor !== null ||
+    claims.req !== undefined ||
+    claims.bot_user !== undefined ||
+    claims.cloud_session !== sessionId ||
     !claims.amr?.some(method => method !== 'legacy_session') ||
     request.headers.has('x-kilocode-organizationid')
-  ) return status(403);
+  )
+    return status(403);
   const user = await findUserById(caller.subject);
   if (!user || user.blocked_at || user.blocked_reason) return status(401);
   const session = await queryPersonalRuntimeControlTarget(db, user.id, sessionId);

@@ -1411,6 +1411,7 @@ describe('personal runtime control mint', () => {
         ...(await assertionFields(`${ISSUER}${path}`)),
         session_handle: randomCredential(),
         scope,
+        include_session_deadline: 'true',
         resource,
         ...(cloudSession === undefined ? {} : { cloud_session: cloudSession }),
       }),
@@ -1424,7 +1425,12 @@ describe('personal runtime control mint', () => {
     expect(response.status).toBe(200);
     const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
     const claims = decodeJwt(access_token);
-    expect(claims).toMatchObject({ cloud_session: target, scope, sid: SESSION_ID, aud: 'cloud-agent-next' });
+    expect(claims).toMatchObject({
+      cloud_session: target,
+      scope,
+      sid: SESSION_ID,
+      aud: 'cloud-agent-next',
+    });
     expect(Number(claims.exp) - Number(claims.iat)).toBe(60);
   });
 

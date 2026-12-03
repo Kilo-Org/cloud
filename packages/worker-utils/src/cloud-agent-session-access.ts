@@ -124,14 +124,16 @@ export async function queryPersonalRuntimeControlTarget(
       cloud_agent_worktrees,
       eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id)
     )
-    .where(and(
-      eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-      eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
-      isNull(cli_sessions_v2.organization_id),
-      eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
-      isNull(cloud_agent_worktrees.organization_id),
-      isNull(cloud_agent_worktrees.deletion_started_at)
-    ))
+    .where(
+      and(
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
+        isNull(cli_sessions_v2.organization_id),
+        eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+        isNull(cloud_agent_worktrees.organization_id),
+        isNull(cloud_agent_worktrees.deletion_started_at)
+      )
+    )
     .limit(1);
   return target ?? null;
 }

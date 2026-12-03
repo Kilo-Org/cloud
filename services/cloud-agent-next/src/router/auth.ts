@@ -57,7 +57,10 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.personalRuntimeControl) {
       const validatedSessionAccess = await validatePersonalRuntimeControl(
-        ctx.env, ctx.personalRuntimeControl, path, await getRawInput()
+        ctx.env,
+        ctx.personalRuntimeControl,
+        path,
+        await getRawInput()
       );
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }
@@ -109,7 +112,10 @@ function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions' | 'g
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.personalRuntimeControl) {
       const validatedSessionAccess = await validatePersonalRuntimeControl(
-        ctx.env, ctx.personalRuntimeControl, path, await getRawInput()
+        ctx.env,
+        ctx.personalRuntimeControl,
+        path,
+        await getRawInput()
       );
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }

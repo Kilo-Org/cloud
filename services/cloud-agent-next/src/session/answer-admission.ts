@@ -13,7 +13,10 @@
  */
 import type { BalanceOnlyResult } from '../balance-validation.js';
 import { validateUtsWriteAdmission } from '../uts-write-admission.js';
-import { validatePersonalRuntimeControlBalance, type PersonalRuntimeControlAuthority } from '../personal-runtime-control.js';
+import {
+  validatePersonalRuntimeControlBalance,
+  type PersonalRuntimeControlAuthority,
+} from '../personal-runtime-control.js';
 import {
   defaultValidatePromptBalance,
   type PromptBalanceParams,
@@ -101,7 +104,8 @@ export async function answerWithAdmission(params: {
   const { authToken, utsWriteBearer, resolvedPayer, personalRuntimeControl } = params;
   if (personalRuntimeControl) {
     const balance = await validatePersonalRuntimeControlBalance(params.env, personalRuntimeControl);
-    if (!balance.success) return { outcome: 'balance', status: balance.status, message: balance.message };
+    if (!balance.success)
+      return { outcome: 'balance', status: balance.status, message: balance.message };
   } else if (utsWriteBearer && resolvedPayer) {
     const admission = await validateUtsWriteAdmission({
       env: params.env,
@@ -148,7 +152,9 @@ export async function answerWithAdmission(params: {
       executionCtx: params.ctx,
       userId: params.userId,
       authToken,
-      ...((utsWriteBearer !== undefined || personalRuntimeControl !== undefined) && { utsWrite: true }),
+      ...((utsWriteBearer !== undefined || personalRuntimeControl !== undefined) && {
+        utsWrite: true,
+      }),
     },
     'kilo.answer',
     () =>

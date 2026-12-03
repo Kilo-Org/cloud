@@ -25,7 +25,10 @@ import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
-import { admitPersonalRuntimeControl } from '../personal-runtime-control.js';
+import {
+  admitPersonalRuntimeControl,
+  personalRuntimeControlRoutes,
+} from '../personal-runtime-control.js';
 
 /** The organization a request names, the same header the Web API reads. */
 const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
@@ -211,6 +214,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
+  }
+  if (env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true') {
+    Object.assign(routes, personalRuntimeControlRoutes);
   }
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }

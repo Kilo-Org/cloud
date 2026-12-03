@@ -61,8 +61,10 @@ export const SignableClaimsSchema = z
     bot_user: z.literal(true).optional(),
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
-  .refine(claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
-    'personal runtime controls must name a Cloud Agent session')
+  .refine(
+    claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
+    'personal runtime controls must name a Cloud Agent session'
+  )
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
   .refine(
     claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,

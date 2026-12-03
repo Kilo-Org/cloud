@@ -120,7 +120,10 @@ it('refuses a stale browser binding before minting', async () => {
 
 describe('personal runtime control transport', () => {
   const operation = 'cancelQueuedMessage';
-  const target = { sessionId: 'workspace_11111111-1111-4111-8111-111111111111', messageId: 'msg_000000000001AbCdEfGhIjKlMn' };
+  const target = {
+    sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    messageId: 'msg_000000000001AbCdEfGhIjKlMn',
+  };
   const controlScope = 'cloud-agent-next:queue.cancel';
   const output = z.object({ dropped: z.boolean() });
   const legacy = jest.fn(async () => ({ dropped: false }));
@@ -133,19 +136,26 @@ describe('personal runtime control transport', () => {
   });
 
   afterEach(() => {
-    if (original === undefined) delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+    if (original === undefined)
+      delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
     else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = original;
   });
 
   it('keeps the previous issuer while disabled, without reading browser authority', async () => {
     delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-    await expect(controlPersonalRuntime(ctx, operation, target, output, legacy)).resolves.toEqual({ dropped: false });
+    await expect(controlPersonalRuntime(ctx, operation, target, output, legacy)).resolves.toEqual({
+      dropped: false,
+    });
     expect(legacy).toHaveBeenCalledTimes(1);
     expect(mockReadAuthority).not.toHaveBeenCalled();
   });
 
   it('sends only the exact signed browser credential and target to the Worker', async () => {
-    const token = await tokenWith({ scope: controlScope, cloud_session: target.sessionId, amr: ['passkey'] });
+    const token = await tokenWith({
+      scope: controlScope,
+      cloud_session: target.sessionId,
+      amr: ['passkey'],
+    });
     mockMint.mockResolvedValue({ kind: 'ok', value: token });
     const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       expect(String(url)).toBe('http://localhost:8794/trpc/cancelQueuedMessage');
@@ -156,16 +166,25 @@ describe('personal runtime control transport', () => {
       expect(headers.has('cookie')).toBe(false);
       return Response.json({ result: { data: { dropped: true } } });
     });
-    await expect(controlPersonalRuntime(ctx, operation, target, output, legacy)).resolves.toEqual({ dropped: true });
-    expect(mockMint).toHaveBeenCalledWith(handle, { scope: controlScope, cloudSession: target.sessionId });
+    await expect(controlPersonalRuntime(ctx, operation, target, output, legacy)).resolves.toEqual({
+      dropped: true,
+    });
+    expect(mockMint).toHaveBeenCalledWith(handle, {
+      scope: controlScope,
+      cloudSession: target.sessionId,
+    });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(legacy).not.toHaveBeenCalled();
   });
 
   it('does not downgrade when the issuer is unavailable', async () => {
     mockMint.mockResolvedValue({ kind: 'unavailable' });
-    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected network'));
-    await expect(controlPersonalRuntime(ctx, operation, target, output, legacy)).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected network'));
+    await expect(
+      controlPersonalRuntime(ctx, operation, target, output, legacy)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     expect(fetch).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();
   });

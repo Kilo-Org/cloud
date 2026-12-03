@@ -406,12 +406,15 @@ describe('cloudAgentNextRouter.interruptSession', () => {
         user: { id: 'user-1', is_admin: false } as User,
         headersList: new Headers({ authorization: '' }),
       });
-      await expect(caller.interruptSession({
-        sessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
-      })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      await expect(
+        caller.interruptSession({
+          sessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
+        })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
       expect(mockInterruptSession).toHaveBeenCalledTimes(count);
     } finally {
-      if (before === undefined) delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
+      if (before === undefined)
+        delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
       else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = before;
     }
   });

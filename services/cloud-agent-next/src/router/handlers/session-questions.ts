@@ -121,7 +121,9 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: ctx.personalRuntimeControl ? null : ctx.utsSessionReaderOrganizationId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
@@ -172,7 +174,9 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: ctx.personalRuntimeControl ? null : ctx.utsSessionReaderOrganizationId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
@@ -223,7 +227,9 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: ctx.personalRuntimeControl ? null : ctx.utsSessionReaderOrganizationId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(

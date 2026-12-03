@@ -80,13 +80,27 @@ afterAll(() => {
 describe(`scoped-member mode on ${IMAGE}`, () => {
   it('creates the two roles with sql/setup-scoped-login.sql, never a member of postgres', () => {
     const output = db.psql(
-      ['-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-v', 'block=create', '-At', '-F', '|', '-f', '-'],
+      [
+        '-U',
+        'postgres',
+        '-v',
+        'ON_ERROR_STOP=1',
+        '-v',
+        'block=create',
+        '-At',
+        '-F',
+        '|',
+        '-f',
+        '-',
+      ],
       { MIGRATION_PROXY_DB_PASSWORD: PASSWORD },
       setupScopedLoginSql()
     );
     const lines = output.split('\n').filter(line => line.startsWith('kilo_migration_'));
     expect(lines[0]).toBe('kilo_migration_owner|f|-1|f|f|f|');
-    expect(lines[1]).toMatch(/^kilo_migration_proxy\|f\|2\|t\|f\|f\|\{role=kilo_migration_owner.*\}$/);
+    expect(lines[1]).toMatch(
+      /^kilo_migration_proxy\|f\|2\|t\|f\|f\|\{role=kilo_migration_owner.*\}$/
+    );
     expect(lines[2]).toBe('kilo_migration_owner|kilo_migration_proxy');
     expect(lines).toHaveLength(3);
     expect(output).not.toContain(PASSWORD);
@@ -121,7 +135,10 @@ describe(`scoped-member mode on ${IMAGE}`, () => {
   it('applies as kilo_migration_owner, records the journal, and a retry finds nothing pending', async () => {
     const database = await newDatabase();
     const set = migrationSet([
-      { tag: '0001_widgets', sql: 'CREATE TABLE "widgets" ("id" serial PRIMARY KEY, "x" integer);' },
+      {
+        tag: '0001_widgets',
+        sql: 'CREATE TABLE "widgets" ("id" serial PRIMARY KEY, "x" integer);',
+      },
       { tag: '0002_widgets_x', sql: 'CREATE INDEX "widgets_x_idx" ON "widgets" ("x");' },
     ]);
     const { status } = await apply(applyBody(LOGIN, database, set));
@@ -155,7 +172,11 @@ describe(`scoped-member mode on ${IMAGE}`, () => {
     const database = await newDatabase();
     const bad = migrationSet([
       { tag: '0001_ok', sql: 'CREATE TABLE "ok" ("id" integer);', when: 1_960_000_001_000 },
-      { tag: '0002_foreign', sql: 'ALTER TABLE "not_ours" ADD COLUMN "x" integer;', when: 1_960_000_002_000 },
+      {
+        tag: '0002_foreign',
+        sql: 'ALTER TABLE "not_ours" ADD COLUMN "x" integer;',
+        when: 1_960_000_002_000,
+      },
     ]);
     const failed = await apply(applyBody(LOGIN, database, bad));
     expect(failed.status.failure).toMatchObject({
@@ -165,7 +186,9 @@ describe(`scoped-member mode on ${IMAGE}`, () => {
     });
     expect(failed.status.applied).toEqual([]);
 
-    const good = migrationSet([{ tag: '0001_ok', sql: 'CREATE TABLE "ok" ("id" integer);', when: 1_960_000_001_000 }]);
+    const good = migrationSet([
+      { tag: '0001_ok', sql: 'CREATE TABLE "ok" ("id" integer);', when: 1_960_000_001_000 },
+    ]);
     const retried = await apply(applyBody(LOGIN, database, good));
     expect(retried.status.failure).toBeNull();
     expect(retried.status.applied.map(item => item.tag)).toEqual(['0001_ok']);
@@ -202,7 +225,9 @@ describe(`scoped-member mode on ${IMAGE}`, () => {
 
   it('refuses a wrong password: auth_failed', async () => {
     const database = await newDatabase();
-    const { status } = await apply(applyBody({ ...LOGIN, password: 'wrong-password' }, database, one));
+    const { status } = await apply(
+      applyBody({ ...LOGIN, password: 'wrong-password' }, database, one)
+    );
     expect(status.failure).toMatchObject({ code: 'probe_failed', reason: 'auth_failed' });
   });
 
@@ -219,7 +244,8 @@ describe(`scoped-member mode on ${IMAGE}`, () => {
     expect(await alive(pair.pid)).toBe(false);
 
     const other = await loginSession('psql');
-    const { pid } = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0] ?? {
+    const { pid } = (await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+      .rows[0] ?? {
       pid: 0,
     };
     const next = await apply(applyBody(LOGIN, database, one));

@@ -97,7 +97,6 @@ export const UtsAccessTokenClaimsSchema = z
     org: z.uuid().optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
-    target: UtsProcedureTargetSchema.optional(),
     sid: z.uuid().optional(),
     /** The widget grant's deadline and immutable revision (see `accessTokenClaims`). */
     grant_exp: NumericDateSchema.optional(),

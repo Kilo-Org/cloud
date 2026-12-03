@@ -447,15 +447,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
         family === 'uts' &&
         token !== null
       ) {
-        const claims = readRoutingClaims(token);
-        if (claims?.audience === 'kilo-api') {
+        const routing = readRoutingClaims(token);
+        if (routing?.audienceHint === 'kilo-api') {
           if (c.req.method !== 'GET' || url.searchParams.has('batch')) {
             return buildTrpcErrorResponse(400, 'Expected one query', 'getPendingInteractions');
           }
           const route =
-            claims.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+            routing.claims?.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
               ? 'mobile'
-              : claims.scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+              : routing.claims?.scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
                 ? 'mcp'
                 : null;
           if (route === null || requestOrg === undefined || requestOrg === null) {

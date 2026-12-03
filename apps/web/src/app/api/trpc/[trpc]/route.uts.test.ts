@@ -161,7 +161,6 @@ import { organization_memberships, type User } from '@kilocode/db/schema';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
 import type * as EventService from '@kilocode/event-service';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import {
   directOrganizationMembershipCondition,

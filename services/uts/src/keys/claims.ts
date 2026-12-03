@@ -1,4 +1,5 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
   BotRuntimeClaimFields,
   isPersonalRuntimeControlScope,
   isValidBotRuntimeBinding,
@@ -61,7 +62,6 @@ export const SignableClaimsSchema = z
     org: z.string().min(1).optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
-    target: UtsProcedureTargetSchema.optional(),
     sid: z.string().min(1).optional(),
     /** Home-widget provenance: the grant's deadline and immutable creation time. */
     grant_exp: NumericDateSchema.optional(),
@@ -90,13 +90,20 @@ export const SignableClaimsSchema = z
   .refine(
     claims =>
       claims.target === undefined ||
+      (claims.scope === KILO_API_MCP_CALL_SCOPE &&
+        claims.workflow_grant === undefined &&
+        UtsProcedureTargetSchema.safeParse(claims.target).success &&
+        claims.act !== undefined &&
+        claims.act.act === undefined &&
+        claims.act.sub === claims.req &&
+        claims.exp - claims.iat <= 300) ||
       (claims.workflow_grant === true &&
         claims.sid !== undefined &&
         claims.act !== undefined &&
         claims.act.act === undefined &&
         claims.act.sub === claims.req &&
         claims.exp - claims.iat <= 300),
-    'a bound target requires a short-lived work grant and a single requesting actor'
+    'a bound target requires a short-lived work grant or MCP call and a single requesting actor'
   )
   .refine(
     claims =>

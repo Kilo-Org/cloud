@@ -219,8 +219,18 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     expect(mockedVerifyUser).toHaveBeenCalledWith(expect.anything(), user.id, cloudAgentSessionId);
   });
 
-  it('answers an invalid body with 400 before authentication', async () => {
+  it('answers an unauthenticated invalid body with 401, not 400', async () => {
     const response = await POST(ticketRequest({ cloudAgentSessionId: '' }, null));
+
+    expect(response.status).toBe(401);
+    expect(mockedVerifyUser).not.toHaveBeenCalled();
+  });
+
+  it('answers an authenticated invalid body with 400 before the ownership lookup', async () => {
+    const user = await insertTestUser();
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+
+    const response = await POST(ticketRequest({ cloudAgentSessionId: '' }, token));
 
     expect(response.status).toBe(400);
     expect(mockedVerifyUser).not.toHaveBeenCalled();

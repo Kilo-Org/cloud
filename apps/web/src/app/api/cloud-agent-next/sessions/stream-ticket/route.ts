@@ -59,6 +59,25 @@ function handleTRPCError(error: unknown): NextResponse {
  */
 async function postStreamTicketHandler(request: Request) {
   try {
+    // A personal grant may act for the session's organization: its ownership check also reads
+    // current membership. A signed organization is the only organization context the gate can
+    // verify, and it must equal the ticket's target. Legacy callers keep their own path.
+    const signedOrganizationId = await utsSignedOrganizationId(
+      request.headers.get('authorization')
+    );
+    const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
+      adminOnly: false,
+      requestHeaders: request.headers,
+      uts: {
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
+      },
+    });
+
+    if (authFailedResponse) {
+      return authFailedResponse;
+    }
+
     let body: unknown;
     try {
       body = await request.json();
@@ -78,25 +97,6 @@ async function postStreamTicketHandler(request: Request) {
         },
         { status: 400 }
       );
-    }
-
-    // A personal grant may act for the session's organization: its ownership check also reads
-    // current membership. A signed organization is the only organization context the gate can
-    // verify, and it must equal the ticket's target. Legacy callers keep their own path.
-    const signedOrganizationId = await utsSignedOrganizationId(
-      request.headers.get('authorization')
-    );
-    const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
-      adminOnly: false,
-      requestHeaders: request.headers,
-      uts: {
-        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-        ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
-      },
-    });
-
-    if (authFailedResponse) {
-      return authFailedResponse;
     }
 
     const { cloudAgentSessionId, organizationId } = validation.data;

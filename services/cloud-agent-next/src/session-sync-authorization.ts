@@ -1,7 +1,9 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
+  cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
+  type CloudAgentRunnerAuthorization,
   type CloudAgentSyncAuthorization,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
@@ -22,6 +24,11 @@ const requestSchema = z.strictObject({
     .regex(/^ses_[A-Za-z0-9_-]+$/)
     .max(256)
     .optional(),
+});
+
+const runnerRequestSchema = z.strictObject({
+  handle: requestSchema.shape.handle,
+  originProof: z.string().max(256),
 });
 
 const AUTH_STAGE_SAMPLE_RATE = 0.25;
@@ -68,6 +75,58 @@ function sampleAuthStages() {
 
 /** Binding-only authorization. No human credential or general service secret enters the sandbox. */
 export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
+  async authorizePresenceRunner(input: unknown): Promise<CloudAgentRunnerAuthorization | null> {
+    const deny = (reason: string) => {
+      console.warn({ event: 'session_sync_runner_authorization_denied', reason });
+      return null;
+    };
+    const parsed = runnerRequestSchema.safeParse(input);
+    if (!parsed.success) return deny('invalid_request');
+    const { handle } = parsed.data;
+    const originProof = parseRuntimeProxyOriginProof(parsed.data.originProof);
+    if (!originProof) return deny('invalid_proof');
+    try {
+      return await withTimeout(
+        (async () => {
+          const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
+          if (!claims) return deny('invalid_handle');
+          const credential = await withDORetry(
+            () => getSandboxSessionStub(this.env, claims.userId, claims.sessionId),
+            async stub => await stub.resolvePresenceRunnerGrant(handle, originProof),
+            'authorizeSessionSyncPresenceRunner',
+            {
+              maxAttempts: 3,
+              baseBackoffMs: 100,
+              maxBackoffMs: 500,
+              scope: { deadlineAt: Date.now() + 4_000 },
+            }
+          );
+          if (
+            !credential ||
+            !credential.verifiedAllocationId ||
+            credential.userId !== claims.userId
+          )
+            return deny('grant_not_verified');
+          if (claims.exp * 1000 <= Date.now()) return deny('credential_expired');
+          return cloudAgentRunnerAuthorizationSchema.parse({
+            userID: claims.userId,
+            ...(credential.organizationId ? { organizationID: credential.organizationId } : {}),
+            expiresAt: claims.exp * 1000,
+            instanceID: `hosted-${credential.verifiedAllocationId}`,
+          });
+        })(),
+        4_500,
+        'Cloud Agent runner authorization timed out'
+      );
+    } catch (error) {
+      console.warn({
+        event: 'session_sync_runner_authorization_failed',
+        reason: 'dependency_failure',
+      });
+      throw error;
+    }
+  }
+
   async authorizeUpload(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
     const mark = sampleAuthStages();
     mark?.('start');

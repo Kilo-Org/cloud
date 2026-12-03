@@ -10,6 +10,10 @@
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  CONTROL_WRAPPER_LOG_PATH,
+  SANDBOX_LOG_DIRECTORY,
+} from '../../src/shared/runtime-distribution.js';
 import { streamEventSchema } from '../e2e/client.js';
 import {
   buildRealisticReasoning,
@@ -2331,7 +2335,7 @@ type ProcFixture = {
   bootstrapped?: boolean;
 };
 
-function discoveryFixture(processes: ProcFixture[], log?: string) {
+function discoveryFixture(processes: ProcFixture[], log?: string, currentLog?: string) {
   const requests: URL[] = [];
   const killed: string[] = [];
   const forbiddenReads: string[] = [];
@@ -2378,13 +2382,24 @@ function discoveryFixture(processes: ProcFixture[], log?: string) {
           );
         const environmentEntry = entries.find(item => filename === `/proc/${item.pid}/environ`);
         if (environmentEntry) return `HOME=${environmentEntry.home}\0PATH=/usr/local/bin\0`;
+        if (filename === CONTROL_WRAPPER_LOG_PATH && currentLog !== undefined) return currentLog;
         if (filename === '/tmp/kilocode-control-wrapper.log' && log !== undefined) return log;
         forbiddenReads.push(filename);
         throw new Error('Unexpected filesystem read');
       },
       readdirSync(directory: string): string[] {
         if (directory === '/proc') return entries.map(entry => String(entry.pid));
-        if (directory === '/tmp') return log === undefined ? [] : ['kilocode-control-wrapper.log'];
+        if (directory === SANDBOX_LOG_DIRECTORY) {
+          if (currentLog === undefined) {
+            throw new Error(`ENOENT: no such file or directory, scandir '${directory}'`);
+          }
+          return currentLog === ''
+            ? ['unrelated.log']
+            : ['kilocode-control-wrapper.log', 'unrelated.log'];
+        }
+        if (directory === '/tmp') {
+          return log === undefined ? [] : ['kilocode-control-wrapper.log', 'unrelated.log'];
+        }
         if (directory === '/workspace/worktrees')
           return entries.map(entry => path.basename(entry.directory));
         if (entries.some(entry => directory === `/proc/${entry.pid}/fd`)) return ['3', '4'];
@@ -2484,6 +2499,10 @@ function directoryProcesses(): ProcFixture[] {
   ];
 }
 
+function attachLog(kiloSessionId: string, directory = '/workspace/worktrees/worktree-a'): string {
+  return `snapshot metadata validated status=valid expectedKiloSessionId=${kiloSessionId}\nsession.attach ready directory=${directory}\n`;
+}
+
 describe('per-directory Kilo discovery', () => {
   it('discovers exact roots in distinct PID/cwd listeners without any server log', async () => {
     const fixture = discoveryFixture(directoryProcesses());
@@ -2527,6 +2546,35 @@ describe('per-directory Kilo discovery', () => {
     expect(
       (await findControlPlaneKiloRuntime('ses_sibling', fixture.execute))?.logPath
     ).toBeUndefined();
+  });
+
+  it('prefers the sandbox log directory over the legacy /tmp path and ignores unrelated names', async () => {
+    const fixture = discoveryFixture(directoryProcesses(), undefined, attachLog('ses_a'));
+    expect((await findControlPlaneKiloRuntime('ses_a', fixture.execute))?.logPath).toBe(
+      CONTROL_WRAPPER_LOG_PATH
+    );
+    expect(fixture.forbiddenReads).toEqual([]);
+  });
+
+  it('falls back to the legacy /tmp log when the sandbox log directory is missing', async () => {
+    const fixture = discoveryFixture(directoryProcesses(), attachLog('ses_a'));
+    expect((await findControlPlaneKiloRuntime('ses_a', fixture.execute))?.logPath).toBe(
+      '/tmp/kilocode-control-wrapper.log'
+    );
+    expect(fixture.forbiddenReads).toEqual([]);
+  });
+
+  it('prefers the sandbox log directory when both paths hold the log', async () => {
+    const fixture = discoveryFixture(directoryProcesses(), attachLog('ses_a'), attachLog('ses_a'));
+    expect((await findControlPlaneKiloRuntime('ses_a', fixture.execute))?.logPath).toBe(
+      CONTROL_WRAPPER_LOG_PATH
+    );
+  });
+
+  it('ignores a sandbox log directory that holds only unrelated names', async () => {
+    const fixture = discoveryFixture(directoryProcesses(), undefined, '');
+    expect((await findControlPlaneKiloRuntime('ses_a', fixture.execute))?.logPath).toBeUndefined();
+    expect(fixture.forbiddenReads).toEqual([]);
   });
 
   it.each([

@@ -1642,6 +1642,43 @@ describe('webhook trigger environment selection', () => {
     ).toBe(false);
   });
 
+  it.each(['cloud_agent_chat', 'kiloclaw_chat'] as const)(
+    'rejects skip-if-running on create and update for %s',
+    async targetType => {
+      const target =
+        targetType === 'cloud_agent_chat'
+          ? ({
+              targetType,
+              cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000003',
+            } as const)
+          : { targetType, kiloclawInstanceId: '00000000-0000-4000-8000-000000000004' };
+      const caller = createCaller({ user });
+      await expect(
+        caller.create({
+          triggerId: 'trigger-id',
+          mode: 'code',
+          model: 'model',
+          promptTemplate: 'Run task',
+          ...target,
+          skipIfRunning: true,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('new Cloud Agent run'),
+      });
+      expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+
+      mockSelectWhere.mockResolvedValue([{ ...triggerRow, target_type: targetType }]);
+      await expect(
+        caller.update({ triggerId: 'trigger-id', skipIfRunning: true })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('new Cloud Agent run'),
+      });
+      expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects a configured environment for KiloClaw Chat creates', () => {
     const result = WebhookTriggerCreateInput.safeParse({
       triggerId: 'trigger-id',
@@ -1977,6 +2014,20 @@ describe('scheduled trigger invocation', () => {
 
     await expect(createCaller({ user }).invoke({ triggerId: 'trigger-id' })).rejects.toMatchObject({
       code,
+    });
+  });
+
+  it('reports a run in progress distinctly from an inactive trigger', async () => {
+    mockInvokeWorkerScheduledTrigger.mockResolvedValueOnce({
+      success: false,
+      error: 'Scheduled trigger invocation failed',
+      status: 409,
+      runInProgress: true,
+    });
+
+    await expect(createCaller({ user }).invoke({ triggerId: 'trigger-id' })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'A previous run is still in progress',
     });
   });
 });

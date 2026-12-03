@@ -49,6 +49,24 @@ describe('control diagnostic schema compatibility', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it('accepts only fixed terminal failure fields and valid HTTP status values', () => {
+    const fields = { terminalFailureCode: 'snapshot_failed', statusCode: 503 };
+    expect(createControlDiagnosticRecord('control.terminal', fields, 20)).toEqual({
+      timestamp: 20,
+      event: 'control.terminal',
+      fields,
+    });
+    expect(
+      createControlDiagnosticRecord('control.terminal', { ...fields, sessionId: 'session-1' }, 20)
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord('control.terminal', { ...fields, statusCode: 600 }, 20)
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord('control.terminal', { terminalFailureCode: 'arbitrary' }, 20)
+    ).toBeUndefined();
+  });
+
   it('retains no-progress tool and workload counters without accepting tool content', () => {
     const deadline = createControlDiagnosticRecord(
       'session.execution',

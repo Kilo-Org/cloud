@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
-import { DELIVERY_SCOPE, ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import { mobileUtsProcedureScopes } from './uts-procedures';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -15,15 +15,6 @@ const operationEpoch = z.number().int();
 const requestUrl = z.string();
 const requestBody = z.string().optional();
 const url = '/api/trpc';
-
-const deliveryPaths = {
-  'user.lookupDeliveryRegistrations': true,
-  'user.registerActivityToken': true,
-  'user.unregisterActivityToken': true,
-  'user.getMyPushTokens': true,
-  'user.registerPushToken': true,
-  'user.unregisterPushToken': true,
-} satisfies Readonly<Record<string, true>>;
 
 function scopedBatch(scope: string): TRPCLink<MobileRouter> {
   return httpBatchLink({
@@ -69,22 +60,19 @@ function scopedBatch(scope: string): TRPCLink<MobileRouter> {
 }
 
 export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
-  return splitLink({
-    condition: op => op.path === 'user.getMe' || op.path === 'user.getBalance',
-    true: scopedBatch(PROFILE_SCOPE),
-    false: splitLink({
-      condition: op => op.path === 'organizations.list',
-      true: scopedBatch(ORGANIZATIONS_SCOPE),
-      false: splitLink({
-        condition: op => Object.hasOwn(deliveryPaths, op.path),
-        true: scopedBatch(DELIVERY_SCOPE),
-        false: httpLink({
-          url,
-          headers: () => {
-            throw new MobileUtsError('route_not_available');
-          },
-        }),
-      }),
-    }),
+  let rest: TRPCLink<MobileRouter> = httpLink({
+    url,
+    headers: () => {
+      throw new MobileUtsError('route_not_available');
+    },
   });
+  // Innermost first, so the first table group ends up the outermost split link.
+  for (const [scope, paths] of [...mobileUtsProcedureScopes()].toReversed()) {
+    rest = splitLink({
+      condition: op => paths.has(op.path),
+      true: scopedBatch(scope),
+      false: rest,
+    });
+  }
+  return rest;
 }

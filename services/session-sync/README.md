@@ -238,7 +238,14 @@ CLI v2 in Cloud Agent uses its existing native upload journal. Its opaque runtim
 handle exchanges through the binding-only `SessionSyncAuthorization` entrypoint in
 Cloud Agent. Each upload checks the current runtime grant and owned native session.
 Only registration, batch/blob uploads, and receipt inspection are permitted.
-Transcript/blob downloads, discovery, deletion, tickets, and commands remain denied.
+Transcript/blob downloads, discovery, deletion, relay tickets, and command initiation remain denied.
+A separate binding method permits only presence runner tickets. It requires a live grant and
+verified egress proof for the current sandbox allocation. The ticket expires no later than the
+runtime credential. It cannot open a viewer or controller connection.
+Hosted instances use a server-assigned `hosted-<allocation UUID>` ID for presence and routing.
+The CLI can keep its heartbeat label on its own socket. A reconnect or reauthorization must
+use a ticket for the same allocation. A runner can reply to commands routed to its active
+connection but cannot subscribe to instances or send commands.
 Human/device exchange and its account checks remain unchanged.
 Publish the Cloud Agent authorization entrypoint before deploying the Session Sync
 binding that references it. This requires no PostgreSQL migration.

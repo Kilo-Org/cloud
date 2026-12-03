@@ -2997,20 +2997,6 @@
       "when": 1796320751512,
       "tag": "0427_work_grant_retirement_delivery",
       "breakpoints": true
-    },
-    {
-      "idx": 430,
-      "version": "7",
-      "when": 1796323674390,
-      "tag": "0430_cli_session_ingest_scope_revision",
-      "breakpoints": true
-    },
-    {
-      "idx": 431,
-      "version": "7",
-      "when": 1796323675390,
-      "tag": "0431_cli_session_ingest_scope_revision_trigger",
-      "breakpoints": true
     }
   ]
 }

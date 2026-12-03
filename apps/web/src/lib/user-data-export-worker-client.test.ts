@@ -93,13 +93,13 @@ describe('user data export Worker client', () => {
   });
 
   it.each(['http://127.0.0.1:8787', `${PRODUCTION_ORIGIN}:8443`])(
-    'keeps the legacy secret and the bounded assertion at %s',
+    'keeps the legacy secret and the bounded assertion outside Vercel production at %s',
     async baseUrl => {
       mockWorkerUrl = baseUrl;
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
+        VERCEL_ENV: undefined,
+        VERCEL_TARGET_ENV: undefined,
         USER_DATA_EXPORT_SENDER_AUTH: 'legacy',
       });
       const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
@@ -133,6 +133,31 @@ describe('user data export Worker client', () => {
       expect(mockMint).not.toHaveBeenCalled();
     }
   );
+
+  it('sends only the STS credential in Vercel production even with a legacy switch', async () => {
+    mockWorkerUrl = PRODUCTION_ORIGIN;
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      USER_DATA_EXPORT_SENDER_AUTH: 'legacy',
+    });
+    mockMint.mockResolvedValue({ kind: 'token', token: 'synthetic-service-proof' });
+    const fetchImpl = jest.fn().mockResolvedValue(new Response(null, { status: 202 }));
+    const response = await __test__.postExportWorker(
+      '/internal/exports/dispatch',
+      'user-id',
+      { exportId: 'id' },
+      fetchImpl
+    );
+
+    expect(mockMint).toHaveBeenCalled();
+    const request = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
+    const headers = new Headers(request?.headers);
+    expect(headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toMatch(/^Bearer ./);
+    expect(headers.get('x-internal-api-key')).toBeNull();
+    expect(response?.status).toBe(202);
+  });
 
   it.each([
     ['dispatch', 'development', 'http://127.0.0.1:8787'],

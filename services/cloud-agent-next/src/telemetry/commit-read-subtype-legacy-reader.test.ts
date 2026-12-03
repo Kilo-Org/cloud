@@ -9,7 +9,7 @@ import {
 import {
   CONTROL_LOG_MAX_BATCH_RECORDS,
   controlDiagnosticFieldsSchema,
-  controlDiagnosticRecordSchema,
+  runtimeDiagnosticRecordSchema,
   controlLogBatchSchema,
   createControlDiagnosticRecord,
 } from '../shared/control-diagnostics.js';
@@ -64,7 +64,7 @@ const FrozenLegacyQueueReportSchema = CloudAgentQueueReportSchema.safeExtend({
 const FrozenLegacyDiagnosticFieldsSchema = controlDiagnosticFieldsSchema.safeExtend({
   subtype: FrozenLegacySubtypeSchema.optional(),
 });
-const FrozenLegacyDiagnosticRecordSchema = controlDiagnosticRecordSchema.safeExtend({
+const FrozenLegacyDiagnosticRecordSchema = runtimeDiagnosticRecordSchema.safeExtend({
   fields: FrozenLegacyDiagnosticFieldsSchema,
 });
 const FrozenLegacyControlLogBatchSchema = controlLogBatchSchema.safeExtend({

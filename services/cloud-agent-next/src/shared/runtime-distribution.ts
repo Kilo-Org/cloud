@@ -82,6 +82,9 @@ export const RUNTIME_INSTALL_DIR = '/usr/local/bin';
 /** The bootstrap starts the supervisor, and so Kilo, with only this `PATH`. */
 export const RUNTIME_PROCESS_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 export const RUNTIME_RESERVED_ROOT = '/opt/kilo-cloud';
+/** The sandbox-owned directory the control wrapper and environment builder write logs in. */
+export const SANDBOX_LOG_DIRECTORY = `${RUNTIME_RESERVED_ROOT}/logs`;
+export const CONTROL_WRAPPER_LOG_PATH = `${SANDBOX_LOG_DIRECTORY}/kilocode-control-wrapper.log`;
 
 export function runtimeInstallPath(installName: string): string {
   return `${RUNTIME_INSTALL_DIR}/${installName}`;

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { appendFileSync } from 'fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { CONTROL_WRAPPER_LOG_PATH } from '../../src/shared/runtime-distribution.js';
 import { currentOwnedProcessScope, type OwnedProcessScope } from './control/owned-processes.js';
 
 export type ExecResult = {
@@ -455,8 +456,12 @@ export async function hasGitUpstream(
   }
 }
 
+export function wrapperLogPath(env: Record<string, string | undefined> = process.env): string {
+  return env.WRAPPER_LOG_PATH || CONTROL_WRAPPER_LOG_PATH;
+}
+
 export function logToFile(message: string): void {
-  const logPath = process.env.WRAPPER_LOG_PATH || '/tmp/kilocode-wrapper.log';
+  const logPath = wrapperLogPath();
   try {
     appendFileSync(logPath, `${new Date().toISOString()} ${message}\n`);
   } catch {

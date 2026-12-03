@@ -2,6 +2,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import {
+  hostedRunnerInstanceIDSchema,
   SESSION_SYNC_NOTIFICATION_RESOURCE,
   sessionSyncPresenceResource,
   sessionSyncRelayResource,
@@ -39,6 +40,7 @@ export const ticketSchema = z
     env: z.string().min(1),
     tenant: tenantSchema,
     sessionID: sessionIDSchema.optional(),
+    runnerInstanceID: hostedRunnerInstanceIDSchema.optional(),
     userID: userIDSchema,
     role: z.enum(['runner', 'viewer', 'controller']),
     /**
@@ -56,7 +58,12 @@ export const ticketSchema = z
   .refine(ticket =>
     ticket.aud === 'session-relay' ? ticket.sessionID !== undefined : ticket.sessionID === undefined
   )
-  .refine(ticket => ticket.aud !== 'session-notifications' || ticket.role === 'viewer');
+  .refine(ticket => ticket.aud !== 'session-notifications' || ticket.role === 'viewer')
+  .refine(
+    ticket =>
+      ticket.runnerInstanceID === undefined ||
+      (ticket.aud === 'session-presence' && ticket.role === 'runner' && ticket.sid === undefined)
+  );
 
 export type LiveTicket = z.infer<typeof ticketSchema>;
 
@@ -79,6 +86,7 @@ type TicketSubject = {
   userID: string;
   sessionID?: string;
   sid?: string;
+  runnerInstanceID?: LiveTicket['runnerInstanceID'];
 };
 
 function ticketClaims(
@@ -100,6 +108,9 @@ function ticketClaims(
     env: env.ENVIRONMENT,
     tenant: subject.tenant,
     ...(subject.sessionID === undefined ? {} : { sessionID: subject.sessionID }),
+    ...(subject.runnerInstanceID === undefined
+      ? {}
+      : { runnerInstanceID: subject.runnerInstanceID }),
     userID: subject.userID,
     role: subject.role,
     ...(subject.sid === undefined ? {} : { sid: subject.sid }),
@@ -197,16 +208,52 @@ export async function mintTicket(
   ) {
     throw new LiveTicketError(401, 'invalid_grant', 'The sync grant is invalid or expired');
   }
+  return mintSignedLiveTicket(
+    env,
+    { principal: bound.data, expiresAt: credential.expiresAt },
+    { audience, role, ...(sessionID === undefined ? {} : { sessionID }) },
+    ctx
+  );
+}
+
+export async function mintCloudAgentRunnerTicket(
+  env: Env,
+  credential: SyncCredential & { instanceID: NonNullable<LiveTicket['runnerInstanceID']> },
+  ctx?: SecretsExecutionContext
+): Promise<{ ticket: string; expiresAt: string }> {
+  try {
+    if (!syncBearerAcceptance(env)?.legacy) {
+      throw new LiveTicketError(503, 'auth_unavailable', 'Signed presence tickets are unavailable');
+    }
+    return await mintSignedLiveTicket(
+      env,
+      credential,
+      { audience: 'session-presence', role: 'runner', runnerInstanceID: credential.instanceID },
+      ctx
+    );
+  } catch (error) {
+    console.warn({
+      event: 'cloud_agent_presence_runner_ticket_failed',
+      code: error instanceof LiveTicketError ? error.code : 'internal_error',
+    });
+    throw error;
+  }
+}
+
+async function mintSignedLiveTicket(
+  env: Env,
+  { principal, expiresAt }: SyncCredential,
+  scope: Omit<TicketSubject, 'tenant' | 'userID' | 'sid'>,
+  ctx?: SecretsExecutionContext
+): Promise<{ ticket: string; expiresAt: string }> {
   const claims = ticketClaims(
     env,
     {
-      audience,
-      role,
-      tenant: bound.data.tenant,
-      userID: bound.data.userID,
-      ...(sessionID === undefined ? {} : { sessionID }),
+      ...scope,
+      tenant: principal.tenant,
+      userID: principal.userID,
     },
-    credential.expiresAt
+    expiresAt
   );
   return {
     ticket: await signTicket(env, claims, LEGACY_TICKET_TYPE, ctx),

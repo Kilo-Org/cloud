@@ -4,6 +4,7 @@ import type { NextRequestWithAuth } from 'next-auth/middleware';
 import { withAuth } from 'next-auth/middleware';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { installWebRuntimeSecrets } from '@/runtime-secrets';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 /**
  * Each path below belongs to a handler that verifies admin access itself: it
@@ -51,17 +52,21 @@ export function hasOwnAdminCheck(pathname: string): boolean {
 }
 
 /**
- * The `isAdmin` claim this middleware reads is a coarse first layer. Each admin
- * API handler confirms the current admin, blocked and session state from the
- * database on every request, through `getUserFromAuth({ adminOnly: true })` or
- * an admin tRPC procedure, and `withAuthenticatedAdminApiRoutes.test.ts` fails
- * when a handler stops doing that.
+ * The `isAdmin` claim this middleware reads is a coarse first layer for the
+ * NextAuth browser session. Each admin API handler confirms the current admin,
+ * blocked and session state from the database on every request, through
+ * `getUserFromAuth({ adminOnly: true })` or an admin tRPC procedure, and
+ * `withAuthenticatedAdminApiRoutes.test.ts` fails when a handler stops doing
+ * that. Where `UTS_BROWSER_SESSIONS` selects UTS, a staff browser holds a UTS
+ * session that carries no NextAuth claim, so the handler's staff admission (the
+ * same for either session family) is the only gate.
  */
 export const withAuthenticatedAdminApiRoutes: MiddlewareFactory = nextMiddleware => {
   return async (request: NextRequestWithAuth, nextFetchEvent: NextFetchEvent) => {
     if (
       request.nextUrl.pathname.startsWith('/admin/api/') &&
-      !hasOwnAdminCheck(request.nextUrl.pathname)
+      !hasOwnAdminCheck(request.nextUrl.pathname) &&
+      utsBrowserSessionEnvironment() === null
     ) {
       installWebRuntimeSecrets();
       const secret = await readServerSecret(

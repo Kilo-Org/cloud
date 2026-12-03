@@ -750,6 +750,9 @@ describe('UTS grants of the shipped web policy', () => {
     { audience: 'uts-feed', scope: 'uts-feed:revocation.read' },
     { audience: 'uts', scope: 'uts:subjects.revoke' },
     { audience: 'uts', scope: 'uts:browser-sessions.end' },
+    { audience: 'uts', scope: 'uts:accounts.guided.start' },
+    { audience: 'uts', scope: 'uts:accounts.guided.claim' },
+    { audience: 'uts', scope: 'uts:accounts.guided.resume' },
     { audience: 'uts', scope: 'uts:api-credentials.revoke' },
   ];
   const web: MintCaller = {
@@ -760,39 +763,49 @@ describe('UTS grants of the shipped web policy', () => {
     claims: { provider: 'vercel' },
   };
 
-  it.each(UTS_GRANTS)('allows only the feed among these Web requests for $scope', async entry => {
-    const request = { tokens: [entry] };
-    const staging = await serveMint(env, config, {
-      caller: web,
-      request,
-      waitUntil,
-      authority: defaultMintAuthority,
-    });
-    if (entry.audience === 'uts-feed') {
-      expect(staging).toMatchObject({
-        status: 'ok',
-        tokens: [{ status: 'issued', audience: 'uts-feed' }],
+  it.each(UTS_GRANTS)(
+    'allows only the shipped grants among these Web requests for $scope',
+    async entry => {
+      const request = { tokens: [entry] };
+      const staging = await serveMint(env, config, {
+        caller: web,
+        request,
+        waitUntil,
+        authority: defaultMintAuthority,
       });
-    } else {
-      expect(staging).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
-      });
+      if (entry.audience === 'uts-feed') {
+        expect(staging).toMatchObject({
+          status: 'ok',
+          tokens: [{ status: 'issued', audience: 'uts-feed' }],
+        });
+      } else {
+        expect(staging).toEqual({
+          status: 'ok',
+          tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+        });
+      }
+      const production = await mintAsShipped('production', 'web', entry);
+      // Production grants the feed, the end of a user's own browser sessions and the guided
+      // migration calls; the fixture has no token signer, so a granted scope reaches the signer and
+      // answers unavailable.
+      if (
+        entry.audience === 'uts-feed' ||
+        entry.scope === 'uts:browser-sessions.end' ||
+        entry.scope.startsWith('uts:accounts.guided.')
+      ) {
+        expect(production).toEqual({
+          status: 'unavailable',
+          retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+        });
+      } else {
+        // Production holds the uts audience for those calls, not for revocations.
+        expect(production).toEqual({
+          status: 'ok',
+          tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+        });
+      }
     }
-    const production = await mintAsShipped('production', 'web', entry);
-    if (entry.audience === 'uts-feed') {
-      expect(production).toEqual({
-        status: 'unavailable',
-        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
-      });
-    } else {
-      // Production holds the uts audience for account scopes, not for revocation writes.
-      expect(production).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
-      });
-    }
-  });
+  );
 
   it('issues a custom-staging web function the UTS feed over HTTP', async () => {
     const response = await postShipped(

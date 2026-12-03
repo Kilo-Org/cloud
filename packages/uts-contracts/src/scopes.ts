@@ -140,6 +140,11 @@ export const UTS_SECURITY_READ_SCOPE = 'uts:security.read';
  * (status, sign-in time and methods, expiry), with no account change.
  */
 export const UTS_BROWSER_SESSION_READ_SCOPE = 'uts:browser-session.read';
+/** The exact scope pair of an extension grant for one selected organization's Cloud Agents. */
+export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
+  'kilo-api:cloud-agent.sessions.read',
+  'kilo-api:cloud-agent.sessions.write',
+] as const;
 
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */
 export const KILO_MCP_AUDIENCE = 'kilo-mcp';
@@ -395,6 +400,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // stream ticket. The mobile session-changes screen reads the same two worktree procedures.
   'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
     requiresSession: true,
+  }),
+  // The mobile app's personal Cloud Agent history hydration. Separate from the passive read
+  // scope, and account-only so an organization grant is refused at issuance.
+  'kilo-api:cloud-agent.session-history.hydrate': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    accountOnly: true,
   }),
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {

@@ -35,6 +35,7 @@ export type WipeTransactionStorage = {
 
 export type TransactionalWipeInput = {
   storage: WipeTransactionStorage;
+  locatorKey: string;
   generationKey: string;
   generation: number;
   locator: WipeLocator | null;

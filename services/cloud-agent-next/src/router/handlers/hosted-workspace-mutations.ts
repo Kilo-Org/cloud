@@ -432,7 +432,8 @@ async function teardownHostedWorkspaceSession(input: {
       };
       const deleted = await withDORetry(
         getStub,
-        stub => stub.deletePersonalSessionIfCurrent(receipt),
+        (stub): Promise<boolean | 'revocation-pending'> =>
+          stub.deletePersonalSessionIfCurrent(receipt),
         'deletePersonalSessionIfCurrent'
       );
       if (deleted === 'revocation-pending') {
@@ -701,12 +702,13 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
         const acknowledged = await withDORetry(
           () => getSandboxSessionStub(env, kiloUserId, cloudAgentSessionId),
           stub =>
-            stub.deletePersonalSessionIfCurrent({
-              ownerId: kiloUserId,
-              cloudAgentSessionId,
-              kiloSessionId: sessionId,
-              generation,
-            }),
+            (stub): Promise<boolean | 'revocation-pending'> =>
+              stub.deletePersonalSessionIfCurrent({
+                ownerId: kiloUserId,
+                cloudAgentSessionId,
+                kiloSessionId: sessionId,
+                generation,
+              }),
           'deletePersonalSessionIfCurrent'
         );
         if (acknowledged === 'revocation-pending') throw new Error('Session deletion is retryable');

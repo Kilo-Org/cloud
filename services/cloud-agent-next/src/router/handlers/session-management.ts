@@ -242,7 +242,8 @@ async function deletePersonalSession(
   }
   const deleted = await withDORetry(
     getStub,
-    stub => stub.deletePersonalSessionIfCurrent({ ...target.receipt, generation }),
+    (stub): Promise<boolean | 'revocation-pending'> =>
+      stub.deletePersonalSessionIfCurrent({ ...target.receipt, generation }),
     'deletePersonalSessionIfCurrent'
   );
   if (deleted === 'revocation-pending') {

@@ -84,7 +84,7 @@ export function guidedLegacyReturn(path: string | null | undefined): { flowId?: 
 }
 
 export function guidedRefusalPath(
-  result: 'another-method' | 'company-help',
+  result: 'another-method' | 'company-help' | 'failed',
   flowId?: string
 ): string {
   const query = new URLSearchParams({ result });

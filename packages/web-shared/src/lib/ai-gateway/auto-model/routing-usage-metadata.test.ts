@@ -279,6 +279,59 @@ describe('fresh ranking projection from real T1 responses', () => {
       context_complexity: 3,
     });
   });
+  const invalidCandidate = { ...candidates[0], accuracy: 2 };
+  test.each(['avgCostUsd', 'estimatedRequestCostUsd'] as const)(
+    'drops only the candidate with a non-finite %s at the usage boundary',
+    field => {
+      const parsed = response({ decision: { ...decision, routing: ranking } });
+      const candidate = parsed.decision?.routing?.candidates?.[0];
+      if (!candidate) throw new Error('Expected a parsed ranking candidate');
+      candidate[field] = Infinity;
+
+      expect(toRoutingUsageMetadata('kilo-auto/efficient', parsed)).toEqual({
+        ...map(ranking),
+        routing_candidates: [candidates[1]],
+      });
+    }
+  );
+  test.each([
+    { input: [candidates[0], invalidCandidate], expected: [candidates[0]] },
+    {
+      input: [candidates[1], invalidCandidate, candidates[0]],
+      expected: [candidates[1], candidates[0]],
+    },
+  ])(
+    'retains valid candidates in engine order when an entry fails storage validation ($#)',
+    ({ input, expected }) => {
+      const candidateCount = input.length;
+      const parsed = response({
+        decision: { ...decision, routing: { ...ranking, candidates: input, candidateCount } },
+      });
+      expect(parsed.decision?.routing?.candidates).toEqual(input);
+      expect(toRoutingUsageMetadata('kilo-auto/efficient', parsed)).toEqual({
+        ...map(ranking),
+        routing_candidates: expected,
+        routing_candidate_count: candidateCount,
+      });
+    }
+  );
+  test.each([
+    { name: 'explicitly empty', input: [], expected: [] },
+    { name: 'all invalid', input: [invalidCandidate], expected: null },
+    {
+      name: 'over the reporting cap',
+      input: [
+        ...candidates,
+        ...Array.from({ length: ROUTING_CANDIDATES_MAX_LENGTH - 1 }, () => invalidCandidate),
+      ],
+      expected: null,
+    },
+  ])('keeps other usage fields when candidates are $name', ({ input, expected }) => {
+    expect(map({ ...ranking, candidates: input })).toEqual({
+      ...map(ranking),
+      routing_candidates: expected,
+    });
+  });
   test.each([
     ['cost_per_accuracy', 'user', 'cost_per_accuracy', null, 1, 2, 1, null],
     ['cheapest', 'default', 'best_accuracy', 'no_candidate_meets_threshold', 3, 3, 2, 2],

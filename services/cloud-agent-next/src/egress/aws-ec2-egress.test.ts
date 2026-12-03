@@ -1,18 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import { awsEc2Ref, type AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
-import { hashSandboxCredential } from '../sandbox-control/credential.js';
 import type { ScopedScmGrant } from '../scm-broker/scoped-admission.js';
 import type { Env } from '../types.js';
-import { mintAwsEc2EgressCredential } from './aws-credential.js';
 import { createAwsEgressIdentity, type AwsScopedEgressContext } from './aws-egress-identity.js';
-import { awsEgressPolicy } from './aws-egress-policy.js';
 
 async function fixture() {
   const now = 1_000_000;
-  const expiresAt = now + 15_000;
-  const secret = 'synthetic-signing-key';
-  const hostProof = 'a'.repeat(64);
+  let clock = now;
   const config: AwsEc2ByocConfiguration = {
     region: 'us-east-1',
     roleArn: 'arn:aws:iam::123456789012:role/controller',
@@ -23,7 +18,6 @@ async function fixture() {
     subnetId: 'subnet-0123456789abcdef0',
     securityGroupId: 'sg-0123456789abcdef0',
     imageId: 'ami-0123456789abcdef0',
-    instanceProfileArn: 'arn:aws:iam::123456789012:instance-profile/host',
     launchTemplateId: 'lt-0123456789abcdef0',
     launchTemplateVersion: 1,
     installation: crypto.randomUUID(),
@@ -39,11 +33,7 @@ async function fixture() {
     phase: 'starting',
     instanceId,
     createdForAllocation: allocationId,
-    allocation: {
-      id: allocationId,
-      startedAt: now,
-      egress: { expiresAt, identityHash: await hashSandboxCredential(hostProof) },
-    },
+    allocation: { id: allocationId, startedAt: now, granted: true },
   };
   const context: AwsScopedEgressContext<ScopedScmGrant> = {
     sandboxId,
@@ -67,59 +57,63 @@ async function fixture() {
     readContext: async () => context,
     serial: run => run(),
     resolveEc2Configuration,
-    signingSecret: async () => secret,
-    now: () => now,
+    now: () => clock,
   });
-  function proof(hostInstanceId = instanceId) {
-    return {
-      identity: hostProof,
-      credential: mintAwsEc2EgressCredential(
-        {
-          sandboxId,
-          allocationId,
-          generation,
-          instanceId: hostInstanceId,
-          stackId: config.stackId,
-        },
-        secret,
-        expiresAt
-      ),
-    };
-  }
-  return { identity, proof, resolveEc2Configuration, config, context, workspace, expiresAt };
+  const proof = { instanceId, allocationId };
+  const advance = (ms: number) => {
+    clock += ms;
+  };
+  return { identity, proof, advance, resolveEc2Configuration, config, context, workspace };
 }
 
 describe('EC2 host egress admission', () => {
-  it('serves shared policy before wrapper admission and fences an already verified host after stop', async () => {
+  it('admits the granted allocation and fences it after stop', async () => {
     const f = await fixture();
-    const proof = f.proof();
-    const response = await awsEgressPolicy(f.identity, proof, () => []);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      allocationRef: awsEc2Ref(f.workspace),
-      validUntil: f.expiresAt,
-      allowlist: ['example.com'],
-      audit: true,
-    });
-    const verified = await f.identity.authenticate(f.context, proof);
+    const verified = await f.identity.authenticate(await f.identity.readContext(), f.proof);
+    await expect(f.identity.withCurrent(verified, () => true)).resolves.toBe(true);
     f.workspace.phase = 'stopping';
     await expect(f.identity.withCurrent(verified, () => true)).rejects.toMatchObject({
       code: 'allocation_unavailable',
     });
   });
 
-  it('rejects credentials for another instance before reading the owner configuration', async () => {
+  it('refuses an allocation whose stack proxy grant is not recorded', async () => {
     const f = await fixture();
-    const response = await awsEgressPolicy(f.identity, f.proof('i-0123456789abcdef1'), () => []);
-    expect(response.status).toBe(401);
+    delete f.workspace.allocation.granted;
+    await expect(f.identity.authenticate(f.context, f.proof)).rejects.toMatchObject({
+      status: 403,
+      code: 'allocation_unavailable',
+    });
+  });
+
+  it('rejects a grant for another instance or allocation before reading the owner configuration', async () => {
+    const f = await fixture();
+    for (const proof of [
+      { ...f.proof, instanceId: 'i-0123456789abcdef1' },
+      { ...f.proof, allocationId: crypto.randomUUID() },
+    ])
+      await expect(f.identity.authenticate(f.context, proof)).rejects.toMatchObject({
+        status: 401,
+        code: 'invalid_identity',
+      });
     expect(f.resolveEc2Configuration).not.toHaveBeenCalled();
   });
 
   it('rejects a host if it uses an earlier enrollment configuration', async () => {
     const f = await fixture();
     f.resolveEc2Configuration.mockResolvedValue({ ...f.config, installation: crypto.randomUUID() });
-    const response = await awsEgressPolicy(f.identity, f.proof(), () => []);
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ code: 'connection_changed' });
+    await expect(f.identity.authenticate(f.context, f.proof)).rejects.toMatchObject({
+      status: 403,
+      code: 'connection_changed',
+    });
+  });
+
+  it('bounds one admission to its window', async () => {
+    const f = await fixture();
+    const verified = await f.identity.authenticate(await f.identity.readContext(), f.proof);
+    f.advance(60_000);
+    await expect(f.identity.withCurrent(verified, () => true)).rejects.toMatchObject({
+      code: 'allocation_unavailable',
+    });
   });
 });

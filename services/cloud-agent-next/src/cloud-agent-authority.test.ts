@@ -394,6 +394,9 @@ describe('scoped worker preparation', () => {
     expect(resolveCloudAgentMcpUrl('http://host.docker.internal:8815/mcp')).toBe(
       'http://host.docker.internal:8815/mcp'
     );
+    expect(resolveCloudAgentMcpUrl('https://dev-mcp-1.trycloudflare.com/mcp')).toBe(
+      'https://dev-mcp-1.trycloudflare.com/mcp'
+    );
   });
 
   it('accepts the full web-forwarded personal preparation input without widening the public scoped schema', () => {

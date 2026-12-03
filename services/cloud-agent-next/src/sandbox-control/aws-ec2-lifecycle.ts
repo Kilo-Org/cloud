@@ -1,11 +1,10 @@
 import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
-  AWS_EC2_DATA_DEVICE,
   AWS_EC2_TAGS,
   awsEc2ByocConfigurationSchema,
+  awsEc2ImageIdSchema,
   awsEc2InstanceIdSchema,
-  awsEc2SnapshotIdSchema,
   awsEc2VolumeIdSchema,
   type AwsEc2ByocConfiguration,
 } from '@kilocode/worker-utils/aws-ec2';
@@ -15,10 +14,8 @@ import {
   type AwsEc2Client,
   type AwsEc2Instance,
 } from '@kilocode/worker-utils/aws-ec2-client';
-import { awsEc2HostLaunchSchema, type AwsEc2HostLaunch } from '@kilocode/worker-utils/aws-egress';
 import type { AwsEc2ObjectStore } from '../agent-sandbox/aws/object-store.js';
 import { renderAwsLaunchDocument } from './aws-launch-document.js';
-import { hashSandboxCredential } from './credential.js';
 import {
   ProviderCreationError,
   ProviderStoppedError,
@@ -38,12 +35,8 @@ const allocationSchema = z.object({
   document: z.enum(['pending', 'ready', 'revoked']).optional(),
   resumeSubmittedAt: z.number().int().nonnegative().optional(),
   cleanStop: z.boolean().optional(),
-  egress: z
-    .object({
-      identityHash: z.string().regex(/^[a-f0-9]{64}$/),
-      expiresAt: z.number().int().positive(),
-    })
-    .optional(),
+  /** The stack proxy holds an egress grant for this allocation; it must be revoked to release. */
+  granted: z.literal(true).optional(),
 });
 
 export const awsEc2WorkspaceSchema = z.object({
@@ -53,11 +46,13 @@ export const awsEc2WorkspaceSchema = z.object({
   createdForAllocation: z.uuid(),
   phase: z.enum(['reserved', 'starting', 'active', 'stopping', 'retained', 'destroying']),
   allocation: allocationSchema,
-  restoreSnapshotId: awsEc2SnapshotIdSchema.optional(),
+  /** An environment image of this installation. Without one the VM starts from the stack image. */
+  imageId: awsEc2ImageIdSchema.optional(),
   instanceId: awsEc2InstanceIdSchema.optional(),
-  volumes: z.object({ root: awsEc2VolumeIdSchema, data: awsEc2VolumeIdSchema }).optional(),
+  /** The sandbox's identity at the stack proxy. It stays the same across stop and start. */
+  privateIp: z.ipv4().optional(),
+  rootVolume: awsEc2VolumeIdSchema.optional(),
   instanceMissingSince: z.number().int().nonnegative().optional(),
-  dataMissingSince: z.number().int().nonnegative().optional(),
   admitted: z.literal(true).optional(),
   submittedAt: z.number().int().nonnegative().optional(),
 });
@@ -77,13 +72,18 @@ type LifecycleEc2Client = Pick<
   | 'findGeneration'
   | 'generationVolumes'
   | 'runInstance'
-  | 'setAllocation'
   | 'start'
   | 'stop'
   | 'terminate'
 >;
 type Runtime = { ec2: LifecycleEc2Client; objects: AwsEc2ObjectStore };
 type Readiness = 'ready' | 'pending';
+
+/** The stack proxy's egress grant for one allocation, keyed by the VM's private address. */
+export type AwsEc2Egress = {
+  grant(workspace: AwsEc2Workspace & { instanceId: string; privateIp: string }): Promise<void>;
+  revoke(workspace: AwsEc2Workspace & { privateIp: string }): Promise<'revoked' | 'pending'>;
+};
 
 export function awsEc2Ref(workspace: AwsEc2Workspace): string {
   return `aws-ec2/${workspace.sandboxId}/${workspace.generation}/${workspace.allocation.id}`;
@@ -106,7 +106,7 @@ export function createAwsEc2Lifecycle(deps: {
   storage: AwsEc2WorkspaceStorage;
   configuration(): Promise<AwsEc2ByocConfiguration>;
   runtime(config: AwsEc2ByocConfiguration): Promise<Runtime>;
-  prepareHost: (workspace: AwsEc2Workspace) => Promise<AwsEc2HostLaunch>;
+  egress: AwsEc2Egress;
   assertLaunchActive?(): void;
   serialize?<T>(run: () => Promise<T>): Promise<T>;
   now?: () => number;
@@ -141,48 +141,53 @@ export function createAwsEc2Lifecycle(deps: {
     if (vm) assertAwsEc2Ownership(vm, workspace.config, workspace.generation);
     return vm;
   }
-  async function checkedVolumes(
+  /** The VM has exactly one disk: an encrypted root of this generation that it deletes on exit. */
+  async function checkedRoot(
     workspace: AwsEc2Workspace,
     vm: AwsEc2Instance,
     ec2: LifecycleEc2Client
   ) {
-    const root = vm.volumes.find(volume => volume.device === vm.rootDevice);
-    const data = vm.volumes.find(volume => volume.device === AWS_EC2_DATA_DEVICE);
-    if (!root || !data) return undefined;
+    const [root, extra] = vm.volumes;
+    if (!root) return undefined;
     if (
-      vm.volumes.length !== 2 ||
-      root.id === data.id ||
-      (workspace.volumes &&
-        (root.id !== workspace.volumes.root || data.id !== workspace.volumes.data))
+      extra ||
+      root.device !== vm.rootDevice ||
+      (workspace.rootVolume && root.id !== workspace.rootVolume)
     )
       throw new ProviderCreationError('invalid_configuration');
-    for (const mapping of [root, data]) {
-      const volume = await ec2.describeVolume(mapping.id);
-      if (!volume) return undefined;
-      const attached = volume.attachments[0];
-      if (
-        !mapping.deleteOnTermination ||
-        !volume.encrypted ||
-        volume.tags.get(AWS_EC2_TAGS.generation) !== workspace.generation ||
-        volume.tags.get(AWS_EC2_TAGS.installation) !== workspace.config.installation ||
-        volume.attachments.length !== 1 ||
-        attached.instanceId !== vm.id ||
-        attached.device !== mapping.device ||
-        !attached.deleteOnTermination
-      )
-        throw new ProviderCreationError('invalid_configuration');
-      if (volume.state !== 'in-use' || attached.state !== 'attached') return undefined;
-    }
-    return { root: root.id, data: data.id };
+    const volume = await ec2.describeVolume(root.id);
+    if (!volume) return undefined;
+    const attached = volume.attachments[0];
+    if (
+      !root.deleteOnTermination ||
+      !volume.encrypted ||
+      volume.tags.get(AWS_EC2_TAGS.generation) !== workspace.generation ||
+      volume.tags.get(AWS_EC2_TAGS.installation) !== workspace.config.installation ||
+      volume.attachments.length !== 1 ||
+      attached.instanceId !== vm.id ||
+      attached.device !== root.device ||
+      !attached.deleteOnTermination
+    )
+      throw new ProviderCreationError('invalid_configuration');
+    if (volume.state !== 'in-use' || attached.state !== 'attached') return undefined;
+    return root.id;
   }
-  async function revoke(workspace: AwsEc2Workspace, objects: AwsEc2ObjectStore) {
+  /** Revoke the grant before a stopped VM is retained or any VM is terminated. */
+  async function releaseEgress(workspace: AwsEc2Workspace): Promise<AwsEc2Workspace | undefined> {
+    if (!workspace.allocation.granted) return workspace;
+    if (!workspace.privateIp) throw new ProviderCreationError('invalid_configuration');
+    if ((await deps.egress.revoke({ ...workspace, privateIp: workspace.privateIp })) === 'pending')
+      return undefined;
+    return write({ ...workspace, allocation: { ...workspace.allocation, granted: undefined } });
+  }
+  async function withdrawLaunch(workspace: AwsEc2Workspace, objects: AwsEc2ObjectStore) {
     if (workspace.allocation.document === undefined || workspace.allocation.document === 'revoked')
       return workspace;
     await objects.deleteLaunch(awsEc2LaunchKey(workspace));
     return write({ ...workspace, allocation: { ...workspace.allocation, document: 'revoked' } });
   }
   function launchResult(workspace: AwsEc2Workspace): ProviderLaunchResult {
-    return { startSource: workspace.restoreSnapshotId ? 'repository' : 'image' };
+    return { startSource: workspace.imageId ? 'repository' : 'image' };
   }
   async function advanceLaunch(
     workspace: AwsEc2Workspace,
@@ -212,20 +217,19 @@ export function createAwsEc2Lifecycle(deps: {
       deps.assertLaunchActive?.();
       if (workspace.submittedAt === undefined)
         workspace = await write({ ...workspace, submittedAt: now() });
-      vm = await ec2.runInstance(
-        workspace.config,
-        workspace.generation,
-        workspace.restoreSnapshotId
-      );
+      vm = await ec2.runInstance(workspace.config, workspace.generation, workspace.imageId);
     }
     if (workspace.instanceId === undefined)
       workspace = await write({ ...workspace, instanceId: vm.id });
     if (vm.state === 'terminated' || vm.state === 'shutting-down') throw new ProviderStoppedError();
     if (vm.state !== 'running' && vm.state !== 'stopped') return undefined;
-    assertAwsEc2Instance(vm, workspace.config, workspace.generation);
-    const volumes = await checkedVolumes(workspace, vm, ec2);
-    if (!volumes || deadlineAt <= now()) return undefined;
-    if (!workspace.volumes) workspace = await write({ ...workspace, volumes });
+    assertAwsEc2Instance(vm, workspace.config, workspace.generation, workspace.imageId);
+    const rootVolume = await checkedRoot(workspace, vm, ec2);
+    if (!rootVolume || !vm.privateIp || deadlineAt <= now()) return undefined;
+    if (workspace.privateIp && workspace.privateIp !== vm.privateIp)
+      throw new ProviderCreationError('invalid_configuration');
+    if (!workspace.rootVolume || !workspace.privateIp)
+      workspace = await write({ ...workspace, rootVolume, privateIp: vm.privateIp });
     const key = awsEc2LaunchKey(workspace);
     if (workspace.allocation.document === undefined) {
       if (!startup) return undefined;
@@ -240,46 +244,30 @@ export function createAwsEc2Lifecycle(deps: {
         // The launch deadline bounds the AWS calls. The host boots after them and can start the
         // workload until the startup command itself expires.
         const startDeadlineAt = startup.value.command.deadlineAt ?? deadlineAt;
-        const host = awsEc2HostLaunchSchema.parse(await deps.prepareHost(workspace));
-        if (
-          host.instanceId !== vm.id ||
-          host.dataVolumeId !== volumes.data ||
-          host.sandboxId !== deps.sandboxId ||
-          host.allocationId !== workspace.allocation.id ||
-          host.expiresAt <= startDeadlineAt ||
-          host.identity.generation !== workspace.generation ||
-          host.identity.stackId !== workspace.config.stackId
-        )
-          throw new ProviderCreationError('invalid_configuration');
-        workspace = await write({
-          ...workspace,
-          allocation: {
-            ...workspace.allocation,
-            egress: {
-              identityHash: await hashSandboxCredential(host.identity.secret),
-              expiresAt: host.expiresAt,
-            },
-          },
-        });
         await objects.putLaunch(
           key,
           renderAwsLaunchDocument({
             startup: startup.value,
             providerRef: awsEc2Ref(workspace),
             deadlineAt: startDeadlineAt,
-            host,
           })
         );
       }
-      if (!workspace.allocation.egress) throw new ProviderCreationError('invalid_configuration');
       workspace = await write({
         ...workspace,
         allocation: { ...workspace.allocation, document: 'ready' },
       });
     }
     if (deadlineAt <= now()) return undefined;
-    deps.assertLaunchActive?.();
-    await ec2.setAllocation(vm.id, workspace.allocation.id);
+    // The VM reads its launch document through the stack proxy, which serves only a granted address.
+    if (!workspace.allocation.granted) {
+      deps.assertLaunchActive?.();
+      await deps.egress.grant({ ...workspace, instanceId: vm.id, privateIp: vm.privateIp });
+      workspace = await write({
+        ...workspace,
+        allocation: { ...workspace.allocation, granted: true },
+      });
+    }
     if (deadlineAt <= now()) return undefined;
     if (vm.state === 'stopped') {
       deps.assertLaunchActive?.();
@@ -329,14 +317,15 @@ export function createAwsEc2Lifecycle(deps: {
       now() - workspace.allocation.resumeSubmittedAt < AWS_LAUNCH_RECOVERY_MS
     )
       return 'pending';
-    workspace = await revoke(workspace, objects);
+    // The VM recorded its clean stop through its grant before it powered off.
+    const cleanStop = await objects.cleanStopExists(hostObjectKey(workspace, 'stopped'));
+    const released = await releaseEgress(workspace);
+    if (!released) return 'pending';
+    workspace = await withdrawLaunch(released, objects);
     await write({
       ...workspace,
       phase: 'retained',
-      allocation: {
-        ...workspace.allocation,
-        cleanStop: await objects.cleanStopExists(hostObjectKey(workspace, 'stopped')),
-      },
+      allocation: { ...workspace.allocation, cleanStop },
     });
     return 'ready';
   }
@@ -348,6 +337,10 @@ export function createAwsEc2Lifecycle(deps: {
       return 'ready';
     }
     const { ec2, objects } = await deps.runtime(workspace.config);
+    // A terminated VM's address can go to the next sandbox, so its grant must end first.
+    const released = await releaseEgress(workspace);
+    if (!released) return 'pending';
+    workspace = released;
     const vm = await findVm(workspace, ec2);
     if (vm) {
       if (!workspace.instanceId) workspace = await write({ ...workspace, instanceId: vm.id });
@@ -361,7 +354,7 @@ export function createAwsEc2Lifecycle(deps: {
     ) {
       return 'pending';
     }
-    await revoke(workspace, objects);
+    await withdrawLaunch(workspace, objects);
     if (workspace.instanceId) await objects.deleteCleanStop(hostObjectKey(workspace, 'stopped'));
     const volumes = await ec2.generationVolumes(workspace.config, workspace.generation);
     if (volumes.length) {
@@ -376,10 +369,7 @@ export function createAwsEc2Lifecycle(deps: {
       }
       return 'pending';
     }
-    if (workspace.volumes) {
-      for (const id of [workspace.volumes.root, workspace.volumes.data])
-        if (await ec2.describeVolume(id)) return 'pending';
-    }
+    if (workspace.rootVolume && (await ec2.describeVolume(workspace.rootVolume))) return 'pending';
     await deps.storage.delete(awsEc2Ref(workspace));
     return 'ready';
   }
@@ -398,13 +388,8 @@ export function createAwsEc2Lifecycle(deps: {
           return undefined;
         const { ec2 } = await deps.runtime(workspace.config);
         const vm = await findVm(workspace, ec2);
-        if (
-          vm?.state !== 'stopped' ||
-          !workspace.volumes ||
-          !(await checkedVolumes(workspace, vm, ec2))
-        )
-          return undefined;
-        assertAwsEc2Instance(vm, workspace.config, workspace.generation);
+        if (vm?.state !== 'stopped' || !(await checkedRoot(workspace, vm, ec2))) return undefined;
+        assertAwsEc2Instance(vm, workspace.config, workspace.generation, workspace.imageId);
         return capture(workspace);
       });
     },
@@ -420,7 +405,7 @@ export function createAwsEc2Lifecycle(deps: {
         const { ec2, objects } = await deps.runtime(workspace.config);
         const vm = await findVm(workspace, ec2);
         if (!vm) {
-          const { instanceMissingSince, submittedAt, volumes } = workspace;
+          const { instanceMissingSince, submittedAt, rootVolume } = workspace;
           if (instanceMissingSince === undefined) {
             await write({ ...workspace, instanceMissingSince: now() });
             throw new ProviderCreationError('stopping');
@@ -429,14 +414,12 @@ export function createAwsEc2Lifecycle(deps: {
             submittedAt === undefined ||
             now() - submittedAt < AWS_LAUNCH_RECOVERY_MS + AWS_ABSENCE_SETTLE_MS ||
             now() - instanceMissingSince < AWS_ABSENCE_SETTLE_MS ||
-            (volumes &&
-              ((await ec2.describeVolume(volumes.root)) ||
-                (await ec2.describeVolume(volumes.data)))) ||
+            (rootVolume && (await ec2.describeVolume(rootVolume))) ||
             (await ec2.generationVolumes(workspace.config, workspace.generation)).length > 0 ||
             (await findVm(workspace, ec2))
           )
             throw new ProviderCreationError('stopping');
-          workspace = await revoke(workspace, objects);
+          await withdrawLaunch(workspace, objects);
           if (workspace.instanceId)
             await objects.deleteCleanStop(hostObjectKey(workspace, 'stopped'));
           await deps.storage.delete(awsEc2Ref(workspace));
@@ -449,29 +432,12 @@ export function createAwsEc2Lifecycle(deps: {
           throw new ProviderCreationError('stopping');
         }
         if (vm.state !== 'stopped') throw new ProviderCreationError('stopping');
-        assertAwsEc2Instance(vm, workspace.config, workspace.generation);
-        if (!(await checkedVolumes(workspace, vm, ec2))) {
-          if (workspace.volumes && !(await ec2.describeVolume(workspace.volumes.data))) {
-            if (workspace.dataMissingSince === undefined) {
-              await write({ ...workspace, dataMissingSince: now() });
-            } else if (now() - workspace.dataMissingSince >= AWS_ABSENCE_SETTLE_MS) {
-              if ((await destroy(workspace)) === 'ready') return false;
-            }
-          } else if (workspace.dataMissingSince !== undefined) {
-            await write({ ...workspace, dataMissingSince: undefined });
-          }
-          throw new ProviderCreationError('stopping');
-        }
-        if (workspace.dataMissingSince !== undefined)
-          await write({ ...workspace, dataMissingSince: undefined });
+        assertAwsEc2Instance(vm, workspace.config, workspace.generation, workspace.imageId);
+        if (!(await checkedRoot(workspace, vm, ec2))) throw new ProviderCreationError('stopping');
         return true;
       });
     },
-    async reserve(
-      allocationId: string,
-      restoreSnapshotId?: string,
-      configuration?: AwsEc2ByocConfiguration
-    ) {
+    async reserve(allocationId: string, imageId?: string, configuration?: AwsEc2ByocConfiguration) {
       return serialized(async () => {
         const current = await read();
         if (
@@ -487,7 +453,7 @@ export function createAwsEc2Lifecycle(deps: {
           throw new ProviderCreationError('invalid_configuration');
         const allocation = { id: z.uuid().parse(allocationId), startedAt: now() };
         const workspace = current
-          ? { ...current, phase: 'reserved' as const, allocation, restoreSnapshotId: undefined }
+          ? { ...current, phase: 'reserved' as const, allocation }
           : {
               config,
               sandboxId: deps.sandboxId,
@@ -495,7 +461,7 @@ export function createAwsEc2Lifecycle(deps: {
               generation: crypto.randomUUID(),
               phase: 'reserved' as const,
               allocation,
-              restoreSnapshotId: awsEc2SnapshotIdSchema.optional().parse(restoreSnapshotId),
+              imageId: awsEc2ImageIdSchema.optional().parse(imageId),
             };
         return awsEc2Ref(await write(workspace));
       });
@@ -526,11 +492,7 @@ export function createAwsEc2Lifecycle(deps: {
       if (workspace.phase === 'retained') return { status: 'terminal', providerRef };
       if (workspace.phase !== 'active') return { status: 'unknown', providerRef };
       const vm = await findVm(workspace, (await deps.runtime(workspace.config)).ec2);
-      if (
-        vm?.state === 'running' &&
-        vm.tags.get(AWS_EC2_TAGS.allocation) === workspace.allocation.id
-      )
-        return { status: 'active', providerRef };
+      if (vm?.state === 'running') return { status: 'active', providerRef };
       if (vm?.state === 'terminated' || vm?.state === 'shutting-down')
         return { status: 'terminal', providerRef };
       return { status: 'unknown', providerRef };
@@ -539,13 +501,9 @@ export function createAwsEc2Lifecycle(deps: {
       const workspace = await forRef(ref);
       if (workspace.phase !== 'active' || !workspace.instanceId) throw new ProviderStoppedError();
       const vm = await findVm(workspace, (await deps.runtime(workspace.config)).ec2);
-      if (
-        !vm ||
-        vm.state !== 'running' ||
-        vm.tags.get(AWS_EC2_TAGS.allocation) !== workspace.allocation.id
-      )
+      if (!vm || vm.state !== 'running' || !workspace.allocation.granted)
         throw new ProviderStoppedError();
-      assertAwsEc2Instance(vm, workspace.config, workspace.generation);
+      assertAwsEc2Instance(vm, workspace.config, workspace.generation, workspace.imageId);
       const latest = await forRef(ref);
       if (latest.phase !== 'active') throw new ProviderStoppedError();
     },
@@ -554,7 +512,7 @@ export function createAwsEc2Lifecycle(deps: {
         let workspace = await forRef(ref);
         if (workspace.phase !== 'active') throw new ProviderStoppedError();
         if (!workspace.admitted) workspace = await write({ ...workspace, admitted: true });
-        await revoke(workspace, (await deps.runtime(workspace.config)).objects);
+        await withdrawLaunch(workspace, (await deps.runtime(workspace.config)).objects);
       });
     },
     stop(allocationId: string) {

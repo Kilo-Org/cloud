@@ -1629,6 +1629,63 @@ describe('CloudAgentNextClient.getPendingInteractions', () => {
 });
 
 describe('CloudAgentNextClient endpoint capture', () => {
+  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const sleeping = 'The sandbox is sleeping. Send a message to resume.';
+
+  function trpcError(code: 'PRECONDITION_FAILED' | 'INTERNAL_SERVER_ERROR', message: string) {
+    const precondition = code === 'PRECONDITION_FAILED';
+    return new TRPCClientError(message, {
+      result: {
+        error: {
+          code: precondition ? -32012 : -32603,
+          message,
+          data: { code, httpStatus: precondition ? 412 : 500 },
+        },
+      },
+    });
+  }
+
+  it.each(['createTerminal', 'resizeTerminal', 'closeTerminal'] as const)(
+    'propagates the sleeping precondition from %s without reporting it',
+    async endpoint => {
+      const error = trpcError('PRECONDITION_FAILED', sleeping);
+      const mutate = jest.fn<() => Promise<never>>().mockRejectedValueOnce(error);
+      mockCreateTRPCClient.mockReturnValueOnce({ [endpoint]: { mutate } });
+      const input = { cloudAgentSessionId, ptyId: 'pty_test', cols: 80, rows: 24 };
+
+      await expect(new CloudAgentNextClient('auth-token')[endpoint](input)).rejects.toBe(error);
+      expect(captureException).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['PRECONDITION_FAILED', 'Terminal unavailable until the workspace is prepared'],
+    ['INTERNAL_SERVER_ERROR', sleeping],
+  ] as const)('reports terminal creation failures with %s and %s', async (code, message) => {
+    const error = trpcError(code, message);
+    const mutate = jest.fn<() => Promise<never>>().mockRejectedValueOnce(error);
+    mockCreateTRPCClient.mockReturnValueOnce({ createTerminal: { mutate } });
+
+    await expect(
+      new CloudAgentNextClient('auth-token').createTerminal({ cloudAgentSessionId })
+    ).rejects.toBe(error);
+    expect(captureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'createTerminal' },
+      extra: { cloudAgentSessionId },
+    });
+  });
+
+  it('reports the same response from a non-terminal endpoint', async () => {
+    const error = trpcError('PRECONDITION_FAILED', sleeping);
+    const query = jest.fn<() => Promise<never>>().mockRejectedValueOnce(error);
+    mockCreateTRPCClient.mockReturnValueOnce({ health: { query } });
+
+    await expect(new CloudAgentNextClient('auth-token').health()).rejects.toBe(error);
+    expect(captureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'health' },
+    });
+  });
+
   it('reports a failing endpoint without an extra payload when it has none', async () => {
     const error = new Error('Worker unavailable');
     const query = jest.fn(async () => {
@@ -1654,8 +1711,6 @@ describe('CloudAgentNextClient endpoint capture', () => {
       throw error;
     });
     mockCreateTRPCClient.mockReturnValueOnce({ createTerminal: { mutate: createTerminal } });
-    const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
-
     await expect(
       new CloudAgentNextClient('auth-token').createTerminal({ cloudAgentSessionId })
     ).rejects.toBe(error);

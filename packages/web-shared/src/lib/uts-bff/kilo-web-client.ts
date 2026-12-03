@@ -155,7 +155,12 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'ai-attribution:identity.read',
   'ai-attribution:attributions.write',
   'git-token-service:github-user-authorizations.disconnect',
+  'git-token-service:bitbucket.repositories.read',
 ]);
+
+/** The one interactive git-token-service read: an organization's Bitbucket repositories. */
+export const BITBUCKET_REPOSITORIES_READ_SCOPE =
+  'git-token-service:bitbucket.repositories.read' as const;
 
 /** The Cloud Agent Next control scopes one operation each; a call names an organization only to
  * mint an organization-bound token. */
@@ -180,6 +185,31 @@ export type AccountTokenTarget =
       org: string;
       inheritedMembership: BrowserInheritedMembership;
       cloudSession?: string;
+    }
+  | {
+      scope:
+        | 'cloud-agent-next:worktrees.chat.create'
+        | 'cloud-agent-next:workspaces.parent.register';
+      org?: string;
+    }
+  | {
+      scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
+      org?: never;
+    }
+  /** The account-wide live instance roster, on the Session Ingest origin. */
+  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never }
+  | { scope: 'git-token-service:github-user-authorizations.disconnect'; org?: never }
+  /** The exact organization the repository listing acts in; the scope is bound to it. */
+  | { scope: typeof BITBUCKET_REPOSITORIES_READ_SCOPE; org: string }
+  /**
+   * One tenant's live session roster, on the Session Ingest origin: personal
+   * when `org` is absent, exactly that organization when it is named.
+   */
+  | {
+      scope:
+        | typeof SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE
+        | typeof SESSION_INGEST_LIVE_COMMAND_SCOPE;
+      org?: string;
     };
 
 export type KiloWebClient = {

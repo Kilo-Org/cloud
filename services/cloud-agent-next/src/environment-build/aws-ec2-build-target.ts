@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { awsEc2ImageIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import {
@@ -20,10 +21,14 @@ export const awsEc2BuildTargetSchema = z
   })
   .strict()
   .refine(target => {
-    const prefix = `aws-ec2-ebs:v1:${target.credentialId}/`;
+    // Matches awsEc2FilesystemBase: the connection, its installation, and its host image.
+    const prefix = `aws-ec2-image:v1:${target.credentialId}/`;
+    if (!target.baseImage.startsWith(prefix)) return false;
+    const [installation, imageId, ...rest] = target.baseImage.slice(prefix.length).split('/');
     return (
-      target.baseImage.startsWith(prefix) &&
-      z.uuid().safeParse(target.baseImage.slice(prefix.length)).success
+      rest.length === 0 &&
+      z.uuid().safeParse(installation).success &&
+      awsEc2ImageIdSchema.safeParse(imageId).success
     );
   });
 

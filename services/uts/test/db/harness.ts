@@ -60,9 +60,30 @@ export class TestDatabase {
   async drop(): Promise<void> {
     await this.endConnections();
     await waitForNoBackends(this.name);
-    await withAdmin(undefined, client =>
-      client.query(`DROP DATABASE IF EXISTS ${this.name} WITH (FORCE)`)
-    );
+    await dropDatabase(this.name);
+  }
+}
+
+/** How many times a drop retries after a backend appears once the wait saw none. */
+const DROP_ATTEMPTS = 3;
+
+/**
+ * Drops `database`, waiting again for backends before each retry. `waitForNoBackends` can pass
+ * just before a late connection attaches, and a failed `DROP ... WITH (FORCE)` leaves the
+ * database in place, so a retry is safe.
+ */
+async function dropDatabase(database: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await withAdmin(undefined, client =>
+        client.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+      );
+      return;
+    } catch (error) {
+      const racedBackend = error instanceof pg.DatabaseError && error.code === '42501';
+      if (attempt >= DROP_ATTEMPTS || !racedBackend) throw error;
+      await waitForNoBackends(database);
+    }
   }
 }
 

@@ -160,6 +160,125 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
 export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
   'kilo-api:cloud-agent.pending-interactions.read';
+
+/**
+ * The UTS scope each opted-in Kilo API route requires. A route names one of these in code; no
+ * request value selects it. Every scope is registered in `UTS_SCOPE_REGISTRY` before UTS mints it.
+ */
+export const KILO_API_UTS_SCOPES = {
+  /** `GET /api/profile`, `/api/profile/balance`, `/api/profile/usage`. */
+  profileRead: `${KILO_API_AUDIENCE}:profile.read`,
+  /** `GET /api/users/notifications`. */
+  notificationsRead: `${KILO_API_AUDIENCE}:notifications.read`,
+  /** This mobile session's push and Live Activity registrations. */
+  deliveryManage: `${KILO_API_AUDIENCE}:delivery.manage`,
+  /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
+  organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
+  /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
+  organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
+  permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
+  /** `GET /api/auto-routing/mode`. */
+  autoRoutingRead: `${KILO_API_AUDIENCE}:auto-routing.read`,
+  /** `PUT /api/auto-routing/mode`. */
+  autoRoutingWrite: `${KILO_API_AUDIENCE}:auto-routing.write`,
+  /** `POST /api/upload-cli-session-blob-v2`. */
+  sessionsWrite: `${KILO_API_AUDIENCE}:sessions.write`,
+  /** `POST /api/shell-security/analyze`. */
+  shellSecurityAnalyze: `${KILO_API_AUDIENCE}:shell-security.analyze`,
+  /** `POST /feedback`. */
+  feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
+  /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
+  creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
+  /**
+   * The Cloud Agent session reads: the active-session list and instances, the CLI session lists
+   * and transcripts, the Cloud Agent session reads and the worktree-change reads, and the stream
+   * ticket, plus the mobile app's personal history. The extension and mobile hold it; a request
+   * mints its Worker control token from it.
+   */
+  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
+  /**
+   * The Cloud Agent session actions: prepare, initiate, send a message, answer a question or a
+   * permission, interrupt, reject. The extension holds it.
+   */
+  cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
+  /** `modelPreferences.get`. */
+  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
+  /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
+  modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
+  /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
+  exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
+  hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
+  /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
+  cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
+} as const;
+export type KiloApiUtsScope =
+  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
+  | typeof KILO_API_MCP_READ_SCOPE
+  | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
+
+/**
+ * The `/api/trpc` procedures that accept a UTS token, each with the one scope it needs. First-party
+ * scopes are for ordinary self-scoped procedures whose scope is already registered: never an admin,
+ * step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
+ * cost-incurring procedure — except the Cloud Agent and session reads that appear only where the
+ * registry entry itself admits the mobile client, and those routes stay personal. The delegated
+ * Kilo MCP read scope covers only the two global model queries its consent names. Every other
+ * procedure takes the legacy bearer only.
+ *
+ * Both the Web receiver and the mobile client read this one table: a path a client routes must be
+ * listed here, and the Web refuses a path that is not.
+ */
+export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
+  'user.getMe': KILO_API_UTS_SCOPES.profileRead,
+  'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
+  'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
+  'user.lookupDeliveryRegistrations': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.getMyPushTokens': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+  'models.preferred': KILO_API_MCP_READ_SCOPE,
+  'models.providerNames': KILO_API_MCP_READ_SCOPE,
+
+  'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.search': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.get': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getWithRuntimeState': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getSessionMessages': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+  'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.listGitHubRepositories': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'organizations.cloudAgentNext.listGitHubRepositories': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+
+  'activeSessions.createWebTicket': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.initiateFromPreparedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.initiateFromPreparedSession':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'modelPreferences.get': KILO_API_UTS_SCOPES.modelPreferencesRead,
+  'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.clearLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.addFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.removeFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.setFavorites': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+};
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.

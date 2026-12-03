@@ -85,6 +85,32 @@ test('local Code Review uses the loopback Cloud Agent URL instead of the product
   assert.equal(vars.CLOUD_AGENT_NEXT_CALLER_AUTH, undefined);
 });
 
+test('local webhook dispatch mints only against the loopback broker and calls the dev Cloud Agent', () => {
+  const { vars, services, secrets_store_secrets } = renderStrictWorker(
+    'services/webhook-agent-ingest'
+  );
+  assert.equal(vars.ENVIRONMENT, 'development');
+  assert.equal(vars.STS_ENVIRONMENT, 'staging');
+  assert.equal(vars.STS_ISSUER, 'http://localhost:8825');
+  assert.deepEqual(
+    services.find(binding => binding.binding === 'STS'),
+    {
+      binding: 'STS',
+      service: 'sts-local',
+      entrypoint: 'SecretsBroker',
+      props: { caller: 'cloudflare-webhook-agent-ingest' },
+    }
+  );
+  assert.deepEqual(
+    services.find(binding => binding.binding === 'CLOUD_AGENT'),
+    {
+      binding: 'CLOUD_AGENT',
+      service: 'cloud-agent-next-dev',
+    }
+  );
+  assert.deepEqual(secrets_store_secrets, []);
+});
+
 // `notifications` is not migrated to the strict local profile, so the generic
 // Secrets Store plan paths still provision it from its Wrangler config.
 const annotatedSecretWorkerDir = 'services/notifications';

@@ -40,6 +40,8 @@ export type StoredProviderPin = {
   sandboxKind?: SandboxKind;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  /** EC2 only: the hosts whose TLS the stack proxy terminates to replace network secrets. */
+  networkSecretHosts?: string[];
 };
 
 /** What an adapter needs from the Sandbox DO that owns the pin. */
@@ -69,6 +71,11 @@ export function createProviderAdapter(
         source: pin.byoc,
         sandboxId: deps.sandboxId,
         storage: awsEc2WorkspaceStorage(deps.operationStorage),
+        egress: {
+          ...(pin.egressAllowlist === undefined ? {} : { allowlist: pin.egressAllowlist }),
+          audit: pin.egressAudit === true,
+          ...(pin.networkSecretHosts ? { networkSecretHosts: pin.networkSecretHosts } : {}),
+        },
       });
     }
     case 'vercel': {

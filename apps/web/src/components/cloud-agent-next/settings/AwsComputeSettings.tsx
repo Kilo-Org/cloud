@@ -211,6 +211,8 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                   <dd className="min-h-11 font-mono sm:min-h-9">{status.accountId}</dd>
                   <dt className="text-muted-foreground">Role</dt>
                   <dd className="min-w-0 font-mono break-all">{status.roleArn}</dd>
+                  <dt className="text-muted-foreground">Egress IP</dt>
+                  <dd className="font-mono">{status.egressIp}</dd>
                   <dt className="text-muted-foreground">Release</dt>
                   <dd>Template {status.templateVersion}</dd>
                   <dt className="text-muted-foreground">Last checked</dt>

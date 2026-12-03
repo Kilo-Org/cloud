@@ -73,7 +73,7 @@ it.each([
             vars: {
               USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
               ...(writerAuth === undefined ? {} : { USAGE_WRITER_AUTH: writerAuth }),
-              USAGE_INGEST_PUBLISH_AUTH: 'legacy',
+              STS_ENVIRONMENT: 'staging',
             },
             secrets: {
               USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',

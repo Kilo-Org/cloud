@@ -48,13 +48,23 @@ const PRODUCTION_READERS: Record<string, true> = {
   'user-data-export': true,
 };
 
+// The attribution Worker verifies user tokens: its verifier reads the key set, the feed head and
+// list, and the bootstrap, and nothing else. Widget-grant revocation status is not part of that
+// contract, so its name reads only these methods in production.
+const ATTRIBUTION_READER_METHODS: Record<string, true> = {
+  jwks: true,
+  head: true,
+  list: true,
+  bootstrap: true,
+};
+
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
 
 /**
  * The named entrypoint Worker verifiers bind for the revocation feed and the bootstrap
  * (`UTS_FEED_READER_ENTRYPOINT`), the transport of `feedReaderSources` in
  * `@kilocode/uts-contracts`. Every caller must name itself; production restricts that name to
- * the receiver list above. Any failure to read answers `unavailable` with the 5-second wait, as
+ * the receiver lists above. Any failure to read answers `unavailable` with the 5-second wait, as
  * the HTTPS routes answer 503 (design 7: a missing feed blocks only requests that need it).
  */
 export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBinding {
@@ -65,7 +75,11 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
       return false;
     }
     const { caller } = props.data;
-    if (this.env.UTS_ENVIRONMENT !== 'production' || Object.hasOwn(PRODUCTION_READERS, caller)) {
+    if (
+      this.env.UTS_ENVIRONMENT !== 'production' ||
+      Object.hasOwn(PRODUCTION_READERS, caller) ||
+      (caller === 'kilo-ai-attribution' && Object.hasOwn(ATTRIBUTION_READER_METHODS, method))
+    ) {
       return true;
     }
     console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));

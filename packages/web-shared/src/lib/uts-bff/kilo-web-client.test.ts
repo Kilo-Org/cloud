@@ -458,6 +458,26 @@ it.each([
   ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
 });
 
+it('names the git-token-service origin for the repository-list target', async () => {
+  const scope = 'git-token-service:bitbucket.repositories.read';
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(scope);
+  });
+
+  await expect(
+    clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+      scope,
+      org: '123e4567-e89b-12d3-a456-426614174030',
+    })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+  expect(sent?.get('resource')).toBe('https://git-token-service.kilosessions.ai');
+});
+
 function ticketAnswer(audience: string) {
   return Response.json(
     { ticket: 'ticket-value', expires_in: 60, purpose: 'stream', audience },

@@ -306,6 +306,17 @@ it.each([
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
+it.each(['pages-dev:tools.use', 'uts:security.read', 'session-ingest:sessions.write'])(
+  'refuses %s, which is not an account-mint scope, before calling the issuer',
+  async scope => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
+);
+
 it('asks for the session deadline and parses it', async () => {
   const sent: URLSearchParams[] = [];
   const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {

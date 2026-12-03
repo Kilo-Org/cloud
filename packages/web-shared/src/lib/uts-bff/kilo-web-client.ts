@@ -97,6 +97,42 @@ export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
 export const USER_DATA_EXPORT_DISPATCH_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.dispatch` as const;
 
+/** Every scope a browser session mints for its account; any other registered scope is refused. */
+const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
+  'uts:pats.manage',
+  'uts:bot-keys.manage',
+  'kilo-chat:chat.use',
+  'cloud-agent-next:sessions.read',
+  'cloud-agent-next:sessions.write',
+  'cloud-agent-next:sessions.terminal',
+  'cloud-agent-next:sessions.preview',
+  'cloud-agent-next:sessions.delete',
+  'cloud-agent-next:pending-interactions.read',
+  'cloud-agent-next:preview-options.read',
+  'cloud-agent-next:worktrees.delete-sole-session',
+  'cloud-agent-next:allocation-offers.read',
+  'cloud-agent-next:org-message-result.read',
+  'cloud-agent-next:environment-build.read',
+  'session-ingest:sessions.read',
+  'session-ingest:sessions.share',
+  'session-ingest:live.connect',
+  'session-ingest:instances.read',
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  'kilo-api:notifications.read',
+  'kilo-api:organizations.read',
+  'kilo-api:organizations.write',
+  'kilo-api:auto-routing.read',
+  'kilo-api:auto-routing.write',
+  'kilo-api:sessions.write',
+  'kilo-api:shell-security.analyze',
+  'kilo-api:feedback.write',
+  'kilo-api:credits.redeem',
+  'kilo-gateway:inference',
+  'ai-attribution:identity.read',
+  'ai-attribution:attributions.write',
+]);
+
 /** The Cloud Agent Next control scopes one operation each; a call names an organization only to
  * mint an organization-bound token. */
 export type CloudAgentControlScope =
@@ -366,15 +402,18 @@ export function createKiloWebClient(config: {
     target: AccountTokenTarget,
     outerSignal?: AbortSignal
   ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>> {
-    // The one resource indicator a scope may name: its audience's service origin here. Development
-    // fixture writes and Session Sync grant exchange exist only in development.
+    // The one resource indicator a scope may name: its audience's service origin here. Only the
+    // account-mint scopes below are minted; development fixture writes and Session Sync grant
+    // exchange exist only in development.
     const developmentOnly =
       target.scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE ||
       target.scope === 'session-sync:grants.exchange';
-    const resource =
-      developmentOnly && config.environment !== 'development'
-        ? null
-        : resourceOriginOf(config.environment, audienceOfScope(target.scope));
+    const allowed = developmentOnly
+      ? config.environment === 'development'
+      : ACCOUNT_MINT_SCOPES.has(target.scope);
+    const resource = allowed
+      ? resourceOriginOf(config.environment, audienceOfScope(target.scope))
+      : null;
     if (resource === null) {
       return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
     }

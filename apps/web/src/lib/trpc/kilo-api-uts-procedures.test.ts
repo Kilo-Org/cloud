@@ -211,9 +211,9 @@ describe('kiloApiUtsProcedurePolicy', () => {
       allowedClients: ['kilo-extension', 'kilo-mobile'],
       organizationId,
     });
-    expect(kiloApiUtsProcedurePolicy(calls('query', 'organizations.list'), null, organizationId)).toEqual(
-      { scope: KILO_API_UTS_SCOPES.organizationsRead }
-    );
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'organizations.list'), null, organizationId)
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.organizationsRead });
     expect(
       kiloApiUtsProcedurePolicy(
         calls('mutation', 'organizations.cloudAgentNext.sendMessage'),

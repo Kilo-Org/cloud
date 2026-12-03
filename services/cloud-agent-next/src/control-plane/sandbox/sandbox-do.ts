@@ -1,5 +1,11 @@
 import jwt from 'jsonwebtoken';
 import type { AwsEgressProof } from '../../egress/aws-egress-identity.js';
+import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import type {
+  AwsNetworkSecretDecision,
+  AwsNetworkSecretRequest,
+} from '../../egress/aws-network-secret-admission.js';
+import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import type { AwsScmAdmission } from '../../egress/aws-scm-admission.js';
 import { createAwsSandboxEgress } from '../../egress/aws-sandbox-context.js';
 import { assertContainerAccountAvailable } from '../../container-account-admission.js';
@@ -2774,12 +2780,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       allowlist: this.providerPin?.egressAllowlist,
       audit: this.providerPin?.egressAudit === true,
     }),
+    networkSecretExcludedUrls: () => [
+      ...(this.env.WORKER_URL ? [this.env.WORKER_URL] : []),
+      CLOUD_AGENT_SESSION_SYNC_ORIGIN,
+    ],
   });
-
-  async getAwsEgressPolicy(proof: AwsEgressProof): Promise<Response> {
-    await this.initialized;
-    return this.awsEgressAdmission.policy(proof);
-  }
 
   async recordAwsEgressAudit(proof: AwsEgressProof, value: unknown): Promise<Response> {
     await this.initialized;
@@ -2792,6 +2797,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<ControlPlaneScmForwardAdmissionResult> {
     await this.initialized;
     return this.awsEgressAdmission.admitScm(proof, request);
+  }
+
+  async resolveAwsNetworkSecret(
+    proof: AwsEgressProof,
+    request: AwsNetworkSecretRequest
+  ): Promise<AwsNetworkSecretDecision> {
+    await this.initialized;
+    return this.awsEgressAdmission.resolveNetworkSecret(proof, request);
   }
 
   private scmAdmissionDependencies() {
@@ -3622,6 +3635,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
           }),
       ...(input.byoc ? { byoc: input.byoc } : {}),
       ...(policy.data.egressAudit === true ? { egressAudit: true } : {}),
+      // Only an EC2 stack proxy needs the list: it terminates TLS for these hosts in open mode too.
+      ...(provider === 'aws-ec2' && networkSecrets.length > 0
+        ? {
+            networkSecretHosts: [
+              ...new Set(networkSecrets.flatMap(secret => secret.allowedHosts)),
+            ].sort(),
+          }
+        : {}),
     };
   }
 
@@ -4113,12 +4134,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(spec.git ? { git: spec.git } : {}),
     };
     const scopeId = source.scopeId ?? spec.sessionId;
-    if (
-      Object.keys(source.networkSecrets ?? {}).length > 0 &&
-      provider !== 'cloudflare-containers'
-    ) {
-      throw new Error('Network secrets require a Cloudflare sandbox');
-    }
+    const secretError = networkSecretProviderError(provider, source.networkSecrets);
+    if (secretError) throw new Error(secretError);
     const networkSecrets = routeNetworkSecretSnapshot(this.db, {
       env: this.env,
       source,
@@ -8983,6 +9000,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (pin.egressAllowlist !== undefined) {
       pin.egressAllowlist = nativeEgressAllowlistSchema.parse(pin.egressAllowlist);
     }
+    pin.networkSecretHosts = awsStackProxyGrantSchema.shape.networkSecretHosts.parse(
+      pin.networkSecretHosts
+    );
     const request: EgressRequest = {
       egressMode: pin.egressAllowlist === undefined ? undefined : 'allowlist',
       egressAudit: pin.egressAudit,

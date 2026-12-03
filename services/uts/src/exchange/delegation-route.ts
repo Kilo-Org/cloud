@@ -44,8 +44,7 @@ export async function handleRuntimeDelegation(
   operation: 'renew' | 'revoke',
   deps: RuntimeDelegationDeps
 ): Promise<Response> {
-  // `runtime` exists only while `UTS_RUNTIME_DELEGATION_MODE` is `on`, `botRuntime` only while
-  // `UTS_BOT_RUNTIME_DELEGATIONS` is `on`. With neither, the routes do not exist yet.
+  // Revocation can use the workspace store even when both workspace issuers are off.
   const runtime = deps.runtime;
   if (runtime === undefined && deps.botRuntime === undefined) {
     return jsonResponse({ error: 'not_found' }, 404);

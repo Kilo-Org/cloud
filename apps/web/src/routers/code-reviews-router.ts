@@ -31,6 +31,7 @@ import {
   getCodeReviewActionRequiredState,
 } from '@/lib/code-reviews/action-required';
 import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
+import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { getReviewMemoryEnabledFromConfig } from '@/lib/code-reviews/review-memory/settings';
 import {
   createManualCodeReviewJob,
@@ -396,11 +397,19 @@ export const personalReviewAgentRouter = createTRPCRouter({
           thinking_effort: override.thinkingEffort ?? null,
         }));
 
+        const authorizesScope =
+          input.repositorySelectionMode !== undefined ||
+          input.selectedRepositoryIds !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
         // Save the agent config
         await upsertAgentConfigForOwner({
           owner,
           agentType: 'code_review',
           platform,
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: input.reviewStyle,
             focus_areas: input.focusAreas,
@@ -427,6 +436,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         let webhookSyncResult = null;
         if (
           platform === PLATFORM.GITLAB &&
+          authorizesScope &&
           input.autoConfigureWebhooks !== false &&
           repositorySelectionMode === 'selected'
         ) {
@@ -632,10 +642,20 @@ export const personalReviewAgentRouter = createTRPCRouter({
           thinking_effort: override.thinkingEffort ?? null,
         }));
 
+        const authorizesScope =
+          input.repositorySelectionMode !== undefined ||
+          input.selectedRepositoryIds !== undefined ||
+          input.selectedRepositoryDelta !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
+
         await upsertAgentConfigForOwner({
           owner,
           agentType: 'code_review',
           platform,
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: merged.reviewStyle ?? 'balanced',
             focus_areas: merged.focusAreas ?? [],
@@ -779,11 +799,15 @@ export const personalReviewAgentRouter = createTRPCRouter({
           platform,
           isEnabled: input.isEnabled,
           createdBy: ctx.user.id,
+          workGrantConsent: input.isEnabled
+            ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
+            : undefined,
         });
         await clearCodeReviewActionRequiredState({ owner, platform });
 
         return { success: true, isEnabled: input.isEnabled };
       } catch (error) {
+        if (error instanceof TRPCError) throw error;
         console.error('Error toggling review agent:', error);
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',

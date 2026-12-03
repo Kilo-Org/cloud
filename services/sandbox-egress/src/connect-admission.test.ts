@@ -1,16 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AwsEgressPolicy } from '@kilocode/worker-utils/aws-egress';
 import { admitConnect } from './connect-admission.js';
 import { EgressTransportError } from './destination.js';
+import type { EgressPolicy } from './egress-lease.js';
 
-const policy: AwsEgressPolicy = {
-  protocolVersion: 1,
-  generation: '22222222-2222-4222-8222-222222222222',
-  stackId: 'arn:aws:cloudformation:us-east-1:123456789012:stack/customer/12345678-abcd',
+const policy: EgressPolicy = {
   sandboxId: 'sbx_test',
   allocationId: '11111111-1111-4111-8111-111111111111',
   allocationRef: 'allocation-1',
-  validUntil: Date.now() + 30_000,
   audit: true,
   interceptedHosts: ['github.com'],
 };

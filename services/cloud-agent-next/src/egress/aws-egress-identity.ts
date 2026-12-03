@@ -1,12 +1,7 @@
-import { withTimeout } from '@kilocode/worker-utils';
-import type { AwsEc2EgressClaims } from '@kilocode/worker-utils/aws-egress';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import { awsEc2Ref, type AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
-import { verifyAwsEc2EgressCredential } from './aws-credential.js';
 import { resolveAwsEc2ByocConfiguration } from '../byoc/aws-credential-resolver.js';
-import { resolveSecret } from '../auth.js';
 import type { ByocSource } from '../byoc/owner.js';
-import { sandboxCredentialMatchesHash } from '../sandbox-control/credential.js';
 import {
   type ScopedScmGrant,
   type ScopedScmAdmissionContext,
@@ -15,23 +10,25 @@ import {
 import type { Env } from '../types.js';
 import { AwsEgressAdmissionError as AdmissionFailure } from './aws-egress-error.js';
 
-export type AwsEgressProof = { credential: string; identity: string };
+/**
+ * The stack proxy DO vouches for a request with its grant row: the proxy proved its instance role,
+ * and the sandbox address it saw maps to this instance and allocation.
+ */
+export type AwsEgressProof = { instanceId: string; allocationId: string };
 export type AwsScopedEgressContext<G extends ScopedScmGrant> = ScopedScmAdmissionContext<G> & {
   byoc?: ByocSource;
   ec2?: AwsEc2Workspace | null;
-  ec2Build?: AwsEc2EgressClaims['build'];
   allowlist?: readonly string[];
   audit: boolean;
 };
+/** Bounds one admission; the owner's context is read again before the decision is used. */
+const ADMISSION_WINDOW_MS = 60_000;
+
 function issuedEc2<G extends ScopedScmGrant, C extends AwsScopedEgressContext<G>>(
-  context: C,
-  now: number
+  context: C
 ): context is C & {
   byoc: ByocSource;
-  ec2: AwsEc2Workspace & {
-    instanceId: string;
-    allocation: { egress: { expiresAt: number; identityHash: string } };
-  };
+  ec2: AwsEc2Workspace & { instanceId: string; allocation: { granted: true } };
 } {
   const workspace = context.ec2;
   return Boolean(
@@ -44,8 +41,7 @@ function issuedEc2<G extends ScopedScmGrant, C extends AwsScopedEgressContext<G>
     context.allocation.active &&
     workspace &&
     workspace.instanceId &&
-    workspace.allocation.egress &&
-    workspace.allocation.egress.expiresAt > now &&
+    workspace.allocation.granted &&
     (workspace.phase === 'starting' || workspace.phase === 'active') &&
     context.allocation.allocationId === workspace.allocation.id &&
     context.allocation.providerRef === awsEc2Ref(workspace)
@@ -62,9 +58,8 @@ function binding<G extends ScopedScmGrant>(context: AwsScopedEgressContext<G>) {
     context.allocation.providerRef,
     context.byoc,
     context.ec2?.config,
-    context.ec2?.allocation.egress,
+    context.ec2?.allocation.granted,
     context.ec2?.instanceId,
-    context.ec2Build,
     context.identityBinding,
   ]);
 }
@@ -78,7 +73,6 @@ export function createAwsEgressIdentity<
   serial: ScopedScmAdmissionDependencies<G, C>['serial'];
   readContext: () => Promise<C>;
   resolveEc2Configuration?: (source: ByocSource) => Promise<AwsEc2ByocConfiguration>;
-  signingSecret?: () => Promise<string | undefined>;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
@@ -91,42 +85,13 @@ export function createAwsEgressIdentity<
       identityBinding: binding(context),
     };
   };
-  type Authenticated = {
-    claims: AwsEc2EgressClaims;
-    expiresAt: number;
-    initialBinding: string;
-  };
+  type Authenticated = { expiresAt: number; initialBinding: string };
   async function authenticate(context: C, proof: AwsEgressProof): Promise<Authenticated> {
-    if (!issuedEc2(context, now())) throw new AdmissionFailure(403, 'allocation_unavailable');
-    if (
-      typeof proof?.credential !== 'string' ||
-      typeof proof.identity !== 'string' ||
-      proof.credential.length > 4096 ||
-      !/^[a-f0-9]{64}$/.test(proof.identity)
-    )
-      throw new AdmissionFailure(401, 'invalid_identity');
-    const secret = await withTimeout(
-      deps.signingSecret ? deps.signingSecret() : resolveSecret(deps.env.NEXTAUTH_SECRET),
-      1_000,
-      'AWS egress signer unavailable'
-    );
+    if (!issuedEc2(context)) throw new AdmissionFailure(403, 'allocation_unavailable');
     const workspace = context.ec2;
-    const claims = secret ? verifyAwsEc2EgressCredential(proof.credential, secret, now()) : null;
     if (
-      !claims ||
-      claims.sandboxId !== context.sandboxId ||
-      claims.allocationId !== workspace.allocation.id ||
-      claims.instanceId !== workspace.instanceId ||
-      claims.generation !== workspace.generation ||
-      claims.stackId !== workspace.config.stackId ||
-      claims.build?.environmentId !== context.ec2Build?.environmentId ||
-      claims.build?.buildId !== context.ec2Build?.buildId ||
-      claims.build?.actorUserId !== context.ec2Build?.actorUserId ||
-      claims.build?.credentialId !== context.ec2Build?.credentialId ||
-      !(await sandboxCredentialMatchesHash(
-        proof.identity,
-        workspace.allocation.egress.identityHash
-      ))
+      proof?.instanceId !== workspace.instanceId ||
+      proof.allocationId !== workspace.allocation.id
     )
       throw new AdmissionFailure(401, 'invalid_identity');
     const configuration = await (
@@ -134,14 +99,12 @@ export function createAwsEgressIdentity<
     )(context.byoc);
     if (JSON.stringify(configuration) !== JSON.stringify(workspace.config))
       throw new AdmissionFailure(403, 'connection_changed');
-    const expiresAt = Math.min(claims.exp * 1000, workspace.allocation.egress.expiresAt);
-    if (expiresAt <= now()) throw new AdmissionFailure(403, 'identity_expired');
-    return { claims, expiresAt, initialBinding: binding(context) };
+    return { expiresAt: now() + ADMISSION_WINDOW_MS, initialBinding: binding(context) };
   }
   async function current(identity: Authenticated) {
     const context = await readContext();
     if (
-      !issuedEc2(context, now()) ||
+      !issuedEc2(context) ||
       binding(context) !== identity.initialBinding ||
       identity.expiresAt <= now()
     )

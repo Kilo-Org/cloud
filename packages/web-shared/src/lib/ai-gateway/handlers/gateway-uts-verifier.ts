@@ -18,6 +18,8 @@ import {
   gatewayUtsRequest,
   type GatewayChatContext,
 } from './gateway-uts-access';
+import { verifyRuntimeProxyAttestation } from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 
 function configureVerifier(): Verifier<true> | null {
   const config = utsEnvironmentTransport();
@@ -45,7 +47,15 @@ function configureVerifier(): Verifier<true> | null {
 
 let state: Verifier<true> | null | undefined;
 
-export async function verifyGatewayUtsBearer(authorization: string, chat?: GatewayChatContext) {
+export type GatewayUtsBearerContext = GatewayChatContext & {
+  bearer: string;
+  proof: string | null;
+};
+
+export async function verifyGatewayUtsBearer(
+  authorization: string,
+  chat?: GatewayUtsBearerContext
+) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
     return {
@@ -93,8 +103,29 @@ export async function verifyGatewayUtsBearer(authorization: string, chat?: Gatew
     result,
     scope,
     chat && {
-      ...chat,
+      requestedOrganizationId: chat.requestedOrganizationId,
+      allowBot: chat.allowBot,
+      allowBotRuntime: chat.allowBotRuntime,
+      allowCi: chat.allowCi,
+      allowReleaseSmokeMessages: chat.allowReleaseSmokeMessages,
+      watch: chat.watch,
       payer: chat.allowCi ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
-    }
+    },
+    chat && process.env.KILO_GATEWAY_AUTOMATION_RUNTIME === 'on'
+      ? {
+          requestedOrganizationId: chat.requestedOrganizationId,
+          attest: async (userId, authorizationId, resourceId) =>
+            chat.proof !== null &&
+            verifyRuntimeProxyAttestation({
+              value: chat.proof,
+              secret: await readNextAuthSecret(),
+              audience: KILO_GATEWAY_AUDIENCE,
+              userId,
+              authorizationId,
+              resourceId,
+              bearer: chat.bearer,
+            }),
+        }
+      : undefined
   );
 }

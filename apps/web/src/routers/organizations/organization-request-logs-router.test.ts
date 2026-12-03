@@ -48,7 +48,12 @@ type MetadataInsert = typeof microdollar_usage_metadata.$inferInsert;
 type EnkryptUsageInsert = typeof enkrypt_usage.$inferInsert;
 type ApiKind = (typeof api_kind.$inferInsert)['api_kind'];
 type EnkryptDecision = (typeof enkrypt_usage_decision.$inferInsert)['decision'];
-type ListFilters = { startTime?: string; userId?: string; modelPrefix?: string };
+type ListFilters = Omit<
+  Parameters<
+    Awaited<ReturnType<typeof createCallerForUser>>['organizations']['requestLogs']['list']
+  >[0],
+  'organizationId'
+>;
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -373,6 +378,10 @@ describe('organizations.requestLogs trpc router', () => {
         caller.organizations.requestLogs.list({
           organizationId: organization.id,
           userId: member.id,
+          projectId: 'project-a',
+          autoModel: 'kilo-auto/efficient',
+          taskType: 'implementation',
+          subtask: 'feature_development',
         })
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
       await expect(
@@ -425,6 +434,126 @@ describe('organizations.requestLogs trpc router', () => {
   });
 
   describe('list', () => {
+    it('matches the stored project ID exactly, including legacy requests with no metadata', async () => {
+      const projectId = 'Team/Repo_%';
+      const exact = usageRow({
+        organization_id: organization.id,
+        project_id: projectId,
+        cost: 5678,
+      });
+      await db
+        .insert(microdollar_usage)
+        .values([
+          exact,
+          usageRow({ organization_id: organization.id, project_id: 'team/Repo_%' }),
+          usageRow({ organization_id: organization.id, project_id: 'Team/Repo_ab' }),
+          usageRow({ organization_id: organization.id, project_id: `${projectId}-suffix` }),
+          usageRow({ organization_id: organization.id, project_id: ` ${projectId}` }),
+          usageRow({ organization_id: organization.id, project_id: null }),
+          usageRow({ organization_id: otherOrganization.id, project_id: projectId }),
+        ]);
+
+      const caller = await createCallerForUser(owner.id);
+      await expect(
+        caller.organizations.requestLogs.list({ organizationId: organization.id, projectId })
+      ).resolves.toMatchObject([{ id: exact.id, project_id: projectId, cost_microdollars: 5678 }]);
+      await expect(listIds({ projectId: 'missing' })).resolves.toEqual([]);
+    });
+
+    it('combines project, user, model prefix, and each routing filter before returning matches', async () => {
+      const projectId = 'project-a';
+      const autoModel = 'kilo-auto/efficient';
+      const taskType = 'implementation';
+      const subtask = 'feature_development';
+      const metadata = {
+        auto_model_id: await autoModelId(autoModel),
+        task_type: TASK_TYPE_CODES[taskType],
+        subtask_type: SUBTASK_TYPE_CODES[subtask],
+      };
+      const usage = {
+        organization_id: organization.id,
+        project_id: projectId,
+        kilo_user_id: member.id,
+      };
+      const match = usageRow({ ...usage, created_at: minutesAgo(10) });
+      const otherProject = usageRow({ ...usage, project_id: 'project-b' });
+      const otherUser = usageRow({ ...usage, kilo_user_id: owner.id });
+      const otherModel = usageRow({ ...usage, requested_model: 'openai/gpt-5' });
+      const otherAuto = usageRow(usage);
+      const otherTask = usageRow(usage);
+      const otherSubtask = usageRow(usage);
+      const legacyAuto = usageRow(usage);
+      const noMetadata = usageRow(usage);
+      const tooOld = usageRow({ ...usage, created_at: minutesAgo(61) });
+      await db
+        .insert(microdollar_usage)
+        .values([
+          match,
+          otherProject,
+          otherUser,
+          otherModel,
+          otherAuto,
+          otherTask,
+          otherSubtask,
+          legacyAuto,
+          noMetadata,
+          tooOld,
+        ]);
+      await db.insert(microdollar_usage_metadata).values([
+        metadataRow(match.id, metadata),
+        metadataRow(otherProject.id, metadata),
+        metadataRow(otherUser.id, metadata),
+        metadataRow(otherModel.id, metadata),
+        metadataRow(otherAuto.id, {
+          ...metadata,
+          auto_model_id: await autoModelId('kilo-auto/frontier'),
+        }),
+        metadataRow(otherTask.id, { ...metadata, task_type: TASK_TYPE_CODES.debugging }),
+        metadataRow(otherSubtask.id, {
+          ...metadata,
+          subtask_type: SUBTASK_TYPE_CODES.test_creation,
+        }),
+        metadataRow(legacyAuto.id, { auto_model_id: metadata.auto_model_id }),
+        metadataRow(tooOld.id, metadata),
+      ]);
+
+      const filters = { projectId, userId: member.id, modelPrefix: 'anthropic/' };
+      expect(new Set(await listIds(filters))).toEqual(
+        new Set([
+          match.id,
+          otherAuto.id,
+          otherTask.id,
+          otherSubtask.id,
+          legacyAuto.id,
+          noMetadata.id,
+        ])
+      );
+      expect(new Set(await listIds({ ...filters, autoModel }))).toEqual(
+        new Set([match.id, otherTask.id, otherSubtask.id, legacyAuto.id])
+      );
+      expect(new Set(await listIds({ ...filters, taskType }))).toEqual(
+        new Set([match.id, otherAuto.id, otherSubtask.id])
+      );
+      expect(new Set(await listIds({ ...filters, subtask }))).toEqual(
+        new Set([match.id, otherAuto.id, otherTask.id])
+      );
+      await expect(listIds({ ...filters, autoModel, taskType, subtask })).resolves.toEqual([
+        match.id,
+      ]);
+    });
+
+    it.each([
+      { projectId: '' },
+      { projectId: 'a'.repeat(257) },
+      { projectId: 'bad\0id' },
+      { autoModel: 'other-provider/model' },
+      { taskType: 'unknown' },
+      { subtask: 'unknown' },
+    ])('rejects invalid filter input %j', async filters => {
+      // Exercise the tRPC boundary with values that a typed client would reject.
+      await expect(listIds(filters as ListFilters)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
     it("returns the organization's requests from the last hour, newest first", async () => {
       const vscodeFeatureId = await featureId('vscode-extension');
 
@@ -591,18 +720,28 @@ describe('organizations.requestLogs trpc router', () => {
       expect(row.user).toEqual({ id: deletedUserId, name: null, email: null });
     });
 
-    it(`returns at most ${REQUEST_LOGS_LIMIT} requests`, async () => {
+    it(`returns at most ${REQUEST_LOGS_LIMIT} requests after filtering`, async () => {
+      const projectId = 'project-a';
       const rows = Array.from({ length: REQUEST_LOGS_LIMIT + 1 }, (_, index) =>
         usageRow({
           organization_id: organization.id,
+          project_id: projectId,
           created_at: isoAt(Date.now() - (index + 1) * 10_000),
         })
       );
-      await db.insert(microdollar_usage).values(rows);
+      await db.insert(microdollar_usage).values([
+        ...rows,
+        usageRow({
+          organization_id: organization.id,
+          project_id: 'other',
+          created_at: isoAt(Date.now() - 1_000),
+        }),
+      ]);
 
       const caller = await createCallerForUser(owner.id);
       const result = await caller.organizations.requestLogs.list({
         organizationId: organization.id,
+        projectId,
       });
 
       expect(result).toHaveLength(REQUEST_LOGS_LIMIT);

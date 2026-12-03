@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one owned-delivery fake serves every retire and owner contract */
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 const journal = vi.hoisted(() => ({
@@ -7,7 +8,7 @@ const journal = vi.hoisted(() => ({
 const session = vi.hoisted(() => ({ loadStoredGrantOwner: vi.fn() }));
 
 vi.mock('./delivery-journal', () => journal);
-vi.mock('./uts-session', () => session);
+vi.mock('./uts-stored-grant-owner', () => session);
 
 /* eslint-disable import/first */
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';

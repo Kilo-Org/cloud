@@ -10,6 +10,7 @@ import {
   type DeliveryJournalEntry,
   type DeliveryVersion,
   journalDeliveryVersions,
+  openDeliveryLookups,
   settleDeliveryVersions,
 } from './delivery-journal';
 import { readActivityRegistrations, retireActivityRegistrations } from './delivery-versions';
@@ -57,12 +58,11 @@ async function lookupExpo(
   return expo;
 }
 
-async function retireExpo(
-  client: DeliveryRetirementClient,
-  retirement: Retirement,
-  signal: AbortSignal,
-  assertCurrent: () => void
-) {
+/** One retirement run: its deadline signal and its owner fence. */
+type Run = { signal: AbortSignal; assertCurrent: () => void };
+
+async function retireExpo(client: DeliveryRetirementClient, retirement: Retirement, run: Run) {
+  const { signal, assertCurrent } = run;
   const { userId, journal } = retirement;
   const versions = [...journal.expo];
   if (retirement.lookups && journal.expoLookup === true) {
@@ -93,9 +93,9 @@ async function retireExpo(
 async function retireActivity(
   client: DeliveryRetirementClient,
   retirement: Retirement,
-  signal: AbortSignal,
-  assertCurrent: () => void
+  run: Run
 ) {
+  const { signal, assertCurrent } = run;
   const { userId, journal } = retirement;
   const retire = async (rows: readonly ActivityVersion[]) => {
     assertCurrent();
@@ -144,9 +144,9 @@ export async function retireManagedDelivery(retirement: Retirement): Promise<voi
     const client = createDeliveryRetirementClient(token);
     const push = retirePushRegistration(async () => {
       assertCurrent();
-      await retireExpo(client, retirement, signal, assertCurrent);
+      await retireExpo(client, retirement, { signal, assertCurrent });
     });
-    const activities = retireActivity(client, retirement, signal, assertCurrent);
+    const activities = retireActivity(client, retirement, { signal, assertCurrent });
     const [pushOutcome, activityOutcome] = await Promise.allSettled([push, activities]);
     if (pushOutcome.status === 'rejected') {
       throw pushOutcome.reason;
@@ -155,4 +155,25 @@ export async function retireManagedDelivery(retirement: Retirement): Promise<voi
       throw activityOutcome.reason;
     }
   });
+}
+
+/**
+ * A sign-out's retirement. The journal owes the device's rows before anything
+ * is looked up and outlives the grant revoked after this, so the account's
+ * next start retries whatever this does not complete. Never rejects.
+ */
+export async function retireSignedOutDelivery(
+  retirement: Pick<Retirement, 'userId' | 'getToken' | 'assertCurrent'>
+): Promise<void> {
+  try {
+    const journal = await openDeliveryLookups(retirement.userId);
+    await retireManagedDelivery({
+      ...retirement,
+      restoreUsing: () => undefined,
+      journal,
+      lookups: true,
+    });
+  } catch {
+    // The journal keeps what did not complete.
+  }
 }

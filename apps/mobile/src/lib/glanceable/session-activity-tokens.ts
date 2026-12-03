@@ -273,7 +273,7 @@ export async function unregisterSessionActivityToken(
       return { ok: true, tokens: [] };
     }
     sessionActivityTokens.add(token);
-    const failed = await deleteActivityTokens([token], [sessionActivityTokens], owner);
+    const failed = await deleteActivityTokens([token], [sessionActivityTokens], { owner });
     return { ok: failed.length === 0, tokens: failed };
   });
   return result;

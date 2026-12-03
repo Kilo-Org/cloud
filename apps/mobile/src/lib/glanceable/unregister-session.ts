@@ -60,9 +60,9 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
 export async function deleteActivityTokens(
   tokens: readonly string[],
   records: readonly Set<string>[],
-  owner: DeliveryOwner | null,
-  sessionId?: string
+  scope: { owner: DeliveryOwner | null; sessionId?: string }
 ): Promise<string[]> {
+  const { owner, sessionId } = scope;
   if (tokens.length === 0) {
     return [];
   }

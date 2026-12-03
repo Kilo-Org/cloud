@@ -328,7 +328,7 @@ const delivery: GlanceableDelivery = {
         await retireReconnectActivityTokens(tokens, recovery.attempt, recovery.dispatched);
         return { ok: true, tokens: [] };
       }
-      const failed = await deleteActivityTokens(tokens, records, owner);
+      const failed = await deleteActivityTokens(tokens, records, { owner });
       if (retiringAccount !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */

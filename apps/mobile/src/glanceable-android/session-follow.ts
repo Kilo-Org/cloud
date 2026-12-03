@@ -200,9 +200,7 @@ export function restoreFollowedSessionCards(
   }
   if (MOBILE_USES_UTS) {
     // A release that could not authorize then (a cold notification task) retries here.
-    void retryUnfollowedSessionReleases(ctx, sessionId => followed.has(sessionId)).catch(
-      () => undefined
-    );
+    void retryUnfollowedSessionReleases(ctx, sessionId => followed.has(sessionId));
   }
 }
 

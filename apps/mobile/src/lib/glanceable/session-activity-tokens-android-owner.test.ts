@@ -32,6 +32,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: true }));
+vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest: vi.fn() }));
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: vi.fn().mockResolvedValue(null),
+  setItemAsync: vi.fn(),
+  deleteItemAsync: vi.fn(),
+}));
 vi.mock('@/lib/auth/delivery-journal', () => ({
   journalDeliveryVersions: () => Promise.resolve(),
   settleDeliveryVersions: () => Promise.resolve(),

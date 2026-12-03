@@ -53,6 +53,7 @@ vi.mock('@/lib/auth/logout-cleanup', () => ({
 }));
 vi.mock('./managed-delivery-retirement', () => ({
   retireManagedDelivery: vi.fn().mockResolvedValue(undefined),
+  retireSignedOutDelivery: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('./uts-grant-store', () => ({
   resumeLegacyCredentialCleanup: vi.fn().mockResolvedValue(undefined),

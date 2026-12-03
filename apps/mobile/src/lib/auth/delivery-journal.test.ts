@@ -39,7 +39,8 @@ describe('delivery journal', () => {
 
   it('holds each account its own exact versions and never a bare token', async () => {
     // A lookup row also names its session; the journal keeps only the version.
-    await journalDeliveryVersions('u1', { activity: [{ ...activity('a', '1'), sessionId: 's' }] });
+    const observed = { ...activity('a', '1'), sessionId: 's' };
+    await journalDeliveryVersions('u1', { activity: [observed] });
     await journalDeliveryVersions('u2', { expo: [{ id: 'p', updatedAt: '4' }] });
     await journalDeliveryVersions('u1', { activity: [activity('a', '1'), activity('a', '2')] });
 

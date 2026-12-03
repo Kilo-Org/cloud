@@ -32,8 +32,6 @@
     // A run on another port names its origin with `--var WEBAUTHN_ORIGINS:<origin>`.
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
-    // The local proof extension's callback, so the extension grant can be exercised offline.
-    "UTS_EXTENSION_REDIRECT_URIS": "https://extension.local.invalid/callback",
   },
   "durable_objects": {
     "bindings": [

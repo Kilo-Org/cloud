@@ -240,7 +240,9 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       )
       .limit(1);
     if (!authorization) {
-      return grantId === undefined ? { connected: false, reason: 'not_connected' } : 'grant_not_bound';
+      return grantId === undefined
+        ? { connected: false, reason: 'not_connected' }
+        : 'grant_not_bound';
     }
     if (
       authorization.revoked_at ||

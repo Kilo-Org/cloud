@@ -278,14 +278,29 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     await bind(owner, grant);
     // Another workload's delegation, a browser-session token, an organization and another scope.
     expect(
-      (await release(await workflowToken(owner, grant, { act: { sub: 'security-auto-analysis' }, req: 'security-auto-analysis' }))).status
+      (
+        await release(
+          await workflowToken(owner, grant, {
+            act: { sub: 'security-auto-analysis' },
+            req: 'security-auto-analysis',
+          })
+        )
+      ).status
     ).toBe(403);
     expect(
-      (await release(await workflowToken(owner, grant, { act: undefined, req: undefined, workflow_grant: undefined }))).status
+      (
+        await release(
+          await workflowToken(owner, grant, {
+            act: undefined,
+            req: undefined,
+            workflow_grant: undefined,
+          })
+        )
+      ).status
     ).toBe(401);
-    expect(
-      (await release(await workflowToken(owner, grant, { org: randomUUID() }))).status
-    ).toBe(403);
+    expect((await release(await workflowToken(owner, grant, { org: randomUUID() }))).status).toBe(
+      403
+    );
     expect(
       (
         await release(

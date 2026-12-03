@@ -1513,6 +1513,47 @@ describe('workspace DO history and mutation cursors', () => {
     }
   });
 
+  it('asks ingest only for the canonical owner and root, and imports nothing for another session', async () => {
+    const { stub, sessionId, kiloSessionId } = await fixture();
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.kv.delete('client_history_hydration');
+      const snapshotRead = vi.fn().mockResolvedValue(null);
+      // Ingest answers for a different Cloud Agent session than this one.
+      const messages = vi.fn().mockResolvedValue({
+        kiloSessionId,
+        cloudAgentSessionId: 'workspace_99999999-9999-4999-8999-999999999999',
+        history: {
+          messages: [{ info: message(kiloSessionId, 'msg_foreign', 1), parts: [] }],
+          nextCursor: null,
+          omittedItemCount: 0,
+        },
+      });
+      instance.env.SESSION_INGEST = {
+        getCloudAgentRootSessionSnapshot: snapshotRead,
+        getCloudAgentRootSessionMessages: messages,
+      } as unknown as SessionIngestBinding;
+      Reflect.set(
+        instance,
+        'metadata',
+        parseSessionMetadata({
+          metadataSchemaVersion: 2,
+          identity: { sessionId, userId: USER_ID, createdOnPlatform: 'cloud-agent-web' },
+          auth: { kiloSessionId, kilocodeToken: 'test-kilo-token' },
+          agent: { mode: 'code', model: 'test/model' },
+          lifecycle: { version: 1, timestamp: 1 },
+        })
+      );
+      await expect(instance.getSessionMessagesPage()).rejects.toThrow();
+      expect(snapshotRead).toHaveBeenCalledWith({ kiloUserId: USER_ID, kiloSessionId });
+      expect(messages).toHaveBeenCalledWith(
+        expect.objectContaining({ kiloUserId: USER_ID, kiloSessionId })
+      );
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      expect(queries.findByEntityId('message/msg_foreign')).toBeNull();
+      expect(readHistoryHydration(state.storage)?.phase).not.toBe('complete');
+    });
+  });
+
   it('connects the stream when history hydration fails', async () => {
     const { stub } = await fixture();
     await runInDurableObject(stub, async instance => {

@@ -159,13 +159,13 @@ import {
   type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import {
-  KILO_API_MCP_READ_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import {
   cli_sessions_v2,
   organization_memberships,

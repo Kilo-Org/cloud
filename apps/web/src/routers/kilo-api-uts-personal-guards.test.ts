@@ -1,7 +1,4 @@
-import {
-  createCallerForUser,
-  createUtsBearerCallerForUser,
-} from '@/routers/test-utils';
+import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -33,9 +30,7 @@ function mockWorker(): jest.SpyInstance {
     if (url.endsWith('/api/instances/active')) {
       return Promise.resolve(
         Response.json({
-          instances: [
-            { connectionId: 'conn-1', name: 'laptop', projectName: 'kilo', kind: 'cli' },
-          ],
+          instances: [{ connectionId: 'conn-1', name: 'laptop', projectName: 'kilo', kind: 'cli' }],
         })
       );
     }
@@ -73,9 +68,11 @@ describe('UTS personal-only Agent history guards', () => {
 
   it('refuses an explicit organization to a UTS list and search', async () => {
     const uts = await createUtsBearerCallerForUser(user.id);
-    await expect(uts.cliSessionsV2.list({ organizationId: organization.id })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
+    await expect(uts.cliSessionsV2.list({ organizationId: organization.id })).rejects.toMatchObject(
+      {
+        code: 'FORBIDDEN',
+      }
+    );
     await expect(
       uts.cliSessionsV2.search({ search_string: 'UTS', organizationId: organization.id })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });

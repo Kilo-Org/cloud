@@ -49,7 +49,7 @@ export async function POST(request: Request): Promise<Response> {
       grants,
       `${deployment.origin}/.well-known/oauth-protected-resource/api/internal`
     );
-    if (!auth.ok) return outcome(auth.status >= 500 ? 503 : 403);
+    if (!auth.ok) return auth.response;
 
     const parsed = admission.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return outcome(403);

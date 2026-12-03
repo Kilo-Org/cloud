@@ -1,19 +1,19 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
+import { utsSocketCredentialSchema } from '../socket-credential';
 
-const ticketStateSchema = z.object({
+const ticketOwnerSchema = z.object({
   userId: z.string().min(1),
+  uts: utsSocketCredentialSchema.nullable(),
+});
+
+const ticketStateSchema = ticketOwnerSchema.extend({
   secret: z.string().min(1),
   expiresAt: z.number().int(),
 });
 
-export const connectionTicketConsumeResponseSchema = z.object({
-  userId: z.string().min(1),
-});
-
-type TicketState = z.infer<typeof ticketStateSchema>;
-export type TicketMintRequest = TicketState;
-export type ConnectionTicketConsumeResponse = z.infer<typeof connectionTicketConsumeResponseSchema>;
+export type TicketMintRequest = z.infer<typeof ticketStateSchema>;
+export type ConnectionTicketOwner = z.infer<typeof ticketOwnerSchema>;
 
 const encoder = new TextEncoder();
 
@@ -32,17 +32,17 @@ function secretsMatch(stored: string, presented: string): boolean {
  *
  * A ticket is single use: any redemption attempt burns it, whether or not the
  * presented secret matches, so a wrong secret cannot be retried. Only a
- * matching, unexpired secret returns the `userId`.
+ * matching, unexpired secret returns the authenticated owner and its UTS credential record.
  */
 export class ConnectionTicketDO extends DurableObject<Env> {
   async mint(input: TicketMintRequest): Promise<void> {
-    await this.ctx.storage.put<TicketState>('ticket', input);
+    await this.ctx.storage.put('ticket', input);
     await this.ctx.storage.setAlarm(input.expiresAt);
   }
 
-  async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {
-    const userId = await this.ctx.storage.transaction(async txn => {
-      const stored = await txn.get<TicketState>('ticket');
+  async consume(secret: string): Promise<ConnectionTicketOwner | null> {
+    const owner = await this.ctx.storage.transaction(async txn => {
+      const stored: unknown = await txn.get('ticket');
       const parsed = ticketStateSchema.safeParse(stored);
       await txn.delete('ticket');
       if (
@@ -53,19 +53,17 @@ export class ConnectionTicketDO extends DurableObject<Env> {
         return null;
       }
 
-      return parsed.data.userId;
+      return { userId: parsed.data.userId, uts: parsed.data.uts };
     });
 
-    if (!userId) {
-      return null;
-    }
+    if (owner === null) return null;
 
     await this.ctx.storage.deleteAlarm();
-    return { userId } satisfies ConnectionTicketConsumeResponse;
+    return owner;
   }
 
   async alarm(): Promise<void> {
-    const stored = await this.ctx.storage.get<TicketState>('ticket');
+    const stored: unknown = await this.ctx.storage.get('ticket');
     const parsed = ticketStateSchema.safeParse(stored);
     if (!parsed.success || parsed.data.expiresAt <= Date.now()) {
       await this.ctx.storage.delete('ticket');

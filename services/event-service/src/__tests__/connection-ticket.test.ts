@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
-import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
+} from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
 import { selectAccountRows } from './setup';
@@ -39,7 +43,7 @@ async function storeTicket(state: StoredTicket): Promise<{
   const id = ticketNamespace().newUniqueId();
   const stub = ticketNamespace().get(id);
   const secret = crypto.randomUUID();
-  await stub.mint({ ...state, secret });
+  await stub.mint({ ...state, secret, uts: null });
   return { ticket: `${id.toString()}.${secret}`, secret, stub };
 }
 
@@ -138,7 +142,7 @@ describe('event-service WebSocket connection tickets', () => {
     expect(replay.status).toBe(401);
   });
 
-  it('mints dual-reader tickets for the authenticated user and serves their stream', async () => {
+  it('mints dual-reader tickets and rechecks the signed feed on open UTS subscriptions', async () => {
     const userId = 'user-uts-ticket';
     const otherId = 'other-uts-ticket';
     const fixture = await createUtsFixture('production');
@@ -257,12 +261,19 @@ describe('event-service WebSocket connection tickets', () => {
       expect(mint).toHaveBeenCalledTimes(3);
 
       const { ticket } = await response.json<{ ticket: string }>();
+      const otherToken = await fixture.mint({ ...claims, sid: crypto.randomUUID() });
+      const otherResponse = await post(otherToken);
+      expect(otherResponse.status).toBe(200);
+      const { ticket: otherTicket } = await otherResponse.json<{ ticket: string }>();
       const upgrade = await connect(ticket);
       expect(upgrade.status).toBe(101);
       expect(upgrade.headers.get('Sec-WebSocket-Protocol')).toBe(ACCEPTED_PROTOCOL);
       const ws = upgrade.webSocket;
       if (ws === null) throw new Error('expected an upgraded WebSocket');
       ws.accept();
+      const otherSocket = (await connect(otherTicket)).webSocket;
+      if (otherSocket === null) throw new Error('expected a second upgraded WebSocket');
+      otherSocket.accept();
       try {
         const context = 'fixture:uts-ticket';
         const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
@@ -281,8 +292,53 @@ describe('event-service WebSocket connection tickets', () => {
           seq: 1,
         });
         expect((await connect(ticket)).status).toBe(401);
+
+        const firstClose = Promise.withResolvers<CloseEvent>();
+        const otherClose = Promise.withResolvers<CloseEvent>();
+        ws.addEventListener('close', firstClose.resolve, { once: true });
+        otherSocket.addEventListener('close', otherClose.resolve, { once: true });
+
+        async function alarmAfter(ms: number) {
+          const due = await runInDurableObject(user, (_instance, state) => state.storage.getAlarm());
+          expect(due).not.toBeNull();
+          expect(due).toBeLessThanOrEqual(Date.now() + 5_000);
+          advanceMs += ms;
+          expect(await runDurableObjectAlarm(user)).toBe(true);
+        }
+
+        async function refresh() {
+          const previousReads = fixture.calls.list;
+          await alarmAfter(10_000);
+          await expect.poll(() => fixture.calls.list).toBeGreaterThan(previousReads);
+          await alarmAfter(5_000);
+        }
+
+        await fixture.setRevokedSubjects({ [otherId]: Math.floor(Date.now() / 1000) });
+        await refresh();
+        await expect(user.pushEvent(context, 'unrelated', {})).resolves.toBe(true);
+
+        fixture.setAvailable(false);
+        await alarmAfter(10_000);
+        await expect(user.pushEvent(context, 'held-feed', {})).resolves.toBe(true);
+        fixture.setAvailable(true);
+
+        await fixture.setRevokedSessions([FIXTURE_SESSION]);
+        await refresh();
+        await expect(firstClose.promise).resolves.toMatchObject({
+          code: 1008,
+          reason: 'Socket authorization revoked',
+        });
+        expect(otherSocket.readyState).toBe(WebSocket.OPEN);
+
+        await fixture.setRevokedSubjects({ [userId]: Math.floor(Date.now() / 1000) });
+        await refresh();
+        await expect(otherClose.promise).resolves.toMatchObject({
+          code: 1008,
+          reason: 'Socket authorization revoked',
+        });
       } finally {
         ws.close();
+        otherSocket.close();
       }
     } finally {
       clock.mockRestore();
@@ -369,7 +425,10 @@ describe('event-service WebSocket connection tickets', () => {
       alarm: expiresAt,
     });
 
-    await expect(stub.consume(secret)).resolves.toEqual({ userId: 'user-ticket-consume-cleanup' });
+    await expect(stub.consume(secret)).resolves.toEqual({
+      userId: 'user-ticket-consume-cleanup',
+      uts: null,
+    });
 
     await expect(
       runInDurableObject(stub, async (_instance: ConnectionTicketDO, state) => ({

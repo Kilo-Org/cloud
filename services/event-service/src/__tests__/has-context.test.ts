@@ -2,6 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 import type { UserSessionDO } from '../do/user-session-do';
+import { SOCKET_UPGRADE_URL } from '../socket-credential';
 
 function getStub(userId: string) {
   const id = env.USER_SESSION_DO.idFromName(userId);
@@ -12,7 +13,7 @@ async function attachContexts(
   stub: ReturnType<typeof getStub>,
   contexts: string[]
 ): Promise<WebSocket> {
-  const res = await stub.fetch('https://do/connect', {
+  const res = await stub.fetch(SOCKET_UPGRADE_URL, {
     headers: { Upgrade: 'websocket' },
   });
   const ws = res.webSocket!;

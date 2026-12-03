@@ -21,9 +21,10 @@ import {
   type BearerAuthStage,
   eventServiceUserGate,
 } from './auth';
+import { SOCKET_CREDENTIAL_HEADER, SOCKET_UPGRADE_URL } from './socket-credential';
 import { TICKET_MINT_BUDGET_MS } from './ticket-mint-budget';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
-import { type TicketMintRequest } from './do/connection-ticket-do';
+import type { ConnectionTicketOwner, TicketMintRequest } from './do/connection-ticket-do';
 
 export { UserSessionDO } from './do/user-session-do';
 export { ConnectionTicketDO } from './do/connection-ticket-do';
@@ -142,10 +143,14 @@ type ConnectionTicketMint =
   | { kind: 'rejected' }
   | { kind: 'unavailable' };
 
-async function mintConnectionTicket(env: Env, userId: string): Promise<ConnectionTicketMint> {
+async function mintConnectionTicket(
+  env: Env,
+  { userId, uts }: ConnectionTicketOwner
+): Promise<ConnectionTicketMint> {
   const id = env.CONNECTION_TICKET_DO.newUniqueId();
   const body = {
     userId,
+    uts,
     secret: crypto.randomUUID(),
     expiresAt: Date.now() + CONNECTION_TICKET_TTL_MS,
   } satisfies TicketMintRequest;
@@ -160,12 +165,15 @@ async function mintConnectionTicket(env: Env, userId: string): Promise<Connectio
   }
 }
 
-async function consumeConnectionTicket(env: Env, ticket: string): Promise<string | null> {
+async function consumeConnectionTicket(
+  env: Env,
+  ticket: string
+): Promise<ConnectionTicketOwner | null> {
   const [objectId, secret, ...rest] = ticket.split('.');
   if (!objectId || !secret || rest.length > 0) return null;
   try {
     const stub = env.CONNECTION_TICKET_DO.get(env.CONNECTION_TICKET_DO.idFromString(objectId));
-    return (await stub.consume(secret))?.userId ?? null;
+    return await stub.consume(secret);
   } catch {
     return null;
   }
@@ -206,7 +214,7 @@ async function authenticateAndMintTicket(
       }
 
       progress.stage = 'do_mint';
-      const minted = await mintConnectionTicket(env, auth.userId);
+      const minted = await mintConnectionTicket(env, auth);
       if (minted.kind === 'unavailable') {
         return { outcome: 'mint_unavailable', stage: progress.stage } satisfies TicketMintResult;
       }
@@ -306,11 +314,12 @@ app.get('/connect', async c => {
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
-  const userId = await consumeConnectionTicket(c.env, query.data.ticket);
-  if (!userId) {
+  const owner = await consumeConnectionTicket(c.env, query.data.ticket);
+  if (owner === null) {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
   }
+  const { userId, uts } = owner;
   logger.setTags({ userId });
   logger.debug('connect: websocket upgrade', { userId });
 
@@ -318,16 +327,11 @@ app.get('/connect', async c => {
   const stub = c.env.USER_SESSION_DO.get(doId);
   const shouldEchoProtocol = acceptsWebSocketProtocol(c.req.header('Sec-WebSocket-Protocol'));
 
-  const upstreamHeaders = new Headers(c.req.raw.headers);
-  if (shouldEchoProtocol) {
-    upstreamHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
-  } else {
-    upstreamHeaders.delete('Sec-WebSocket-Protocol');
+  const upstreamHeaders = new Headers({ Upgrade: 'websocket' });
+  if (uts !== null) {
+    upstreamHeaders.set(SOCKET_CREDENTIAL_HEADER, encodeURIComponent(JSON.stringify(uts)));
   }
-  const upstreamRequest = new Request(c.req.raw.url, {
-    method: c.req.raw.method,
-    headers: upstreamHeaders,
-  });
+  const upstreamRequest = new Request(SOCKET_UPGRADE_URL, { headers: upstreamHeaders });
   const response = await stub.fetch(upstreamRequest);
 
   const responseHeaders = new Headers(response.headers);

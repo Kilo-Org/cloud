@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { SOCKET_UPGRADE_URL } from '../socket-credential';
 
 // EVENT_SERVICE_SELF is configured in vitest.config.mts via miniflare's
 // kCurrentWorker symbol — it's a service binding pointed at this same worker
@@ -13,7 +14,7 @@ function getSelf() {
 async function subscribe(userId: string, contexts: string[]): Promise<WebSocket> {
   const id = env.USER_SESSION_DO.idFromName(userId);
   const stub = env.USER_SESSION_DO.get(id);
-  const res = await stub.fetch('https://do/connect', {
+  const res = await stub.fetch(SOCKET_UPGRADE_URL, {
     headers: { Upgrade: 'websocket' },
   });
   const ws = res.webSocket!;

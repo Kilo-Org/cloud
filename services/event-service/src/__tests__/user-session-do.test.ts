@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
+import { SOCKET_UPGRADE_URL } from '../socket-credential';
 
 // Helper: connect a WebSocket to a DO stub for a given userId
 async function connectWs(
@@ -7,7 +8,7 @@ async function connectWs(
 ): Promise<{ ws: WebSocket; stub: ReturnType<typeof env.USER_SESSION_DO.get> }> {
   const id = env.USER_SESSION_DO.idFromName(userId);
   const stub = env.USER_SESSION_DO.get(id);
-  const res = await stub.fetch('https://do/connect', {
+  const res = await stub.fetch(SOCKET_UPGRADE_URL, {
     headers: { Upgrade: 'websocket' },
   });
   const ws = res.webSocket!;
@@ -30,7 +31,7 @@ describe('UserSessionDO', () => {
   it('accepts WebSocket upgrades with status 101', async () => {
     const id = env.USER_SESSION_DO.idFromName('user-upgrade-test');
     const stub = env.USER_SESSION_DO.get(id);
-    const res = await stub.fetch('https://do/connect', {
+    const res = await stub.fetch(SOCKET_UPGRADE_URL, {
       headers: { Upgrade: 'websocket' },
     });
     expect(res.status).toBe(101);
@@ -43,7 +44,7 @@ describe('UserSessionDO', () => {
   it('rejects non-WebSocket requests with status 426', async () => {
     const id = env.USER_SESSION_DO.idFromName('user-reject-test');
     const stub = env.USER_SESSION_DO.get(id);
-    const res = await stub.fetch('https://do/connect');
+    const res = await stub.fetch(SOCKET_UPGRADE_URL);
     expect(res.status).toBe(426);
   });
 
@@ -411,62 +412,18 @@ describe('UserSessionDO', () => {
     ws.close();
   });
 
-  it(
-    'defaults counters to zero and emits sequence one with old attachment',
-    { timeout: 25000 },
-    async () => {
-      // Load a WebSocket whose server-side attachment has only the old
-      // shape: `{ contexts: ['project:old'] }`.  The DO fetches a new
-      // attachment; we overwrite it with the old shape inside the DO.
-      const userId = 'user-old-attachment';
-      const id = env.USER_SESSION_DO.idFromName(userId);
-      const stub = env.USER_SESSION_DO.get(id);
+  it('closes a pre-upgrade attachment rather than delivering unverified events', async () => {
+    const { ws, stub } = await connectWs('user-old-attachment');
+    const closed = Promise.withResolvers<CloseEvent>();
+    ws.addEventListener('close', closed.resolve, { once: true });
 
-      const res = await stub.fetch('https://do/connect', {
-        headers: { Upgrade: 'websocket' },
-      });
-      const ws = res.webSocket!;
-      ws.accept();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const [socket] = state.getWebSockets();
+      if (socket === undefined) throw new Error('expected an accepted WebSocket');
+      socket.serializeAttachment({ contexts: ['project:old'], seq: 0, acked: 0, ackReceived: false });
+    });
 
-      const rawState = await runInDurableObject(stub, async (_instance, state) => {
-        const sockets = state.getWebSockets();
-        const serverSocket = sockets[0]!;
-        serverSocket.serializeAttachment({ contexts: ['project:old'] });
-        return serverSocket.deserializeAttachment();
-      });
-
-      // The old attachment lacks seq, acked, and ackReceived.
-      // getState defaults them to 0, 0, false.
-      expect(rawState).toEqual({ contexts: ['project:old'] });
-
-      // First event: the missing seq defaults to 0 → pushEvent emits seq=1.
-      const msg1Promise = nextMessage(ws, 2000);
-      await stub.pushEvent('project:old', 'test', {});
-      const msg1 = await msg1Promise;
-      expect(msg1).toMatchObject({ type: 'event', seq: 1 });
-
-      // Second event: increments to seq=2.
-      const msg2Promise = nextMessage(ws, 2000);
-      await stub.pushEvent('project:old', 'test', {});
-      const msg2 = await msg2Promise;
-      expect(msg2).toMatchObject({ type: 'event', seq: 2 });
-
-      // Without an ack the socket is never zombie-closed.
-      let closed = false;
-      ws.addEventListener('close', () => {
-        closed = true;
-      });
-
-      for (let i = 0; i < 1100; i++) {
-        await stub.pushEvent('project:old', 'fill', {});
-        if (i % 100 === 0) {
-          await new Promise(r => setTimeout(r, 10));
-        }
-        if (closed) break;
-      }
-
-      expect(closed).toBe(false);
-      ws.close();
-    }
-  );
+    await expect(stub.pushEvent('project:old', 'test', {})).resolves.toBe(false);
+    await expect(closed.promise).resolves.toMatchObject({ code: 1008 });
+  });
 });

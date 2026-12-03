@@ -324,7 +324,7 @@ describe('authenticateBearer', () => {
     });
 
   it('admits a UTS token for the subscribe scope', async () => {
-    await expect(authenticate(await mint())).resolves.toEqual({
+    await expect(authenticate(await mint())).resolves.toMatchObject({
       outcome: 'user',
       userId: 'user-uts-1',
     });
@@ -336,6 +336,7 @@ describe('authenticateBearer', () => {
       await expect(authenticate(token, mode)).resolves.toEqual({
         outcome: 'user',
         userId: 'user-xyz-789',
+        uts: null,
       });
     }
   });
@@ -375,7 +376,7 @@ describe('authenticateBearer', () => {
   it('refuses a bad signature from a known key without reading the account', async () => {
     const lookup = vi.fn(getUserPepper);
     const valid = await mint();
-    await expect(authenticate(valid)).resolves.toEqual({ outcome: 'user', userId: 'user-uts-1' });
+    await expect(authenticate(valid)).resolves.toMatchObject({ outcome: 'user', userId: 'user-uts-1' });
     const signatureStart = valid.lastIndexOf('.') + 1;
     const replacement = valid[signatureStart] === 'A' ? 'B' : 'A';
     const token = valid.slice(0, signatureStart) + replacement + valid.slice(signatureStart + 1);

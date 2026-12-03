@@ -1,5 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import { clientMessageSchema, MAX_CONTEXTS } from '@kilocode/event-service';
+import { eventServiceUserGate, type BearerAuthEnv } from '../auth';
+import {
+  readSocketCredential,
+  SOCKET_CREDENTIAL_HEADER,
+  SOCKET_UPGRADE_URL,
+  type UtsSocketCredential,
+} from '../socket-credential';
 import { configureDevLogging, logger, withLogTags } from '../util/logger';
 import type { ServerMessage } from '../types';
 
@@ -9,21 +16,46 @@ const UNACKED_THRESHOLD = 1000;
 /** Close code for a socket that fell too far behind on acknowledgements. */
 const ZOMBIE_CLOSE_CODE = 4002;
 
-type SerializedState = { contexts: string[]; seq: number; acked: number; ackReceived: boolean };
+const REVOCATION_CHECK_INTERVAL_MS = 5_000;
 
-export class UserSessionDO extends DurableObject<Env> {
-  constructor(ctx: DurableObjectState, env: Env) {
+type SerializedState = {
+  contexts: string[];
+  seq: number;
+  acked: number;
+  ackReceived: boolean;
+  uts: UtsSocketCredential | null;
+};
+
+type SessionEnv = Env & Pick<BearerAuthEnv, 'USER_BEARER_ACCEPT' | 'UTS_FEED'>;
+
+export class UserSessionDO extends DurableObject<SessionEnv> {
+  constructor(ctx: DurableObjectState, env: SessionEnv) {
     super(ctx, env);
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
   async fetch(request: Request): Promise<Response> {
-    return withLogTags({ source: 'UserSessionDO.fetch' }, () => {
+    return withLogTags({ source: 'UserSessionDO.fetch' }, async () => {
       configureDevLogging(this.env);
       const upgradeHeader = request.headers.get('Upgrade');
       if (upgradeHeader !== 'websocket') {
         logger.debug('fetch: rejecting non-websocket request');
         return new Response('Expected WebSocket upgrade', { status: 426 });
+      }
+      if (request.url !== SOCKET_UPGRADE_URL) return new Response(null, { status: 401 });
+
+      const header = request.headers.get(SOCKET_CREDENTIAL_HEADER);
+      const uts = header === null ? null : readSocketCredential(header);
+      if (header !== null && uts === null) return new Response(null, { status: 401 });
+      if (uts !== null) {
+        const denial = await this.checkCredential(uts);
+        if (denial !== null) {
+          return new Response(null, {
+            status: denial.status,
+            headers: denial.status === 503 ? { 'Retry-After': String(denial.retryAfter ?? 5) } : {},
+          });
+        }
+        await this.scheduleRevocationCheck();
       }
 
       const pair = new WebSocketPair();
@@ -35,6 +67,7 @@ export class UserSessionDO extends DurableObject<Env> {
         seq: 0,
         acked: 0,
         ackReceived: false,
+        uts,
       } satisfies SerializedState);
 
       logger.debug('fetch: accepted websocket');
@@ -43,7 +76,7 @@ export class UserSessionDO extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
-    return withLogTags({ source: 'UserSessionDO.webSocketMessage' }, () => {
+    return withLogTags({ source: 'UserSessionDO.webSocketMessage' }, async () => {
       configureDevLogging(this.env);
       if (typeof rawMessage !== 'string') return;
 
@@ -57,19 +90,27 @@ export class UserSessionDO extends DurableObject<Env> {
       const result = clientMessageSchema.safeParse(parsed);
       if (!result.success) return;
       const msg = result.data;
+      let state = this.getState(ws);
+      if (state === null) return;
 
       switch (msg.type) {
         case 'context.subscribe': {
-          const state = this.getState(ws);
+          if (state.uts !== null) {
+            if (!(await this.recheckSocket(ws, state.uts))) return;
+            state = this.getState(ws);
+            if (state === null) return;
+          }
+          const contexts = new Set(state.contexts);
           let overflowed = false;
           for (const ctx of msg.contexts) {
-            if (state.contexts.size >= MAX_CONTEXTS && !state.contexts.has(ctx)) {
+            if (contexts.size >= MAX_CONTEXTS && !contexts.has(ctx)) {
               overflowed = true;
               continue;
             }
-            state.contexts.add(ctx);
+            contexts.add(ctx);
           }
-          this.saveState(ws, state);
+          state.contexts = [...contexts];
+          ws.serializeAttachment(state);
           logger.debug('subscribed', { contexts: msg.contexts, overflowed });
           if (overflowed) {
             const errorMsg = {
@@ -86,19 +127,18 @@ export class UserSessionDO extends DurableObject<Env> {
           break;
         }
         case 'context.unsubscribe': {
-          const state = this.getState(ws);
-          for (const ctx of msg.contexts) state.contexts.delete(ctx);
-          this.saveState(ws, state);
+          const removed = new Set(msg.contexts);
+          state.contexts = state.contexts.filter(ctx => !removed.has(ctx));
+          ws.serializeAttachment(state);
           logger.debug('unsubscribed', { contexts: msg.contexts });
           break;
         }
         case 'ack': {
-          const state = this.getState(ws);
           // An ack can only cover events already written to this socket, so
           // the stored watermark stays within the socket's own sequence.
           state.acked = Math.min(state.seq, Math.max(state.acked, msg.seq));
           state.ackReceived = true;
-          this.saveState(ws, state);
+          ws.serializeAttachment(state);
           logger.debug('acked', { seq: msg.seq, acked: state.acked });
           this.checkZombieClose(ws, state);
           break;
@@ -116,6 +156,15 @@ export class UserSessionDO extends DurableObject<Env> {
     ws.close(1011, 'WebSocket error');
   }
 
+  async alarm(): Promise<void> {
+    let active = false;
+    for (const ws of this.ctx.getWebSockets()) {
+      const state = this.getState(ws);
+      if (state?.uts && (await this.recheckSocket(ws, state.uts))) active = true;
+    }
+    if (active) await this.scheduleRevocationCheck();
+  }
+
   // ── Event push ─────────────────────────────────────────────────────
 
   async pushEvent<Name extends string>(
@@ -123,7 +172,7 @@ export class UserSessionDO extends DurableObject<Env> {
     event: Name,
     payload: unknown
   ): Promise<boolean> {
-    return withLogTags({ source: 'UserSessionDO.pushEvent' }, () => {
+    return withLogTags({ source: 'UserSessionDO.pushEvent' }, async () => {
       configureDevLogging(this.env);
       logger.setTags({ userId: this.ctx.id.name, context, event });
 
@@ -131,11 +180,16 @@ export class UserSessionDO extends DurableObject<Env> {
       let delivered = false;
 
       for (const ws of sockets) {
-        const state = this.getState(ws);
-        if (!state.contexts.has(context)) continue;
+        let state = this.getState(ws);
+        if (!state?.contexts.includes(context)) continue;
+        if (state.uts !== null) {
+          if (!(await this.recheckSocket(ws, state.uts))) continue;
+          state = this.getState(ws);
+          if (!state?.contexts.includes(context)) continue;
+        }
 
         state.seq += 1;
-        this.saveState(ws, state);
+        ws.serializeAttachment(state);
 
         const message = {
           type: 'event',
@@ -167,7 +221,7 @@ export class UserSessionDO extends DurableObject<Env> {
       let present = false;
       for (const ws of this.ctx.getWebSockets()) {
         const state = this.getState(ws);
-        if (state.contexts.has(context)) {
+        if (state?.contexts.includes(context)) {
           present = true;
           break;
         }
@@ -195,30 +249,49 @@ export class UserSessionDO extends DurableObject<Env> {
     }
   }
 
-  private getState(ws: WebSocket): {
-    contexts: Set<string>;
-    seq: number;
-    acked: number;
-    ackReceived: boolean;
-  } {
-    const raw = ws.deserializeAttachment() as SerializedState | null;
-    return {
-      contexts: new Set(raw?.contexts ?? []),
-      seq: raw?.seq ?? 0,
-      acked: raw?.acked ?? 0,
-      ackReceived: raw?.ackReceived ?? false,
-    };
+  private getState(ws: WebSocket): SerializedState | null {
+    if (ws.readyState !== WebSocket.OPEN) return null;
+    const state = ws.deserializeAttachment() as SerializedState | null;
+    if (state?.uts === undefined) {
+      ws.close(1008, 'Socket requires a new ticket');
+      return null;
+    }
+    return state;
   }
 
-  private saveState(
-    ws: WebSocket,
-    state: { contexts: Set<string>; seq: number; acked: number; ackReceived: boolean }
-  ): void {
-    ws.serializeAttachment({
-      contexts: [...state.contexts],
-      seq: state.seq,
-      acked: state.acked,
-      ackReceived: state.ackReceived,
-    } satisfies SerializedState);
+  private async scheduleRevocationCheck(): Promise<void> {
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + REVOCATION_CHECK_INTERVAL_MS);
+    }
+  }
+
+  private async checkCredential(
+    uts: UtsSocketCredential
+  ): Promise<{ status: 401 | 503; reason: string; retryAfter?: number } | null> {
+    const result = await eventServiceUserGate.checkSession(
+      uts,
+      { mode: this.env.USER_BEARER_ACCEPT, environment: this.env.WORKER_ENV, feed: this.env.UTS_FEED },
+      { waitUntil: promise => this.ctx.waitUntil(promise) }
+    );
+    if (!result.ok && result.status === 503) {
+      return {
+        status: 503,
+        reason: 'Revocation feed unavailable',
+        retryAfter: result.retryAfterSeconds,
+      };
+    }
+    if (!result.ok) return { status: 401, reason: 'Socket authorization revoked' };
+    if (uts.expiresAt <= Date.now() / 1000) {
+      return { status: 401, reason: 'Socket authorization expired' };
+    }
+    return null;
+  }
+
+  private async recheckSocket(ws: WebSocket, uts: UtsSocketCredential): Promise<boolean> {
+    const denial = await this.checkCredential(uts);
+    if (ws.readyState !== WebSocket.OPEN) return false;
+    if (denial === null) return true;
+    ws.close(denial.status === 503 ? 1013 : 1008, denial.reason);
+    return false;
   }
 }

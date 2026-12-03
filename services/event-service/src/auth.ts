@@ -20,6 +20,7 @@ import {
   type GuardRoute,
   type SecretRefusal,
 } from './secrets';
+import type { UtsSocketCredential } from './socket-credential';
 
 export type AuthResult = { userId: string };
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
@@ -107,7 +108,7 @@ export type BearerAuthEnv = AuthEnv & {
 export type BearerAuthStage = 'bearer_gate' | 'legacy_auth' | 'uts_account';
 
 export type BearerAuthResult =
-  | { outcome: 'user'; userId: string }
+  | { outcome: 'user'; userId: string; uts: UtsSocketCredential | null }
   | { outcome: 'unauthorized' }
   /** A UTS answer to send as is: 401/403 with the challenge, 503 with Retry-After, or 500. */
   | { outcome: 'refused'; response: Response };
@@ -139,7 +140,7 @@ export async function authenticateBearer(
   if (decision.kind === 'legacy') {
     options.onStage?.('legacy_auth');
     const auth = await authenticateToken(token, env, options);
-    return auth ? { outcome: 'user', userId: auth.userId } : { outcome: 'unauthorized' };
+    return auth ? { outcome: 'user', userId: auth.userId, uts: null } : { outcome: 'unauthorized' };
   }
 
   options.onStage?.('uts_account');
@@ -165,5 +166,15 @@ export async function authenticateBearer(
       ),
     };
   }
-  return account && !account.blocked ? { outcome: 'user', userId } : { outcome: 'unauthorized' };
+  if (!account || account.blocked) return { outcome: 'unauthorized' };
+  return {
+    outcome: 'user',
+    userId,
+    uts: {
+      sub: userId,
+      sid: decision.caller.sessionId,
+      issuedAt: decision.claims.iat,
+      expiresAt: decision.claims.exp,
+    },
+  };
 }

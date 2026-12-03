@@ -13,6 +13,7 @@ export * from './home-widget';
 export * from './jwks';
 export * from './metadata';
 export * from './oauth';
+export * from './org-pending-interactions';
 export * from './organization-authority-holds';
 export * from './revocation';
 export * from './scopes';

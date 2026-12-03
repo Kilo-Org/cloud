@@ -126,6 +126,7 @@ export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
   org: 'forbidden' | 'required' | 'optional';
+  authorizeCaller?: (claims: UtsAccessTokenClaims) => boolean;
 };
 
 export type UtsUserCaller = {
@@ -304,8 +305,9 @@ export function createUtsUserGate<Route extends string>(
     }
     const caller = result.caller;
     if (caller.sessionId === null) return challenged('session_required', metadataUrl);
-    // No route of these Workers accepts a token that acts for a user on another party's behalf.
-    if (caller.actor !== null) return challenged('delegation', metadataUrl, route.scope);
+    if (route.authorizeCaller === undefined && caller.actor !== null) {
+      return challenged('delegation', metadataUrl, route.scope);
+    }
     if (route.org === 'forbidden' && caller.org !== null) {
       return refused(403, 'org_mismatch', 'org_forbidden');
     }
@@ -321,7 +323,10 @@ export function createUtsUserGate<Route extends string>(
     // The registry names the clients that may hold the scope and caps its token lifetime; UTS
     // enforces both at mint, and the route repeats them so a registry change reaches both sides.
     const entry = registry(route.scope);
-    if (entry === null || !entry.allowedClients.includes(caller.clientId)) {
+    if (
+      entry === null ||
+      !(route.authorizeCaller?.(result.claims) ?? entry.allowedClients.includes(caller.clientId))
+    ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }
     if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {

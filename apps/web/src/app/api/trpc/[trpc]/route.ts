@@ -9,6 +9,7 @@ import {
   kiloApiUtsProcedurePolicy,
   kiloApiUtsResponseMeta,
 } from '@/lib/trpc/kilo-api-uts-procedures';
+import { orgPendingInteractionsUtsPolicy } from '@/lib/trpc/org-pending-interactions-policy';
 
 export const maxDuration = 800;
 
@@ -83,7 +84,10 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
-        const ctx = await createTRPCContext({ ...opts, uts: kiloApiUtsProcedurePolicy(opts.info) });
+        const ctx = await createTRPCContext({
+          ...opts,
+          uts: orgPendingInteractionsUtsPolicy(req, opts.info) ?? kiloApiUtsProcedurePolicy(opts.info),
+        });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;
         }

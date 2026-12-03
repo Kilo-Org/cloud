@@ -4,6 +4,7 @@ import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsPolicy } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import type { OrgPendingInteractionsGrant, UtsEnvironment } from '@kilocode/uts-contracts';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
@@ -142,6 +143,7 @@ export type TRPCContext = {
    * procedures, rate limits and business records still act for `user`.
    */
   userBearerFamily?: 'uts';
+  orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
   /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
@@ -385,6 +387,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     scopedUtsBrowserSession,
     userBearerFamily,
+    orgPendingInteractionsGrant,
     authFailedResponse,
     utsRefusal,
     utsBrowserRefusal,
@@ -440,6 +443,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
+    ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ip: clientIpFromHeaders(headersList),
     headersList,
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))

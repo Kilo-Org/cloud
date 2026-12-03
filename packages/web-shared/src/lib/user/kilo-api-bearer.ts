@@ -1,6 +1,7 @@
 import 'server-only';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import type { OrgPendingInteractionsScope } from '@kilocode/uts-contracts';
 
 /**
  * The bearer policy of the `kilo-api` routes that opted in to UTS (design 9.1, 9.5). It loads no
@@ -86,7 +87,9 @@ export const KILO_API_UTS_SCOPES = {
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
 } as const;
-export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
+export type KiloApiUtsScope =
+  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
+  | OrgPendingInteractionsScope;
 
 /**
  * The environment transport plus this app's RFC 9728 resource: the exact origin UTS maps to
@@ -114,6 +117,7 @@ export type KiloApiUtsRoute = {
    * policy after verification, so a scope's registry clients do not bound every receiver.
    */
   allowedClients?: readonly string[];
+  orgPendingInteractions?: true;
 };
 
 /**

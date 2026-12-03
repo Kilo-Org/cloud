@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   CUSTOM_ROUTER_STATUS_PATH,
   PLATFORM_MEASUREMENTS_PATH,
@@ -1187,6 +1188,7 @@ describe('custom router tables and statuses (real SQLite)', () => {
       ...STS_ENV,
       BENCH_DB: db,
       INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
     } as unknown as Env;
     const response = await app.request(
       `https://bench.test${PLATFORM_MEASUREMENTS_PATH}?router=efficient`,
@@ -1213,6 +1215,7 @@ describe('custom router tables and statuses (real SQLite)', () => {
       ...STS_ENV,
       BENCH_DB: db,
       INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
     } as unknown as Env;
     const response = await app.request(
       `https://bench.test${PLATFORM_MEASUREMENTS_PATH}?router=efficient`,
@@ -1812,6 +1815,7 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
       ...STS_ENV,
       BENCH_DB: db,
       INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
       KILO_WEB_API_BASE_URL: 'https://app.test',
     } as unknown as Env;
     const response = await app.request(

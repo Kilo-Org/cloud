@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   ALIAS_READINESS_LEASE_ID,
   acquireAliasPromotionLease,
@@ -294,6 +295,7 @@ describe('POST /admin/alias-promotion (admin API)', () => {
     ({
       ...STS_ENV,
       INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
       BENCH_DB: db,
     }) as unknown as Env;
 

@@ -244,6 +244,8 @@ describe('UTS session-reader admission', () => {
         scoped: c.get('utsSessionReaderUserId'),
         organization: c.get('utsSessionReaderOrganizationId'),
         worktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
+        sessionDeleteUserId: c.get('utsSessionDeleteUserId'),
+        hostedDeleteUserId: c.get('utsHostedWorkspaceDeleteUserId'),
         userId: c.get('userId'),
         hasToken: c.get('authToken') !== undefined,
       })
@@ -724,6 +726,64 @@ describe('UTS session-reader admission', () => {
     const legacy = await request('legacy', options);
     expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
   });
+
+  it.each([
+    [
+      'deleteSession',
+      'cloud-agent-next:sessions.delete',
+      'UTS_SESSION_DELETE_ACCEPT',
+      'sessionDeleteUserId',
+      'deleteHostedWorkspaceSession',
+    ],
+    [
+      'deleteHostedWorkspaceSession',
+      'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+      'UTS_HOSTED_WORKSPACE_DELETE_ACCEPT',
+      'hostedDeleteUserId',
+      'deleteSession',
+    ],
+  ] as const)(
+    'admits only the opted-in %s POST for the personal browser',
+    async (route, scope, flag, identity, otherRoute) => {
+      const path = `/trpc/${route}`;
+      const options = { path, method: 'POST', overrides: { [flag]: 'true' } };
+      const token = await mint({ scope });
+      const { response, secret } = await request(token, options);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ [identity]: claims.sub, hasToken: false });
+      expect(secret.get).not.toHaveBeenCalled();
+
+      for (const invalid of [
+        { scope: 'cloud-agent-next:sessions.read' },
+        { scope, org: '11111111-1111-4111-8111-111111111111' },
+      ]) {
+        expect((await request(await mint(invalid), options)).response.status).toBe(403);
+      }
+      expect(validateKiloToken).not.toHaveBeenCalled();
+
+      for (const refused of [
+        { ...options, overrides: {} },
+        { ...options, overrides: { [flag]: 'true', USER_BEARER_ACCEPT: 'legacy-only' } },
+        { ...options, method: 'GET' },
+        { ...options, path: `${path}/` },
+        { ...options, path: `${path}?batch=1` },
+        { ...options, path: `${path},${otherRoute}?batch=1` },
+        { ...options, path: `/trpc/${otherRoute}` },
+      ]) {
+        expect((await request(token, refused)).response.status).toBe(401);
+      }
+
+      vi.mocked(validateKiloToken).mockResolvedValue({
+        success: true,
+        userId: 'legacy',
+        token: 'legacy',
+      });
+      for (const overrides of [{}, options.overrides]) {
+        const legacy = await request('legacy', { ...options, overrides });
+        expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
+      }
+    }
+  );
 });
 
 describe('UTS resource metadata', () => {

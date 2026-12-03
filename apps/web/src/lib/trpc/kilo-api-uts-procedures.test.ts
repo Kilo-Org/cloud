@@ -28,6 +28,26 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test('delivery retirement needs a live delivery grant but cannot read notification settings', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'user.lookupDeliveryRegistrations'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.deliveryManage,
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'user.unregisterActivityToken', 'user.unregisterPushToken')
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.deliveryManage,
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))
+    ).toBeUndefined();
+  });
+
   test.each([
     ['two first-party scopes', calls('query', 'user.getMe', 'organizations.list')],
     [

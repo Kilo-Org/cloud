@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
   CustomRouterErrorResponseSchema,
@@ -427,6 +428,7 @@ describe('client eval (real SQLite)', () => {
         ...STS_ENV,
         BENCH_DB: db,
         INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+        STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
         KILO_WEB_API_BASE_URL: 'https://app.test',
       } as unknown as Env
     );
@@ -436,11 +438,11 @@ describe('client eval (real SQLite)', () => {
     );
   });
 
-  it('rejects eval calls without the internal secret', async () => {
+  it('rejects eval calls without a bearer', async () => {
     const response = await app.request(
       'https://bench.example.com/v1/eval/plan',
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
-      { ...STS_ENV, INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' } } as unknown as Env
+      { ...STS_ENV, STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }) } as unknown as Env
     );
     expect(response.status).toBe(401);
   });

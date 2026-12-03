@@ -61,7 +61,7 @@ describe('webhook event partition names', () => {
 describe('provisionWebhookEventPartitions', () => {
   afterEach(dropTestPartitions);
 
-  test('creates today and the days ahead with UTC bounds and per-partition fillfactor', async () => {
+  test('creates today and the days ahead with UTC bounds and per-partition storage options', async () => {
     const now = new Date('2020-06-01T22:30:00.000Z');
 
     const result = await provisionWebhookEventPartitions(db, now);
@@ -71,15 +71,27 @@ describe('provisionWebhookEventPartitions', () => {
     // pg_get_expr renders bounds in the session time zone, so read them as UTC.
     const partition = await db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
-      const { rows } = await tx.execute<{ bound: string; reloptions: string[] | null }>(sql`
-        SELECT pg_get_expr(c.relpartbound, c.oid) AS bound, c.reloptions
-        FROM pg_class c WHERE c.oid = 'public.webhook_events_v2_2020_06_01'::regclass
+      const { rows } = await tx.execute<{
+        bound: string;
+        reloptions: string[] | null;
+        toast_reloptions: string[] | null;
+      }>(sql`
+        SELECT pg_get_expr(c.relpartbound, c.oid) AS bound, c.reloptions,
+          t.reloptions AS toast_reloptions
+        FROM pg_class c JOIN pg_class t ON t.oid = c.reltoastrelid
+        WHERE c.oid = 'public.webhook_events_v2_2020_06_01'::regclass
       `);
       return rows[0];
     });
     expect(partition).toEqual({
       bound: "FOR VALUES FROM ('2020-06-01 00:00:00+00') TO ('2020-06-02 00:00:00+00')",
-      reloptions: ['fillfactor=90'],
+      reloptions: ['fillfactor=90', 'autovacuum_freeze_min_age=0'],
+      toast_reloptions: [
+        'autovacuum_freeze_min_age=0',
+        'autovacuum_vacuum_insert_scale_factor=0',
+        'autovacuum_vacuum_insert_threshold=20000',
+        'autovacuum_vacuum_cost_delay=10',
+      ],
     });
   });
 

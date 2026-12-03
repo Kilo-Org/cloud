@@ -36,6 +36,23 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 const CREATE_PARTITION_LOCK_TIMEOUT = '2s';
 
 /**
+ * Storage parameters for each partition; a partitioned parent cannot carry them.
+ * Almost all of a partition's size is TOAST (event payloads). Freezing it in small,
+ * throttled vacuums through its day avoids one anti-wraparound vacuum, about a
+ * week later, that freezes the whole TOAST table at once and writes WAL faster
+ * than the us-west replica receives it. Migration 0426 sets the same options on
+ * partitions that existed before it.
+ */
+export const WEBHOOK_EVENT_PARTITION_STORAGE_OPTIONS = [
+  'fillfactor = 90',
+  'autovacuum_freeze_min_age = 0',
+  'toast.autovacuum_freeze_min_age = 0',
+  'toast.autovacuum_vacuum_insert_scale_factor = 0',
+  'toast.autovacuum_vacuum_insert_threshold = 20000',
+  'toast.autovacuum_vacuum_cost_delay = 10',
+];
+
+/**
  * SQLSTATEs a later run can clear on its own: a lock or statement timeout, or
  * another run's detach still pending. With days of partitions provisioned ahead,
  * one of these is not worth failing a run over.
@@ -148,7 +165,7 @@ export async function provisionWebhookEventPartitions(
           sql.raw(
             `CREATE TABLE "public"."${name}" PARTITION OF "public"."${PARENT_TABLE}" ` +
               `FOR VALUES FROM ('${isoDay(day)} 00:00:00+00') TO ('${isoDay(nextDay)} 00:00:00+00') ` +
-              `WITH (fillfactor = 90)`
+              `WITH (${WEBHOOK_EVENT_PARTITION_STORAGE_OPTIONS.join(', ')})`
           )
         );
       });

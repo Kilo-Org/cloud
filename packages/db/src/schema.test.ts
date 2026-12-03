@@ -323,6 +323,59 @@ it('migration 0384 keeps insert-triggered autovacuum frequent on microdollar_usa
   );
 });
 
+it('migration 0426 freezes early and throttles vacuum on append-mostly tables', async () => {
+  const result = await schemaTestDb.db.execute<{
+    relname: string;
+    reloptions: string[] | null;
+    toast_reloptions: string[] | null;
+  }>(sql`
+    SELECT c.relname, c.reloptions, t.reloptions AS toast_reloptions
+    FROM pg_class c LEFT JOIN pg_class t ON t.oid = c.reltoastrelid
+    WHERE c.oid IN (
+      to_regclass('public.microdollar_usage'),
+      to_regclass('public.microdollar_usage_metadata'),
+      to_regclass('public.webhook_events')
+    ) OR c.oid IN (
+      SELECT inhrelid FROM pg_inherits
+      WHERE inhparent = to_regclass('public.webhook_events_v2')
+    )
+  `);
+  const byName = new Map(result.rows.map(row => [row.relname, row]));
+
+  expect(byName.get('microdollar_usage')?.reloptions).toEqual(
+    expect.arrayContaining([
+      'autovacuum_vacuum_insert_scale_factor=0',
+      'autovacuum_vacuum_insert_threshold=500000',
+      'autovacuum_freeze_min_age=0',
+      'autovacuum_vacuum_cost_delay=10',
+    ])
+  );
+  expect(byName.get('microdollar_usage_metadata')?.reloptions).toEqual(
+    expect.arrayContaining([
+      'autovacuum_vacuum_insert_scale_factor=0',
+      'autovacuum_vacuum_insert_threshold=500000',
+      'autovacuum_freeze_min_age=0',
+      'autovacuum_vacuum_cost_delay=10',
+    ])
+  );
+  expect(byName.get('webhook_events')?.toast_reloptions).toEqual([
+    'autovacuum_vacuum_cost_delay=10',
+  ]);
+
+  // Migration 0372 creates the first partitions; 0426 must reach every one of them.
+  const partitions = result.rows.filter(row => row.relname.startsWith('webhook_events_v2_'));
+  expect(partitions.length).toBeGreaterThan(0);
+  for (const partition of partitions) {
+    expect(partition.reloptions).toEqual(['fillfactor=90', 'autovacuum_freeze_min_age=0']);
+    expect(partition.toast_reloptions).toEqual([
+      'autovacuum_freeze_min_age=0',
+      'autovacuum_vacuum_insert_scale_factor=0',
+      'autovacuum_vacuum_insert_threshold=20000',
+      'autovacuum_vacuum_cost_delay=10',
+    ]);
+  }
+});
+
 it('migration 0345 backfills old owners and folders to activity and copies built-in agent overrides', async () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0345_cloud_agent_stacked_workspaces.sql'),

@@ -552,7 +552,8 @@ describe('POST /internal/workflow-tokens', () => {
       mintRequest({ grant_id: GRANT, scope: forgeScope }, await stsToken('security-auto-analysis')),
       tokenDeps({ grants: store.access, policies: forgePolicies, sign: unexpectedSigner })
     );
-    expect(other.status).toBe(403);
+    expect(other.status).toBe(400);
+    expect(await other.json()).toMatchObject({ error: 'invalid_scope' });
   });
 });
 

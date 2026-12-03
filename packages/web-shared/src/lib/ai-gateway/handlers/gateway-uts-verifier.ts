@@ -36,7 +36,7 @@ let state: Verifier<false> | null | undefined;
 
 export async function verifyGatewayUtsBearer(
   authorization: string,
-  ci?: { requestedOrganizationId: string | null }
+  chat?: { ci: boolean; requestedOrganizationId: string | null }
 ) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
@@ -54,6 +54,9 @@ export async function verifyGatewayUtsBearer(
     authorization,
     state,
     { waitUntil },
-    ci && { ...ci, payer: process.env.KILO_GATEWAY_CI_INFERENCE }
+    chat && {
+      requestedOrganizationId: chat.requestedOrganizationId,
+      payer: chat.ci ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
+    }
   );
 }

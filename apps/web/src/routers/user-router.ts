@@ -2254,6 +2254,12 @@ export const userRouter = createTRPCRouter({
       ])
     )
     .mutation(async ({ ctx, input }) => {
+      if (!('registration' in input) && ctx.userBearerFamily === 'uts') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'A UTS delivery grant retires the registration version it observed.',
+        });
+      }
       if ('registration' in input) {
         const removed = await db
           .delete(user_push_tokens)
@@ -2391,7 +2397,11 @@ export const userRouter = createTRPCRouter({
           supersededTokens = superseded.map(row => row.token);
         }
 
-        await tx
+        // A legacy bearer keeps reassigning another account's row to the caller
+        // until legacy retires. A UTS delivery grant never crosses accounts: the
+        // device releases the token with the old account's grant first.
+        const crossAccountRefused = ctx.userBearerFamily === 'uts';
+        const registered = await tx
           .insert(user_activity_tokens)
           .values({
             user_id: ctx.user.id,
@@ -2414,7 +2424,17 @@ export const userRouter = createTRPCRouter({
               superseded_at: null,
               updated_at: sql`now()`,
             },
+            ...(crossAccountRefused && {
+              setWhere: eq(user_activity_tokens.user_id, ctx.user.id),
+            }),
+          })
+          .returning({ id: user_activity_tokens.id });
+        if (registered.length === 0) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Activity token is registered to another account.',
           });
+        }
 
         return supersededTokens;
       });
@@ -2459,6 +2479,12 @@ export const userRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const guarded = 'registrations' in input;
+      if (!guarded && ctx.userBearerFamily === 'uts') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'A UTS delivery grant retires the registration versions it observed.',
+        });
+      }
       const removed = await db
         .delete(user_activity_tokens)
         .where(
@@ -2565,6 +2591,7 @@ export const userRouter = createTRPCRouter({
                 id: user_activity_tokens.id,
                 updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
                 token: user_activity_tokens.token,
+                sessionId: user_activity_tokens.session_id,
               })
               .from(user_activity_tokens)
               .where(

@@ -20,6 +20,10 @@ import { logger } from '../logger.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
+import {
+  PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
+  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
+} from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 
 /** The organization a request names, the same header the Web API reads. */
@@ -104,6 +108,18 @@ const pendingInteractionsRead = {
   org: 'forbidden',
 } as const;
 
+const previewOptionsRead = {
+  scope: 'cloud-agent-next:preview-options.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
+const orgMessageResultRead = {
+  scope: 'cloud-agent-next:org-message-result.read',
+  requiresSession: true,
+  org: 'required',
+} as const;
+
 const allocationOffersRead = {
   scope: 'cloud-agent-next:allocation-offers.read',
   requiresSession: true,
@@ -115,6 +131,20 @@ const soleWorktreeDelete = {
   requiresSession: true,
   org: 'forbidden',
 } as const;
+
+const personalEnvironmentBuildRead = {
+  scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+const environmentBuildReaderRoutes = {
+  getEnvironmentBuildStatus: personalEnvironmentBuildRead,
+  getEnvironmentBuildLogs: personalEnvironmentBuildRead,
+};
+const environmentBuildReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: environmentBuildReaderRoutes,
+});
 
 /**
  * The read route a verified UTS identity may take today, and the organization the request names.
@@ -145,6 +175,16 @@ const pendingInteractionsReaderGate = createUtsUserGate({
   routes: { getPendingInteractions: pendingInteractionsRead },
 });
 
+const previewOptionsReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getPreviewOptions: previewOptionsRead },
+});
+
+const orgMessageResultReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getMessageResult: orgMessageResultRead },
+});
+
 const allocationOffersReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getSandboxSelectionOptions: allocationOffersRead },
@@ -169,6 +209,15 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   };
   if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
     routes.getPendingInteractions = pendingInteractionsRead;
+  }
+  if (env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true') {
+    routes.getPreviewOptions = previewOptionsRead;
+  }
+  if (env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true') {
+    routes.getMessageResult = orgMessageResultRead;
+  }
+  if (env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true') {
+    Object.assign(routes, environmentBuildReaderRoutes);
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
@@ -239,6 +288,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      const previewOptionsReadRoute =
+        pathname === '/trpc/getPreviewOptions' && c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
+      const messageResultRead =
+        pathname === '/trpc/getMessageResult' &&
+        c.env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true';
+      const environmentBuildRead =
+        c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
+          ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
+          : undefined;
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
         c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
@@ -295,7 +353,12 @@ export const authMiddleware = createMiddleware<HonoContext>(
         (kiloApiRoute !== null ||
           scopedDelete ||
           (c.req.method === 'GET' &&
-            (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
+            (readRoute !== null ||
+              pendingInteractionsReadRoute ||
+              previewOptionsReadRoute ||
+              offersRead ||
+              messageResultRead ||
+              environmentBuildRead !== undefined)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
@@ -310,27 +373,43 @@ export const authMiddleware = createMiddleware<HonoContext>(
               )
             : scopedDelete
               ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
-              : offersRead
-                ? await allocationOffersReaderGate.decide(
-                    token,
-                    env,
-                    'getSandboxSelectionOptions',
-                    waitUntil
-                  )
-                : readRoute !== null
-                  ? await cloudAgentOperationGate.decide(
+              : messageResultRead
+                ? await orgMessageResultReaderGate.decide(token, env, 'getMessageResult', waitUntil)
+                : offersRead
+                  ? await allocationOffersReaderGate.decide(
                       token,
                       env,
-                      readRoute.route,
-                      waitUntil,
-                      readRoute.requestOrg
-                    )
-                  : await pendingInteractionsReaderGate.decide(
-                      token,
-                      env,
-                      'getPendingInteractions',
+                      'getSandboxSelectionOptions',
                       waitUntil
-                    );
+                    )
+                  : readRoute !== null
+                    ? await cloudAgentOperationGate.decide(
+                        token,
+                        env,
+                        readRoute.route,
+                        waitUntil,
+                        readRoute.requestOrg
+                      )
+                    : previewOptionsReadRoute
+                      ? await previewOptionsReaderGate.decide(
+                          token,
+                          env,
+                          'getPreviewOptions',
+                          waitUntil
+                        )
+                      : environmentBuildRead !== undefined
+                        ? await environmentBuildReaderGate.decide(
+                            token,
+                            env,
+                            environmentBuildRead,
+                            waitUntil
+                          )
+                        : await pendingInteractionsReaderGate.decide(
+                            token,
+                            env,
+                            'getPendingInteractions',
+                            waitUntil
+                          );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
@@ -360,6 +439,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsAllocationOffersOrganizationId', org);
           } else if (scopedDelete) {
             c.set('utsSoleWorktreeDeleteUserId', userId);
+          } else if (environmentBuildRead !== undefined) {
+            c.set('utsEnvironmentBuildReadUserId', userId);
           } else {
             // The handlers act for this user. The UTS token is never ctx.authToken: it is not a
             // Kilo credential, and code that verifies one must not receive it.

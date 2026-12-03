@@ -87,7 +87,14 @@ import {
   type UtsFixtureFeed,
   type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
-import { KILO_EXTENSION_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   browserSessionCookieNames,
@@ -801,7 +808,9 @@ describe('Kilo API protected-resource metadata', () => {
     await expect(response.json()).resolves.toEqual({
       resource: UTS_FIXTURE_RESOURCE,
       authorization_servers: [UTS_FIXTURE_ISSUER],
-      scopes_supported: Object.values(KILO_API_UTS_SCOPES),
+      scopes_supported: Object.values(KILO_API_UTS_SCOPES).filter(
+        scope => scope !== KILO_API_UTS_SCOPES.permissionPolicyRead
+      ),
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo API',
     });
@@ -1198,5 +1207,291 @@ describe('a legacy token with an audience the route does not accept', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     const body: unknown = await response.json();
     expect(body).not.toHaveProperty('notifications');
+  });
+});
+
+describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
+  const SID = 'synthetic-mobile-sid';
+
+  function mobileToken(sub: string, overrides: Record<string, unknown> = {}): Promise<string> {
+    return policyFixture.token({
+      sub,
+      scope: KILO_API_UTS_SCOPES.deliveryManage,
+      client_id: KILO_MOBILE_CLIENT_ID,
+      sid: SID,
+      ...overrides,
+    });
+  }
+
+  async function data(response: Response): Promise<unknown> {
+    expect(response.status).toBe(200);
+    const [item] = (await response.json()) as BatchItem[];
+    return item?.result?.data;
+  }
+
+  const mutate = (path: string, input: unknown, token: string) =>
+    trpcPostBatch([path], [input], token);
+  const query = (path: string, input: unknown, token: string) =>
+    trpcBatch([path], token, {}, { 0: input });
+
+  const pushOwners = (token: string) =>
+    db
+      .select({ userId: user_push_tokens.user_id })
+      .from(user_push_tokens)
+      .where(eq(user_push_tokens.token, token));
+  const activityOwners = (token: string) =>
+    db
+      .select({ userId: user_activity_tokens.user_id })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.token, token));
+
+  type Lookup = {
+    expo: { id: string; updatedAt: string } | null;
+    activity: { id: string; updatedAt: string; token: string }[];
+  };
+
+  async function registerBoth(token: string, push: string, activity: string): Promise<void> {
+    await data(await mutate('user.registerPushToken', { token: push, platform: 'ios' }, token));
+    await data(
+      await mutate(
+        'user.registerActivityToken',
+        { token: activity, kind: 'ios_push_to_start', platform: 'ios', organizationId: null },
+        token
+      )
+    );
+  }
+
+  beforeEach(() => useRegisteredPolicy());
+
+  test('a live mobile session looks up, registers and retires its own registrations', async () => {
+    const user = await insertTestUser();
+    const token = await mobileToken(user.id);
+    const push = `push-${crypto.randomUUID()}`;
+    const activity = `activity-${crypto.randomUUID()}`;
+
+    await registerBoth(token, push, activity);
+    expect(await data(await query('user.getMyPushTokens', undefined, token))).toEqual([
+      expect.objectContaining({ token: push }),
+    ]);
+    const lookup = (await data(
+      await query(
+        'user.lookupDeliveryRegistrations',
+        { expoToken: push, activityTokens: [activity] },
+        token
+      )
+    )) as Lookup;
+    expect(lookup.expo).not.toBeNull();
+    expect(lookup.activity.map(row => row.token)).toEqual([activity]);
+
+    expect(
+      await data(
+        await mutate(
+          'user.unregisterActivityToken',
+          { registrations: lookup.activity.map(({ id, updatedAt }) => ({ id, updatedAt })) },
+          token
+        )
+      )
+    ).toEqual({ success: true, pendingRegistrationIds: [] });
+    expect(
+      await data(await mutate('user.unregisterPushToken', { registration: lookup.expo }, token))
+    ).toEqual({ success: true, pendingRegistrationIds: [] });
+    expect(await pushOwners(push)).toEqual([]);
+    expect(await activityOwners(activity)).toEqual([]);
+  });
+
+  test('a retirement keeps a registration renewed after the lookup', async () => {
+    const user = await insertTestUser();
+    const token = await mobileToken(user.id);
+    const push = `push-${crypto.randomUUID()}`;
+    await data(await mutate('user.registerPushToken', { token: push, platform: 'ios' }, token));
+    const { expo } = (await data(
+      await query('user.lookupDeliveryRegistrations', { expoToken: push }, token)
+    )) as Lookup;
+    await data(await mutate('user.registerPushToken', { token: push, platform: 'ios' }, token));
+
+    expect(
+      await data(await mutate('user.unregisterPushToken', { registration: expo }, token))
+    ).toEqual({ success: false, pendingRegistrationIds: [expo?.id] });
+    expect(await pushOwners(push)).toEqual([{ userId: user.id }]);
+  });
+
+  test("another account can neither see nor retire nor claim a user's registrations", async () => {
+    const owner = await insertTestUser();
+    const other = await insertTestUser();
+    const ownerToken = await mobileToken(owner.id);
+    const otherToken = await mobileToken(other.id);
+    const push = `push-${crypto.randomUUID()}`;
+    const activity = `activity-${crypto.randomUUID()}`;
+    await registerBoth(ownerToken, push, activity);
+    const owned = (await data(
+      await query(
+        'user.lookupDeliveryRegistrations',
+        { expoToken: push, activityTokens: [activity] },
+        ownerToken
+      )
+    )) as Lookup;
+
+    expect(
+      await data(
+        await query(
+          'user.lookupDeliveryRegistrations',
+          { expoToken: push, activityTokens: [activity] },
+          otherToken
+        )
+      )
+    ).toEqual({ expo: null, activity: [] });
+    expect(await data(await query('user.getMyPushTokens', undefined, otherToken))).toEqual([]);
+    await data(
+      await mutate(
+        'user.unregisterActivityToken',
+        { registrations: owned.activity.map(({ id, updatedAt }) => ({ id, updatedAt })) },
+        otherToken
+      )
+    );
+    await data(await mutate('user.unregisterPushToken', { registration: owned.expo }, otherToken));
+    expect((await mutate('user.unregisterPushToken', { token: push }, otherToken)).status).toBe(
+      400
+    );
+    expect(
+      (await mutate('user.unregisterActivityToken', { token: activity }, otherToken)).status
+    ).toBe(400);
+    const claim = await mutate(
+      'user.registerPushToken',
+      { token: push, platform: 'ios' },
+      otherToken
+    );
+    const [claimItem] = (await claim.json()) as BatchItem[];
+    expect(claimItem?.error?.data?.code).toBe('CONFLICT');
+    const activityClaim = await mutate(
+      'user.registerActivityToken',
+      { token: activity, kind: 'ios_push_to_start', platform: 'ios', organizationId: null },
+      otherToken
+    );
+    const [activityClaimItem] = (await activityClaim.json()) as BatchItem[];
+    expect(activityClaimItem?.error?.data?.code).toBe('CONFLICT');
+
+    expect(await pushOwners(push)).toEqual([{ userId: owner.id }]);
+    expect(await activityOwners(activity)).toEqual([{ userId: owner.id }]);
+  });
+
+  test('a re-registration keeps one row and an account switch moves the token after release', async () => {
+    const first = await insertTestUser();
+    const second = await insertTestUser();
+    const firstToken = await mobileToken(first.id);
+    const secondToken = await mobileToken(second.id);
+    const push = `push-${crypto.randomUUID()}`;
+    const activity = `activity-${crypto.randomUUID()}`;
+
+    await registerBoth(firstToken, push, activity);
+    await registerBoth(firstToken, push, activity);
+    expect(await pushOwners(push)).toEqual([{ userId: first.id }]);
+    expect(await activityOwners(activity)).toEqual([{ userId: first.id }]);
+
+    expect((await mutate('user.unregisterPushToken', { token: push }, firstToken)).status).toBe(
+      400
+    );
+    expect(
+      (await mutate('user.unregisterActivityToken', { token: activity }, firstToken)).status
+    ).toBe(400);
+    expect(await pushOwners(push)).toEqual([{ userId: first.id }]);
+    expect(await activityOwners(activity)).toEqual([{ userId: first.id }]);
+    const owned = (await data(
+      await query(
+        'user.lookupDeliveryRegistrations',
+        { expoToken: push, activityTokens: [activity] },
+        firstToken
+      )
+    )) as Lookup;
+    await data(await mutate('user.unregisterPushToken', { registration: owned.expo }, firstToken));
+    await data(
+      await mutate(
+        'user.unregisterActivityToken',
+        { registrations: owned.activity.map(({ id, updatedAt }) => ({ id, updatedAt })) },
+        firstToken
+      )
+    );
+    await registerBoth(secondToken, push, activity);
+
+    expect(await pushOwners(push)).toEqual([{ userId: second.id }]);
+    expect(await activityOwners(activity)).toEqual([{ userId: second.id }]);
+  });
+
+  test.each([
+    ['another client', { client_id: 'kilo-cli' }, 403],
+    ['no session', { sid: undefined }, 401],
+    ['another scope', { scope: KILO_API_UTS_SCOPES.profileRead }, 403],
+    ['an organization binding', { org: 'org-synthetic' }, 403],
+  ])('refuses a token with %s and registers nothing', async (_label, overrides, status) => {
+    const user = await insertTestUser();
+    const push = `push-${crypto.randomUUID()}`;
+
+    const response = await mutate(
+      'user.registerPushToken',
+      { token: push, platform: 'ios' },
+      await mobileToken(user.id, overrides)
+    );
+
+    expect(response.status).toBe(status);
+    expect(await pushOwners(push)).toEqual([]);
+  });
+
+  test('refuses an unknown signer, an unsigned token and a revoked session without effect', async () => {
+    const user = await insertTestUser();
+    const push = `push-${crypto.randomUUID()}`;
+    const valid = await mobileToken(user.id);
+    const [, payload] = valid.split('.');
+    const unsigned = `${Buffer.from(JSON.stringify({ alg: 'none', typ: 'at+jwt' })).toString('base64url')}.${payload}.`;
+    const foreign = await policyFixture.foreignToken({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.deliveryManage,
+      client_id: KILO_MOBILE_CLIENT_ID,
+      sid: SID,
+    });
+    const input = { token: push, platform: 'ios' };
+
+    expect((await mutate('user.registerPushToken', input, foreign)).status).toBe(401);
+    expect((await mutate('user.registerPushToken', input, unsigned)).status).toBe(401);
+    feed = { list: { ...emptyRevocationList(), revoked_sids: [SID] }, available: true };
+    useRegisteredPolicy();
+    expect((await mutate('user.registerPushToken', input, valid)).status).toBe(401);
+    expect(await pushOwners(push)).toEqual([]);
+  });
+
+  test("a legacy bearer still takes over another account's activity token", async () => {
+    const first = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const second = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const activity = `activity-${crypto.randomUUID()}`;
+    const input = {
+      token: activity,
+      kind: 'android_ongoing',
+      platform: 'android',
+      organizationId: null,
+    };
+    const legacy = (user: typeof first) =>
+      generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+
+    await data(await mutate('user.registerActivityToken', input, await legacy(first)));
+    await data(await mutate('user.registerActivityToken', input, await legacy(second)));
+
+    expect(await activityOwners(activity)).toEqual([{ userId: second.id }]);
+    const scoped = await mutate('user.registerActivityToken', input, await mobileToken(first.id));
+    const [item] = (await scoped.json()) as BatchItem[];
+    expect(item?.error?.data?.code).toBe('CONFLICT');
+    expect(await activityOwners(activity)).toEqual([{ userId: second.id }]);
+  });
+
+  test('a legacy bearer keeps registering and retiring as before', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+    const push = `push-${crypto.randomUUID()}`;
+    const activity = `activity-${crypto.randomUUID()}`;
+
+    await registerBoth(token, push, activity);
+    expect(await pushOwners(push)).toEqual([{ userId: user.id }]);
+    await data(await mutate('user.unregisterPushToken', { token: push }, token));
+    await data(await mutate('user.unregisterActivityToken', { token: activity }, token));
+
+    expect(await pushOwners(push)).toEqual([]);
+    expect(await activityOwners(activity)).toEqual([]);
   });
 });

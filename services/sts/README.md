@@ -660,7 +660,7 @@ workloads, behind its own switch: `web:usage.record` from `usage-ingest` (the we
 `USAGE_RECORD_AUTH`), `usage-ingest:usage.publish` from `ai-gateway` on `/usage` and
 `/enkrypt-usage` and from `web` on `/exa-usage` (usage-ingest's `USAGE_INGEST_PUBLISH_AUTH`),
 `o11y:api-metrics.write` from `ai-gateway` and `web` and both alerting scopes from `web` (o11y's
-`ADMIN_CREDENTIAL_ACCEPT`), and `ai-gateway-secure-proxy:request.forward` from `ai-gateway` (the
+STS service-token receiver), and `ai-gateway-secure-proxy:request.forward` from `ai-gateway` (the
 Secure Proxy's `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT`). Each receiver repeats the
 workload check, so a grant alone opens no route to another caller.
 

@@ -776,6 +776,7 @@ export const IDENTITY_STORE_TABLES = {
     pepper_generation: z.number().int().positive(),
     pepper_tag: sha256,
     revoked_at: timestamp.nullable(),
+    automation_source: jsonObject.nullable(),
   }),
   bot_runtime_stops: z.strictObject({
     environment: z.enum(['production', 'development']),

@@ -9,6 +9,7 @@ import m0006 from './0006_noisy_daredevil.sql';
 import m0007 from './0007_fresh_manta.sql';
 import m0008 from './0008_existing_chat_target.sql';
 import m0009 from './0009_callback_capability.sql';
+import m0010 from './0010_automation_runtime_claim.sql';
 
 export default {
   journal,
@@ -23,5 +24,6 @@ export default {
     m0007,
     m0008,
     m0009,
+    m0010,
   },
 };

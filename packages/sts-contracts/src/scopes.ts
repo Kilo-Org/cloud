@@ -934,6 +934,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
       'web:security-analysis.principal.resolve',
       'web:work-grant-link.validate',
+      'web:cloud-agent-automation.authorize',
       'web:bot-link.validate',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,

@@ -178,6 +178,7 @@ const prepareBody = {
 };
 const active = {
   current: true,
+  authorizationStatus: 204,
   wrongRuntimeTarget: false,
   renewals: 0,
   issues: 0,
@@ -219,6 +220,7 @@ function resetRuntime() {
   session.admitDiscordRunStream.mockReset();
   admittedPurpose = 'slack-bot';
   active.current = true;
+  active.authorizationStatus = 204;
   active.wrongRuntimeTarget = false;
   active.renewals = 0;
   active.issues = 0;
@@ -245,16 +247,21 @@ beforeAll(() => {
       url.pathname === '/api/internal/work-grants/authorize-cloud-agent-bot'
     ) {
       expect(authorization).toBe('Bearer fixture-web:cloud-agent-bot.authorize');
-      expect(body).toMatchObject({
-        cloudAgentSessionId: sessionId,
-        grantId,
-        subject,
-        target: installation,
-        organizationId: org,
-        purpose: admittedPurpose,
-        modelId: 'test/model',
+      // Web authorizes only the one active grant row; any other binding is a validated denial.
+      const authorized = z
+        .object({
+          cloudAgentSessionId: z.literal(sessionId),
+          grantId: z.literal(grantId),
+          subject: z.literal(subject),
+          target: z.literal(installation),
+          organizationId: z.literal(org),
+          purpose: z.literal(admittedPurpose),
+          modelId: z.literal('test/model'),
+        })
+        .safeParse(body).success;
+      return new Response(null, {
+        status: active.current && authorized ? active.authorizationStatus : 403,
       });
-      return new Response(null, { status: active.current ? 204 : 403 });
     }
     if (url.origin !== fixture.issuer) throw new Error('Unexpected destination');
     if (url.pathname === '/internal/discord-stream/register') {
@@ -353,6 +360,29 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     });
     expect(active.renewals).toBe(1);
   });
+
+  it.each([402, 503])(
+    'denies a stopped legacy bot before consulting Web (Web status %s)',
+    async status => {
+      const runtime = resetRuntime();
+      const bindings = { ...env, UTS_AUTOMATION_WORK_GRANT_ACCEPT: 'false' };
+      const token = await launchToken();
+      expect((await request('prepareSession', token, prepareBody, bindings)).status).toBe(200);
+      await expect(runtime.stop(async () => true)).resolves.toBe('confirmed');
+      active.authorizationStatus = status;
+
+      const response = await request(
+        'initiateFromKilocodeSessionV2',
+        token,
+        {
+          cloudAgentSessionId: sessionId,
+        },
+        bindings
+      );
+      expect(response.status).toBe(403);
+      expect(session.send).not.toHaveBeenCalled();
+    }
+  );
 
   it('retries bot registration storage resets against the same reserved allocation', async () => {
     const runtime = resetRuntime();

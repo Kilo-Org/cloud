@@ -325,9 +325,9 @@ const EXCEPTIONS = {
     pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts': {
-    reason: `${sharedWeb}: constructs the scoped kilo-gateway UTS bearer verifier`,
-    signals: { 'verify-library': 1 },
-    pins: ["'@kilocode/verify'"],
+    reason: `${sharedWeb}: constructs the scoped kilo-gateway UTS verifier and checks the internal proxy proof for automation inference`,
+    signals: { 'verify-library': 1, 'helper-call': 1, 'helper-import': 1 },
+    pins: ["'@kilocode/verify'", "'@kilocode/worker-utils/runtime-proxy-attestation'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/organization-models.ts': {
     reason: `${sharedWeb}: bounds the bearer read for dispatch in Gateway and calls the existing exact runtime verifier`,

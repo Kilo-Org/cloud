@@ -11,6 +11,7 @@ import type { WebhookDeliveryMessage } from './util/queue';
 import { internalReceiver } from './util/auth';
 
 export { TriggerDO };
+export { WebhookRuntimeAdmission } from './automation-runtime-admission';
 
 export type HonoContext = {
   Bindings: Env;

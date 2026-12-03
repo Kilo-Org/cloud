@@ -1590,6 +1590,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:cloud-agent-bot.authorize': ['cloud-agent-next'],
     'web:security-analysis.callback': ['cloud-agent-next'],
     'web:code-review.agent-callback': ['cloud-agent-next'],
+    'web:cloud-agent-automation.authorize': ['cloud-agent-next'],
     'webhook-agent-ingest:execution.callback': ['cloud-agent-next'],
     'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
     'security-auto-analysis:remediation.callback': ['cloud-agent-next'],

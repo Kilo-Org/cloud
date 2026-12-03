@@ -237,7 +237,8 @@ export type KiloApiUtsScope =
  * step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
  * cost-incurring procedure — except the Cloud Agent and session reads that appear only where the
  * registry entry itself admits the mobile client, and those routes stay personal. The delegated
- * Kilo MCP read scope covers only the two global model queries its consent names. Every other
+ * Kilo MCP read scope covers only the two global model queries its consent names; the
+ * exchange-only call scope is the target-bound invoke, never a listed path. Every other
  * procedure takes the legacy bearer only.
  *
  * Both the Web receiver and the mobile client read this one table: a path a client routes must be

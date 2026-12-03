@@ -18,6 +18,7 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
+  SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
@@ -125,13 +126,17 @@ type AccountTokenTarget =
         | 'cloud-agent-next:worktrees.delete-sole-session'
         | 'cloud-agent-next:environment-build.read'
         | 'session-ingest:sessions.read'
-        | 'session-ingest:sessions.share';
+        | 'session-ingest:sessions.share'
+        | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE;
       org?: never;
     }
   | { scope: 'session-sync:grants.exchange'; org?: string }
   | { scope: typeof KILO_API_DEV_FIXTURES_WRITE_SCOPE; org?: never }
-  /** One tenant's allocation offers; the grant names that organization and only that one. */
-  | { scope: 'cloud-agent-next:allocation-offers.read'; org: string }
+  /** Exact organization-bound Cloud Agent reads. */
+  | {
+      scope: 'cloud-agent-next:allocation-offers.read' | 'cloud-agent-next:org-message-result.read';
+      org: string;
+    }
   | {
       scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
       org?: never;
@@ -403,11 +408,13 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:pending-interactions.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':
+        case 'cloud-agent-next:org-message-result.read':
         case 'cloud-agent-next:environment-build.read':
           resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
           break;
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
+        case SESSION_INGEST_LIVE_CONNECT_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
         case 'session-sync:grants.exchange':

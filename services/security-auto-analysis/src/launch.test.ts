@@ -275,7 +275,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       auto_dismiss_enabled: true,
       auto_dismiss_confidence_threshold: 'high',
     } as never);
-    vi.mocked(setFindingPending).mockResolvedValue(undefined);
+    vi.mocked(setFindingPending).mockResolvedValue('written');
     vi.mocked(clearSupersededAnalysisStatus).mockResolvedValue(undefined);
     vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
     vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
@@ -503,14 +503,22 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     });
 
     expect(triageSecurityFinding).not.toHaveBeenCalled();
-    expect(setFindingPending).toHaveBeenNthCalledWith(1, {}, finding.id, previousAnalysis);
+    expect(setFindingPending).toHaveBeenNthCalledWith(
+      1,
+      {},
+      params.lifecycleClaim,
+      previousAnalysis,
+      {
+        phase: 'reserve',
+        selector: 'sts',
+      }
+    );
     expect(setFindingPending).toHaveBeenNthCalledWith(
       2,
       {},
-      finding.id,
+      params.lifecycleClaim,
       expect.objectContaining({
         triage: existingTriage,
-        resultReadAuth: 'sts',
         findingDataSnapshot: expect.objectContaining({
           schemaVersion: 1,
           source: 'dependabot',
@@ -518,7 +526,8 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
           repoFullName: 'kilo/repo',
           packageName: 'package-name',
         }),
-      })
+      }),
+      { phase: 'prepare' }
     );
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
@@ -550,7 +559,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     });
 
     expect(triageSecurityFinding).toHaveBeenCalledTimes(1);
-    expect(setFindingPending).toHaveBeenCalledWith({}, finding.id, null);
+    expect(setFindingPending).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ findingId: finding.id }),
+      null,
+      { phase: 'reserve', selector: undefined }
+    );
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
       expect.objectContaining({

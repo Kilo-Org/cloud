@@ -45,6 +45,7 @@ import { clearClassificationHotCache } from './decision-cache';
 import type { DecisionTimings } from './decide';
 import { clearOrganizationPolicyCache } from './organization-policy';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
 
 const findCustomRouter = vi.hoisted(() => vi.fn());
 const findServingCustomRouter = vi.hoisted(() => vi.fn());
@@ -467,7 +468,11 @@ beforeEach(() => {
     }
     return new Response('not found', { status: 404 });
   });
-  vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal(
+    'fetch',
+    async (input: RequestInfo | URL, init?: RequestInit) =>
+      (await stsJwks(input)) ?? fetchMock(input, init)
+  );
   dbRows.user = [
     {
       api_token_pepper: 'pepper-1',
@@ -618,12 +623,12 @@ describe('public custom router decide', () => {
           {
             method: 'PUT',
             headers: {
-              authorization: 'Bearer internal-secret',
+              authorization: `Bearer ${await stsBearer('PUT', '/admin/routing-mode')}`,
               'content-type': 'application/json',
             },
             body: JSON.stringify({ ownerType, ownerId, mode: 'best_accuracy' }),
           },
-          env,
+          { ...env, ...STS_ENV },
           executionCtx
         );
         expect(updated.status).toBe(200);
@@ -1774,7 +1779,7 @@ describe('public custom router decide', () => {
 });
 
 describe('internal custom router decide', () => {
-  function internalDecide(
+  async function internalDecide(
     payload: Partial<MirrorPayload>,
     requestedModel = 'kilo-auto/custom/mine'
   ) {
@@ -1782,7 +1787,10 @@ describe('internal custom router decide', () => {
       'https://auto-routing.example.com/decide',
       {
         method: 'POST',
-        headers: { authorization: 'Bearer internal-secret', 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${await stsBearer('POST', '/decide')}`,
+          'content-type': 'application/json',
+        },
         body: JSON.stringify({
           input: {
             apiKind: 'chat_completions',
@@ -1806,7 +1814,7 @@ describe('internal custom router decide', () => {
           ...payload,
         }),
       },
-      env,
+      { ...env, ...STS_ENV },
       executionCtx
     );
   }
@@ -1907,7 +1915,11 @@ describe('internal custom router decide', () => {
       clientEntries: [{ provider: 'ollama', model: 'qwen3:32b' }],
     });
     expect(res.status).toBe(200);
-    expect(findCustomRouter).toHaveBeenCalledWith(env, { type: 'user', id: USER_ID }, 'mine');
+    expect(findCustomRouter).toHaveBeenCalledWith(
+      { ...env, ...STS_ENV },
+      { type: 'user', id: USER_ID },
+      'mine'
+    );
     expect(await res.json()).toHaveProperty(
       'decision',
       expect.objectContaining({ model: 'client:ollama/qwen3:32b' })
@@ -2028,7 +2040,7 @@ describe('internal custom router decide', () => {
     const res = await app.request(
       'https://auto-routing.example.com/decide',
       { method: 'POST', body: '{}' },
-      env,
+      { ...env, ...STS_ENV },
       executionCtx
     );
     expect(res.status).toBe(401);

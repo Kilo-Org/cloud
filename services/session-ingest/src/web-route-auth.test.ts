@@ -454,7 +454,6 @@ it('grants no access to adjacent routes or to invalidation', async () => {
         method: 'POST',
         bearer: service,
         body: '{}',
-        env: { SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only' },
       })
     ).status
   ).toBe(403);
@@ -476,8 +475,17 @@ it('advertises exactly the two web service scopes on separate, opt-in metadata',
     bearer_methods_supported: ['header'],
     scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE],
   });
-  expect(
-    (await request('/.well-known/oauth-protected-resource', { mode: 'legacy-and-sts' })).status
-  ).toBe(404);
+  // The invalidation route no longer has a credential mode: its document is served whenever
+  // STS_ENVIRONMENT is configured, alongside the web routes' own opt-in document.
+  const invalidation = await request('/.well-known/oauth-protected-resource', {
+    mode: 'legacy-and-sts',
+  });
+  expect(invalidation.status).toBe(200);
+  expect(await invalidation.json()).toEqual({
+    resource: 'https://ingest.kilosessions.ai',
+    authorization_servers: [ISSUER],
+    bearer_methods_supported: ['header'],
+    scopes_supported: [INVALIDATE_SCOPE],
+  });
   expect(jwksFetch).not.toHaveBeenCalled();
 });

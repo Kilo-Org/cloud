@@ -17,7 +17,6 @@ import {
   UTS_SSO_CALLBACK_PATH,
   UtsGuidedProviderSchema,
   utsProviderCallbackPath,
-  type GuidedObservation,
 } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
@@ -40,6 +39,7 @@ import {
   refusalPage,
   returnPathOf,
 } from './flows';
+import { guidedRegistrationCurrent } from './guided-registration';
 import type { GuidedCallbackObservation } from './guided-store';
 import { anonymousWriteRefusal } from './limits';
 import { requestNetwork } from './network';
@@ -51,44 +51,25 @@ import {
   type IdentityResult,
   workosAuthorizationUrl,
 } from './providers/exchange';
-import type { SignInConfig } from './providers/config';
 import type { FlowProvider } from './providers/store';
 
 function unavailable(retryAfter = 2): Response {
   return jsonResponse({ status: 'unavailable' }, 503, { 'Retry-After': String(retryAfter) });
 }
 
-async function readRequest(request: Request): Promise<unknown> {
+async function readRequest(request: Request, maxBytes: number): Promise<unknown> {
   if (
     request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json'
   ) {
     return null;
   }
-  const text = await readBoundedText(request.body, 1024);
+  const text = await readBoundedText(request.body, maxBytes);
   if (text === null) return null;
   try {
     return JSON.parse(text);
   } catch {
     return null;
   }
-}
-
-function observationCurrent(settings: SignInConfig, observation: GuidedObservation): boolean {
-  if (observation.provider === 'workos') {
-    const sso = settings.sso;
-    return (
-      sso.status === 'on' &&
-      sso.clientId === observation.registration &&
-      new URL(sso.endpoints.token).origin === observation.issuer
-    );
-  }
-  const oauth = settings.providers[observation.provider];
-  return (
-    oauth.status === 'on' &&
-    oauth.spec.protocol === 'oidc' &&
-    oauth.credentials.clientId === observation.registration &&
-    oauth.spec.endpoints.issuers.includes(observation.issuer)
-  );
 }
 
 export async function handleGuidedInternalRequest(
@@ -132,7 +113,7 @@ export async function handleGuidedInternalRequest(
       break;
   }
   try {
-    const body = await readRequest(request);
+    const body = await readRequest(request, kind === 'start' ? 4096 : 1024);
     const parsed =
       kind === 'start'
         ? { kind: 'start' as const, body: GuidedStartRequestSchema.safeParse(body) }
@@ -156,7 +137,7 @@ export async function handleGuidedInternalRequest(
       const completionHash = await sha256(completionToken);
       const claim = await guided(store => store.claim(intentId, completionHash));
       return jsonResponse(
-        claim.status !== 'verified' || observationCurrent(settings, claim)
+        claim.status !== 'verified' || guidedRegistrationCurrent(settings, claim)
           ? claim
           : { status: 'denied' },
         200
@@ -182,7 +163,8 @@ export async function handleGuidedInternalRequest(
         launchHash,
         input.expires_at,
         input.provider === 'workos' ? input.sso_authority : undefined,
-        input.flow_id
+        input.flow_id,
+        input.import_binding
       )
     );
     if (created === null) return jsonResponse({ status: 'denied' }, 409);

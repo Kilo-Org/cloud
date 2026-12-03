@@ -520,7 +520,9 @@ describe('Reviewer repository bodies', () => {
 
   it('opens the app shell hand-off for the GitHub settings page', async () => {
     state.platform = 'github';
-    state.handoffUrl.mockReturnValue('https://example.test/app-shell/handoff/start?page=github-app');
+    state.handoffUrl.mockReturnValue(
+      'https://example.test/app-shell/handoff/start?page=github-app'
+    );
     const { renderer, unmount } = await renderWithProviders(reposRoute());
     pressManageAccess(renderer);
     await vi.waitFor(() => {
@@ -536,7 +538,9 @@ describe('Reviewer repository bodies', () => {
   it('names the organization on the hand-off target', async () => {
     state.platform = 'github';
     state.scope = 'org-1';
-    state.handoffUrl.mockReturnValue('https://example.test/app-shell/handoff/start?page=github-app');
+    state.handoffUrl.mockReturnValue(
+      'https://example.test/app-shell/handoff/start?page=github-app'
+    );
     const { renderer, unmount } = await renderWithProviders(reposRoute());
     pressManageAccess(renderer);
     await vi.waitFor(() => {

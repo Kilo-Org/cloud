@@ -53,7 +53,10 @@ export function appShellStartUrl(target: AppShellTarget): string {
  */
 export async function openAppShellHandoff(
   target: AppShellTarget,
-  { label = i18n.t('common.link'), retryOnError = false }: { label?: string; retryOnError?: boolean } = {}
+  {
+    label = i18n.t('common.link'),
+    retryOnError = false,
+  }: { label?: string; retryOnError?: boolean } = {}
 ): Promise<void> {
   const couldNotOpen = () => {
     const message = i18n.t('common.couldNotOpen', { label });

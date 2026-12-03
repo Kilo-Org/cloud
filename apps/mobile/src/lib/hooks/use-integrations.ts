@@ -176,10 +176,7 @@ export function useDisconnectIntegration(organizationId: string | undefined) {
  * Bitbucket never reaches this function: its workspace access token is pasted
  * in the app's own connect sheet.
  */
-function connectUrl(
-  provider: WebConnectProvider,
-  organizationId: string | undefined
-): string {
+function connectUrl(provider: WebConnectProvider, organizationId: string | undefined): string {
   if (provider === 'github') {
     return appShellStartUrl({
       page: 'github-app',

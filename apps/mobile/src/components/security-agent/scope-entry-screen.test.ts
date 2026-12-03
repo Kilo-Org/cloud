@@ -233,23 +233,28 @@ afterEach(() => {
 });
 
 describe.each(['personal', 'org_123'])('ScopeEntryScreen %s routing', scope => {
-  it.each([false, true])('opens the shell start URL with hasIntegration=%s', async hasIntegration => {
-    permissionData = { hasIntegration, hasPermissions: false, reauthorizeUrl: null };
-    const root = await mount(scope);
-    const setup = host(root, 'SecurityAgentSetup')[0];
-    const url = new URL(setup?.props.url as string);
-    expect(url.origin).toBe('https://settings.test');
-    expect(url.pathname).toBe('/app-shell/handoff/start');
-    // The screen hands off to the install page for its own owner and nobody else.
-    expect(Object.fromEntries(url.searchParams)).toEqual(
-      scope === 'personal' ? { page: 'github-app' } : { page: 'github-app', organizationId: scope }
-    );
-    expect(setup?.props.buttonLabel).toBe(
-      hasIntegration ? 'Re-authorize GitHub App' : 'Install GitHub App'
-    );
-    expect(host(root, 'Switch')).toHaveLength(0);
-    expect(host(root, 'DashboardScreen')).toHaveLength(0);
-  });
+  it.each([false, true])(
+    'opens the shell start URL with hasIntegration=%s',
+    async hasIntegration => {
+      permissionData = { hasIntegration, hasPermissions: false, reauthorizeUrl: null };
+      const root = await mount(scope);
+      const setup = host(root, 'SecurityAgentSetup')[0];
+      const url = new URL(setup?.props.url as string);
+      expect(url.origin).toBe('https://settings.test');
+      expect(url.pathname).toBe('/app-shell/handoff/start');
+      // The screen hands off to the install page for its own owner and nobody else.
+      expect(Object.fromEntries(url.searchParams)).toEqual(
+        scope === 'personal'
+          ? { page: 'github-app' }
+          : { page: 'github-app', organizationId: scope }
+      );
+      expect(setup?.props.buttonLabel).toBe(
+        hasIntegration ? 'Re-authorize GitHub App' : 'Install GitHub App'
+      );
+      expect(host(root, 'Switch')).toHaveLength(0);
+      expect(host(root, 'DashboardScreen')).toHaveLength(0);
+    }
+  );
 
   it('uses the server reauthorization URL', async () => {
     permissionData = {
@@ -262,16 +267,13 @@ describe.each(['personal', 'org_123'])('ScopeEntryScreen %s routing', scope => {
     expect(host(root, 'Switch')).toHaveLength(0);
   });
 
-  it.each([false, true])(
-    'opens the configured destination when enabled=%s',
-    async isEnabled => {
-      configData.isEnabled = isEnabled;
-      const root = await mount(scope);
-      expect(host(root, 'DashboardScreen')).toHaveLength(isEnabled ? 1 : 0);
-      expect(host(root, 'Switch')).toHaveLength(isEnabled ? 0 : 1);
-      expect(host(root, 'SecurityAgentSetup')).toHaveLength(0);
-    }
-  );
+  it.each([false, true])('opens the configured destination when enabled=%s', async isEnabled => {
+    configData.isEnabled = isEnabled;
+    const root = await mount(scope);
+    expect(host(root, 'DashboardScreen')).toHaveLength(isEnabled ? 1 : 0);
+    expect(host(root, 'Switch')).toHaveLength(isEnabled ? 0 : 1);
+    expect(host(root, 'SecurityAgentSetup')).toHaveLength(0);
+  });
 });
 
 describe('ScopeEntryScreen names the scope it acts on', () => {

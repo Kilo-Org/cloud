@@ -3,6 +3,7 @@ import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
 import {
+  hasInteractiveBrowserSignIn,
   KILO_WEB_CLIENT_ID,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   resourceOriginOf,
@@ -40,7 +41,7 @@ const workerErrorSchema = z.object({
 
 type BrowserContext = Pick<
   TRPCContext,
-  'user' | 'headersList' | 'webSessionId' | 'webSessionPepper'
+  'user' | 'headersList' | 'webSessionId' | 'webSessionPepper' | 'credential' | 'deviceSessionId'
 >;
 
 export async function controlPersonalRuntime<T>(
@@ -51,6 +52,7 @@ export async function controlPersonalRuntime<T>(
   legacy: () => Promise<T>
 ): Promise<T> {
   if (process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER !== 'uts') return legacy();
+  if (ctx.credential === 'human_bearer' && ctx.deviceSessionId) return legacy();
   const { headersList, webSessionId, webSessionPepper } = ctx;
   if (
     !headersList ||
@@ -108,7 +110,7 @@ export async function controlPersonalRuntime<T>(
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    !claims.amr?.some(method => method !== 'legacy_session')
+    !hasInteractiveBrowserSignIn(claims.amr)
   )
     throw new TRPCError(unavailable);
 

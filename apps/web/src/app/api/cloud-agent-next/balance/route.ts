@@ -6,7 +6,9 @@ import { z } from 'zod';
 import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
+  hasInteractiveBrowserSignIn,
   KILO_WEB_CLIENT_ID,
+  PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
@@ -45,7 +47,6 @@ function status(code: number, headers?: HeadersInit) {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  if (process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER !== 'uts') return status(404);
   const authorization = request.headers.get('authorization');
   if (!authorization) return status(401);
   const parsed = continuationSchema.safeParse(await request.json().catch(() => null));
@@ -72,7 +73,8 @@ export async function POST(request: Request): Promise<Response> {
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
     claims.cloud_session !== sessionId ||
-    !claims.amr?.some(method => method !== 'legacy_session') ||
+    claims.exp - claims.iat > PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS ||
+    !hasInteractiveBrowserSignIn(claims.amr) ||
     request.headers.has('x-kilocode-organizationid')
   )
     return status(403);

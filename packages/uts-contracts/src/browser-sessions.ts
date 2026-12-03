@@ -79,6 +79,23 @@ export const UTS_ACCESS_TOKEN_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:acc
 /** The sign-in method of a session the legacy bridge created; never a fresh sign-in. */
 export const LEGACY_SESSION_AMR = 'legacy_session';
 
+const INTERACTIVE_BROWSER_AMR = {
+  oauth: true,
+  sso: true,
+  email_link: true,
+  email_code: true,
+  passkey: true,
+  access_code: true,
+};
+
+export function hasInteractiveBrowserSignIn(amr: readonly string[] | undefined): boolean {
+  return (
+    amr !== undefined &&
+    !amr.includes(LEGACY_SESSION_AMR) &&
+    amr.some(method => Object.hasOwn(INTERACTIVE_BROWSER_AMR, method))
+  );
+}
+
 const Base64urlKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 /** One public half of a `kilo-web` signing key, as `KILO_WEB_CLIENT_JWKS` lists it. */

@@ -274,6 +274,8 @@ export type PersonalRuntimeControl = keyof typeof PERSONAL_RUNTIME_CONTROL_SCOPE
 export type PersonalRuntimeControlScope =
   (typeof PERSONAL_RUNTIME_CONTROL_SCOPES)[PersonalRuntimeControl];
 
+export const PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS = 60;
+
 export function isPersonalRuntimeControlScope(scope: string): scope is PersonalRuntimeControlScope {
   return Object.values<string>(PERSONAL_RUNTIME_CONTROL_SCOPES).includes(scope);
 }
@@ -281,7 +283,7 @@ export function isPersonalRuntimeControlScope(scope: string): scope is PersonalR
 const personalRuntimeControlScope = firstPartyScope('cloud-agent-next', [BFF], {
   requiresSession: true,
   accountOnly: true,
-  lifetimeSeconds: 60,
+  lifetimeSeconds: PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
 });
 
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {

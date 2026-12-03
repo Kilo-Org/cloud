@@ -5,6 +5,7 @@ import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
+  hasInteractiveBrowserSignIn,
   KILO_WEB_CLIENT_ID,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   type PersonalRuntimeControl,
@@ -86,7 +87,7 @@ export async function admitPersonalRuntimeControl(
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
-    !claims.amr?.some(method => method !== 'legacy_session') ||
+    !hasInteractiveBrowserSignIn(claims.amr) ||
     c.req.header('x-kilocode-organizationid') !== undefined
   )
     return buildTrpcErrorResponse(403, 'Runtime control access denied', operation);

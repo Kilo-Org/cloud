@@ -1,4 +1,5 @@
 import {
+  hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
   SessionHandleSchema,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
@@ -146,7 +147,7 @@ async function mintSessionToken(
     sessions.mint({ ...input, scope: scope.data, stepUp: entry.stepUp, orgId })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
-  if (control && !result.amr.some(method => method !== 'legacy_session')) {
+  if (control && !hasInteractiveBrowserSignIn(result.amr)) {
     return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
   }
   const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);

@@ -12,6 +12,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { HonoContext } from './hono-context.js';
 import { authMiddleware } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
+import { CurrentSessionMetadataSchema } from './persistence/session-metadata.js';
 import { router } from './router/auth.js';
 import { createSessionManagementHandlers } from './router/handlers/session-management.js';
 import { createSessionQuestionHandlers } from './router/handlers/session-questions.js';
@@ -48,20 +49,34 @@ const mint = (claims: Partial<FixtureClaims> = {}) => {
 };
 
 function fixture() {
-  const getMetadata = vi.fn().mockResolvedValue({
-    lifecycle: { version: 1, timestamp: 1 },
-    metadataSchemaVersion: 2,
-    identity: { userId: owner, sessionId },
-    auth: { kiloSessionId: target.kiloSessionId },
-    workspace: { worktreeId: target.worktreeId },
-  });
+  const getMetadata = vi.fn().mockResolvedValue(
+    CurrentSessionMetadataSchema.parse({
+      lifecycle: { version: 1, timestamp: 1 },
+      metadataSchemaVersion: 2,
+      identity: { userId: owner, sessionId },
+      auth: { kiloSessionId: target.kiloSessionId },
+      workspace: {
+        worktreeId: target.worktreeId,
+        sandboxProvider: 'vercel',
+        sandboxId: 'ses-0123456789abcdef',
+      },
+    })
+  );
   const cancelQueuedMessage = vi.fn().mockResolvedValue({ dropped: true });
   const stop = vi.fn().mockResolvedValue({ interrupted: true });
   const answer = vi.fn().mockResolvedValue('sent');
   const admitAnswerContinuation = vi.fn();
   const legacySecret = vi.fn();
   const legacyContext = vi.fn();
-  const control = { getMetadata, cancelQueuedMessage, stop, answer, admitAnswerContinuation };
+  const getRuntimeAuthorizationStatus = vi.fn().mockResolvedValue({ state: 'legacy' });
+  const control = {
+    getMetadata,
+    cancelQueuedMessage,
+    stop,
+    answer,
+    admitAnswerContinuation,
+    getRuntimeAuthorizationStatus,
+  };
   const app = new Hono<HonoContext>();
   app.use('/trpc/*', authMiddleware, balanceMiddleware);
   app.use(
@@ -214,6 +229,43 @@ it('uses only scoped continuation admission and leaves the pending interaction w
   }
 });
 
+it('admits a funded settled reply after the scoped balance and model checks', async () => {
+  const { call, answer, admitAnswerContinuation, legacyContext } = fixture();
+  const operation = 'answerQuestion';
+  const bearer = await mint({ scope: PERSONAL_RUNTIME_CONTROL_SCOPES[operation] });
+  const intent = {
+    turn: { type: 'prompt', prompt: 'yes' },
+    agent: { mode: 'code', model: 'test/model' },
+  };
+  answer.mockResolvedValueOnce({ result: 'continuation', intent });
+  admitAnswerContinuation.mockResolvedValueOnce('sent');
+  const fetchBalance = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({ valid: true }));
+  try {
+    const response = await call(bearer, {
+      path: `/trpc/${operation}`,
+      body: { sessionId, questionId: 'question', answers: [['yes']] },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ result: { data: { success: true } } });
+    expect(fetchBalance).toHaveBeenNthCalledWith(
+      2,
+      'http://127.0.0.1:3000/api/openrouter/models/validate',
+      expect.objectContaining({ body: JSON.stringify({ modelId: 'test/model' }) })
+    );
+    expect(admitAnswerContinuation).toHaveBeenCalledExactlyOnceWith({
+      sessionId,
+      reply: { action: 'answer', questionId: 'question', answers: [['yes']] },
+      intent,
+    });
+    expect(legacyContext).toHaveBeenCalledExactlyOnceWith(undefined);
+  } finally {
+    fetchBalance.mockRestore();
+  }
+});
+
 it('does not reach the runtime for wrong credentials, wrong method, a mixed batch or the disabled setting', async () => {
   const { call, cancelQueuedMessage, getMetadata, legacySecret } = fixture();
   const token = await mint();
@@ -226,6 +278,7 @@ it('does not reach the runtime for wrong credentials, wrong method, a mixed batc
     [await mint({ scope: PERSONAL_RUNTIME_CONTROL_SCOPES.answerQuestion }), {}],
     [await mint({ scope: 'cloud-agent-next:sessions.read' }), {}],
     [await mint({ sid: FIXTURE_REVOKED_SESSION }), {}],
+    [await mint({ amr: ['legacy_session', 'sso'] }), {}],
     [await mint({ amr: ['legacy_session'] }), {}],
     [await mint({ client_id: 'kilo-cli' }), {}],
   ] as const) {

@@ -177,6 +177,25 @@ describe('personal runtime control transport', () => {
     expect(legacy).not.toHaveBeenCalled();
   });
 
+  it('does not send an issuer token derived from a legacy SSO bridge', async () => {
+    mockMint.mockResolvedValue({
+      kind: 'ok',
+      value: await tokenWith({
+        scope: controlScope,
+        cloud_session: target.sessionId,
+        amr: ['legacy_session', 'sso'],
+      }),
+    });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected network'));
+    await expect(
+      controlPersonalRuntime(ctx, operation, target, output, legacy)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
   it('does not downgrade when the issuer is unavailable', async () => {
     mockMint.mockResolvedValue({ kind: 'unavailable' });
     const fetch = jest

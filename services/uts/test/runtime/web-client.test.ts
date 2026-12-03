@@ -1440,8 +1440,11 @@ describe('personal runtime control mint', () => {
     expect(calls).toEqual([]);
   });
 
-  it('does not issue from a legacy bridge session', async () => {
-    const { response } = await mintControl(['legacy_session'], target);
-    expect(await errorOf(response)).toBe('invalid_grant');
-  });
+  it.each([['legacy_session'], ['legacy_session', 'sso'], ['native']].map(amr => ({ amr })))(
+    'does not sign from non-interactive browser AMR $amr',
+    async ({ amr }) => {
+      const { response } = await mintControl(amr, target);
+      expect(await errorOf(response)).toBe('invalid_grant');
+    }
+  );
 });

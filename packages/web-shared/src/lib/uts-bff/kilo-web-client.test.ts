@@ -252,6 +252,21 @@ it('mints the Event subscription scope for the canonical Event Service resource'
   expect(sent?.get('resource')).toBe('http://localhost:8809');
 });
 
+it('mints the GitHub disconnect scope for the canonical Git Token Service resource', async () => {
+  const scope = 'git-token-service:github-user-authorizations.disconnect';
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(scope);
+  });
+
+  await expect(
+    clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  expect(sent?.get('scope')).toBe(scope);
+  expect(sent?.get('resource')).toBe('https://git-token-service.kilosessions.ai');
+});
+
 describe.each([
   'session-ingest:sessions.read',
   'session-ingest:sessions.share',

@@ -159,6 +159,7 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'kilo-gateway:inference',
   'ai-attribution:identity.read',
   'ai-attribution:attributions.write',
+  'git-token-service:github-user-authorizations.disconnect',
 ]);
 
 /** The Cloud Agent Next control scopes one operation each; a call names an organization only to

@@ -679,7 +679,10 @@ export const webhookTriggersRouter = createTRPCRouter({
         return { canSetSandboxAllocation: false, sandboxSelection: undefined };
       }
       await ensureOrganizationAccess(ctx, input.organizationId);
-      if (process.env.WEBHOOK_SANDBOX_SELECTION_ISSUER === 'uts' && ctx.authViaToken !== true) {
+      if (
+        process.env.WEBHOOK_SANDBOX_SELECTION_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true
+      ) {
         const org = (await assertOrganizationExists(input.organizationId)).toLowerCase();
         const unavailable = () =>
           new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Sandbox selection unavailable' });

@@ -596,4 +596,55 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
     expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(401);
   });
+
+  it.each([PULL_REQUEST, ENSURE, DELETE] as const)(
+    'refuses an already-issued %s bearer once a refreshed head lists its grant',
+    async path => {
+      const grant = randomUUID();
+      await bind(grant);
+      const token = await workflowToken(path, grant);
+      expect((await send(path, token)).status).toBe(200);
+
+      // A feed head carries whole seconds and the verifier adopts only a strictly newer head, so
+      // this must cross a real second against the signer's clock; fake timers would not move the
+      // `iat` the Ed25519 head is signed with.
+      const { promise: tick, resolve: resolveTick } = Promise.withResolvers<void>();
+      setTimeout(resolveTick, 1_100);
+      await tick;
+      await uts.setRevokedSessions([grant]);
+      expect(await send(path, token)).toEqual({ status: 401, body: { error: 'invalid_token' } });
+    }
+  );
+
+  it.each([PULL_REQUEST, ENSURE, DELETE] as const)(
+    'keeps releasing across a refreshed %s head that lists no revocation',
+    async path => {
+      const grant = randomUUID();
+      await bind(grant);
+      const token = await workflowToken(path, grant);
+      expect((await send(path, token)).status).toBe(200);
+      const heads = uts.calls.head;
+      expect((await send(path, token)).status).toBe(200);
+      expect(uts.calls.head).toBeGreaterThan(heads);
+    }
+  );
+
+  it.each([PULL_REQUEST, ENSURE, DELETE] as const)(
+    'fails closed on %s when the feed offers no fresh head',
+    async path => {
+      const grant = randomUUID();
+      await bind(grant);
+      const token = await workflowToken(path, grant);
+      expect((await send(path, token)).status).toBe(200);
+      uts.setAvailable(false);
+      try {
+        expect(await send(path, token)).toEqual({
+          status: 503,
+          body: { error: 'temporarily_unavailable' },
+        });
+      } finally {
+        uts.setAvailable(true);
+      }
+    }
+  );
 });

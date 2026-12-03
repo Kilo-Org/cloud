@@ -86,22 +86,29 @@ const utsGate = createUtsUserGate({
       feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
+    // The Code Reviewer bot's three operations release a provider credential from a workflow-grant
+    // bearer for as long as the integration stays live. Refetch the feed so an issuer-side
+    // revocation stops the release within the 30 s revoke bound, not on the verifier's next
+    // liveness refresh.
     bitbucketCodeReviewPullRequest: {
       scope: 'git-token-service:bitbucket.code-review.pull-request',
       requiresSession: true,
       org: 'required',
+      feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
     bitbucketCodeReviewWebhookEnsure: {
       scope: 'git-token-service:bitbucket.code-review.webhooks.ensure',
       requiresSession: true,
       org: 'required',
+      feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
     bitbucketCodeReviewWebhookDelete: {
       scope: 'git-token-service:bitbucket.code-review.webhooks.delete',
       requiresSession: true,
       org: 'required',
+      feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
   },

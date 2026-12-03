@@ -16,12 +16,7 @@ import {
 
 const INSUFFICIENT_PRIVILEGE = '42501';
 
-/**
- * Tables the app login writes only through security-definer functions: the OAuth grant functions
- * (migration 0004), the account functions (migration 0005), the sign-in functions (migration
- * 0008), the notice and sign-in functions and triggers (migration 0010) and the third-party
- * client functions (migration 0021).
- */
+/** Tables with table-level SELECT but not table-level writes. */
 const FUNCTION_WRITTEN_TABLES = [
   'authorization_codes',
   'refresh_grants',
@@ -46,6 +41,7 @@ const FUNCTION_WRITTEN_TABLES = [
   'email_code_limits',
   'account_user_code_failures',
   'network_user_code_failures',
+  'network_email_code_failures',
   'notice_attempts',
   'known_devices',
   'known_networks',
@@ -70,7 +66,6 @@ const FUNCTION_ONLY_TABLES = [
   'guided_provider_attempts',
   'guided_signin_continuations',
   'guided_resume_grants',
-  'network_email_code_failures',
   'subject_operations',
   'subject_tombstones',
   'credential_removal_fences',
@@ -117,9 +112,11 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   guided_resume_grants: 'resume_hash',
   step_ups: 'purpose',
   sign_in_methods: 'provider',
-  email_code_limits: 'sent_in_hour',
-  account_user_code_failures: 'failures',
-  network_user_code_failures: 'failures',
+  email_codes: 'email_hash',
+  email_code_limits: 'email_hash',
+  account_user_code_failures: 'account_id',
+  network_user_code_failures: 'client_network',
+  network_email_code_failures: 'client_network',
   notice_attempts: 'outcome',
   known_devices: 'last_seen_at',
   known_networks: 'last_seen_at',
@@ -442,7 +439,7 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
   });
 
   it.each(FUNCTION_WRITTEN_TABLES)(
-    'cannot insert, update or delete uts.%s directly, only read it',
+    'cannot insert defaults, update the protected column or delete uts.%s directly',
     async table => {
       const app = await db.connect(login);
       // Closed here: this file opens a connection per test, and these cases alone are dozens.
@@ -688,6 +685,27 @@ describe('table privileges', () => {
         app(`uts.${table}`, 'SELECT'),
         ...columns.map(column => app(`uts.${table}(${column})`, 'UPDATE')),
       ]),
+      ...Object.entries({
+        accounts: ['sign_in_denied_audited_at'],
+        browser_sessions: ['denied_audited_at'],
+        refresh_grants: ['denied_audited_at'],
+        third_party_grant_families: ['denied_audited_at'],
+        account_user_code_failures: ['failures', 'window_started_at'],
+        network_user_code_failures: ['failures', 'window_started_at'],
+        network_email_code_failures: ['failures', 'window_started_at'],
+        email_code_limits: ['day_started_at', 'failures_in_day', 'status', 'stopped_until'],
+        email_codes: ['status', 'attempts'],
+      }).flatMap(([table, columns]) =>
+        columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
+      ),
+      ...Object.entries({
+        account_user_code_failures: ['account_id', 'failures', 'window_started_at'],
+        network_user_code_failures: ['client_network', 'failures', 'window_started_at'],
+        network_email_code_failures: ['client_network', 'failures', 'window_started_at'],
+        notices: ['account_id', 'kind', 'details'],
+      }).flatMap(([table, columns]) =>
+        columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
+      ),
       app('uts.audit_events', 'SELECT'),
       ...['account_id', 'event', 'event_id', 'event_type'].map(column =>
         app(`uts.audit_events(${column})`, 'INSERT')

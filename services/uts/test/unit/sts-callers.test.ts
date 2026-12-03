@@ -495,14 +495,16 @@ describe('the PAT lookup HTTP boundary', () => {
   });
 
   it('does not let a staging workload look up a PAT in development', async () => {
-    const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment: 'development' });
+    // A token from another STS environment fails verification in development, so the lookup is
+    // refused as an invalid credential before any target or hash read.
+    const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE);
     const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
     const response = await handlePatLookup(request(token), {
       environment: 'development',
       callers: callers('development').patLookupCallers,
       lookup,
     });
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(401);
     expect(lookup).not.toHaveBeenCalled();
   });
 

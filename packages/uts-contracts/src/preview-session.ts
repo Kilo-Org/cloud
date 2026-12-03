@@ -44,6 +44,16 @@ export const PreviewSessionBindingSchema = PreviewTicketTargetSchema.extend({
   allocationRef: Id,
 });
 
+export const PreviewSessionInspectSchema = z.strictObject({
+  ticket: Ticket,
+  target: PreviewTicketTargetSchema,
+});
+
+export const PreviewSessionOwnerSchema = z.strictObject({
+  userId: SubjectSchema,
+  organizationId: z.uuid().optional(),
+});
+
 export const PreviewSessionIssueSchema = z.strictObject({
   ticket: Ticket,
   binding: PreviewSessionBindingSchema,

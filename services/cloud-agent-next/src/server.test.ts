@@ -822,6 +822,26 @@ describe('server runtime credential proxy', () => {
     );
   }
 
+  it.each(['/api/runtime-credential-proxy/provider/models', '/api/organizations']) (
+    'pins the selected verifier to the configured origin on %s',
+    async path => {
+      const env = Object.assign(createEnv(), {
+        WORKER_URL: 'https://worker.test',
+        RUNTIME_HANDLE_ISSUER: 'uts',
+      });
+      const header = Buffer.from(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })).toString('base64url');
+      const headers = { Authorization: `Bearer ${header}.e30.fixture` };
+      for (const origin of ['https://alternate.test', 'https://worker.test:8443']) {
+        const refused = await fetchWorker(new Request(`${origin}${path}`, { headers }), env);
+        expect(refused.status).toBe(401);
+      }
+      const unavailable = await fetchWorker(new Request(`https://worker.test${path}`, { headers }), env);
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.get('Retry-After')).toBe('1');
+      expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+    }
+  );
+
   it('denies invalid handles before resolving a session or fetching', async () => {
     const env = createEnv();
     const upstream = vi.fn();

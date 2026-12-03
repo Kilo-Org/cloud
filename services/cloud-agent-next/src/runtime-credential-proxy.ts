@@ -176,6 +176,18 @@ export async function issueRuntimeCredentialProxyHandle(
   );
 }
 
+export class RuntimeHandleVerificationUnavailable extends Error {}
+
+export function isUtsRuntimeHandle(value: string): boolean {
+  if (value.length > 4096) return false;
+  try {
+    const { typ, alg } = decodeProtectedHeader(value);
+    return typ === 'uts-runtime-handle' && alg === 'UTS-opaque';
+  } catch {
+    return false;
+  }
+}
+
 export async function verifyRuntimeCredentialProxyHandle(
   env: UtsLocalCredentialsEnv,
   value: string,
@@ -197,13 +209,7 @@ async function verifyUtsRuntimeHandle(
   ctx: SecretsExecutionContext | undefined,
   expiryOnly = false
 ): Promise<RuntimeHandleClaims | null> {
-  if (value.length > 4096) return null;
-  try {
-    const { typ, alg } = decodeProtectedHeader(value);
-    if (typ !== 'uts-runtime-handle' || alg !== 'UTS-opaque') return null;
-  } catch {
-    return null;
-  }
+  if (!isUtsRuntimeHandle(value)) return null;
   const result = await requestUtsLocalCredential(
     env,
     UTS_RUNTIME_HANDLE_VERIFY_PATH,
@@ -211,10 +217,15 @@ async function verifyUtsRuntimeHandle(
     { credential: value, ...(expiryOnly ? { expiryOnly: true } : {}) },
     ctx
   );
-  if (result.status === 'unavailable') throw new Error('Runtime handle verification unavailable');
+  if (result.status === 'unavailable') {
+    throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
+  }
   if (result.status !== 'ok') return null;
   const claims = RuntimeHandleClaimsSchema.safeParse(result.body);
-  return claims.success && (expiryOnly || claims.data.exp * 1000 > Date.now()) ? claims.data : null;
+  if (!claims.success) {
+    throw new RuntimeHandleVerificationUnavailable('Invalid runtime verifier response');
+  }
+  return expiryOnly || claims.data.exp * 1000 > Date.now() ? claims.data : null;
 }
 
 export async function verifyRuntimeCredentialProxyHandleWithSecretReader(

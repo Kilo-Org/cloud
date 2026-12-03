@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
+import { RuntimeHandleBindingSchema, RuntimeHandleIssueSchema, UTS_RUNTIME_HANDLE_AUDIENCE } from '@kilocode/uts-contracts';
+import * as localCredentials from './uts-local-credentials.js';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   RuntimeAuthorizationExpiredError,
@@ -128,6 +130,40 @@ async function issue(input: {
     mode: 'contained',
   });
 }
+
+it('recovers a committed first issue whose reply was lost without extending its deadline', async () => {
+  const store = storage();
+  const auth = authorization();
+  const session = metadata();
+  delete session.identity.orgId;
+  const issueAt = Date.now();
+  let committed: unknown;
+  const issuer = vi.spyOn(localCredentials, 'requestUtsLocalCredential').mockImplementation(
+    async (_env, _path, _scope, body) => {
+      const { binding } = RuntimeHandleIssueSchema.parse(body);
+      if (committed === undefined) {
+        committed = binding;
+        return { status: 'unavailable' };
+      }
+      expect(binding).toEqual(committed);
+      const claims = { ...binding, aud: UTS_RUNTIME_HANDLE_AUDIENCE, userId: session.identity.userId };
+      const credential = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+      return { status: 'ok', body: { credential } };
+    }
+  );
+  try {
+    const options = {
+      env: { RUNTIME_HANDLE_ISSUER: 'uts' }, storage: store, metadata: session, authorization: auth,
+      fence: controlFence('connection_1'), token: signedToken(issueAt + 60_000), mode: 'contained' as const,
+    };
+    expect(await issuePersistedRuntimeProxyGrant({ ...options, now: issueAt })).toBeNull();
+    const recovered = await issuePersistedRuntimeProxyGrant({ ...options, now: issueAt + 5_000 });
+    const first = RuntimeHandleBindingSchema.parse(committed);
+    expect(recovered === null ? null : jwt.decode(recovered)).toMatchObject({ grantId: first.grantId, exp: first.exp });
+  } finally {
+    issuer.mockRestore();
+  }
+});
 
 async function denialFixture() {
   const store = storage();

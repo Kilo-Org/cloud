@@ -50,13 +50,22 @@ import { resolveWorkspacePreviewTarget } from './workspace-target.js';
 import { localCredentialIssuer } from '../uts-local-credentials.js';
 import {
   issueUtsPreviewSession,
-  redeemUtsPreviewEntry,
+  inspectUtsPreviewEntry,
   verifyUtsPreviewSession,
 } from './uts-session.js';
 
 export const PREVIEW_ENTER_PATH = '/.kilo-preview/enter';
 const UTS_ENTRY_MARKER = 'uts';
 const OPAQUE_ENTRY_TICKET = /^[A-Za-z0-9_-]{43}$/;
+
+function utsPreviewTransportAllowed(url: URL, environment: string | undefined): boolean {
+  if (url.protocol === 'https:') return true;
+  const { hostname } = url;
+  return environment === 'development' && url.protocol === 'http:' && (
+    hostname === 'localhost' || hostname.endsWith('.localhost') ||
+    hostname === '127.0.0.1' || hostname === '[::1]'
+  );
+}
 /** Worker-host path the web app links to; it redirects to the preview host. */
 export const PREVIEW_OPEN_PATH = '/preview/open';
 
@@ -277,6 +286,7 @@ export async function handlePreviewOpen(
   if (issuer === null) return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
   if (selected) {
     if (issuer !== 'uts') return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
+    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) return entryResponse(401, 'Secure preview transport required');
     const target = PreviewTicketTargetSchema.safeParse({
       targetId: url.searchParams.get('target'),
       port: Number(url.searchParams.get('port')),
@@ -335,10 +345,11 @@ async function handleEntry(
   let claims: PreviewEntryClaims;
   let legacy: { secret: string; nonce: string; expiresAtMs: number } | null = null;
   if (selected === UTS_ENTRY_MARKER) {
+    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) return entryResponse(401, 'Secure preview transport required');
     if (!rawTicket || !OPAQUE_ENTRY_TICKET.test(rawTicket)) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
-    const result = await redeemUtsPreviewEntry(env, match, rawTicket);
+    const result = await inspectUtsPreviewEntry(env, match, rawTicket, ctx);
     if (result.status === 'unavailable') return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
     if (result.status !== 'ok') return entryResponse(401, 'Preview ticket is missing or invalid');
     claims = result.value;
@@ -376,7 +387,6 @@ async function handleEntry(
   let sessionToken: string;
   let maxAge: number;
   if (legacy !== null) {
-    // The UTS entry was already consumed by its own redeemer. The legacy entry uses its DO nonce.
     try {
       if (!(await deps.consumeTicketNonce(env, legacy.nonce, legacy.expiresAtMs))) {
         return entryResponse(401, PREVIEW_TICKET_USED_TEXT);
@@ -545,7 +555,9 @@ async function handleProxy(
   let claims;
   if (issuer === null) return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
   if (credential?.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
-    if (issuer !== 'uts') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    if (issuer !== 'uts' || !utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
+      return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+    }
     const result = await verifyUtsPreviewSession(env, credential, url.host, match, ctx);
     if (result.status === 'unavailable') return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
     if (result.status !== 'ok') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);

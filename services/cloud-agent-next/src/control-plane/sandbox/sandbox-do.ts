@@ -2880,14 +2880,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // without failing routes. A member that left the grant, or whose route
       // directory/root drifts while renewing, is a member-level denial and the
       // next candidate is tried.
-      const latestFence = this.runtimeProxyFenceFor(await this.readAllocation());
       const latestGrant = readScopeGrant(this.db, match.scopeGrantId);
       const latestRoutes = await listRoutes(this.db);
       const latestRoute = latestRoutes.find(
         route => route.sessionId === candidate.member.sessionId
       );
+      const latestFence = this.runtimeProxyFenceFor(await this.readAllocation());
       const decision = decideRenewedScopeCandidate({
-        bindingMatches: latestFence !== null && sameRuntimeProxyControlBinding(fence, latestFence),
+        bindingMatches:
+          latestFence !== null &&
+          sameRuntimeProxyControlBinding(fence, latestFence) &&
+          runtimeProxyClaimsMatchFence(claims, latestFence),
         grant: latestGrant,
         member: candidate.member,
         route: latestRoute,
@@ -4467,6 +4470,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       minted.handle,
       this.ctx
     );
+    if (mintedClaims !== null && !runtimeProxyClaimsMatchFence(mintedClaims, fence)) {
+      return { grant, adopted: true };
+    }
     if (mintedClaims === null || mintedClaims.userId !== ownerId) {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };
@@ -4481,7 +4487,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // the same string, so the rows do not change; the handle must still be
     // accepted or the scope keeps looking adopted without a servable entry.
     if (updated === grant && alreadyAccepted) return { grant, adopted: true };
-    if (!alreadyAccepted && entries.length >= ACCEPTED_HANDLES_MAX) {
+    const exactConnection = 'fence' in mintedClaims;
+    const liveCount = exactConnection
+      ? entries.filter(entry => entry.fence.connectionId === fence.connectionId).length
+      : entries.length;
+    if (!alreadyAccepted && liveCount >= ACCEPTED_HANDLES_MAX) {
       this.logScopeHandleMaintenance(grant.scopeId, 'set_full');
       return { grant, adopted: true };
     }
@@ -4499,7 +4509,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     };
     let committed = true;
     this.ctx.storage.transactionSync(() => {
-      const added = addAcceptedHandleSync(this.ctx.storage.kv, scopeKey, entry, now);
+      const added = addAcceptedHandleSync(this.ctx.storage.kv, scopeKey, entry, now, exactConnection);
       if (added !== 'added' && added !== 'present') {
         committed = false;
         return;
@@ -4590,10 +4600,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
     state: AllocationState
   ): Promise<void> {
     const route = await readRoute(this.db, sessionId);
-    const grant = route?.grant ?? null;
+    let grant = route?.grant ?? null;
     if (route === null || grant === null) return;
     const fence = this.runtimeProxyFenceFor(state);
     if (!(await this.isAdoptedScopeAtFence(grant, fence))) return;
+    if (this.env.RUNTIME_HANDLE_ISSUER === 'uts' && fence !== null) {
+      const entries = await listAcceptedHandlesForScope(this.ctx.storage, scopeGrantId(grant), fence);
+      if (!entries.some(entry => entry.fence.connectionId === fence.connectionId)) {
+        const maintained = await this.maintainAdoptedScopeHandle(grant, state);
+        if (maintained.grant === grant) return;
+        grant = maintained.grant;
+      }
+    }
     const handle = memberHandleForSession(grant, sessionId);
     if (handle === null) return;
     const digest = await digestRuntimeProxyHandle(handle);
@@ -5463,7 +5481,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
       let candidate = input.candidate;
       const staleFence =
-        candidate !== null && !sameRuntimeProxyControlBinding(input.mintFence, fence);
+        candidate !== null &&
+        (!sameRuntimeProxyControlBinding(input.mintFence, fence) ||
+          (this.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
+            input.mintFence.connectionId !== fence.connectionId));
       if (staleFence) candidate = null;
       const canonical = await this.selectCanonicalForScope(grant, fence, input.sessionId);
       const choice = decideCanonicalHandle({
@@ -5482,7 +5503,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       } else if (choice.action === 'adopt-candidate' && candidate !== null) {
         candidateDigest = await digestRuntimeProxyHandle(candidate.handle);
         const present = acceptedDigests.has(candidateDigest);
-        if (!present && entries.length >= ACCEPTED_HANDLES_MAX) {
+        const liveCount = this.env.RUNTIME_HANDLE_ISSUER === 'uts'
+          ? entries.filter(entry => entry.fence.connectionId === fence.connectionId).length
+          : entries.length;
+        if (!present && liveCount >= ACCEPTED_HANDLES_MAX) {
           // The set is full: keep serving a valid canonical if there is one.
           if (canonical !== null && canonical.usable && canonical.exp > now) {
             finalHandle = canonical.handle;
@@ -5529,7 +5553,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
 
       const claims = await verifyRuntimeCredentialProxyHandle(this.env, finalHandle, this.ctx);
-      if (!claims || claims.userId !== input.ownerId) return { kind: 'fail' };
+      if (!claims || claims.userId !== input.ownerId || !runtimeProxyClaimsMatchFence(claims, fence)) {
+        return { kind: 'fail' };
+      }
       const issuerIsMember = grant.members.some(member => member.sessionId === claims.sessionId);
       if (claims.sessionId !== input.sessionId && !issuerIsMember) {
         return adoptCandidate ? { kind: 'remint' } : { kind: 'fail' };
@@ -5560,7 +5586,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       let committed = true;
       this.ctx.storage.transactionSync(() => {
         if (entry !== null) {
-          const added = addAcceptedHandleSync(this.ctx.storage.kv, scopeKey, entry, now);
+          const added = addAcceptedHandleSync(this.ctx.storage.kv, scopeKey, entry, now, 'fence' in claims);
           if (added !== 'added' && added !== 'present') {
             committed = false;
             return;
@@ -5606,7 +5632,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const handle = handlesByDigest.get(entry.handleDigest);
       if (handle === undefined) continue;
       const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
-      if (claims === null) continue;
+      if (claims === null || !runtimeProxyClaimsMatchFence(claims, fence)) continue;
       const requestorHolds =
         requestorSessionId !== null &&
         members.some(member => member.sessionId === requestorSessionId && member.handle === handle);

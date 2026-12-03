@@ -8,6 +8,7 @@ import {
   STS_SCOPE_REGISTRY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
+  STS_UTS_GRANTS_LIVE_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -232,6 +233,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts:grants.live.read',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1639,6 +1641,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
+    'uts:grants.live.read': 'UTS',
     'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.claim': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
@@ -1859,7 +1862,10 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   it('grants exactly the two account scopes to web under uts in production', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
-    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(ACCOUNT_SCOPES);
+    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
+      ...ACCOUNT_SCOPES,
+      STS_UTS_GRANTS_LIVE_READ.scope,
+    ]);
   });
 
   it.each(STS_ENVIRONMENTS)('grants them to web alone in %s', environment => {
@@ -2365,5 +2371,28 @@ scopes: ['gateway:models.read']
     expect(JSON.stringify([audiences, scopes, secrets, dynamic])).toBe(
       JSON.stringify([WEB_PRODUCTION_AUDIENCES, WEB_PRODUCTION_SCOPES, WEB_PRODUCTION_SECRETS, []])
     );
+  });
+});
+
+describe('the UTS grant liveness grant of the shipped policies', () => {
+  it.each(STS_ENVIRONMENTS)(
+    'grants it to notifications and web, in production only (%s)',
+    environment => {
+      expect(STS_UTS_GRANTS_LIVE_READ).toEqual({ audience: 'uts', scope: 'uts:grants.live.read' });
+      expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(STS_UTS_GRANTS_LIVE_READ.scope);
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(STS_UTS_GRANTS_LIVE_READ.scope))
+        .map(policy => policy.workload)
+        .sort();
+      expect(holders).toEqual(environment === 'production' ? ['notifications', 'web'] : []);
+    }
+  );
+
+  it('adds no other uts scope to notifications', () => {
+    const production = policyFor('production', 'notifications');
+    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
+      STS_UTS_GRANTS_LIVE_READ.scope,
+    ]);
   });
 });

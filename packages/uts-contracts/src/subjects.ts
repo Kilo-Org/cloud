@@ -368,6 +368,32 @@ export type AccountCheckRequest = z.infer<typeof AccountCheckRequestSchema>;
 export const AccountCheckAnswerSchema = z.strictObject({ exists: z.boolean() });
 export type AccountCheckAnswer = z.infer<typeof AccountCheckAnswerSchema>;
 
+/**
+ * `POST /internal/grants/live`, scope `uts:grants.live.read`, for the notifications Worker (before a
+ * send) and the web app (before a registration replaces another account's row): which of the given exact (user, sid) pairs name a live `kilo-mobile` refresh grant of that user
+ * now. It reads the primary, answers only pairs it was given, and never lists grants. Over
+ * `UTS_GRANTS_LIVE_MAX_PAIRS` pairs is a 400: a caller treats the pairs it could not ask about as
+ * not live.
+ */
+export const UTS_GRANTS_LIVE_PATH = '/internal/grants/live';
+export const UTS_GRANTS_LIVE_SCOPE = 'uts:grants.live.read';
+export const UTS_GRANTS_LIVE_WORKLOADS = ['notifications', 'web'] as const;
+export const UTS_GRANTS_LIVE_MAX_PAIRS = 200;
+
+export const GrantPairSchema = z.strictObject({ user_id: SubjectSchema, sid: z.uuid() });
+export type GrantPair = z.infer<typeof GrantPairSchema>;
+
+export const GrantsLiveRequestSchema = z.strictObject({
+  pairs: z.array(GrantPairSchema).min(1).max(UTS_GRANTS_LIVE_MAX_PAIRS),
+});
+export type GrantsLiveRequest = z.infer<typeof GrantsLiveRequestSchema>;
+
+/** The live subset of the asked pairs, each exactly as asked. */
+export const GrantsLiveAnswerSchema = z.strictObject({
+  live: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS),
+});
+export type GrantsLiveAnswer = z.infer<typeof GrantsLiveAnswerSchema>;
+
 const AuthorityCommon = {
   operation_id: z.uuid(),
   actor: OperationActorSchema,

@@ -35,7 +35,7 @@ function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRo
 
 /** The personal or organization-bound route name for one forwarded operation. */
 function operationRouteName(
-  operation: 'sessions.read' | 'sessions.write',
+  operation: 'sessions.read' | 'sessions.write' | 'sessions.prepare',
   organization: boolean
 ): keyof typeof kiloApiOperationRoutes {
   return organization ? `${operation}.org` : operation;
@@ -72,8 +72,12 @@ const cloudAgentOperationGate = createUtsUserGate({
 const kiloApiOperationRoutes = {
   'sessions.read': operationRoute('kilo-api:cloud-agent.sessions.read', 'forbidden'),
   'sessions.write': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  // Preparation is the one write with no session yet; it carries the same write grant and the
+  // Worker records the credential for the session it creates.
+  'sessions.prepare': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
   'sessions.read.org': operationRoute('kilo-api:cloud-agent.sessions.read', 'required'),
   'sessions.write.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
+  'sessions.prepare.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
 } as const satisfies Record<string, UtsUserRoute>;
 
 const kiloApiOperationGate = createUtsUserGate({
@@ -297,21 +301,34 @@ export const authMiddleware = createMiddleware<HonoContext>(
         kiloApiWriteSessionKey(procedureName) !== undefined
           ? 'sessions.write'
           : null;
+      // Preparation creates the session, so it has no input session id to check: the write grant
+      // is verified on the one procedure name and the created session records the credential.
+      const kiloApiPrepareOperation =
+        utsWriteEnabled &&
+        c.req.method === 'POST' &&
+        procedureName === 'prepareSession' &&
+        pathname === '/trpc/prepareSession'
+          ? 'sessions.prepare'
+          : null;
       const scopedDelete =
         c.req.method === 'POST' &&
         pathname === '/trpc/deleteWorktree' &&
         url.search === '' &&
         acceptsSoleWorktreeDelete(c.env);
       const claims =
-        family === 'uts' && token !== null && (kiloApiWriteOperation || kiloApiReadOperation)
+        family === 'uts' &&
+        token !== null &&
+        (kiloApiWriteOperation || kiloApiReadOperation || kiloApiPrepareOperation)
           ? readRoutingClaims(token)
           : undefined;
       const audience = claims?.audience;
       const signedOrg = claims?.org;
       const kiloApiOperation =
-        audience === 'kilo-api' ? (kiloApiWriteOperation ?? kiloApiReadOperation) : null;
+        audience === 'kilo-api'
+          ? (kiloApiPrepareOperation ?? kiloApiWriteOperation ?? kiloApiReadOperation)
+          : null;
       // sendMessage may look up the model through getSession before submitting a new turn.
-      const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | null =
+      const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | 'sessions.prepare' | null =
         kiloApiOperation === 'sessions.read' &&
         utsWriteEnabled &&
         pathname === '/trpc/getSession' &&
@@ -425,6 +442,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
             const authorizedOrganization = org ?? requestOrg ?? undefined;
             if (authorizedOrganization !== undefined) {
               c.set('utsSessionReaderOrganizationId', authorizedOrganization);
+            }
+            if (kiloApiBaseRoute === 'sessions.prepare' && token !== null) {
+              c.set('utsPrepareBearer', token);
             }
             if (kiloApiWriteOperation !== null && kiloApiRoute !== null && token !== null) {
               c.set('utsWriteBearer', token);

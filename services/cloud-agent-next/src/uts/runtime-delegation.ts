@@ -1,0 +1,318 @@
+import { createWorkerServiceTokens, ServiceTokenError } from '@kilocode/service-token-client';
+import type { MintBinding, ServiceTokens } from '@kilocode/service-token-client';
+import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  TokenExchangeResponseSchema,
+  UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_ENDPOINTS,
+  UTS_GRANT_TYPES,
+  UTS_RUNTIME_DELEGATION_PATHS,
+  UTS_RUNTIME_DELEGATION_STS_SCOPE,
+  UTS_TOKEN_EXCHANGE_STS_SCOPE,
+  UTS_TOKEN_PATH,
+  RuntimeDelegationRequestSchema,
+  resourceOriginOf,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
+import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { runtimeAuthorizationLifetime } from '../session/runtime-authorization-lifetime.js';
+
+/** A token answer is far smaller; anything larger is not the issuer's contract. */
+const DELEGATION_RESPONSE_MAX_BYTES = 16_384;
+const DEFAULT_RETRY_AFTER_SECONDS = 5;
+
+export type RuntimeDelegationEnv = {
+  ENVIRONMENT?: string;
+  STS?: MintBinding;
+};
+
+export type DelegationCallerTokenAnswer =
+  | { status: 'ok'; token: string }
+  | { status: 'denied' }
+  | { status: 'unavailable'; retryAfterSeconds: number };
+
+export type DelegationCallerToken = (signal: AbortSignal) => Promise<DelegationCallerTokenAnswer>;
+
+export type RuntimeDelegationRefusal =
+  | 'caller_denied'
+  | 'caller_unavailable'
+  | 'invalid_grant'
+  | 'invalid_client'
+  | 'invalid_request'
+  | 'slow_down'
+  | 'unavailable'
+  | 'invalid_response';
+
+export type RuntimeDelegationResult =
+  | {
+      status: 'issued';
+      accessToken: string;
+      expiresInSeconds: number;
+      /** Present on a fresh exchange only; a renewal keeps the original handle. */
+      delegationId?: string;
+    }
+  | { status: 'refused'; reason: RuntimeDelegationRefusal; retryAfterSeconds?: number };
+
+export type RuntimeDelegationCall = {
+  environment: UtsEnvironment;
+  callerToken: DelegationCallerToken;
+  fetch?: typeof fetch;
+};
+
+/**
+ * The absolute end of the renewable custody, from the Worker's own ceiling: the resource maximum
+ * unless a development deployment sets the shorter local-test override. Never from a request.
+ */
+export function runtimeDelegationDeadlineSeconds(
+  env: { ENVIRONMENT?: string },
+  nowMs: number = Date.now()
+): number {
+  const lifetimeMs =
+    runtimeAuthorizationLifetime(env).lifetimeMs ??
+    runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next');
+  return Math.floor((nowMs + lifetimeMs) / 1000);
+}
+
+/** The caller STSs for this Worker, one cached set per binding object. */
+const serviceTokens = new WeakMap<MintBinding, ServiceTokens>();
+
+export function workerDelegationCallerToken(
+  binding: MintBinding | undefined,
+  scope: typeof UTS_TOKEN_EXCHANGE_STS_SCOPE | typeof UTS_RUNTIME_DELEGATION_STS_SCOPE,
+  waitUntil?: (promise: Promise<unknown>) => void
+): DelegationCallerToken {
+  return async signal => {
+    if (binding === undefined) return { status: 'denied' };
+    let tokens = serviceTokens.get(binding);
+    if (tokens === undefined) {
+      tokens = createWorkerServiceTokens(binding);
+      serviceTokens.set(binding, tokens);
+    }
+    try {
+      const token = await tokens.get(
+        { audience: 'uts', scope },
+        waitUntil === undefined ? undefined : { waitUntil }
+      );
+      signal.throwIfAborted();
+      return { status: 'ok', token };
+    } catch (error) {
+      if (error instanceof ServiceTokenError && error.reason === 'denied') {
+        return { status: 'denied' };
+      }
+      return {
+        status: 'unavailable',
+        retryAfterSeconds: error instanceof ServiceTokenError ? (error.retryAfterSeconds ?? 5) : 5,
+      };
+    }
+  };
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+async function boundedText(response: Response): Promise<string | null> {
+  const declared = Number(response.headers.get('content-length') ?? '0');
+  if (declared > DELEGATION_RESPONSE_MAX_BYTES) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = '';
+  try {
+    for (;;) {
+      const read = await reader.read();
+      if (read.done) return text + decoder.decode();
+      const chunk: unknown = read.value;
+      if (!(chunk instanceof Uint8Array) || (bytes += chunk.byteLength) > DELEGATION_RESPONSE_MAX_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      text += decoder.decode(chunk, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function retryAfterSeconds(header: string | null): number {
+  return header !== null && /^\d{1,9}$/.test(header)
+    ? Math.max(Number(header), 1)
+    : DEFAULT_RETRY_AFTER_SECONDS;
+}
+
+/**
+ * The refusal for one non-2xx answer: the contract's OAuth code when it is one, `unavailable` for
+ * a 5xx, `invalid_response` otherwise. No body or description ever leaves this function.
+ */
+function refusalFor(status: number, body: unknown): RuntimeDelegationResult {
+  const error =
+    typeof body === 'object' && body !== null && 'error' in body ? body.error : undefined;
+  if (error === 'slow_down') {
+    return { status: 'refused', reason: 'slow_down' };
+  }
+  if (status === 400 && (error === 'invalid_grant' || error === 'invalid_request')) {
+    return { status: 'refused', reason: error };
+  }
+  if (status === 401) return { status: 'refused', reason: 'invalid_client' };
+  if (status >= 500) return { status: 'refused', reason: 'unavailable' };
+  return { status: 'refused', reason: 'invalid_response' };
+}
+
+function refusedExchange(caller: DelegationCallerTokenAnswer): RuntimeDelegationResult | null {
+  if (caller.status === 'ok') return null;
+  return caller.status === 'denied'
+    ? { status: 'refused', reason: 'caller_denied' }
+    : { status: 'refused', reason: 'caller_unavailable', retryAfterSeconds: caller.retryAfterSeconds };
+}
+
+/**
+ * Exchange the caller's `kilo-api` grant for the renewable runtime inference custody, capped at the
+ * Worker-derived session deadline. The issuer binds the delegation to this Worker as its actor.
+ */
+export async function createRuntimeDelegation(
+  call: RuntimeDelegationCall,
+  input: { subjectToken: string; deadlineSeconds: number; signal: AbortSignal }
+): Promise<RuntimeDelegationResult> {
+  const resource = resourceOriginOf(call.environment, 'kilo-gateway');
+  if (resource === null) return { status: 'refused', reason: 'invalid_response' };
+  const caller = await call.callerToken(input.signal);
+  const refused = refusedExchange(caller);
+  if (refused !== null) return refused;
+
+  const form = new URLSearchParams([
+    ['grant_type', UTS_GRANT_TYPES.tokenExchange],
+    ['subject_token', input.subjectToken],
+    ['subject_token_type', UTS_ACCESS_TOKEN_TYPE_URN],
+    ['requested_token_type', UTS_ACCESS_TOKEN_TYPE_URN],
+    ['resource', resource],
+    ['scope', KILO_GATEWAY_INFERENCE_SCOPE],
+    ['session_deadline', String(input.deadlineSeconds)],
+  ]);
+  const response = await (call.fetch ?? fetch)(
+    `${UTS_ENDPOINTS[call.environment].issuer}${UTS_TOKEN_PATH}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${caller.token}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: form.toString(),
+      redirect: 'manual',
+      signal: input.signal,
+    }
+  ).catch(() => null);
+
+  if (response === null) return { status: 'refused', reason: 'unavailable' };
+  const text = await boundedText(response);
+  if (text === null) return { status: 'refused', reason: 'invalid_response' };
+  const body = parseJson(text);
+
+  if (response.status !== 200) {
+    const refusal = refusalFor(response.status, body);
+    return refusal.status === 'refused' && refusal.reason === 'slow_down'
+      ? { ...refusal, retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')) }
+      : refusal;
+  }
+  const parsed = TokenExchangeResponseSchema.safeParse(body);
+  if (
+    !parsed.success ||
+    parsed.data.scope !== KILO_GATEWAY_INFERENCE_SCOPE ||
+    parsed.data.delegation_id === undefined
+  ) {
+    return { status: 'refused', reason: 'invalid_response' };
+  }
+  return {
+    status: 'issued',
+    accessToken: parsed.data.access_token,
+    expiresInSeconds: parsed.data.expires_in,
+    delegationId: parsed.data.delegation_id,
+  };
+}
+
+/**
+ * Renew one stored delegation. The issuer keeps the original deadline and rechecks the live grant;
+ * the answer is a fresh inference token and never a new delegation handle.
+ */
+export async function renewRuntimeDelegation(
+  call: RuntimeDelegationCall,
+  input: { delegationId: string; signal: AbortSignal }
+): Promise<RuntimeDelegationResult> {
+  const caller = await call.callerToken(input.signal);
+  const refused = refusedExchange(caller);
+  if (refused !== null) return refused;
+
+  const response = await (call.fetch ?? fetch)(
+    `${UTS_ENDPOINTS[call.environment].issuer}${UTS_RUNTIME_DELEGATION_PATHS.renew}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${caller.token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })),
+      redirect: 'manual',
+      signal: input.signal,
+    }
+  ).catch(() => null);
+
+  if (response === null) return { status: 'refused', reason: 'unavailable' };
+  const text = await boundedText(response);
+  if (text === null) return { status: 'refused', reason: 'invalid_response' };
+  const body = parseJson(text);
+
+  if (response.status !== 200) {
+    const refusal = refusalFor(response.status, body);
+    return refusal.status === 'refused' && refusal.reason === 'slow_down'
+      ? { ...refusal, retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')) }
+      : refusal;
+  }
+  const parsed = TokenExchangeResponseSchema.safeParse(body);
+  if (!parsed.success || parsed.data.scope !== KILO_GATEWAY_INFERENCE_SCOPE) {
+    return { status: 'refused', reason: 'invalid_response' };
+  }
+  return {
+    status: 'issued',
+    accessToken: parsed.data.access_token,
+    expiresInSeconds: parsed.data.expires_in,
+  };
+}
+
+/** Revoke one stored delegation at a session's end; the issuer answers 204 even when already gone. */
+export async function revokeRuntimeDelegation(
+  call: RuntimeDelegationCall,
+  input: { delegationId: string; signal: AbortSignal }
+): Promise<{ status: 'revoked' | 'refused'; retryAfterSeconds?: number }> {
+  const caller = await call.callerToken(input.signal);
+  if (caller.status !== 'ok') {
+    return caller.status === 'unavailable'
+      ? { status: 'refused', retryAfterSeconds: caller.retryAfterSeconds }
+      : { status: 'refused' };
+  }
+  const response = await (call.fetch ?? fetch)(
+    `${UTS_ENDPOINTS[call.environment].issuer}${UTS_RUNTIME_DELEGATION_PATHS.revoke}`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${caller.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })),
+      redirect: 'manual',
+      signal: input.signal,
+    }
+  ).catch(() => null);
+  if (response?.status === 204) return { status: 'revoked' };
+  if (response !== null && (response.status === 401 || response.status === 400)) {
+    return { status: 'refused' };
+  }
+  return response?.status === 429
+    ? { status: 'refused', retryAfterSeconds: retryAfterSeconds(response.headers.get('retry-after')) }
+    : { status: 'refused' };
+}

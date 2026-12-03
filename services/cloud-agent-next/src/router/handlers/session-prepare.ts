@@ -338,7 +338,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
         env: ctx.env,
         executionCtx: ctx.executionCtx,
         userId: ctx.userId,
-        authToken: ctx.authToken,
+        authToken: ctx.utsPrepareBearer ?? ctx.authToken,
         botId: ctx.botId,
         cloudAgentAuthority: ctx.cloudAgentAuthority,
       };

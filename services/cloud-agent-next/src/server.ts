@@ -1079,6 +1079,7 @@ app.use(
       utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
       utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
       utsWriteBearer: c.get('utsWriteBearer'),
+      utsPrepareBearer: c.get('utsPrepareBearer'),
       utsAdmittedModelId: c.get('utsAdmittedModelId'),
       utsEnvironmentBuildReadUserId: c.get('utsEnvironmentBuildReadUserId'),
       utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),

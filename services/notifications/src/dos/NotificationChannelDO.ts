@@ -22,6 +22,7 @@ import { isPushSinkEnabled } from '../lib/push-sink';
 import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
 import { sendPushNotifications } from '../lib/expo-push';
 import { glanceableDeliveryDeps } from '../lib/glanceable-delivery-deps';
+import { deliverableRows, utsGrantLiveness } from '../lib/delivery-grants';
 import {
   foldPendingGlanceableRefreshDeadline,
   flushDueGlanceableRefreshesSafely,
@@ -75,6 +76,8 @@ const RL_PREFIX = 'rl:';
 const TOTAL_KEY = 'total';
 const IDEM_TTL_MS = 60 * 60 * 1000; // 1 hour
 const ACCEPTED_BOOKKEEPING_RETRY_DELAY_MS = 30_000;
+/** A retryable dispatch failure: UTS could not say whether a stamped token's grant is live. */
+const GRANTS_UNKNOWN_ERROR = 'Delivery grant liveness unavailable';
 
 export class NotificationChannelDO extends DurableObject<Env> {
   // In-flight claims by idempotency key. The DO serializes turns, but a turn
@@ -222,16 +225,29 @@ export class NotificationChannelDO extends DurableObject<Env> {
 
     // 5. Tokens. Missing Expo tokens only means no OS push can be sent; the
     //    in-app badge state above is still authoritative for client hydration.
-    const tokens = await withDiagnosticStage('push_token_lookup', () =>
+    //    A token a UTS delivery grant registered is sent to only while UTS
+    //    answers that grant live, checked on every attempt, retries included.
+    const tokenRows = await withDiagnosticStage('push_token_lookup', () =>
       db
         .select({
           token: user_push_tokens.token,
           app_version: user_push_tokens.app_version,
           locale: user_push_tokens.locale,
+          utsSid: user_push_tokens.uts_sid,
         })
         .from(user_push_tokens)
         .where(eq(user_push_tokens.user_id, input.userId))
     );
+    const liveness = utsGrantLiveness(this.env, this.ctx);
+    const listed = await deliverableRows(
+      tokenRows.map(row => ({ ...row, userId: input.userId })),
+      liveness
+    );
+    const tokens = listed.rows;
+    // Whether any check skipped a stamped token only because UTS could not
+    // answer. A dispatch that then sends nothing stays retryable: no terminal
+    // marker, so a replay after UTS recovers can still send it.
+    let grantsUnknown = listed.unknown;
 
     // Preview mode + notification kind routing. Resolved before the sink
     // branch so the sink log can record them (both are non-content). Fail
@@ -264,6 +280,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
     }
 
     if (tokens.length === 0) {
+      if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
       const ts = Date.now();
       await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
       await this.ensureCleanupAlarm(ts);
@@ -315,7 +332,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // 7. Send via Expo. Each token resolves its own locale and gets its own
     //    title/body pair; a user with two tokens can receive two locales in
     //    one dispatch.
-    const messages: ExpoPushMessage[] = tokens.map(({ token, app_version, locale }) => {
+    const builtMessages: ExpoPushMessage[] = tokens.map(({ token, app_version, locale }) => {
       // Null and unsupported tags fall back to English.
       const resolvedLocale = resolvePushLocale(locale);
 
@@ -416,15 +433,45 @@ export class NotificationChannelDO extends DurableObject<Env> {
     );
     let briefingSuppression = await agentBriefingDispatchGate(db, input);
     if (briefingSuppression) return briefingSuppression;
+    // The send checks the grants again right before every submission, each
+    // chunk's first and every Expo retry: a grant ended since the token read
+    // above must not receive this push.
+    const grantOf = new Map(tokens.map(row => [row.token, row]));
+    // Whether any submission's admission ran, and whether any let a message
+    // through: one that ran and never did means every grant ended before sending.
+    const admission = { ran: false, admitted: false };
+    const admit = async (candidates: ExpoPushMessage[]) => {
+      const checked = await deliverableRows(
+        candidates.map(message => {
+          const row = grantOf.get(String(message.to));
+          // Every message was built from a token row; one that was not is never sent.
+          return {
+            message,
+            userId: input.userId,
+            utsSid: row === undefined ? 'unlisted' : row.utsSid,
+          };
+        }),
+        liveness
+      );
+      if (checked.unknown) grantsUnknown = true;
+      admission.ran = true;
+      if (checked.rows.length > 0) admission.admitted = true;
+      return checked.rows.map(row => row.message);
+    };
     let result: SendResult;
     try {
       if (input.push.data.type === 'agent_briefing') {
-        result = await sendPushNotifications(messages, accessToken, async () => {
-          briefingSuppression = await agentBriefingDispatchGate(db, input);
-          return briefingSuppression === null;
-        });
+        result = await sendPushNotifications(
+          builtMessages,
+          accessToken,
+          async () => {
+            briefingSuppression = await agentBriefingDispatchGate(db, input);
+            return briefingSuppression === null;
+          },
+          admit
+        );
       } else {
-        result = await sendPushNotifications(messages, accessToken);
+        result = await sendPushNotifications(builtMessages, accessToken, undefined, admit);
       }
     } catch (err) {
       // Leave any `pending` marker in place — retries will re-attempt the
@@ -479,6 +526,10 @@ export class NotificationChannelDO extends DurableObject<Env> {
       );
     }
 
+    // Nothing was accepted, so a replay cannot repeat a push; a token skipped
+    // only because UTS could not answer may still be sent by it.
+    if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
+
     if (result.ticketErrors.length > 0) {
       const isTerminalFailure = result.ticketErrors.every(ticketError => !ticketError.retryable);
       if (isTerminalFailure) {
@@ -502,6 +553,14 @@ export class NotificationChannelDO extends DurableObject<Env> {
     }
 
     if (briefingSuppression) return briefingSuppression;
+
+    if (admission.ran && !admission.admitted) {
+      // UTS answered completely: every grant-stamped token's grant ended before its send.
+      const ts = Date.now();
+      await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
+      await this.ensureCleanupAlarm(ts);
+      return { kind: 'no_tokens' };
+    }
 
     console.warn('Expo returned no classified ticket outcomes for attempted push dispatch', {
       tokenCount: tokens.length,

@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
+import {
+  RuntimeHandleBindingSchema,
+  RuntimeHandleIssueSchema,
+  UTS_RUNTIME_HANDLE_AUDIENCE,
+} from '@kilocode/uts-contracts';
+import * as localCredentials from './uts-local-credentials.js';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   RuntimeAuthorizationExpiredError,
@@ -117,7 +123,7 @@ async function issue(input: {
   currentFence?: Fence | null;
   token?: string | null;
 }) {
-  return issuePersistedRuntimeProxyGrant({
+  const result = await issuePersistedRuntimeProxyGrant({
     env,
     storage: input.store,
     metadata: input.currentMetadata === undefined ? metadata() : input.currentMetadata,
@@ -127,7 +133,68 @@ async function issue(input: {
     token: input.token === undefined ? signedToken(Date.now() + 2 * 60 * 60_000) : input.token,
     mode: 'contained',
   });
+  if (result !== null && typeof result !== 'string') throw new Error('Unexpected legacy denial');
+  return result;
 }
+
+it('recovers a lost first issue on the next connection at the original deadline', async () => {
+  const store = storage();
+  const auth = authorization();
+  const session = metadata();
+  delete session.identity.orgId;
+  const issueAt = Date.now();
+  let committed: unknown;
+  const issuer = vi
+    .spyOn(localCredentials, 'requestUtsLocalCredential')
+    .mockImplementation(async (_env, _path, _scope, body) => {
+      const { binding, previous } = RuntimeHandleIssueSchema.parse(body);
+      if (committed === undefined) {
+        committed = binding;
+        return { status: 'unavailable' };
+      }
+      const first = RuntimeHandleBindingSchema.parse(committed);
+      expect(binding).toEqual({
+        ...first,
+        fence: { ...first.fence, connectionId: 'connection_2', connectionOrdinal: 2 },
+      });
+      expect(previous).toBeUndefined();
+      const claims = {
+        ...binding,
+        aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+        userId: session.identity.userId,
+      };
+      const credential = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+      return { status: 'ok', body: { credential } };
+    });
+  try {
+    const options = {
+      env: { RUNTIME_HANDLE_ISSUER: 'uts' },
+      storage: store,
+      metadata: session,
+      authorization: auth,
+      fence: controlFence('connection_1', { connectionOrdinal: 1 }),
+      token: signedToken(issueAt + 60_000),
+      mode: 'contained' as const,
+      sandboxSessionKey: `${session.identity.sessionId}:3`,
+    };
+    expect(await issuePersistedRuntimeProxyGrant({ ...options, now: issueAt })).toBeNull();
+    const recovered = await issuePersistedRuntimeProxyGrant({
+      ...options,
+      fence: controlFence('connection_2', { connectionOrdinal: 2 }),
+      now: issueAt + 5_000,
+    });
+    const first = RuntimeHandleBindingSchema.parse(committed);
+    expect(first.sandboxSessionKey).toBe(`${session.identity.sessionId}:3`);
+    expect(typeof recovered === 'string' ? jwt.decode(recovered) : null).toMatchObject({
+      grantId: first.grantId,
+      sessionId: session.identity.sessionId,
+      sandboxSessionKey: first.sandboxSessionKey,
+      exp: first.exp,
+    });
+  } finally {
+    issuer.mockRestore();
+  }
+});
 
 async function denialFixture() {
   const store = storage();

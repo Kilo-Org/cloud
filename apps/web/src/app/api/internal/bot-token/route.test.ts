@@ -189,7 +189,6 @@ describe('POST /api/internal/bot-token', () => {
     beforeEach(() => {
       delete process.env.VERCEL_ENV;
       delete process.env.VERCEL_TARGET_ENV;
-      process.env.WATCH_BOT_MINT_RECEIVER_AUTH = 'sts';
     });
 
     it('returns the original one-hour CLI token for the Watch account without reading the mint key', async () => {
@@ -233,7 +232,7 @@ describe('POST /api/internal/bot-token', () => {
       }
     );
 
-    it('refuses wrong workload, wrong scope, wrong audience, a legacy key or a disabled receiver', async () => {
+    it('refuses wrong workload, wrong scope, wrong audience or a legacy key', async () => {
       const responses = await Promise.all([
         watchBearer(signingKey, 'auto-routing-benchmark'),
         watchBearer(signingKey, 'bouncer-watch', 'web:mcp-catalog-token.mint'),
@@ -241,9 +240,6 @@ describe('POST /api/internal/bot-token', () => {
         Promise.resolve({ ...WATCH_MARKER, ...AUTH }),
       ]).then(headers => Promise.all(headers.map(value => POST(createRequest(WATCH_BODY, value)))));
       expect(responses.map(response => response.status)).toEqual([403, 403, 403, 401]);
-      delete process.env.WATCH_BOT_MINT_RECEIVER_AUTH;
-      const off = await POST(createRequest(WATCH_BODY, await watchBearer(signingKey)));
-      expect(off.status).toBe(401);
       expect(mockSelectCallCount).toBe(0);
     });
   });
@@ -274,7 +270,7 @@ describe('POST /api/internal/bot-token', () => {
         ].map(async headers => POST(createRequest(BENCHMARK_BODY, await headers)))
       );
       expect(responses.map(response => response.status)).toEqual([
-        403, 403, 403, 401, 400, 401, 401,
+        403, 403, 403, 401, 400, 401, 403,
       ]);
       delete process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH;
       expect((await POST(createRequest(BENCHMARK_BODY, valid))).status).toBe(401);
@@ -353,6 +349,34 @@ describe('POST /api/internal/bot-token', () => {
         expect(mockSelectCallCount).toBe(0);
       }
     );
+  });
+
+  describe('UTS cutover', () => {
+    it('answers 410 on both credential arms without a database or credential read', async () => {
+      process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER = 'uts';
+      mockUserRows.push(eligibleBot());
+      mockMembershipRows.push(membership('member'));
+      const previous = globalThis.__kilocodeServerSecretRead;
+      const read = jest.fn(async (_name: string, fallback: string) => fallback);
+      installServerSecretRead(read);
+      try {
+        const headers = [AUTH, await watchBearer(signingKey), await benchmarkBearer(signingKey)];
+        const responses = await Promise.all(
+          headers.map(value => POST(createRequest(validBody, value)))
+        );
+        for (const response of responses) {
+          expect(response.status).toBe(410);
+          await expect(response.json()).resolves.toEqual({
+            error: 'use_uts_bot_token',
+            path: '/internal/bot-tokens',
+          });
+        }
+        expect(mockSelectCallCount).toBe(0);
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previous;
+      }
+    });
   });
 
   describe('auth', () => {

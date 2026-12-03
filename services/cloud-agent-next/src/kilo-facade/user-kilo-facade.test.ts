@@ -818,8 +818,9 @@ describe('handleKiloFacadeRequest', () => {
 
   it('opens the system event feed for an owned root without waking the runtime', async () => {
     const env = envStub();
+    const ctx = { waitUntil: vi.fn() };
     const systemFeed = vi.fn(
-      () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
+      async () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
     );
 
     const response = await handleKiloFacadeRequest({
@@ -827,6 +828,7 @@ describe('handleKiloFacadeRequest', () => {
         `http://worker.test/kilo/cloud-agent/event?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`
       ),
       env,
+      ctx,
       userId: 'usr_1',
       deps: {
         resolveRootSessionForKiloSession: vi.fn(async () => ({
@@ -840,6 +842,7 @@ describe('handleKiloFacadeRequest', () => {
     expect(response.headers.get('content-type')).toContain('text/event-stream');
     expect(systemFeed).toHaveBeenCalledWith({
       env,
+      ctx,
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
       kiloSessionId,

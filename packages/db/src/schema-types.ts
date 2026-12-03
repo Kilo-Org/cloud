@@ -2948,6 +2948,7 @@ export type SecurityFindingAnalysis = {
   triageModel?: string;
   analysisModel?: string;
   triggeredByUserId?: string;
+  resultReadAuth?: 'sts';
   correlationId?: string;
 };
 
@@ -3469,15 +3470,28 @@ export const CustomLlmAwsBedrockCredentialsSchema = z.object({
 
 export type CustomLlmAwsBedrockCredentials = z.infer<typeof CustomLlmAwsBedrockCredentialsSchema>;
 
-export const CustomLlmCredentialsSchema = z.discriminatedUnion('type', [
+const customLlmCredentialSchemas = [
   CustomLlmApiKeyCredentialsSchema,
   CustomLlmXApiKeyCredentialsSchema,
   GoogleServiceAccountKeySchema,
+] as const;
+
+export const CustomLlmCredentialsSchema = z.discriminatedUnion('type', [
+  ...customLlmCredentialSchemas,
   CustomLlmSecureProxyCredentialsSchema,
   CustomLlmAwsBedrockCredentialsSchema,
 ]);
 
+// Stored reads no longer use the proxy secret. Keep it required for writes while
+// older Gateway deployments can still serve or be restored.
+export const StoredCustomLlmCredentialsSchema = z.discriminatedUnion('type', [
+  ...customLlmCredentialSchemas,
+  CustomLlmSecureProxyCredentialsSchema.partial({ proxy_secret: true }),
+  CustomLlmAwsBedrockCredentialsSchema,
+]);
+
 export type CustomLlmCredentials = z.infer<typeof CustomLlmCredentialsSchema>;
+export type StoredCustomLlmCredentials = z.infer<typeof StoredCustomLlmCredentialsSchema>;
 
 /**
  * An organization's own upstream private provider, stored as a BYOK key whose provider id is

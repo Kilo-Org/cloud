@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   ALIAS_READINESS_LEASE_ID,
   acquireAliasPromotionLease,
@@ -9,6 +10,7 @@ import {
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { computeEngineIdentity } from './run';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 
 const EFFICIENT_ENGINE = computeEngineIdentity('decider', 'efficient');
 const FRONTIER_ENGINE = computeEngineIdentity('decider', 'frontier');
@@ -110,7 +112,9 @@ function expireLease() {
     .run(ALIAS_READINESS_LEASE_ID);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+  await warmStsVerifier();
   sqlite = new DatabaseSync(':memory:');
   applyBenchmarkMigrations(sqlite);
   db = sqliteD1(sqlite);
@@ -289,20 +293,27 @@ describe('alias promotion readiness lease (real migrations)', () => {
 describe('POST /admin/alias-promotion (admin API)', () => {
   const env = () =>
     ({
+      ...STS_ENV,
       INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
       BENCH_DB: db,
     }) as unknown as Env;
 
-  const post = (body: unknown, token = 'bench-token') =>
-    app.request(
+  const post = async (body: unknown, token?: string) => {
+    const authorization =
+      token === undefined || token === 'bench-token'
+        ? `Bearer ${await stsBearer('POST', '/admin/alias-promotion')}`
+        : `Bearer ${token}`;
+    return app.request(
       'https://bench.example.com/admin/alias-promotion',
       {
         method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: { authorization, 'content-type': 'application/json' },
         body: JSON.stringify(body),
       },
       env()
     );
+  };
 
   it('requires the internal admin token', async () => {
     const response = await post(

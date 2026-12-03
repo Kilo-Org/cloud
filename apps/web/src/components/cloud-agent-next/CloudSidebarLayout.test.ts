@@ -2,8 +2,10 @@ import React, { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { startOfDay, subDays } from 'date-fns';
+import { skipToken } from '@tanstack/react-query';
 import type * as ReactQuery from '@tanstack/react-query';
 import type * as Jotai from 'jotai';
+import { BrowserSessionModeContext, type BrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { CloudSidebarLayout } from './CloudSidebarLayout';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -12,7 +14,17 @@ type QueryOptionsRecord = { path: string; input: unknown };
 
 const mockQueryOptionsRecords: QueryOptionsRecord[] = [];
 const mockRecentRepositoriesInputs: unknown[] = [];
-const mockUseQueryCalls: unknown[] = [];
+const mockUseQueryCalls: { __testKind?: string; enabled?: boolean; input?: unknown }[] = [];
+let mockBrowserStatus: { status: 'authenticated' | 'unauthenticated'; family: 'uts' | null } | null;
+let mockLegacyStatus: 'loading' | 'authenticated';
+let mockRelayEnabled: boolean;
+const mockRosterRefetch = jest.fn(async (_options?: { cancelRefetch?: boolean }) => ({
+  data: undefined,
+}));
+const mockOnSystemEvent = jest.fn(
+  (_listener: (event: { event: string }) => void) => () => undefined
+);
+const mockRelay = { onSystemEvent: mockOnSystemEvent };
 const mockRouterPush = jest.fn();
 const mockRouterReplace = jest.fn();
 const mockSetPlatformFilter = jest.fn();
@@ -54,12 +66,18 @@ function mockCreateTrpc(path: string[] = []): unknown {
       const nextPath = [...path, property];
       const procedurePath = nextPath.join('.');
       if (property === 'queryOptions') {
-        return (input?: unknown) => {
+        return (input?: unknown, options?: Record<string, unknown>) => {
           mockQueryOptionsRecords.push({ path: path.join('.'), input });
           if (path.join('.') === 'cliSessionsV2.recentRepositories') {
             mockRecentRepositoriesInputs.push(input);
           }
-          return { __testKind: path.join('.'), queryKey: [...path], input };
+          return {
+            ...options,
+            __testKind: path.join('.'),
+            queryKey: [...path],
+            queryFn: input === skipToken ? skipToken : jest.fn(),
+            input,
+          };
         };
       }
       if (property === 'mutationOptions') {
@@ -92,7 +110,7 @@ jest.mock('@tanstack/react-query', () => {
   return {
     ...actual,
     useQueryClient: () => mockQueryClient,
-    useQuery: (options: unknown) => {
+    useQuery: (options: (typeof mockUseQueryCalls)[number]) => {
       mockUseQueryCalls.push(options);
       return {
         data: undefined,
@@ -101,7 +119,10 @@ jest.mock('@tanstack/react-query', () => {
         isError: false,
         isFetching: false,
         error: null,
-        refetch: jest.fn(async () => ({ data: undefined })),
+        refetch:
+          options.__testKind === 'activeSessions.list'
+            ? mockRosterRefetch
+            : jest.fn(async () => ({ data: undefined })),
       };
     },
     useMutation: () => ({
@@ -148,6 +169,12 @@ jest.mock('./settings/CloudAgentSettingsButton', () => ({
 
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
+  useUserWebConnection: () => (mockRelayEnabled ? mockRelay : null),
+}));
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserStatus: () => mockBrowserStatus?.status ?? mockLegacyStatus,
+  useUtsBrowserStatus: () => mockBrowserStatus,
 }));
 
 jest.mock('./local-sessions/LocalSessionsProvider', () => {
@@ -182,10 +209,6 @@ jest.mock('./hooks/useSidebarSessions', () => ({
   deriveForegroundSessionStatus: () => null,
   groupSidebarWorkspaces: () => [],
   mergeWorktreeChatSessions: () => [],
-}));
-
-jest.mock('./hooks/useActiveSessions', () => ({
-  useActiveSessions: () => ({ activeSessions: [] }),
 }));
 
 jest.mock('./hooks/useSidebarPreferences', () => ({
@@ -292,10 +315,14 @@ type MountedLayout = {
   cleanup: () => void;
 };
 
-async function mountLayout(props: {
-  currentUserId: string;
-  organizationId?: string;
-}): Promise<MountedLayout> {
+async function mountLayout(
+  props: {
+    currentUserId: string;
+    organizationId?: string;
+    tenantRosterEnabled?: boolean;
+  },
+  browserMode: BrowserSessionMode = 'nextauth'
+): Promise<MountedLayout> {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   const previous = {
     window: globalThis.window,
@@ -313,10 +340,14 @@ async function mountLayout(props: {
   const root = createRoot(container);
   await act(async () =>
     root.render(
-      createElement(CloudSidebarLayout, {
-        ...props,
-        children: createElement('div', { 'data-testid': 'children' }, 'content'),
-      })
+      createElement(
+        BrowserSessionModeContext.Provider,
+        { value: browserMode },
+        createElement(CloudSidebarLayout, {
+          ...props,
+          children: createElement('div', { 'data-testid': 'children' }, 'content'),
+        })
+      )
     )
   );
   return {
@@ -332,6 +363,9 @@ beforeEach(() => {
   mockQueryOptionsRecords.length = 0;
   mockRecentRepositoriesInputs.length = 0;
   mockUseQueryCalls.length = 0;
+  mockBrowserStatus = null;
+  mockLegacyStatus = 'loading';
+  mockRelayEnabled = false;
   jest.clearAllMocks();
 });
 
@@ -364,4 +398,69 @@ describe('CloudSidebarLayout recentRepositories query input', () => {
       mounted.cleanup();
     }
   });
+});
+
+it.each([
+  ['unauthenticated', 'uts', true, { status: 'unauthenticated', family: null }],
+  ['unresolved with the flag off', 'unresolved', false, null],
+] as const)(
+  'does not start an account-wide roster from an organization view (%s)',
+  async (_name, mode, tenantRosterEnabled, status) => {
+    mockBrowserStatus = status;
+    const mounted = await mountLayout({ currentUserId, organizationId, tenantRosterEnabled }, mode);
+    try {
+      const rosterRequests = mockUseQueryCalls.filter(
+        call => call.__testKind === 'activeSessions.list'
+      );
+      expect(rosterRequests).toContainEqual(
+        expect.objectContaining({ enabled: false, input: skipToken })
+      );
+      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ enabled: true }));
+    } finally {
+      mounted.cleanup();
+    }
+  }
+);
+
+it.each([true, false])(
+  'queries the exact organization roster for confirmed UTS (flag %s)',
+  async tenantRosterEnabled => {
+    mockBrowserStatus = { status: 'authenticated', family: 'uts' };
+    const mounted = await mountLayout(
+      { currentUserId, organizationId, tenantRosterEnabled },
+      'uts'
+    );
+    try {
+      const rosterRequests = mockUseQueryCalls.filter(
+        call => call.__testKind === 'activeSessions.list'
+      );
+      expect(rosterRequests).toContainEqual(
+        expect.objectContaining({ enabled: true, input: { organizationId } })
+      );
+      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
+    } finally {
+      mounted.cleanup();
+    }
+  }
+);
+
+it('queries and refreshes only the exact organization roster for confirmed legacy auth', async () => {
+  mockLegacyStatus = 'authenticated';
+  mockRelayEnabled = true;
+  const mounted = await mountLayout({ currentUserId, organizationId });
+  try {
+    const rosterRequests = mockUseQueryCalls.filter(
+      call => call.__testKind === 'activeSessions.list'
+    );
+    expect(rosterRequests).toContainEqual(
+      expect.objectContaining({ enabled: true, input: { organizationId } })
+    );
+    expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
+    const event = mockOnSystemEvent.mock.lastCall?.[0];
+    if (!event) throw new Error('Legacy roster did not subscribe to relay events');
+    act(() => event({ event: 'sessions.heartbeat' }));
+    expect(mockRosterRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
+  } finally {
+    mounted.cleanup();
+  }
 });

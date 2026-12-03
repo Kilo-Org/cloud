@@ -6,6 +6,7 @@ import {
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
+import { sessionSyncRelayResource } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -1160,6 +1161,34 @@ describe('one-time tickets', () => {
     });
   });
 
+  it('passes only an exact role-bound Session Sync resource to the issue statement', async () => {
+    const store = fakeTickets({
+      issue: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const resource = 'urn:kilo:service:session-sync-live';
+    const marker = await sessionSyncRelayResource('viewer', 'ses_東京');
+    for (const [resource_id, purpose] of [
+      ['presence', 'stream'],
+      ['notifications:runner', 'stream'],
+      ['relay:viewer:short', 'stream'],
+      [marker, 'terminal'],
+    ]) {
+      const request = await issueRequest({ resource, resource_id, purpose });
+      expect(await errorOf(await handleTicketIssue(request, store.deps))).toBe('invalid_request');
+    }
+    expect(store.calls).toEqual([]);
+    const response = await handleTicketIssue(
+      await issueRequest({ resource, resource_id: marker }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'session-sync-live',
+      purpose: 'stream',
+      resource: marker,
+    });
+  });
+
   it('refuse a sign-in ticket, another resource form, a token proof and a missing proof', async () => {
     const store = fakeTickets();
     expect(
@@ -1199,6 +1228,82 @@ describe('one-time tickets', () => {
       const store = fakeTickets({ issue: async () => ({ outcome }) });
       expect(await errorOf(await handleTicketIssue(await issueRequest(), store.deps))).toBe(error);
     }
+  });
+
+  it('mint a stream ticket for a listed client under its session read scope and organization, capped at the stored expiry', async () => {
+    const orgId = crypto.randomUUID();
+    const store = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 20_500) }),
+    });
+    const stream = {
+      client_id: 'kilo-mobile',
+      resource: 'urn:kilo:service:cloud-agent-stream',
+      resource_id: 'stream:session-1',
+    };
+    const response = await handleTicketIssue(
+      await issueRequest({ ...stream, org: orgId }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(TicketResponseSchema.parse(await response.json())).toMatchObject({
+      expires_in: 20,
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+    });
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]).toMatchObject({ method: 'issueForScope' });
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'cloud-agent-stream',
+      purpose: 'stream',
+      resource: 'stream:session-1',
+      clientId: 'kilo-mobile',
+      scope: 'kilo-api:cloud-agent.sessions.read',
+      orgId,
+    });
+
+    const refusals = fakeTickets({ issueForScope: async () => ({ outcome: 'org_denied' }) });
+    const denied = await handleTicketIssue(await issueRequest(stream), refusals.deps);
+    expect(denied.status).toBe(403);
+    expect(await errorOf(denied)).toBe('access_denied');
+
+    const none = fakeTickets();
+    const refused: Record<string, string>[] = [
+      { ...stream, purpose: 'terminal' },
+      { ...stream, org: 'not-an-org' },
+      { org: orgId },
+    ];
+    for (const fields of refused) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_request'
+      );
+    }
+    // A client the mapping does not list, and a terminal or preview ticket, mint nothing from a
+    // grant: no statement runs.
+    const unlisted: Record<string, string>[] = [
+      { ...stream, client_id: 'kilo-cli' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-terminal', purpose: 'terminal' },
+      { ...stream, resource: 'urn:kilo:service:cloud-agent-preview', purpose: 'preview' },
+    ];
+    for (const fields of unlisted) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_target'
+      );
+    }
+    expect(none.calls).toEqual([]);
+
+    // Staging runs no Cloud Agent Next: refused before the statement, and not as an ended grant.
+    const staging = {
+      ...none.deps,
+      config: { ...none.deps.config, environment: 'staging' as const },
+    };
+    const absent = await handleTicketIssue(await issueRequest(stream), staging);
+    expect([absent.status, await errorOf(absent)]).toEqual([400, 'invalid_request']);
+    expect(none.calls).toEqual([]);
+
+    const elapsed = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
+    });
+    expect((await handleTicketIssue(await issueRequest(stream), elapsed.deps)).status).toBe(503);
   });
 
   const redeemedStore = () =>
@@ -1273,16 +1378,86 @@ describe('one-time tickets', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('refuse every caller in production and staging, whose redeemer lists are empty', async () => {
+  it('list cloud-agent-next in production and staging and Session Sync in production, for their own audiences', async () => {
+    const audiences = ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'];
+    expect(TICKET_REDEEMERS.production).toEqual({
+      'cloud-agent-next': audiences,
+      'session-sync': ['session-sync-live'],
+    });
+    expect(TICKET_REDEEMERS.staging).toEqual({ 'cloud-agent-next': audiences });
     for (const environment of ['production', 'staging'] as const) {
-      expect(TICKET_REDEEMERS[environment]).toEqual({});
-      const store = fakeTickets();
-      const deps = { ...store.deps, config: { ...config, environment } };
+      const refused = fakeTickets();
+      const deps = { ...refused.deps, config: { ...config, environment } };
+      for (const [caller, audience] of [
+        ['uts-ticket-test', 'kilo-chat'],
+        ['cloud-agent-next', 'kilo-chat'],
+        ['uts-ticket-test', 'cloud-agent-stream'],
+      ] as const) {
+        expect(
+          await redeemTicket(deps, caller, randomCredential(), audience, 'stream', null)
+        ).toEqual({ status: 'refused' });
+      }
+      expect(refused.calls).toEqual([]);
+
+      const listed = fakeTickets({
+        redeem: async () => ({
+          outcome: 'redeemed',
+          accountId: 'oauth/runtime-user',
+          purpose: 'stream',
+          resource: 'stream:session-1',
+          orgId: null,
+          grantId,
+          clientId: 'kilo-web',
+        }),
+      });
       expect(
-        await redeemTicket(deps, 'uts-ticket-test', randomCredential(), 'kilo-chat', 'stream', null)
-      ).toEqual({ status: 'refused' });
-      expect(store.calls).toEqual([]);
+        await redeemTicket(
+          { ...listed.deps, config: { ...config, environment } },
+          'cloud-agent-next',
+          randomCredential(),
+          'cloud-agent-stream',
+          'stream',
+          'stream:session-1'
+        )
+      ).toMatchObject({ status: 'redeemed' });
+      expect(listed.calls).toHaveLength(1);
     }
+  });
+
+  it('admit Session Sync for its own live audience in production', async () => {
+    const store = fakeTickets({
+      redeem: async () => ({
+        outcome: 'redeemed',
+        accountId: 'oauth/runtime-user',
+        purpose: 'stream',
+        resource: 'presence:viewer',
+        orgId: null,
+        grantId,
+        clientId: 'kilo-cli',
+      }),
+    });
+    const deps = { ...store.deps, config: { ...config, environment: 'production' as const } };
+    const result = await redeemTicket(
+      deps,
+      'session-sync',
+      randomCredential(),
+      'session-sync-live',
+      'stream',
+      'presence:viewer'
+    );
+    expect(result.status).toBe('redeemed');
+    expect(store.calls).toEqual([
+      {
+        method: 'redeem',
+        input: [
+          'production',
+          expect.any(Uint8Array),
+          'session-sync-live',
+          'stream',
+          'presence:viewer',
+        ],
+      },
+    ]);
   });
 
   it('answer invalid_ticket alike for a malformed or unknown ticket, and 503-style failures by class', async () => {

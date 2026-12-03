@@ -13,7 +13,7 @@
  * The reviewId is passed in the URL path.
  *
  * URL: POST /api/internal/code-review-status/{reviewId}
- * Protected by scoped callback token
+ * STS callbacks also need the persisted review-attempt capability.
  */
 
 import type { NextRequest } from 'next/server';
@@ -23,6 +23,7 @@ import {
   updateCodeReviewStatusIfNonTerminal,
   backfillCodeReviewUsage,
   getCodeReviewById,
+  getCodeReviewAttemptForReview,
   getSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback,
   getLatestCodeReviewAttempt,
@@ -65,6 +66,7 @@ import {
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { appendPreviousReviewSummaryHistory } from '@/lib/code-reviews/summary/history';
 import {
@@ -75,6 +77,7 @@ import {
 } from '@/lib/code-reviews/summary/publication-status';
 import { recordCodeReviewPublicationOutcome } from '@/lib/code-reviews/summary/record-publication-outcome';
 import {
+  ensureGitLabReviewInstance,
   getGitLabInstanceUrl,
   resolveGitLabAccessToken,
 } from '@/lib/code-reviews/platform/gitlab-access';
@@ -1047,7 +1050,11 @@ async function upsertFailureSummaryComment(
     const instanceUrl = getGitLabInstanceUrl(integration);
     const accessToken =
       gitlabAccessToken ??
-      (await resolveGitLabAccessToken(integration, review.platform_project_id));
+      (await resolveGitLabAccessToken(
+        integration,
+        review.platform_project_id,
+        review.gitlab_instance_url
+      ));
     const existing = await findKiloReviewNote(
       accessToken,
       review.repo_full_name,
@@ -1096,7 +1103,12 @@ async function createGitLabFailureSummaryNotice(
   );
   const instanceUrl = getGitLabInstanceUrl(integration);
   const accessToken =
-    gitlabAccessToken ?? (await resolveGitLabAccessToken(integration, review.platform_project_id));
+    gitlabAccessToken ??
+    (await resolveGitLabAccessToken(
+      integration,
+      review.platform_project_id,
+      review.gitlab_instance_url
+    ));
 
   await createMRNote(accessToken, review.repo_full_name, review.pr_number, body, instanceUrl);
 
@@ -1239,7 +1251,8 @@ async function updatePRGateCheck(
     const instanceUrl = getGitLabInstanceUrl(integration);
     const projectId = review.platform_project_id;
     const accessToken =
-      gitlabAccessToken ?? (await resolveGitLabAccessToken(integration, projectId));
+      gitlabAccessToken ??
+      (await resolveGitLabAccessToken(integration, projectId, review.gitlab_instance_url));
 
     const state = mapStatusToGitLabState(reviewStatus, gateResult);
 
@@ -1274,21 +1287,52 @@ export async function POST(
   try {
     const { reviewId } = await params;
     const callbackAttemptId = req.nextUrl.searchParams.get('attemptId') ?? '';
-    const callbackToken = req.headers.get('X-Callback-Token');
-    const callbackSecret = callbackToken
-      ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
-      : '';
-    const validCallbackToken =
-      !!callbackSecret &&
-      (await verifyCallbackToken({
-        token: callbackToken,
-        secret: callbackSecret,
-        scope: 'code-review-status-callback',
-        resourceParts: [reviewId, callbackAttemptId],
-        observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },
-      }));
-    if (!validCallbackToken) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const admission = await authorizeInternalServiceRequest(
+      req,
+      'code_review_status',
+      'code_review_status',
+      async () => {
+        const callbackToken = req.headers.get('X-Callback-Token');
+        const secret = callbackToken
+          ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
+          : '';
+        const valid =
+          !!secret &&
+          (await verifyCallbackToken({
+            token: callbackToken,
+            secret,
+            scope: 'code-review-status-callback',
+            resourceParts: [reviewId, callbackAttemptId],
+            observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },
+          }));
+        return valid ? null : NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+    );
+    if (admission instanceof NextResponse) return admission;
+    if (admission.credential === 'sts') {
+      const token = req.headers.get('X-Code-Review-Attempt-Proof');
+      if (
+        !token ||
+        !z.uuid().safeParse(reviewId).success ||
+        !z.uuidv4().safeParse(callbackAttemptId).success
+      ) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      const secret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
+      if (!secret) {
+        return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 });
+      }
+      if (
+        !(await verifyCallbackToken({
+          token,
+          secret,
+          scope: 'code-review-attempt-proof',
+          resourceParts: [reviewId, callbackAttemptId],
+        })) ||
+        !(await getCodeReviewAttemptForReview(reviewId, callbackAttemptId))
+      ) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
     }
 
     const rawBody: unknown = await req.json();
@@ -1367,6 +1411,7 @@ export async function POST(
     // completion claim, using one bounded observation the success path reuses
     // instead of re-fetching. Kilo-only and already-terminal reviews skip this
     // and keep their existing paths.
+    let providerReview = review;
     let gitlabVerifiedNote: { noteId: number; body: string } | null = null;
     let gitlabVerifiedStatus: CodeReviewPublicationStatus | null = null;
     let gitlabPublicationAccessToken: string | undefined;
@@ -1417,9 +1462,15 @@ export async function POST(
       // `lookup_error`, never a confirmed missing publication.
       let verification: GitLabReviewSummaryVerification;
       try {
+        const instanceUrl = await ensureGitLabReviewInstance(integration, providerReview);
+        if (!instanceUrl)
+          throw new Error('GitLab review instance is unknown or no longer connected');
+        if (!providerReview.gitlab_instance_url)
+          providerReview = { ...providerReview, gitlab_instance_url: instanceUrl };
         gitlabPublicationAccessToken = await resolveGitLabAccessToken(
           integration,
-          review.platform_project_id
+          review.platform_project_id,
+          instanceUrl
         );
         verification = await verifyGitLabSummaryForCompletion({
           review,
@@ -2188,13 +2239,21 @@ export async function POST(
     // completion already resolved it above and reuses that value.
     const reviewPlatform = parseCodeReviewPlatform(review.platform);
     const isGitLab = reviewPlatform === PLATFORM.GITLAB;
-    const gitlabAccessToken =
-      gitlabPublicationAccessToken ??
-      (integration && isGitLab
-        ? await resolveGitLabAccessToken(integration, review.platform_project_id).catch(
-            () => undefined
-          )
-        : undefined);
+    let gitlabAccessToken = gitlabPublicationAccessToken;
+    if (integration && isGitLab && shouldPublishToProvider && !gitlabAccessToken) {
+      const instanceUrl = await ensureGitLabReviewInstance(integration, providerReview).catch(
+        () => null
+      );
+      if (instanceUrl) {
+        if (!providerReview.gitlab_instance_url)
+          providerReview = { ...providerReview, gitlab_instance_url: instanceUrl };
+        gitlabAccessToken = await resolveGitLabAccessToken(
+          integration,
+          providerReview.platform_project_id,
+          instanceUrl
+        ).catch(() => undefined);
+      }
+    }
 
     // Council decisions are code-owned (the LLM never reports a `gateResult`), so derive the gate
     // from the computed decision. `councilGates` is the SINGLE source of truth for whether this
@@ -2219,7 +2278,7 @@ export async function POST(
     if (integration) {
       try {
         await updatePRGateCheck(
-          review,
+          providerReview,
           integration,
           status,
           errorMessage,
@@ -2260,7 +2319,7 @@ export async function POST(
     if (integration && failureSummaryNotice) {
       try {
         await upsertFailureSummaryComment(
-          review,
+          providerReview,
           integration,
           failureSummaryNotice,
           gitlabAccessToken
@@ -2284,7 +2343,7 @@ export async function POST(
       if (missingNotice) {
         try {
           await createGitLabFailureSummaryNotice(
-            review,
+            providerReview,
             integration,
             missingNotice,
             gitlabAccessToken
@@ -2426,7 +2485,11 @@ export async function POST(
               const instanceUrl = getGitLabInstanceUrl(integration);
               const accessToken =
                 gitlabAccessToken ??
-                (await resolveGitLabAccessToken(integration, review.platform_project_id));
+                (await resolveGitLabAccessToken(
+                  integration,
+                  review.platform_project_id,
+                  providerReview.gitlab_instance_url
+                ));
 
               // Reaction
               const emoji = status === 'completed' ? 'tada' : 'confused';
@@ -2446,7 +2509,9 @@ export async function POST(
                 status === 'failed' &&
                 isBillingCodeReviewTerminalReason(terminalReason, errorMessage)
               ) {
-                await postCodeReviewBillingNotice(review, integration, { gitlabAccessToken });
+                await postCodeReviewBillingNotice(providerReview, integration, {
+                  gitlabAccessToken,
+                });
               }
 
               // Summary history and footer (completed only)

@@ -2016,7 +2016,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Tāutahia te taupānga GitHub a Kilo hei tukutahi aunoa i ngā matohi Dependabot, hei whakahaere hoki i ngā kitenga haumarutanga puta noa i ō pūranga.",
-      "connectOwnerOnly": "Tonoa tētahi rangatira o te rōpū, kaiwhakahaere rānei, kia hono atu ki {{platform}}.",
       "connectTitle": "Hono atu ki GitHub kia tīmata",
       "couldNotLoad": "Kāore i taea te uta i te Kaiāwhina haumarutanga",
       "installApp": "Tāutahia te taupānga GitHub",

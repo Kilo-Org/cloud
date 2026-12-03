@@ -13,37 +13,6 @@ import {
 } from '@kilocode/verify';
 
 /**
- * Which credentials the proxy accepts (design 6.5: the shared
- * `KILO_AI_GATEWAY_SECURE_PROXY_SECRET` bearer moves to an STS service token). The set is closed:
- * any other value refuses every request with 500, never a default. Unset means `legacy-only`, the
- * behaviour before phase 4, which builds no verifier and fetches nothing. `sts-only` never reads
- * the shared secret. Rollback is a redeploy with the value set back, independent of the gateway's
- * own switch.
- */
-export const CREDENTIAL_ACCEPT_ENV = 'KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT';
-
-export type CredentialAcceptance = { legacy: boolean; sts: boolean };
-
-const ACCEPTANCE = {
-  disabled: { legacy: false, sts: false },
-  'legacy-only': { legacy: true, sts: false },
-  'legacy-and-sts': { legacy: true, sts: true },
-  'sts-only': { legacy: false, sts: true },
-} as const satisfies Record<string, CredentialAcceptance>;
-
-type CredentialAcceptMode = keyof typeof ACCEPTANCE;
-
-function isAcceptMode(value: string): value is CredentialAcceptMode {
-  return Object.hasOwn(ACCEPTANCE, value);
-}
-
-/** The credentials `value` admits, or null when it is outside the closed set. */
-export function credentialAcceptance(value: string | undefined): CredentialAcceptance | null {
-  if (value === undefined || value === '') return ACCEPTANCE['legacy-only'];
-  return isAcceptMode(value) ? ACCEPTANCE[value] : null;
-}
-
-/**
  * Set to `1` only for a local fixture, off Vercel: the proxy then verifies against the local
  * issuer `sts-local` serves (`LOCAL_STS_ISSUER`, the staging environment on loopback). On Vercel
  * its presence refuses every service token, so a deployment can never select the fixture's
@@ -129,13 +98,12 @@ export function stsDeployment(): StsDeployment | null {
 
 /**
  * The RFC 9728 metadata of the relay, at `PROTECTED_RESOURCE_PATH` of the canonical origin: this
- * environment's STS issuer and the one forward scope. A plain 404 unless the mode admits STS
- * tokens and the deployment has an STS environment and a valid origin.
+ * environment's STS issuer and the one forward scope. A plain 404 unless the deployment has an
+ * STS environment and a valid origin.
  */
 export function protectedResourceMetadata(): Response {
-  const acceptance = credentialAcceptance(process.env[CREDENTIAL_ACCEPT_ENV]);
   const deployment = stsDeployment();
-  if (acceptance?.sts !== true || deployment === null) return new Response(null, { status: 404 });
+  if (deployment === null) return new Response(null, { status: 404 });
   return Response.json(
     {
       resource: deployment.origin,
@@ -157,7 +125,7 @@ export const SECURE_PROXY_SENDER = 'ai-gateway';
 const NO_STORE = { 'cache-control': 'no-store' };
 
 /** A configuration error: logged by its fixed reason only, never a configured value. */
-export function misconfigured(reason: string): Response {
+function misconfigured(reason: string): Response {
   console.error('[secure-proxy] Credential admission is misconfigured', { reason });
   return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
 }

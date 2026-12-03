@@ -25,6 +25,9 @@ export type CloudAgentErrorFields = {
   answeredByServer: boolean;
 };
 
+export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
+  'Session registration could not be confirmed.';
+
 type ErrorField = 'data' | 'shape' | 'code' | 'httpStatus';
 
 /** One field of a value that may be any error shape; `unknown` when absent. */

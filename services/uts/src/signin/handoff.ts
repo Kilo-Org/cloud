@@ -1,6 +1,7 @@
 import type { ConsentStep } from '../third-party/consent';
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
 } from '@kilocode/uts-contracts';
@@ -52,6 +53,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     if (pending.client.kind === 'third_party' && consent === null) return { status: 'denied' };
     let session: BrowserSession | null;
     const selectedOrganization =
+      pending.client.clientId === KILO_EXTENSION_CLIENT_ID ||
       pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
       pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
         ? pending.orgHint

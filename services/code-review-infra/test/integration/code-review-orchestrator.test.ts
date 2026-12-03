@@ -495,23 +495,21 @@ describe('CodeReviewOrchestrator recovery', () => {
       const review = codeReview({ attemptId });
       const fetchMock = mockSuccessfulCloudAgentNextRun();
       const token = 'fixture-service-token';
-      const mintTokens = vi.fn(
-        async (request: MintRequest): Promise<MintResult> => ({
-          status: 'ok',
-          tokens: request.tokens.map(({ audience, scope }) =>
-            mintStatus === 'issued'
-              ? {
-                  status: 'issued',
-                  audience,
-                  scope,
-                  token,
-                  jti: crypto.randomUUID(),
-                  expiresAt: Math.floor(Date.now() / 1000) + 300,
-                }
-              : { status: 'denied', audience, scope, reason: 'unknown_scope' }
-          ),
-        })
-      );
+      const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+        status: 'ok',
+        tokens: request.tokens.map(({ audience, scope }) =>
+          mintStatus === 'issued'
+            ? {
+                status: 'issued',
+                audience,
+                scope,
+                token,
+                jti: crypto.randomUUID(),
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              }
+            : { status: 'denied', audience, scope, reason: 'unknown_scope' }
+        ),
+      }));
 
       await runInDurableObject(stub, async (instance: CodeReviewOrchestrator, state) => {
         const doEnv: Record<string, unknown> = Reflect.get(instance, 'env');

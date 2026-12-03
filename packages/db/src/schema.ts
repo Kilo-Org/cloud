@@ -8719,7 +8719,8 @@ export const security_findings = pgTable(
       .on(table.owned_by_user_id, table.provider_repository_id, table.source, table.source_id)
       .where(
         sql`${table.owned_by_user_id} IS NOT NULL AND ${table.provider_repository_id} IS NOT NULL`
-      ),
+      )
+      .concurrently(),
     uniqueIndex('uq_security_findings_org_repository_source')
       .on(
         table.owned_by_organization_id,
@@ -8729,7 +8730,8 @@ export const security_findings = pgTable(
       )
       .where(
         sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.provider_repository_id} IS NOT NULL`
-      ),
+      )
+      .concurrently(),
     // Indexes
     index('idx_security_findings_org_id').on(table.owned_by_organization_id),
     index('idx_security_findings_user_id').on(table.owned_by_user_id),

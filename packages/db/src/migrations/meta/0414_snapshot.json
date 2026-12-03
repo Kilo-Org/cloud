@@ -1,5 +1,5 @@
 {
-  "id": "1f91e53b-66fc-4920-bbb0-ea1b9054a9e9",
+  "id": "df24b30b-d625-4757-9c78-241cc042a72f",
   "prevId": "b6abedbe-0716-4149-8651-10cc4fc9f797",
   "version": "7",
   "dialect": "postgresql",
@@ -35182,7 +35182,7 @@
           ],
           "isUnique": true,
           "where": "\"security_findings\".\"owned_by_user_id\" IS NOT NULL AND \"security_findings\".\"provider_repository_id\" IS NOT NULL",
-          "concurrently": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },
@@ -35216,7 +35216,7 @@
           ],
           "isUnique": true,
           "where": "\"security_findings\".\"owned_by_organization_id\" IS NOT NULL AND \"security_findings\".\"provider_repository_id\" IS NOT NULL",
-          "concurrently": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },

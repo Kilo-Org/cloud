@@ -4487,7 +4487,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };
     }
-    const candidateAttempt = routes.find(route => route.sessionId === candidate.sessionId)?.attemptId;
+    const candidateAttempt = routes.find(
+      route => route.sessionId === candidate.sessionId
+    )?.attemptId;
     if (candidateAttempt === undefined) {
       this.logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
       return { grant, adopted: true };

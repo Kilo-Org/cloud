@@ -350,7 +350,7 @@ describe('PR maintenance storage contracts', () => {
 
   it('makes concurrent chat metadata indexes retry-safe without changing generated definitions', () => {
     const migration = readFileSync(
-      join(__dirname, 'migrations/0426_cloud_agent_pr_maintenance.sql'),
+      join(__dirname, 'migrations/0428_cloud_agent_pr_maintenance.sql'),
       'utf8'
     );
     const statements = migration

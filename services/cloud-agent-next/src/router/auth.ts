@@ -113,7 +113,9 @@ export const cloudAgentPreviewOptionsReadProcedure = customerProcedure('getPrevi
  * current canonical parent authorization, and the target child's lineage before
  * the handler runs.
  */
-function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult') {
+function managedProcedure(
+  utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult' | 'getSessionMessagesPage'
+) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.personalRuntimeControl) {
       const validatedSessionAccess = await validatePersonalRuntimeControl(
@@ -151,6 +153,7 @@ export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
 export const cloudAgentMessageResultReadProcedure = managedProcedure('getMessageResult');
 export const cloudAgentPendingInteractionsReadProcedure =
   managedProcedure('getPendingInteractions');
+export const cloudAgentSessionHistoryHydrateProcedure = managedProcedure('getSessionMessagesPage');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {

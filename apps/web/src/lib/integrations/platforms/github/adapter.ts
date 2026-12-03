@@ -131,10 +131,25 @@ export async function generateGitHubInstallationToken(
   return await generateGitHubInstallationTokenForMaintenance(installationId, appType, signal);
 }
 
+/**
+ * Installation token restricted to one repository identified by its immutable GitHub ID.
+ */
+export async function generateGitHubRepositoryInstallationToken(
+  installationId: string,
+  repositoryId: number,
+  appType: GitHubAppType = 'standard'
+): Promise<InstallationToken> {
+  await assertGitHubInstallationRuntimeAuthorized(installationId, appType, undefined, 'workflow');
+  return await generateGitHubInstallationTokenForMaintenance(installationId, appType, undefined, [
+    repositoryId,
+  ]);
+}
+
 export async function generateGitHubInstallationTokenForMaintenance(
   installationId: string,
   appType: GitHubAppType = 'standard',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  repositoryIds?: number[]
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
   const credentials = await getGitHubAppCredentials(appType);
@@ -150,7 +165,10 @@ export async function generateGitHubInstallationTokenForMaintenance(
     ...(signal ? { request: new Octokit({ request: { signal } }).request } : {}),
   });
 
-  const authResult = await auth({ type: 'installation' });
+  const authResult = await auth({
+    type: 'installation',
+    ...(repositoryIds ? { repositoryIds } : {}),
+  });
 
   return {
     token: authResult.token,

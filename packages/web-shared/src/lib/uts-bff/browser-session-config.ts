@@ -126,6 +126,19 @@ export function cookieValues(header: string | null, name: string): string[] {
   return values;
 }
 
+/**
+ * Whether the request carries a UTS browser session cookie for this deployment. Presence only:
+ * the session read decides whether it is live. A browser that holds one stays on the UTS sign-in
+ * at every ramp stage, including `off`.
+ */
+export function hasUtsSessionCookie(header: string | null): boolean {
+  const environment = utsBrowserSessionEnvironment();
+  return (
+    environment !== null &&
+    cookieValues(header, browserSessionCookieNames(environment).session).length > 0
+  );
+}
+
 const PEPPER_BINDING_LABEL = 'kilo-web session pepper v1:';
 const NO_PEPPER = 'none';
 

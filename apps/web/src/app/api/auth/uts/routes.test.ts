@@ -61,7 +61,7 @@ import {
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
-import { GET as start } from './start/route';
+import { GET as start, POST as startSubmission } from './start/route';
 import { GET as callback } from './callback/route';
 import { GET as session } from './session/route';
 import { POST as end } from './end/route';
@@ -322,17 +322,99 @@ describe('UTS browser session routes', () => {
     expect(location.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
   });
 
-  test('start refuses another origin and a navigation from another site', async () => {
+  test('start refuses another origin and a conflicting forwarded host', async () => {
     expect((await start(navigation('http://localhost:4000/api/auth/uts/start'))).status).toBe(403);
-    expect(
-      (await start(navigation(`${APP}/api/auth/uts/start`, { 'sec-fetch-site': 'cross-site' })))
-        .status
-    ).toBe(403);
     const conflicting = await start(
       navigation(`${APP}/api/auth/uts/start`, { 'x-forwarded-host': 'other.test' })
     );
     expect(conflicting.status).toBe(403);
     expect(conflicting.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a HEAD or speculative start is state-free', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
+    const head = await start(
+      new NextRequest(url, { method: 'HEAD', headers: { host: 'localhost:3000' } })
+    );
+    expect(head.status).toBe(204);
+    expect(head.headers.getSetCookie()).toEqual([]);
+    expect(head.headers.get('location')).toBeNull();
+    for (const headers of [
+      { 'next-router-prefetch': '1' },
+      { 'sec-purpose': 'prefetch' },
+      { purpose: 'prerender' },
+    ]) {
+      const speculative = await start(navigation(url, headers));
+      expect(speculative.status).toBe(204);
+      expect(speculative.headers.getSetCookie()).toEqual([]);
+      expect(speculative.headers.get('location')).toBeNull();
+    }
+  });
+
+  test('a cross-site or headerless arrival gets a state-free Continue page', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&sso=true&domain=ACME.com`;
+    for (const request of [
+      navigation(url, { 'sec-fetch-site': 'cross-site' }),
+      navigation(url, { 'sec-fetch-site': 'same-site' }),
+      new NextRequest(url, { headers: { host: 'localhost:3000' } }),
+    ]) {
+      const response = await start(request);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(response.headers.get('location')).toBeNull();
+      const html = await response.text();
+      expect(html).toContain('<form method="post"');
+      expect(html).toContain(`action="${APP}/api/auth/uts/start?`);
+      expect(html).toContain('callbackPath=%2Fprofile');
+      expect(html).toContain('domain=acme.com');
+      expect(html).not.toContain('ACME.com');
+    }
+  });
+
+  test('the Continue page submits a fresh admitted start', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile`;
+    const response = await startSubmission(
+      new NextRequest(url, {
+        method: 'POST',
+        headers: { origin: APP, host: 'localhost:3000', 'sec-fetch-site': 'same-origin' },
+      })
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(url);
+    expect(response.headers.getSetCookie()).toHaveLength(1);
+    expect(firstPair(response.headers.getSetCookie()[0])).toMatch(/^kilo-web-binding-/);
+  });
+
+  test('a Continue submission from another origin is refused without state', async () => {
+    const response = await startSubmission(
+      new NextRequest(`${APP}/api/auth/uts/start`, {
+        method: 'POST',
+        headers: { origin: 'http://other.test', host: 'localhost:3000' },
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('carries the validated SSO hint to the UTS authorization request', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&sso=true&domain=Acme.COM`;
+    const bootstrap = await start(navigation(url));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    const started = await start(navigation(url, { cookie: binding }));
+    const location = new URL(started.headers.get('Location') ?? '');
+    expect(location.searchParams.get('sso')).toBe('true');
+    expect(location.searchParams.get('domain')).toBe('acme.com');
+  });
+
+  test('drops a malformed domain hint instead of forwarding it', async () => {
+    const url = `${APP}/api/auth/uts/start?callbackPath=%2Fprofile&sso=true&domain=not%20a%20domain`;
+    const bootstrap = await start(navigation(url));
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
+    const started = await start(navigation(url, { cookie: binding }));
+    const location = new URL(started.headers.get('Location') ?? '');
+    expect(location.searchParams.get('sso')).toBe('true');
+    expect(location.searchParams.get('domain')).toBeNull();
   });
 
   test('the callback publishes the scoped session and retires legacy cookies only on success', async () => {

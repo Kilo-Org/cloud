@@ -5,9 +5,10 @@ import { isOrgAutoTopUpFeatureEnabled } from '@/lib/organizations/organization-a
 import { isKiloEncryptEnabled } from '@/lib/organizations/kilo-encrypt';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
+import { headers } from 'next/headers';
 import { credentialIssuer } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 
 async function BotKeys({
   organizationId,
@@ -27,7 +28,7 @@ async function BotKeys({
       orgId={organizationId}
       key={sessionRef ?? 'sign-in'}
       sessionRef={sessionRef}
-      canSignIn={utsBrowserSessionEnvironment() !== null}
+      canSignIn={await servesUtsBrowserSignIn((await headers()).get('cookie'))}
       utsSetupAllowed
       freshSetupPath="/api/auth/uts/start"
       allowCreate={allowCreate}

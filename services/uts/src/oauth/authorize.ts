@@ -30,6 +30,7 @@ import {
   orgScopeRefusal,
 } from '../scopes/policy';
 import { requestNetwork } from '../signin/network';
+import { isMailDomain } from '../signin/email/address';
 import type { ThirdPartyClients } from '../third-party/clients';
 import {
   type ThirdPartyRedirectKind,
@@ -97,17 +98,25 @@ export type AuthorizingClient =
    */
   | { kind: 'confidential_web'; clientId: string; name: string };
 
+/** The SSO routing hint a Web sign-in may carry: context only, never authority. */
+export type AuthorizationSignInHint = {
+  /** A lower-case company domain, or null when the hint named none (or an invalid one). */
+  domain: string | null;
+};
+
 /** What the hand-off shows and decides on. */
 export type PendingAuthorization = {
   client: AuthorizingClient;
   redirectUri: string;
   /** Canonical: unique and in ascending byte order. */
   scopes: readonly string[];
-  audiences: readonly string[];
+  audiences: string[];
   /** The organization the client asked for (`org`), which the user may change. */
   orgHint: string | null;
   /** A confidential Web recovery must establish a sign-in after this Unix millisecond. */
   freshAfterMs?: number;
+  /** The `kilo-web` sign-in's SSO routing hint, shown first on the sign-in page. */
+  signInHint?: AuthorizationSignInHint;
 };
 
 type ApprovalSubject = {
@@ -400,6 +409,20 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
   }
 
+  // Routing context only (design §4.3): the Web sign-in may ask the page to show the company form
+  // first. A malformed or repeated hint is dropped; it never changes the issuer, audience,
+  // organization, callback or return host.
+  let signInHint: AuthorizationSignInHint | undefined;
+  if (client.kind === 'confidential_web') {
+    const sso = params.one('sso');
+    const domain = params.one('domain');
+    if ((sso.status === 'present' && sso.value === 'true') || domain.status === 'present') {
+      signInHint = {
+        domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
+      };
+    }
+  }
+
   const decision = await deps.handoff(request, {
     client,
     redirectUri,
@@ -407,6 +430,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     audiences,
     orgHint,
     ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
+    ...(signInHint === undefined ? {} : { signInHint }),
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');

@@ -6,8 +6,10 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
   throwIfSessionCheckUnavailable,
-  utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
+import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { SignInForm } from '@/components/auth/SignInForm';
 import { UtsSignInButton } from '@/components/auth/UtsSignInButton';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
@@ -56,7 +58,13 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   const { user } = auth;
   if (user) redirect(callbackPath);
 
-  if (utsBrowserSessionEnvironment() === null) {
+  const headersList = await headers();
+  const entry = await utsSignInEntry(
+    headersList.get('cookie'),
+    params.uts === '1',
+    headersList.get(SIGNIN_BUCKET_HEADER)
+  );
+  if (entry.surface === 'nextauth') {
     return (
       <div className="flex flex-col items-center">
         <SignInForm
@@ -74,7 +82,8 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     );
   }
 
-  const reconnect = hasNextAuthSessionCookie((await headers()).get('cookie'));
+  const reconnect = hasNextAuthSessionCookie(headersList.get('cookie'));
+  const hint = signInRoutingHintFromSearch(params);
 
   return (
     <div className="flex flex-col items-center gap-4 text-center">
@@ -84,6 +93,8 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
       <p className="text-muted-foreground">Use your work email to sign in to Kilo.</p>
       <UtsSignInButton
         callbackPath={getSignInCallbackUrl({ ...params, callbackPath, signup: undefined })}
+        internal={entry.internal}
+        domain={hint?.domain ?? null}
       >
         {reconnect ? 'Reconnect to Kilo' : 'Continue to Kilo'}
       </UtsSignInButton>

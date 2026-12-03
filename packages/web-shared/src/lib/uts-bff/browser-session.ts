@@ -37,6 +37,7 @@ import {
   type KiloWebOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
+import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 
 /**
  * The browser sign-in of the web BFF `kilo-web` (design 5.1, 5.4, 5.5): an OAuth 2.1 authorization
@@ -332,7 +333,11 @@ function transactionCookieName(setup: BrowserSessionSetup, state: string): strin
   return `${setup.cookies.transaction}-${state}`;
 }
 
-function prepareBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | null) {
+function prepareBrowserSignIn(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  hint?: SignInRoutingHint
+) {
   const startedAt = Date.now();
   const transaction: Transaction = {
     v: 1,
@@ -355,6 +360,10 @@ function prepareBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | nul
   // The local issuer approves a synthetic account with no browser session; `kilo-web` needs a
   // real one, so development asks it for the sign-in pages (services/uts/src/dev.ts).
   if (setup.environment === 'development') query.set('dev_handoff', 'signin');
+  // Routing context only: UTS re-validates it and shows its SSO form first. It cannot change the
+  // issuer, audience, organization, callback or return host.
+  if (hint?.sso) query.set('sso', 'true');
+  if (hint?.domain) query.set('domain', hint.domain);
   return { transaction, query, codeChallenge, startedAt };
 }
 
@@ -375,14 +384,26 @@ function browserSignInRedirect(
 }
 
 /** Redirect to the UTS authorization endpoint with a new transaction cookie. */
-export function startBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | null) {
-  const { transaction, query } = prepareBrowserSignIn(setup, returnTo);
+export function startBrowserSignIn(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  hint?: SignInRoutingHint
+) {
+  const { transaction, query } = prepareBrowserSignIn(setup, returnTo, hint);
   return browserSignInRedirect(setup, transaction, query);
 }
 
 /** Recovery fails before setting any transaction cookie if the BFF cannot sign its request. */
-export async function startBrowserRecovery(setup: BrowserSessionSetup, returnTo: string | null) {
-  const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(setup, returnTo);
+export async function startBrowserRecovery(
+  setup: BrowserSessionSetup,
+  returnTo: string | null,
+  hint?: SignInRoutingHint
+) {
+  const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(
+    setup,
+    returnTo,
+    hint
+  );
   const signed = await setup.client.signRecoveryRequest({
     state: transaction.state,
     codeChallenge,

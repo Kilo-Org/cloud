@@ -23,8 +23,8 @@ import {
 import {
   browserSessionCookieNames,
   cookieValues,
-  utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { NextRequest, NextResponse } from 'next/server';
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
@@ -210,9 +210,8 @@ async function nextAuthHandler(
 }
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
-  const environment = utsBrowserSessionEnvironment();
-  if (environment === null) return nextAuthHandler(request, context);
   const cookie = request.headers.get('cookie');
+  if (!(await servesUtsBrowserSignIn(cookie))) return nextAuthHandler(request, context);
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
   const scopedOpenAi = provider === 'openai';

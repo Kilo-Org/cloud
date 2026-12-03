@@ -2,7 +2,12 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  signInRoutingHintFromSearch,
+  type SignInRoutingHint,
+} from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
+import { utsSignInEntry } from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
@@ -10,7 +15,7 @@ import { SignInForm } from '@/components/auth/SignInForm';
 import { Button } from '@/components/ui/button';
 import React from 'react';
 
-/** The NextAuth sign-in form, wherever `UTS_BROWSER_SESSIONS` does not select UTS. */
+/** The NextAuth sign-in form, wherever the ramp keeps this browser on it. */
 async function NextAuthSignInPage({
   searchParams,
 }: {
@@ -45,25 +50,43 @@ async function NextAuthSignInPage({
   );
 }
 
+function utsStartPath(
+  params: NextAppSearchParams,
+  internal: boolean,
+  hint: SignInRoutingHint | null
+): string {
+  const search = new URLSearchParams({ callbackPath: getSignInCallbackUrl(params) });
+  if (internal) search.set('entry', 'internal');
+  if (hint?.sso) search.set('sso', 'true');
+  if (hint?.domain) search.set('domain', hint.domain);
+  return `/api/auth/uts/start?${search}`;
+}
+
 /**
- * The one browser sign-in entry. `UTS_BROWSER_SESSIONS` selects the path up front: off (or a
- * deployment without a registered UTS callback, such as a Vercel preview), the NextAuth sign-in
- * form serves exactly as before; on, the browser goes straight to `/api/auth/uts/start`, which
- * starts the PKCE authorization flow, and NextAuth is never a fallback. An arrival from another
- * site gets an app-origin Continue action, because the start route admits only app-origin and
- * direct navigations. An error the UTS callback returned is shown with a retry.
+ * The one browser sign-in entry. The ramp decides the surface per browser: the NextAuth form
+ * (stage `off`, a stage the browser is outside of, or an unreadable flag) or the UTS sign-in,
+ * which goes to `/api/auth/uts/start` for a PKCE authorization flow. A browser holding a UTS
+ * session always keeps UTS, even after a rollback. At stage `internal` only `?uts=1` opts in, and
+ * the entry carries `entry=internal` so the start route admits the internal tester. An arrival
+ * from another site gets an app-origin Continue action, because the start route admits only
+ * app-origin, direct and same-origin-submission starts. A UTS error is shown with a retry.
  */
 export default async function SignInPage({
   searchParams,
 }: {
   searchParams: Promise<NextAppSearchParams>;
 }) {
-  if (utsBrowserSessionEnvironment() === null) return NextAuthSignInPage({ searchParams });
   const params = await searchParams;
+  const headersList = await headers();
+  const entry = await utsSignInEntry(
+    headersList.get('cookie'),
+    params.uts === '1',
+    headersList.get(SIGNIN_BUCKET_HEADER)
+  );
+  if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
 
-  const startPath = `/api/auth/uts/start?${new URLSearchParams({
-    callbackPath: getSignInCallbackUrl(params),
-  })}`;
+  const hint = signInRoutingHintFromSearch(params);
+  const startPath = utsStartPath(params, entry.internal, hint);
 
   if (params.error !== undefined) {
     return (
@@ -83,10 +106,10 @@ export default async function SignInPage({
     );
   }
 
-  // The start route admits only app-origin and direct navigations. A cross-site navigation keeps
-  // its `Sec-Fetch-Site` through the redirect to the start route, so an arrival from another site
-  // starts from this page's own Continue link instead.
-  const fetchSite = (await headers()).get('sec-fetch-site');
+  // The start route admits only app-origin, direct and same-origin submissions. A cross-site
+  // navigation keeps its `Sec-Fetch-Site` through the redirect to the start route, so an arrival
+  // from another site starts from this page's own Continue link instead.
+  const fetchSite = headersList.get('sec-fetch-site');
   if (fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none') {
     return (
       <AuthPageLayout>

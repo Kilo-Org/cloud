@@ -97,6 +97,10 @@ import {
   utsBrowserSessionServingEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
+  nextAuthCookieIsRetired,
+  utsBrowserSessionServesAccount,
+} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
+import {
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   readBrowserAuthority,
@@ -221,13 +225,12 @@ async function readSession(
   cookieHeader: string | null,
   onVerifiedToken?: (token: Record<string, unknown>) => void
 ): Promise<Session | null> {
-  if (
-    !acceptsBrowserSessions() ||
-    utsBrowserSessionEnvironment() !== null ||
-    !hasNextAuthSessionCredential(cookieHeader)
-  ) {
+  // A request without a NextAuth cookie never reads the ramp, so ordinary traffic stays free of
+  // the flag read; a cookie the ramp retires for this browser is never decoded.
+  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) {
     return null;
   }
+  if (await nextAuthCookieIsRetired(cookieHeader)) return null;
   const options = await readSessionAuthOptions();
   const selectedOptions = onVerifiedToken
     ? {
@@ -369,6 +372,9 @@ async function resolveUtsBrowserSession(
   const admit = async (): Promise<UtsBrowserSessionResolution> => {
     const user = await findUserById(session.subject, fromDb);
     if (!user) return ended('pending');
+    // Stage 0: only an internal tester may hold a UTS session. A session whose account left the
+    // cohort stops admitting here, before any authority is granted.
+    if (!(await utsBrowserSessionServesAccount(user))) return ended('pending');
     // As for a NextAuth session, the primary decides whether the pepper rotated.
     const pepper =
       fromDb === db ? (user.web_session_pepper ?? null) : await readWebSessionPepper(user.id);
@@ -2109,8 +2115,8 @@ async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: strin
     // Reconnect page offers the UTS sign-in and the next successful sign-in expires the cookie.
     if (
       pathname !== '/users/reconnect' &&
-      utsBrowserSessionEnvironment() !== null &&
-      hasNextAuthSessionCookie(headersList.get('cookie'))
+      hasNextAuthSessionCookie(headersList.get('cookie')) &&
+      (await nextAuthCookieIsRetired(headersList.get('cookie')))
     ) {
       const callbackPath = new URL(signInUrl, 'http://localhost').searchParams.get('callbackPath');
       redirect(

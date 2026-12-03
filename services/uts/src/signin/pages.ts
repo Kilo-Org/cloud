@@ -172,6 +172,8 @@ export type SignInChoices = {
   email: { turnstileSiteKey: string | null } | null;
   /** Whether the page offers SSO, which starts with the user's work address. */
   sso: boolean;
+  /** The Web sign-in's validated routing hint: show the company form first. */
+  ssoHint?: { domain: string | null };
   guidedPreviousSignIn?: boolean;
   /**
    * The device page's sign-in, or null for any other. Its email form posts the tab's code from a
@@ -191,21 +193,46 @@ function deviceCodeHandoff(code: string | null): string {
     : `\n<div id="device-code-handoff" data-code="${escapeHtml(code)}" hidden></div>`;
 }
 
+function ssoForm(
+  hint: { domain: string | null } | undefined,
+  returnTo: string,
+  outlined: boolean
+): string {
+  const domain = hint?.domain ?? null;
+  const intro =
+    domain === null
+      ? ''
+      : `<p class="hint">Continue with your company account at ${escapeHtml(domain)}.</p>`;
+  const placeholder = domain === null ? '' : ` placeholder="you@${escapeHtml(domain)}"`;
+  return `${intro}<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
+<input type="hidden" name="return_to" value="${returnTo}">
+<div class="field">
+<label for="sso-email">Work email address</label>
+<input id="sso-email" name="email" type="email" autocomplete="email" maxlength="320"${placeholder} required>
+</div>
+<button type="submit"${outlined ? ' class="button-outline"' : ''}>Sign in with SSO</button>
+</form>`;
+}
+
 /**
  * The sign-in page an interaction shows. After a passkey sign-in the script reloads the same URL;
  * a provider, SSO or email sign-in returns to `returnTo`. A browser that cannot use the relying
- * party's passkeys here sees the other methods only (design 5.14).
+ * party's passkeys here sees the other methods only (design 5.14). A validated Web SSO hint puts
+ * the company form first, with the hinted domain as the address placeholder.
  */
 export function signInPage(choices: SignInChoices): Response {
   const returnTo = escapeHtml(choices.returnTo);
   const returnQuery = escapeHtml(new URLSearchParams({ return_to: choices.returnTo }).toString());
   const passkeyStyle = choices.email !== null || choices.sso ? ' class="button-outline"' : '';
-  const parts = [
-    `<div class="stack" data-passkey>
+  const companyForm = choices.sso
+    ? ssoForm(choices.ssoHint, returnTo, choices.email !== null)
+    : null;
+  const parts: string[] = [];
+  if (companyForm !== null && choices.ssoHint !== undefined) parts.push(companyForm);
+  parts.push(`<div class="stack" data-passkey>
 <p>Use a passkey saved for your Kilo account.</p>
 <button type="button" id="passkey-sign-in"${passkeyStyle}>Sign in with a passkey</button>
-</div>`,
-  ];
+</div>`);
   if (choices.guidedPreviousSignIn) {
     parts.push(
       `<form id="previous-sign-in" method="post" action="/signin/guided/previous"><input type="hidden" name="return_to" value="${returnTo}"><button type="submit" class="button-outline">Use previous sign-in</button></form>`
@@ -240,17 +267,7 @@ ${deviceCode}<div class="field">
 ${widget}<button type="submit">Email me a sign-in link and code</button>
 </form>`);
   }
-  if (choices.sso) {
-    const ssoStyle = choices.email !== null ? ' class="button-outline"' : '';
-    parts.push(`<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
-<input type="hidden" name="return_to" value="${returnTo}">
-<div class="field">
-<label for="sso-email">Work email address</label>
-<input id="sso-email" name="email" type="email" autocomplete="email" maxlength="320" required>
-</div>
-<button type="submit"${ssoStyle}>Sign in with SSO</button>
-</form>`);
-  }
+  if (companyForm !== null && choices.ssoHint === undefined) parts.push(companyForm);
   const otherMethods = choices.providers.length > 0 || choices.email !== null || choices.sso;
   return render(
     'Sign in to Kilo',

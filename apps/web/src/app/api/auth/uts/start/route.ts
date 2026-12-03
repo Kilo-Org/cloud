@@ -4,14 +4,24 @@ import {
   browserSessionSetup,
   isAppOriginRequest,
   isAppOriginSubmission,
+  safeReturnPath,
   startBrowserRecovery,
   startBrowserSignIn,
+  type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { signInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import { SIGNIN_BUCKET_HEADER } from '@kilocode/web-shared/lib/uts-bff/browser-signin-bucket';
+import {
+  readBrowserSignInStage,
+  signInCohort,
+} from '@kilocode/web-shared/lib/uts-bff/browser-signin-ramp';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   browserReservationIsLive,
   createBrowserBinding,
+  hasBrowserBinding,
+  hasScopedBrowserAuthority,
   isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,
@@ -19,32 +29,172 @@ import {
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
+const START_PATH = '/api/auth/uts/start';
+
+/** The one value of a query parameter; absent and repeated are both null. */
+function single(params: URLSearchParams, name: string): string | null {
+  const values = params.getAll(name);
+  return values.length === 1 ? values[0] : null;
+}
+
+/**
+ * Whether this request is a speculative fetch (a prefetch or prerender), which must never start a
+ * transaction. Next's router marks its own prefetches; the Fetch Metadata and `Purpose` headers
+ * cover the browser's own speculation.
+ */
+function isSpeculative(request: Request): boolean {
+  if (request.method === 'HEAD') return true;
+  if (request.headers.get('next-router-prefetch') === '1') return true;
+  if (request.headers.get('x-middleware-prefetch') === '1') return true;
+  const purpose = `${request.headers.get('sec-purpose') ?? ''},${request.headers.get('purpose') ?? ''}`;
+  return purpose
+    .split(',')
+    .some(value => /^\s*(?:prefetch|prerender)/i.test(value));
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** The one validated routing hint of this request, or null. Repeated names are dropped. */
+function requestedHint(params: URLSearchParams) {
+  const sso = single(params, 'sso');
+  const domain = single(params, 'domain');
+  return signInRoutingHint({
+    ...(sso === null ? {} : { sso }),
+    ...(domain === null ? {} : { domain }),
+  });
+}
+
+/**
+ * The state-free answer to an arrival the start route cannot admit: a cross-site or headerless
+ * navigation. It writes no cookie, opens no transaction and makes no issuer call; its button is a
+ * same-origin form submission, so the fresh start is admitted by `Origin` alone. Only the safe
+ * callback path and the normalized SSO hint survive into the action.
+ */
+function continuePage(setup: BrowserSessionSetup, params: URLSearchParams): Response {
+  const action = new URLSearchParams();
+  const returnTo = single(params, 'callbackPath');
+  if (returnTo !== null && safeReturnPath(returnTo) !== null) action.set('callbackPath', returnTo);
+  const hint = requestedHint(params);
+  if (hint?.sso) action.set('sso', 'true');
+  if (hint?.domain) action.set('domain', hint.domain);
+  if (single(params, 'entry') === 'internal') action.set('entry', 'internal');
+  const query = action.toString();
+  const formAction = `${setup.appOrigin}${START_PATH}${query === '' ? '' : `?${query}`}`;
+  return new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+      `<meta name="viewport" content="width=device-width,initial-scale=1">` +
+      `<meta name="robots" content="noindex">` +
+      `<title>Sign in to Kilo</title></head>` +
+      `<body><main><h1>Sign in to Kilo.</h1><p>Finish signing in from this page.</p>` +
+      `<form method="post" action="${escapeHtml(formAction)}">` +
+      `<button type="submit">Continue to Kilo</button></form></main></body></html>`,
+    {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+      },
+    }
+  );
+}
+
+async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
+  return reauth.length === 0
+    ? browserSessionResponse({ status: 404 })
+    : browserSessionResponse({
+        status: 503,
+        text: 'A new sign-in is unavailable. Your current session has not ended.',
+      });
+}
+
+/**
+ * The ramp's admission (design §4.1): a start is minted only for a browser the ramp serves, or
+ * one that already carries a browser binding/scoped authority (a recovery, reauth or mid-flow
+ * start). A 404 is today's "not selected" answer; an invalid stage answers 503 so the page and
+ * the start route disagree by retry rather than by a dead end.
+ */
+async function admissionRefusal(request: NextRequest): Promise<Response | null> {
+  const stage = await readBrowserSignInStage();
+  if (stage.kind === 'invalid') {
+    return browserSessionResponse({
+      status: 503,
+      text: 'A new sign-in is unavailable. Your current session has not ended.',
+    });
+  }
+  const params = request.nextUrl.searchParams;
+  const cookieHeader = request.headers.get('cookie');
+  const cohort = signInCohort(stage, {
+    cookieHeader,
+    bucketHeader: request.headers.get(SIGNIN_BUCKET_HEADER),
+    optIn: single(params, 'entry') === 'internal',
+  });
+  const carriesAuthority =
+    hasBrowserBinding(cookieHeader) ||
+    hasScopedBrowserAuthority(cookieHeader) ||
+    params.getAll('reauth').length > 0;
+  return cohort.kind === 'in' || carriesAuthority
+    ? null
+    : browserSessionResponse({ status: 404 });
+}
+
 /**
  * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
- * 303 to the environment's UTS authorization endpoint. 404 wherever `UTS_BROWSER_SESSIONS` does
- * not select the UTS browser sign-in (the NextAuth sign-in serves there, as before). Only a
- * navigation the app started (or a typed URL) on the origin of the registered callback may start
- * one, since the transaction cookie must come back to that callback. `callbackPath` names the app
- * page to return to; anything that is not a page path returns to `/`. No prior Web session is
- * required: UTS is the browser sign-in.
+ * 303 to the environment's UTS authorization endpoint. 404 wherever the ramp does not serve this
+ * browser (the NextAuth sign-in serves there). Only a navigation the app started (or a typed URL)
+ * on the origin of the registered callback may start one, since the transaction cookie must come
+ * back to that callback. A cross-site or headerless arrival gets a state-free Continue page and
+ * makes its fresh start as a same-origin submission. `callbackPath` names the app page to return
+ * to; anything that is not a page path returns to `/`. The SSO routing hint is validated once here
+ * and carried to UTS as context, never as authority.
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
   const setup = browserSessionSetup();
-  if (setup === null) {
-    return reauth.length === 0
-      ? browserSessionResponse({ status: 404 })
-      : browserSessionResponse({
-          status: 503,
-          text: 'A new sign-in is unavailable. Your current session has not ended.',
-        });
-  }
-  if (
-    !isAppOriginRequest(setup, request, new URL(request.url)) ||
-    !isSameOriginNavigation(request)
-  ) {
+  if (setup === null) return setupUnavailable(reauth);
+  if (!isAppOriginRequest(setup, request, new URL(request.url))) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
+  if (isSpeculative(request)) return browserSessionResponse({ status: 204 });
+  if (!isSameOriginNavigation(request)) {
+    // A reauth or recovery credential is never echoed through a cross-site page: fail closed.
+    if (reauth.length > 0) {
+      return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
+    }
+    return continuePage(setup, request.nextUrl.searchParams);
+  }
+  const refused = await admissionRefusal(request);
+  if (refused !== null) return refused;
+  return startSignIn(request, setup);
+}
+
+/** The Continue page's fresh start: a same-origin form submission, validated by `Origin`. */
+export async function POST(request: NextRequest): Promise<Response> {
+  const reauth = request.nextUrl.searchParams.getAll('reauth');
+  const setup = browserSessionSetup();
+  if (setup === null) return setupUnavailable(reauth);
+  if (!isAppOriginSubmission(setup, request)) {
+    return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
+  }
+  const refused = await admissionRefusal(request);
+  if (refused !== null) return refused;
+  return startSignIn(request, setup);
+}
+
+async function startSignIn(
+  request: NextRequest,
+  setup: BrowserSessionSetup
+): Promise<Response> {
+  const params = request.nextUrl.searchParams;
+  const reauth = params.getAll('reauth');
+  const hint = requestedHint(params) ?? undefined;
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
   let expiryCookies: readonly string[] = [];
@@ -98,11 +248,15 @@ export async function GET(request: NextRequest): Promise<Response> {
       authority !== undefined &&
       (recover ? isAppOriginSubmission(setup, request) : !browserReservationIsLive(authority))
     ) {
-      const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
+      const returnTo = params.getAll('callbackPath');
       const pending =
         reauth.length === 0
-          ? startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null)
-          : await startBrowserRecovery(setup, returnTo.length === 1 ? returnTo[0] : null);
+          ? startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null, hint)
+          : await startBrowserRecovery(
+              setup,
+              returnTo.length === 1 ? returnTo[0] : null,
+              hint
+            );
       if (pending === null) {
         return browserSessionResponse({
           status: 503,

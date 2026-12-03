@@ -9,6 +9,7 @@ import {
   resourceOriginOf,
   UTS_ENDPOINTS,
   UTS_MAX_TOKENS_PER_CALL,
+  type UtsEnvironment,
   UtsEnvironmentSchema,
 } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -20,6 +21,9 @@ if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_sc
 export const MOBILE_UTS_REDIRECT = client.redirect.uri;
 export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
 export const ORGANIZATIONS_SCOPE = 'kilo-api:organizations.read';
+export const DELIVERY_SCOPE = 'kilo-api:delivery.manage';
+export const AGENT_HISTORY_SCOPE = 'kilo-api:cloud-agent.sessions.read';
+export const SESSION_HISTORY_HYDRATE_SCOPE = 'kilo-api:cloud-agent.session-history.hydrate';
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
@@ -31,6 +35,9 @@ export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
 export const MOBILE_SCOPES: readonly string[] = [
   KILO_API_PROFILE_READ_SCOPE,
   ORGANIZATIONS_SCOPE,
+  DELIVERY_SCOPE,
+  AGENT_HISTORY_SCOPE,
+  SESSION_HISTORY_HYDRATE_SCOPE,
   EVENT_SCOPE,
   GATEWAY_SCOPE,
   SESSION_SYNC_SCOPE,
@@ -55,12 +62,20 @@ function scopesNameIssuerServices(): boolean {
   });
 }
 
-export function mobileUtsConfig() {
-  const environment = UtsEnvironmentSchema.options.find(
+function mobileUtsEnvironment() {
+  return UtsEnvironmentSchema.options.find(
     candidate =>
       (__DEV__ || candidate !== 'development') &&
       resourceOriginOf(candidate, KILO_API_AUDIENCE) === WEB_BASE_URL
   );
+}
+
+export function mobileUtsRecordKey(environment: UtsEnvironment): string {
+  return `mobile.uts.credentials.v1.${environment}`;
+}
+
+export function mobileUtsConfig() {
+  const environment = mobileUtsEnvironment();
   if (
     !environment ||
     !scopesNameIssuerServices() ||
@@ -76,5 +91,9 @@ export function mobileUtsConfig() {
       __DEV__ &&
       environment === 'development' &&
       process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED === 'true',
+    localAndroidAttestation:
+      __DEV__ &&
+      environment === 'development' &&
+      process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_ANDROID_ATTESTATION === 'true',
   };
 }

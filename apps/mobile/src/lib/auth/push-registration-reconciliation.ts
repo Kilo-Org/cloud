@@ -4,9 +4,11 @@ import * as Application from 'expo-application';
 import * as Notifications from 'expo-notifications';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { registerPushAtEpoch } from './push-registration-queue';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
+  hasPendingPushUnregister,
 } from '@/lib/auth/logout-reconciliation';
 import { getResolvedLanguage } from '@/lib/hooks/use-language-preference';
 import {
@@ -40,6 +42,7 @@ const MIN_ATTEMPT_SPACING_MS = 60_000;
 let attemptInFlight: Promise<PushRegistrationOutcome> | null = null;
 let lastAttemptAtMs = 0;
 let lastAttemptUserId: string | null = null;
+let lastAttemptEpoch: number | undefined = undefined;
 // The locale the last attempt ran with. It only ever BYPASSES the spacing
 // skip, so a stale value cannot suppress a registration. Whether the server
 // row actually holds the current locale is decided by the row itself, not by
@@ -53,13 +56,16 @@ export type PushRegistrationOutcome =
   | { kind: 'lookup-failed' }
   | { kind: 'already-registered' }
   | { kind: 'registered' }
-  | { kind: 'register-failed' };
+  | { kind: 'register-failed' }
+  /** A managed account's logout record still owes its push unregister. */
+  | { kind: 'cleanup-pending' };
 
 /** Test-only: clears the single-flight and spacing state between tests. */
 export function resetPushRegistrationReconciliationForTests(): void {
   attemptInFlight = null;
   lastAttemptAtMs = 0;
   lastAttemptUserId = null;
+  lastAttemptEpoch = undefined;
   lastAttemptLocale = null;
 }
 
@@ -72,6 +78,7 @@ export function resetPushRegistrationReconciliationForTests(): void {
 export async function attemptPushRegistrationReconciliation(
   userId: string
 ): Promise<PushRegistrationOutcome> {
+  const epoch = currentAuthEpoch();
   // Order against logout cleanup for real: `unregisterPushToken` deletes the
   // current user's row for a token, so a same-user re-login could otherwise
   // delete the row this function just wrote. Trigger the logout attempt (which
@@ -81,32 +88,39 @@ export async function attemptPushRegistrationReconciliation(
   // nothing is pending.
   void attemptLogoutReconciliation(userId);
   await awaitLogoutReconciliationSettled();
+  // The record's owned lookup must observe the row it meant, never one this
+  // registration wrote, so registration waits until the record is converted.
+  if (await hasPendingPushUnregister(userId)) {
+    return { kind: 'cleanup-pending' };
+  }
 
   const locale = getResolvedLanguage();
   const localeChanged = lastAttemptLocale !== locale;
 
   if (attemptInFlight) {
-    if (lastAttemptUserId === userId) {
+    if (lastAttemptUserId === userId && lastAttemptEpoch === epoch) {
       return { kind: 'in-flight' };
     }
-    // The in-flight attempt belongs to a different user: the app switched
-    // accounts mid-attempt. Await it so the previous user's attempt settles,
-    // then fall through to run this user's attempt. The spacing check below
-    // keys on `lastAttemptUserId === userId`, so a different user is never
-    // spacing-skipped.
+    // A different account/session owns the pending attempt. Let it settle
+    // before registering, even for the same user after a sign-out/reconnect.
     await attemptInFlight;
+  }
+  if (!isCurrentAuthEpoch(epoch)) {
+    return { kind: 'register-failed' };
   }
   const now = Date.now();
   if (
     now - lastAttemptAtMs < MIN_ATTEMPT_SPACING_MS &&
     lastAttemptUserId === userId &&
+    lastAttemptEpoch === epoch &&
     !localeChanged
   ) {
     return { kind: 'spacing-skipped' };
   }
   lastAttemptAtMs = now;
   lastAttemptUserId = userId;
-  attemptInFlight = runReconciliation(locale);
+  lastAttemptEpoch = epoch;
+  attemptInFlight = runReconciliation(locale, epoch);
   try {
     return await attemptInFlight;
   } finally {
@@ -114,9 +128,7 @@ export async function attemptPushRegistrationReconciliation(
   }
 }
 
-async function runReconciliation(locale: string): Promise<PushRegistrationOutcome> {
-  const epoch = currentAuthEpoch();
-
+async function runReconciliation(locale: string, epoch: number): Promise<PushRegistrationOutcome> {
   const deviceOutcome = await getDevicePushTokenOutcome();
   if (deviceOutcome.kind === 'none') {
     // The permission is not granted: reconciliation never asks for a
@@ -166,11 +178,13 @@ async function runReconciliation(locale: string): Promise<PushRegistrationOutcom
   }
 
   try {
-    await trpcClient.user.registerPushToken.mutate({
-      token,
-      platform: getPlatform(),
-      appVersion: appVersion ?? undefined,
-      locale,
+    await registerPushAtEpoch(epoch, token, async () => {
+      await trpcClient.user.registerPushToken.mutate({
+        token,
+        platform: getPlatform(),
+        appVersion: appVersion ?? undefined,
+        locale,
+      });
     });
   } catch {
     return { kind: 'register-failed' };

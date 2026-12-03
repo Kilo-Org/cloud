@@ -1,4 +1,5 @@
 import { captureException } from '@sentry/nextjs';
+import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import type { CustomRouterDefinition } from '@kilocode/auto-routing-contracts';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
@@ -51,13 +52,15 @@ export async function organizationMemberCatalog(params: {
   kiloUserId: string;
   countryCode: string | null;
   endpoint: string;
+  audience?: OrganizationModelAudience;
   fromDb?: typeof readDb;
   requireCustomRouterLookup?: boolean;
 }): Promise<OpenRouterModelsResponse> {
+  const audience = params.audience ?? 'member';
   const result = await getAvailableModelsForOrganization(
     params.organizationId,
     { type: 'member', kiloUserId: params.kiloUserId },
-    'member',
+    audience,
     { fromDb: params.fromDb ?? readDb, countryCode: params.countryCode }
   );
   const [models, customRouters] = await Promise.all([
@@ -69,7 +72,13 @@ export async function organizationMemberCatalog(params: {
       ...(params.requireCustomRouterLookup && { requireLookup: true }),
     }),
   ]);
-  return { ...result, data: addCustomRouterModels(models, customRouters) };
+  const routable =
+    audience === 'shared_services'
+      ? customRouters.filter(
+          router => router.ownerType === 'org' && router.ownerId === params.organizationId
+        )
+      : customRouters;
+  return { ...result, data: addCustomRouterModels(models, routable) };
 }
 
 /**

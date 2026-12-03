@@ -99,6 +99,8 @@ export const KILO_API_UTS_SCOPES = {
   hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
   /** The mobile app's personal Cloud Agent history reads: session lists and transcripts. */
   cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
+  /** The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject. */
+  cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
   /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
   cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
 } as const;

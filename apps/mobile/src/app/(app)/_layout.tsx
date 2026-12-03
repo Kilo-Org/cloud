@@ -3,7 +3,7 @@ import { appScreenLayout } from '@/components/app-screen-layout';
 import { useEffect, useRef } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 
-import { UserWebConnectionProvider } from '@/components/agents/user-web-connection-provider';
+import { MobileSessionShell } from '@/components/managed-session-shell';
 import { EventServiceProvider } from '@/components/event-service-provider';
 import { PickerLaunchRestoreMount } from '@/components/agents/picker-launch-restore-mount';
 import { BriefingSyncMount } from '@/components/agent-briefing/briefing-sync-mount';
@@ -15,7 +15,6 @@ import { ActiveSessionsLiveSyncMount } from '@/lib/active-sessions-live-sync-mou
 import { StorePurchaseRecoveryMount } from '@/lib/iap/store-purchase-recovery-mount';
 import { ArtifactMirrorSyncMount } from '@/lib/artifacts/artifact-mirror-sync-mount';
 import { attemptLogoutReconciliation } from '@/lib/auth/logout-reconciliation';
-import { GlanceablePublisherMount } from '@/lib/glanceable/mount';
 import { useGlanceableOrgFence } from '@/lib/glanceable/org-fence';
 import {
   attemptPushRegistrationReconciliation,
@@ -160,11 +159,10 @@ export default function AppLayout() {
   useGlanceableOrgFence();
 
   return (
-    <UserWebConnectionProvider>
+    <MobileSessionShell onlineMounts={<ForegroundReconciliationMount />}>
       <ActiveSessionsLiveSyncMount />
       <ArtifactMirrorSyncMount />
       <SystemSearchIndexMount />
-      <GlanceablePublisherMount />
       <LauncherSurfacesMount />
       <CachePersistenceMount />
       <LeaveSettleMount />
@@ -312,6 +310,6 @@ export default function AppLayout() {
           </Stack>
         </TabBarLabelContext>
       </EventServiceProvider>
-    </UserWebConnectionProvider>
+    </MobileSessionShell>
   );
 }

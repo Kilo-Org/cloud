@@ -217,11 +217,8 @@ enum HomeWidgetRefreshStore {
           config["uts"] = stored
         }
       } else {
-        // A build still on legacy auth configures the legacy bearer; a payload without one is
-        // not a widget credential.
-        guard let token = config["token"] as? String, !token.isEmpty else {
-          throw HomeWidgetUts.Failure.refused
-        }
+        // No UTS child grant: a legacy payload is not a widget credential.
+        throw HomeWidgetUts.Failure.refused
       }
       if previous?["scopeKey"] as? String != config["scopeKey"] as? String ||
          previous?["accountEpoch"] as? Int != config["accountEpoch"] as? Int {
@@ -368,8 +365,8 @@ enum HomeWidgetRefreshStore {
   }
 
   static func widgetToken(_ config: [String: Any], _ generation: String) async throws -> String? {
-    // A build still on legacy auth uses its configured bearer; a UTS build uses only the child.
-    guard let grant = HomeWidgetUts.grant(config) else { return config["token"] as? String }
+    // No UTS child means no credential: a stored legacy bearer is never sent.
+    guard let grant = HomeWidgetUts.grant(config) else { return nil }
     guard let id = grant["key"] as? String, let target = HomeWidgetUts.Target(key: id),
           config["endpoint"] as? String == target.web + "/api/mobile/widgets" else { return nil }
     if let expiry = grant["accessExpiresAt"] as? Double, expiry > HomeWidgetUts.now + HomeWidgetUts.renewalMargin {

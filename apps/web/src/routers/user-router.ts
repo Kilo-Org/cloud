@@ -2492,6 +2492,10 @@ export const userRouter = createTRPCRouter({
           supersededTokens = superseded.map(row => row.token);
         }
 
+        // A legacy bearer keeps reassigning another account's row to the caller
+        // until legacy retires. A UTS delivery grant never crosses accounts: the
+        // device releases the token with the old account's grant first.
+        // The guard above covers this registration too.
         const registered = await tx
           .insert(user_activity_tokens)
           .values({

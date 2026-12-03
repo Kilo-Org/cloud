@@ -1,9 +1,11 @@
 /* eslint-disable max-lines -- one harness holds the reconciliation single-flight, spacing, epoch, and switch-mid-attempt suites */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('expo-secure-store', () => ({ setItemAsync: vi.fn().mockResolvedValue(undefined) }));
 const logoutMock = vi.hoisted(() => ({
   attemptLogoutReconciliation: vi.fn(),
   awaitLogoutReconciliationSettled: vi.fn(),
+  hasPendingPushUnregister: vi.fn(),
 }));
 
 const notificationsMock = vi.hoisted(() => ({
@@ -80,6 +82,7 @@ describe('attemptPushRegistrationReconciliation', () => {
     resetPushRegistrationReconciliationForTests();
     logoutMock.attemptLogoutReconciliation.mockResolvedValue({ kind: 'no-tombstone' });
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
+    logoutMock.hasPendingPushUnregister.mockResolvedValue(false);
     notificationsMock.getPlatform.mockReturnValue('ios');
     languageMock.getResolvedLanguage.mockReturnValue('en');
     appMetadataMock.nativeApplicationVersion = '1.0.4';
@@ -97,6 +100,20 @@ describe('attemptPushRegistrationReconciliation', () => {
 
     expect(outcome).toEqual({ kind: 'no-permission' });
     expect(trpcMock.getMyPushTokens.query).not.toHaveBeenCalled();
+    expect(trpcMock.registerPushToken.mutate).not.toHaveBeenCalled();
+  });
+
+  it('registers nothing while the account still owes a logout push unregister', async () => {
+    logoutMock.hasPendingPushUnregister.mockResolvedValue(true);
+    notificationsMock.getDevicePushTokenOutcome.mockResolvedValue({
+      kind: 'token',
+      token: 'push-1',
+    });
+
+    const outcome = await attemptPushRegistrationReconciliation('u1');
+
+    expect(outcome).toEqual({ kind: 'cleanup-pending' });
+    expect(logoutMock.hasPendingPushUnregister).toHaveBeenCalledWith('u1');
     expect(trpcMock.registerPushToken.mutate).not.toHaveBeenCalled();
   });
 

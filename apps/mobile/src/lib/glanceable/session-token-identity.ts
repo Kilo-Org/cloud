@@ -206,6 +206,18 @@ function nextIdentity(
   };
 }
 
+const SCOPE_IDENTITY_PREFIX = 'scope:';
+
+/** The identity of a scope's own activity token (the aggregate card), recorded beside the sessions'. */
+export function scopeIdentityKey(kind: string): string {
+  return `${SCOPE_IDENTITY_PREFIX}${kind}`;
+}
+
+/** True for a scope's own identity: no followed session owns it. */
+export function isScopeIdentity(key: string): boolean {
+  return key.startsWith(SCOPE_IDENTITY_PREFIX);
+}
+
 /** Record the token an upsert for this session is about to write. Memory answers first; the store is mirrored. */
 export function rememberSessionTokenIdentity(
   sessionId: string,

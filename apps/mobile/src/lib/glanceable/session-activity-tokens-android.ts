@@ -1,4 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { currentDeliveryOwner, type DeliveryOwner } from '@/lib/auth/delivery-versions';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -8,11 +9,13 @@ import { trpcClient } from '@/lib/trpc';
 
 import {
   forgetSessionTokenIdentity,
+  isScopeIdentity,
+  readSessionTokenIdentitiesForScope,
   readSessionTokenIdentity,
   rememberSessionTokenIdentity,
 } from './session-token-identity';
-import { enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
+import { activityUpsertsPaused, enqueueTokenMutation } from './token-mutation-queue';
+import { deleteActivityTokens } from './unregister-session';
 
 /**
  * The push-token rows of the followed sessions on Android
@@ -151,6 +154,7 @@ async function attemptRegistration(scope: PendingRegistration): Promise<boolean>
     // An unfollow queued its delete after this attempt started: registering now
     // would bring the row back.
     if (
+      activityUpsertsPaused(scope.authEpoch) ||
       !isCurrent(scope) ||
       pending.get(scope.sessionId) !== scope ||
       tokensBySession.get(scope.sessionId) === token
@@ -252,29 +256,28 @@ export function isAndroidSessionTokenPending(sessionId: string): boolean {
 /**
  * Delete one session's rows for this device, unless a later call superseded the
  * release that asked for it: a re-follow made meanwhile holds the row, and its
- * upsert may already have run ahead of this delete in the FIFO. Answers the
- * tokens this delete did not remove, which are the ones still naming a row.
+ * upsert may already have run ahead of this delete in the FIFO. The delete runs
+ * as the owner and in the auth epoch the release captured when it was made.
+ * Answers the tokens this delete did not remove, which are the ones still
+ * naming a row.
  */
 async function deleteSessionRow(
   sessionId: string,
   tokens: readonly string[],
-  generation: number
+  release: { generation: number; authEpoch: number; owner: DeliveryOwner | null }
 ): Promise<readonly string[]> {
   let remaining: readonly string[] = tokens;
   await enqueueTokenMutation(async () => {
-    if (generations.get(sessionId) !== generation) {
+    if (
+      generations.get(sessionId) !== release.generation ||
+      !isCurrentAuthEpoch(release.authEpoch)
+    ) {
       return;
     }
-    const authToken = await readUnregisterAuthToken();
-    if (authToken === null) {
-      return;
-    }
-    remaining = await deleteActivityTokens(
-      [...tokens],
-      authToken,
-      [androidSessionActivityTokens],
-      sessionId
-    );
+    remaining = await deleteActivityTokens(tokens, [androidSessionActivityTokens], {
+      owner: release.owner,
+      sessionId,
+    });
   });
   return remaining;
 }
@@ -294,8 +297,17 @@ function isToken(value: string | null | undefined): value is string {
  * delete naming a token with no row reports success while the row survives.
  * Only a process with no identity for the session falls back to the token it
  * reads now, exactly as before.
+ *
+ * The owner and auth epoch are captured when the release is made, before any
+ * read: an account that signs in meanwhile never deletes with its credential.
+ * A release that cannot delete keeps the session's identity, which
+ * `retryUnfollowedSessionReleases` retries.
  */
-export async function releaseAndroidSessionToken(sessionId: string): Promise<void> {
+export async function releaseAndroidSessionToken(
+  sessionId: string,
+  owner: DeliveryOwner | null = currentDeliveryOwner()
+): Promise<void> {
+  const authEpoch = currentAuthEpoch();
   const generation = nextGeneration(sessionId);
   releasesInFlight.set(sessionId, (releasesInFlight.get(sessionId) ?? 0) + 1);
   pending.delete(sessionId);
@@ -314,7 +326,11 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
     // token it reads now; a recorded token names the row that exists.
     const candidates = tokens.length > 0 ? tokens : [await readNow].filter(token => isToken(token));
     if (candidates.length > 0) {
-      const remaining = await deleteSessionRow(sessionId, candidates, generation);
+      const remaining = await deleteSessionRow(sessionId, candidates, {
+        generation,
+        authEpoch,
+        owner,
+      });
       /* A re-follow during the delete owns the session now: its identity is not
          the one this release meant to retire, so it stays recorded. */
       if (
@@ -333,6 +349,50 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
       releasesInFlight.delete(sessionId);
     }
     pruneGeneration(sessionId);
+  }
+}
+
+/**
+ * Retry every release an earlier run could not finish for this account and
+ * organization: a session whose identity is still recorded while nothing
+ * follows it. A release that could not authorize (a cold task whose stored
+ * grant could not be loaded) leaves exactly that identity behind. The owner is
+ * captured once, before any read, and every release runs as it, so an account
+ * that signs in meanwhile never retires with its credential. Never rejects: an
+ * unreadable identity store keeps every record for the next pass.
+ */
+export async function retryUnfollowedSessionReleases(
+  scope: { userId: string; organizationId: string | null },
+  isFollowed: (sessionId: string) => boolean
+): Promise<void> {
+  const owner = currentDeliveryOwner();
+  if (owner?.userId !== scope.userId) {
+    return;
+  }
+  try {
+    const recorded = await readSessionTokenIdentitiesForScope({ userId: scope.userId });
+    await Promise.all(
+      recorded.map(async ({ sessionId }) => {
+        if (isScopeIdentity(sessionId)) {
+          return;
+        }
+        const identity = await readSessionTokenIdentity(sessionId, scope);
+        // A follow made meanwhile owns its session; only an unfollowed one is released.
+        if (identity !== null && !isFollowed(sessionId) && !pending.has(sessionId)) {
+          await releaseAndroidSessionToken(sessionId, owner);
+        }
+      })
+    );
+  } catch {
+    // Every identity a release did not retire stays recorded.
+  }
+}
+
+export function forgetRetiredAndroidActivityTokens(retired: ReadonlySet<string>): void {
+  for (const [sessionId, token] of tokensBySession) {
+    if (retired.has(token)) {
+      tokensBySession.delete(sessionId);
+    }
   }
 }
 

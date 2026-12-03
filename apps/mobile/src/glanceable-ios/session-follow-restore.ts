@@ -16,15 +16,13 @@ import {
 } from './session-follow';
 
 /**
- * What a launch or foreground restore knows about the stored account: the scope
- * it read, a keychain that answered with no account, or a keychain that could
- * not answer at all. Only the first keeps a card, and only the last leaves the
- * cards as they are (`session-stored-context.ts` reads the same three states on
- * Android).
+ * The confirmed account and organization, a confirmed sign-out, or a scope
+ * that cannot be resolved yet. A legacy reconnect marker is not an account
+ * or a sign-out. It leaves the cards untouched until managed sign-in succeeds.
  */
 export type SessionRestoreScope =
-  | { kind: 'account'; ctx: SessionFollowContext }
-  | { kind: 'signedOut' }
+  | { kind: 'account'; ctx: SessionFollowContext; isCurrent?: () => boolean }
+  | { kind: 'signedOut'; isCurrent?: () => boolean }
   | { kind: 'unreadable' };
 
 /**
@@ -86,10 +84,13 @@ export async function restoreFollowedSessionCards(
   // write after this snapshot, so the prune below keeps it, while a restore
   // from a surface it read before the snapshot cannot resurrect a record.
   const records = await cardScopes.readSessionCardScopes();
-  const stored = await readScope();
-  if (stored.kind === 'unreadable') {
-    // A keychain that cannot answer says nothing about the stored account, so
-    // it may not cost a card: the next foreground reads it again.
+  let stored = await readScope();
+  while (stored.kind === 'account' && stored.isCurrent?.() === false) {
+    // eslint-disable-next-line no-await-in-loop -- an organization choice superseded this read
+    stored = await readScope();
+  }
+  if (stored.kind === 'unreadable' || stored.isCurrent?.() === false) {
+    // An unresolved or superseded read proves nothing about a card's owner.
     return;
   }
   if (stored.kind === 'signedOut') {

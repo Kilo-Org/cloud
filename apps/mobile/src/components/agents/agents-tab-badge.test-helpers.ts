@@ -14,6 +14,7 @@ const organization = vi.hoisted(() => ({
   isLoaded: true,
 }));
 
+const tabsAuth = vi.hoisted(() => ({ utsUserId: undefined as string | undefined }));
 const fetchSessions = vi.hoisted(() => vi.fn<() => Promise<{ sessions: ActiveSession[] }>>());
 const attentionKv = vi.hoisted(() => ({
   getItem: vi.fn<() => Promise<string | null>>().mockResolvedValue(null),
@@ -26,7 +27,7 @@ const segments = vi.hoisted(() => ({
   current: ['(app)', '(tabs)', '(0_home)'] as readonly string[],
 }));
 
-export { attentionKv, fetchSessions, organization, routerNavigate, segments };
+export { attentionKv, fetchSessions, organization, routerNavigate, segments, tabsAuth };
 
 vi.mock('@/lib/persist/encrypted-kv', () => attentionKv);
 vi.mock('@/lib/trpc', () => {
@@ -48,6 +49,21 @@ vi.mock('@/lib/active-sessions-live-sync', () => ({
   refreshActiveSessionsNow: vi.fn().mockResolvedValue(false),
 }));
 vi.mock('expo-router', () => ({
+  Stack: Object.assign(
+    ({
+      screenLayout,
+    }: {
+      screenLayout: (scene: {
+        route: { name: string };
+        children: React.ReactElement;
+      }) => React.ReactElement;
+    }) =>
+      screenLayout({
+        route: { name: '(tabs)' },
+        children: createElement(TabsLayout),
+      }),
+    { Screen: () => null }
+  ),
   Tabs: Object.assign((props: { children: ReactNode }) => createElement('Tabs', props), {
     Screen: 'TabScreen',
   }),
@@ -194,9 +210,13 @@ vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }
 vi.mock('@/components/centered-state-surface', () => ({
   StateSurfaceInsets: 'StateSurfaceInsets',
 }));
+vi.mock('@/components/app-screen-layout', () => ({
+  appScreenLayout: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
-    token: 'account',
+    token: tabsAuth.utsUserId === undefined ? 'account' : undefined,
+    utsUserId: tabsAuth.utsUserId,
     isLoading: false,
     isSigningOut: false,
     authEpoch: currentAuthEpoch(),

@@ -201,14 +201,29 @@ vi.mock('@/glanceable-ios/session-live-activity', () => ({
 vi.mock('@/glanceable-ios/active-agents-widget', () => ({
   ActiveAgentsWidget: { updateSnapshot: vi.fn(), updateTimeline: vi.fn() },
 }));
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: {
-    user: {
-      registerActivityToken: { mutate: mocks.registerActivityToken },
-      unregisterActivityToken: { mutate: mocks.unregisterActivityToken },
+vi.mock('@/lib/trpc', async () => {
+  const { versionedDeliveryWire } =
+    await import('./glanceable/versioned-delivery-wire.test-helpers');
+  return {
+    trpcClient: {
+      user: {
+        registerActivityToken: { mutate: mocks.registerActivityToken },
+        ...versionedDeliveryWire(mocks.unregisterActivityToken),
+      },
+      activeSessions: { list: { query: mocks.activeSessionsList } },
     },
-    activeSessions: { list: { query: mocks.activeSessionsList } },
+  };
+});
+vi.mock('@/lib/auth/uts-stored-grant-owner', () => ({
+  // A cold process owns the stored grant's account, at the epoch of the module it loaded.
+  loadStoredGrantOwner: async () => {
+    const epochs = await import('@/lib/auth/auth-epoch');
+    return { userId: 'u1', epoch: epochs.currentAuthEpoch() };
   },
+}));
+vi.mock('@/lib/auth/delivery-journal', () => ({
+  journalDeliveryVersions: () => Promise.resolve(),
+  settleDeliveryVersions: () => Promise.resolve(),
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: {} }));
 vi.mock('@/lib/active-sessions-live-sync', () => ({
@@ -2414,7 +2429,10 @@ describe('a headless session_live_update push', () => {
 
     await deliver('session-9');
 
-    expect(sessionPush.releaseAndroidSessionToken).toHaveBeenCalledExactlyOnceWith('session-9');
+    expect(sessionPush.releaseAndroidSessionToken).toHaveBeenCalledExactlyOnceWith(
+      'session-9',
+      expect.anything()
+    );
   });
 
   it('awaits the end release without starting a second release that supersedes it', async () => {
@@ -3282,7 +3300,7 @@ describe('cold iOS background delivery', () => {
     expect(JSON.parse(native.props ?? '{}')).toMatchObject({ status: 'signed_out', running: 0 });
   });
 
-  it('tombstones only the failed cold idle token after native discovery disappears', async () => {
+  it('journals only the failed cold idle token after native discovery disappears', async () => {
     native.token = 'failed-activity-token';
     rows.set(native.token, { kind: 'ios_activity', organizationId: 'org-9' });
     mocks.unregisterActivityToken.mockRejectedValueOnce(new Error('network unavailable'));
@@ -3295,21 +3313,8 @@ describe('cold iOS background delivery', () => {
 
     expect(native.exists).toBe(false);
     expect(rows.has('scope-token')).toBe(true);
+    // The failed retire's exact version is journaled; no token tombstone is written.
     expect(rows.has('failed-activity-token')).toBe(true);
-    expect(await background.cleanup.readLogoutCleanupRecords()).toMatchObject([
-      {
-        userId: null,
-        pushTokens: [],
-        pushLookupPending: false,
-        needsActivityUnregister: true,
-        activityTokens: ['failed-activity-token'],
-      },
-    ]);
-    const { attemptLogoutReconciliation } = await import('@/lib/auth/logout-reconciliation');
-    await attemptLogoutReconciliation('u1');
-    expect(rows).toEqual(
-      new Map([['scope-token', { kind: 'ios_push_to_start', organizationId: 'org-9' }]])
-    );
     expect(await background.cleanup.readLogoutCleanupRecords()).toEqual([]);
   });
 });

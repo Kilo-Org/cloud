@@ -1,15 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchCloudAgentStreamTicket, StreamTicketHttpError } from './cloud-agent-stream-ticket';
+import {
+  fetchCloudAgentStreamTicket,
+  fetchPersonalAgentHistoryStreamTicket,
+  StreamTicketHttpError,
+} from './cloud-agent-stream-ticket';
+import { bumpAuthEpoch, currentAuthEpoch } from './auth/auth-epoch';
 
 const getAuthTokenForRequestMock = vi.hoisted(() => vi.fn());
 const fetchMock = vi.hoisted(() => vi.fn());
+const accessTokenMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: accessTokenMock }));
 
 vi.mock('@/lib/auth/token-owner', () => ({
   getAuthTokenForRequest: getAuthTokenForRequestMock,
 }));
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.test',
+  WEB_BASE_URL: 'http://localhost:3000',
 }));
 
 function okResponse(body: unknown): { ok: boolean; json: () => Promise<unknown> } {
@@ -69,6 +77,40 @@ describe('fetchCloudAgentStreamTicket', () => {
 
     const init = fetchMock.mock.calls[0]?.[1] as { body: string };
     expect(JSON.parse(init.body)).toEqual({ cloudAgentSessionId: 'agent-1' });
+  });
+
+  it('gets a personal history ticket with the exact Web scope and never the generic token', async () => {
+    accessTokenMock.mockResolvedValueOnce('history-token');
+    fetchMock.mockResolvedValue(okResponse({ ticket: 'history-ticket', expiresAt: 123 }));
+
+    const epoch = currentAuthEpoch();
+    await expect(fetchPersonalAgentHistoryStreamTicket('agent-1', epoch)).resolves.toEqual({
+      ticket: 'history-ticket',
+      expiresAt: 123,
+    });
+    expect(accessTokenMock).toHaveBeenCalledWith(
+      'kilo-api:cloud-agent.sessions.read',
+      'http://localhost:3000',
+      epoch
+    );
+    expect(getAuthTokenForRequestMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:3000/api/cloud-agent-next/sessions/stream-ticket',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer history-token' }),
+        body: JSON.stringify({ cloudAgentSessionId: 'agent-1' }),
+        credentials: 'omit',
+        redirect: 'error',
+      })
+    );
+
+    fetchMock.mockClear();
+    accessTokenMock.mockImplementationOnce(async () => {
+      bumpAuthEpoch();
+      return 'retired-token';
+    });
+    await expect(fetchPersonalAgentHistoryStreamTicket('agent-1', epoch)).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('throws the server error message when the response is not ok', async () => {

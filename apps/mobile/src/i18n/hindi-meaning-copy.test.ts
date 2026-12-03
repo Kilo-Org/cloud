@@ -53,12 +53,6 @@ describe('Hindi wording that changes the meaning', () => {
     expect(play.endsWith('फिर से कोशिश करें।')).toBe(true);
   });
 
-  it('offers the alternative sign-in methods when a passkey fails', () => {
-    expect(i18n.t('login.passkeyFailed')).toBe(
-      'पासकी से साइन इन नहीं हो सका। इसके बजाय Apple, Google या अपने ईमेल से साइन इन करें।'
-    );
-  });
-
   it('uses one term for a paid seat at every count', () => {
     expect(i18n.t('organization.kiloPass.paidSeat', { count: 1, displayCount: '1' })).toBe(
       '1 खरीदी गई सीट'

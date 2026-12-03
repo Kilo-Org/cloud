@@ -1,4 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { backgroundDeliveryOwner } from '@/lib/auth/delivery-versions';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -8,8 +9,8 @@ import { getSessionLiveActivity } from '@/glanceable-ios/session-live-activity';
 import { trpcClient } from '@/lib/trpc';
 
 import { getGlanceableDelivery, type GlanceableActivity } from './sink-registry';
-import { enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
+import { activityUpsertsPaused, enqueueTokenMutation } from './token-mutation-queue';
+import { deleteActivityTokens } from './unregister-session';
 
 /**
  * The push tokens of the followed session cards (`ios_session_activity`,
@@ -58,7 +59,11 @@ async function registerToken(
   registration: Registration,
   token: string
 ): Promise<void> {
-  if (!isCurrent(activityId, registration) || token.length === 0) {
+  if (
+    !isCurrent(activityId, registration) ||
+    activityUpsertsPaused(registration.authEpoch) ||
+    token.length === 0
+  ) {
     return;
   }
   registration.token = token;
@@ -78,6 +83,7 @@ async function registerToken(
     // The callback returns the token this upsert replaced, if any.
     const rotatedFrom = await enqueueTokenMutation(async (): Promise<string | null> => {
       if (
+        activityUpsertsPaused(registration.authEpoch) ||
         !isCurrent(activityId, registration) ||
         registration.token !== token ||
         registration.registeredToken === token
@@ -253,6 +259,9 @@ export async function collectSessionScopeTokens(): Promise<void> {
 export async function unregisterSessionActivityToken(
   activityToken?: Promise<string | null>
 ): Promise<{ ok: boolean; tokens: string[] }> {
+  const authEpoch = currentAuthEpoch();
+  // The account this end retires for, captured before the native token read.
+  const ownerRead = backgroundDeliveryOwner();
   const result = await enqueueTokenMutation(async () => {
     let token: string | null = null;
     try {
@@ -260,15 +269,12 @@ export async function unregisterSessionActivityToken(
     } catch {
       // No token to delete.
     }
-    if (token === null) {
+    if (token === null || !isCurrentAuthEpoch(authEpoch)) {
       return { ok: true, tokens: [] };
     }
     sessionActivityTokens.add(token);
-    const authToken = await readUnregisterAuthToken();
-    if (authToken === null) {
-      return { ok: false, tokens: [token] };
-    }
-    const failed = await deleteActivityTokens([token], authToken, [sessionActivityTokens]);
+    const owner = await ownerRead;
+    const failed = await deleteActivityTokens([token], [sessionActivityTokens], { owner });
     return { ok: failed.length === 0, tokens: failed };
   });
   return result;

@@ -41,13 +41,20 @@ vi.mock('@/lib/auth/logout-cleanup', () => ({
     await getGlanceableDelivery().unregisterTokens(lifetime, activityToken);
   },
 }));
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: {
-    user: {
-      registerActivityToken: trpcMock.registerActivityToken,
-      unregisterActivityToken: trpcMock.unregisterActivityToken,
+vi.mock('@/lib/trpc', async () => {
+  const { versionedDeliveryWire } = await import('./versioned-delivery-wire.test-helpers');
+  return {
+    trpcClient: {
+      user: {
+        registerActivityToken: trpcMock.registerActivityToken,
+        ...versionedDeliveryWire(trpcMock.unregisterActivityToken.mutate, () => ['session-1']),
+      },
     },
-  },
+  };
+});
+vi.mock('@/lib/auth/delivery-journal', () => ({
+  journalDeliveryVersions: () => Promise.resolve(),
+  settleDeliveryVersions: () => Promise.resolve(),
 }));
 vi.mock('expo-widgets', () => ({
   addPushToStartTokenListener: (
@@ -66,17 +73,21 @@ vi.mock('@/glanceable-ios/active-agents-live-activity', () => ({
 vi.mock('@/glanceable-ios/session-live-activity', () => ({
   getSessionLiveActivity: () => ({ getInstances: () => sessionCardsMock.instances }),
 }));
+vi.mock('@/glanceable-ios/session-follow-restore', () => ({
+  restoreFollowedSessionCards: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('react-native', () => ({
   Platform: platformMock,
 }));
-// The unregister session gate reads the token owner, whose cold path imports the native store.
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn().mockResolvedValue(null),
   setItemAsync: vi.fn(),
   deleteItemAsync: vi.fn(),
 }));
 
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { restoreFollowedSessionCards } from '@/glanceable-ios/session-follow-restore';
+import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { setActiveToken, setSignOutTeardownActive } from '@/lib/auth/token-owner';
 
 import {
@@ -91,6 +102,7 @@ import {
 } from './live-activity-switch';
 import { GlanceablePublisher } from './publisher';
 import { getGlanceableDelivery } from './sink-registry';
+import { _setScopeStoreForTests, recordOrganizationForReconnect } from './scope';
 // Import side effect: registers the real delivery under the mocks above.
 import {
   _resetDeliveryRegistrationForTests,
@@ -102,6 +114,7 @@ import {
 } from './session-token-identity';
 import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
 import { registerSessionActivityToken } from './session-activity-tokens';
+import { enqueueTokenMutation, pauseActivityUpserts } from './token-mutation-queue';
 /* eslint-enable import/first */
 
 const NOW = 1_750_000_000_000;
@@ -126,6 +139,18 @@ function trackRemoteTokens(): Map<string, string | null> {
 async function flushRegistration(): Promise<void> {
   await new Promise<void>(resolve => {
     setTimeout(resolve, 0);
+  });
+}
+
+/** An identity store that answers, so a teardown retires the aggregate identity it recorded. */
+function answerIdentityStore(): void {
+  const records = new Map<string, string>([['widget-store-accessibility', 'after-first-unlock']]);
+  _setSessionTokenIdentityStoreForTests({
+    getItemAsync: (key: string) => Promise.resolve(records.get(key) ?? null),
+    setItemAsync: (key: string, value: string) => {
+      records.set(key, value);
+      return Promise.resolve();
+    },
   });
 }
 
@@ -167,6 +192,7 @@ describe('delivery registerTokens', () => {
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     _resetLiveActivitySwitchForTests();
     setSignOutTeardownActive(false);
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     setActiveToken('access-1', null);
     setNotificationPermissionGrantedValue(true);
   });
@@ -269,11 +295,7 @@ describe('delivery registerTokens', () => {
         return Promise.resolve();
       },
     });
-    // The device's active user id still names the account being torn down.
-    const secureStore = await import('expo-secure-store');
-    vi.mocked(secureStore.getItemAsync).mockImplementation((key: string) =>
-      Promise.resolve(key === 'active-user-id' ? 'u1' : null)
-    );
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-now'));
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
@@ -297,7 +319,7 @@ describe('delivery registerTokens', () => {
     ]);
   });
 
-  it('deletes the rows a previous process recorded, and keeps an identity whose delete failed', async () => {
+  it('deletes the rows a previous process recorded, and retires each identity once its version is journaled', async () => {
     platformMock.OS = 'android';
     /* A previous process's identities: the token sets this process holds name
        neither of these rows, so only the record can. */
@@ -331,11 +353,7 @@ describe('delivery registerTokens', () => {
         return Promise.resolve();
       },
     });
-    // The device's active user id still names the account being torn down.
-    const secureStore = await import('expo-secure-store');
-    vi.mocked(secureStore.getItemAsync).mockImplementation((key: string) =>
-      Promise.resolve(key === 'active-user-id' ? 'u1' : null)
-    );
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-now'));
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
@@ -358,17 +376,15 @@ describe('delivery registerTokens', () => {
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({
       token: 'ExponentPushToken[failed-row]',
     });
-    expect(result.ok).toBe(false);
-    /* The deleted row's identity is retired; the one whose delete failed still
-       names a row the next cleanup has to remove. */
+    // A failed retire leaves its exact version in the journal, not a token to look up again.
+    expect(result.ok).toBe(true);
     expect(await readSessionTokenIdentities('session-a', null)).toEqual([]);
-    expect(await readSessionTokenIdentities('session-b', null)).toEqual([
-      'ExponentPushToken[failed-row]',
-    ]);
+    expect(await readSessionTokenIdentities('session-b', null)).toEqual([]);
   });
 
   it('unregisters the recorded android_ongoing token and clears it on success', async () => {
     platformMock.OS = 'android';
+    answerIdentityStore();
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-1'));
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
@@ -387,8 +403,9 @@ describe('delivery registerTokens', () => {
     expect(second).toEqual({ ok: true, tokens: [] });
   });
 
-  it('reports a failed android_ongoing unregister and keeps the token for retry', async () => {
+  it('journals a failed android_ongoing unregister instead of keeping the token', async () => {
     platformMock.OS = 'android';
+    answerIdentityStore();
     // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
     _setGetDevicePushTokenForTests(() => Promise.resolve('android-token-1'));
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
@@ -398,45 +415,14 @@ describe('delivery registerTokens', () => {
 
     trpcMock.unregisterActivityToken.mutate.mockRejectedValueOnce(new Error('network'));
     const result = await getGlanceableDelivery().unregisterTokens();
-    expect(result).toEqual({ ok: false, tokens: ['android-token-1'] });
+    expect(result).toEqual({ ok: true, tokens: ['android-token-1'] });
 
-    // The failed unregister kept the token: a following unregister still
-    // targets the same token.
-    const retry = await getGlanceableDelivery().unregisterTokens();
-    expect(retry).toEqual({ ok: true, tokens: ['android-token-1'] });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenLastCalledWith({
-      token: 'android-token-1',
-    });
-  });
-
-  it('sends no unregister while signed out, then sends each kept token once', async () => {
-    const rows = trackRemoteTokens();
-    getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
-    await vi.waitFor(() => {
-      expect(rows.has('token-1')).toBe(true);
-    });
-
-    // Sign-in teardown: the epoch moved and no token can authorize a delete.
-    setSignOutTeardownActive(true);
-    bumpAuthEpoch();
-    writeSignedOutSnapshotAndEnd();
-    expect(await getGlanceableDelivery().unregisterTokens()).toEqual({
-      ok: false,
-      tokens: ['token-1'],
-    });
-    await getGlanceableDelivery().unregisterTokens('activity');
-    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
-
-    // The next session publishes its token: the kept token unregisters once.
-    setSignOutTeardownActive(false);
-    setActiveToken('access-2', null);
-    expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
+    // The journal owns the retry: a following unregister has no token left to send.
+    await getGlanceableDelivery().unregisterTokens();
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({ token: 'token-1' });
-    expect(rows.size).toBe(0);
   });
 
-  it('does not retry an unregister after the server refused the session with 401', async () => {
+  it('journals the unregister the managed link refused instead of keeping the token', async () => {
     const rows = trackRemoteTokens();
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
     await vi.waitFor(() => {
@@ -448,19 +434,9 @@ describe('delivery registerTokens', () => {
       })
     );
 
-    expect(await getGlanceableDelivery().unregisterTokens()).toEqual({
-      ok: false,
-      tokens: ['token-1'],
-    });
-    await getGlanceableDelivery().unregisterTokens();
-    await getGlanceableDelivery().unregisterTokens('activity');
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
-
-    // A refresh publishes a new access token: the kept token unregisters with it.
-    setActiveToken('access-2', null);
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
-    expect(rows.size).toBe(0);
+    // The row stays until the journal replays its exact version.
+    expect(rows.has('token-1')).toBe(true);
   });
 
   it('blocks a late register and does not unregister the token it recorded while in flight', async () => {
@@ -611,6 +587,189 @@ describe('delivery registerTokens', () => {
     });
 
     expect(trpcMock.registerActivityToken.mutate).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch a cancelled reconnect delete that waited behind an activity write', async () => {
+    const rows = trackRemoteTokens();
+    setLiveActivityEnabledValue(true);
+    expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'queued-start' });
+    getGlanceableDelivery().registerScopeTokens(null, 'u1');
+    await vi.waitFor(() => {
+      expect(rows.has('queued-start')).toBe(true);
+    });
+    const held = Promise.withResolvers<undefined>();
+    const front = enqueueTokenMutation(async () => {
+      await held.promise;
+    });
+    const controller = new AbortController();
+    const deleteTokens = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const cleanup = getGlanceableDelivery().unregisterTokens(undefined, undefined, {
+      userId: 'u1',
+      signal: controller.signal,
+      assertCurrent: () => undefined,
+      restoreUsing: () => undefined,
+      deleteTokens,
+    });
+    controller.abort();
+    held.resolve(undefined);
+    await front;
+    await expect(cleanup).rejects.toMatchObject({ code: 'superseded' });
+    expect(deleteTokens).not.toHaveBeenCalled();
+    expect(rows.has('queued-start')).toBe(true);
+  });
+
+  it('fences a publisher update while the reconnect write is paused, then reconciles the incumbent after a partial delete', async () => {
+    const rows = trackRemoteTokens();
+    setLiveActivityEnabledValue(true);
+    expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'fixture-start' });
+    activityMock.getPushToken.mockResolvedValue('fixture-active');
+    const delivery = getGlanceableDelivery();
+    bumpAuthEpoch();
+    recordOrganizationForReconnect('org-1');
+    delivery.registerTokens(snapshot(), 'org-1', 'u1');
+    const before = new Map([
+      ['fixture-start', 'org-1'],
+      ['fixture-active', 'org-1'],
+    ]);
+    await vi.waitFor(() => {
+      expect(rows).toEqual(before);
+    });
+
+    const epoch = currentAuthEpoch();
+    const release = pauseActivityUpserts(epoch);
+    const recovery: { run?: (assertOwner: () => void) => Promise<void> } = {};
+    function assertOwner() {
+      if (!isCurrentAuthEpoch(epoch)) {
+        throw new Error('Fixture owner changed');
+      }
+    }
+    try {
+      await expect(
+        delivery.unregisterTokens(undefined, undefined, {
+          userId: 'u1',
+          signal: new AbortController().signal,
+          assertCurrent: assertOwner,
+          restoreUsing: restore => {
+            recovery.run = restore;
+          },
+          deleteTokens: async (_tokens, dispatched) => {
+            await Promise.resolve();
+            dispatched.add('fixture-start');
+            rows.delete('fixture-start');
+            throw new Error('Fixture delete failed');
+          },
+        })
+      ).rejects.toThrow('Fixture delete failed');
+      expect(rows.has('fixture-start')).toBe(false);
+      trpcMock.registerActivityToken.mutate.mockClear();
+      delivery.registerTokens(snapshot(), 'org-1', 'u1');
+      await flushRegistration();
+      expect(trpcMock.registerActivityToken.mutate).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    await recovery.run?.(assertOwner);
+    await vi.waitFor(() => {
+      expect(rows).toEqual(before);
+    });
+  });
+
+  it('restores activity only to the organization selected while the reconnect write was pending', async () => {
+    bumpAuthEpoch();
+    recordOrganizationForReconnect('old-org');
+    const rows = trackRemoteTokens();
+    setLiveActivityEnabledValue(true);
+    expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'scope-start' });
+    activityMock.getPushToken.mockResolvedValue('scope-active');
+    const delivery = getGlanceableDelivery();
+    delivery.registerTokens(snapshot(), 'old-org', 'u1');
+    await vi.waitFor(() => {
+      expect(rows).toEqual(
+        new Map([
+          ['scope-start', 'old-org'],
+          ['scope-active', 'old-org'],
+        ])
+      );
+    });
+
+    const writeStarted = Promise.withResolvers<undefined>();
+    const write = Promise.withResolvers<undefined>();
+    const recovery: { run?: (assertOwner: () => void) => Promise<void> } = {};
+    const assertOwner = () => undefined;
+    const release = pauseActivityUpserts(currentAuthEpoch());
+    const transition = (async () => {
+      try {
+        await delivery.unregisterTokens(undefined, undefined, {
+          userId: 'u1',
+          signal: new AbortController().signal,
+          assertCurrent: assertOwner,
+          restoreUsing: restore => {
+            recovery.run = restore;
+          },
+          deleteTokens: async tokens => {
+            await Promise.resolve();
+            for (const token of tokens) {
+              rows.delete(token);
+            }
+          },
+        });
+        writeStarted.resolve(undefined);
+        await write.promise;
+      } catch (error) {
+        release();
+        await recovery.run?.(assertOwner);
+        throw error;
+      } finally {
+        release();
+      }
+    })();
+    const failed = expect(transition).rejects.toThrow('Fixture write rejected');
+    await writeStarted.promise;
+    trpcMock.registerActivityToken.mutate.mockClear();
+    writePrivacySnapshotAndEnd();
+    recordOrganizationForReconnect('new-org');
+    delivery.registerTokens(snapshot(), 'new-org', 'u1');
+    write.reject(new Error('Fixture write rejected'));
+    await failed;
+    await vi.waitFor(() => {
+      expect(rows).toEqual(
+        new Map([
+          ['scope-start', 'new-org'],
+          ['scope-active', 'new-org'],
+        ])
+      );
+    });
+    expect(trpcMock.registerActivityToken.mutate.mock.calls).toEqual([
+      [expect.objectContaining({ organizationId: 'new-org' })],
+      [expect.objectContaining({ organizationId: 'new-org' })],
+    ]);
+  });
+
+  it('defers reconnect recovery without dismissing cards when the organization is unreadable', async () => {
+    bumpAuthEpoch();
+    _setScopeStoreForTests({
+      getItemAsync: vi.fn().mockRejectedValue(new Error('Storage unavailable')),
+    });
+    try {
+      const delivery = getGlanceableDelivery();
+      const recovery = Promise.withResolvers<(assertOwner: () => void) => Promise<void>>();
+      expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'unreadable-start' });
+      await delivery.unregisterTokens(undefined, undefined, {
+        userId: 'u1',
+        signal: new AbortController().signal,
+        assertCurrent: () => undefined,
+        restoreUsing: recovery.resolve,
+        deleteTokens: vi.fn().mockResolvedValue(undefined),
+      });
+      await (
+        await recovery.promise
+      )(() => undefined);
+      await flushRegistration();
+      expect(restoreFollowedSessionCards).not.toHaveBeenCalled();
+      expect(trpcMock.registerActivityToken.mutate).not.toHaveBeenCalled();
+    } finally {
+      _setScopeStoreForTests(null);
+    }
   });
 
   it('keeps both stable iOS tokens in the new org after the old deletes settle', async () => {
@@ -1067,7 +1226,7 @@ describe('delivery registerTokens', () => {
     expect(rows).toEqual(new Map([['scope-token', 'org-1']]));
   });
 
-  it('retains only failed retired activity tokens for cleanup without deleting the scope', async () => {
+  it('journals a failed retired activity token without deleting the scope', async () => {
     const rows = trackRemoteTokens();
     expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'scope-token' });
     getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
@@ -1078,7 +1237,7 @@ describe('delivery registerTokens', () => {
 
     const result = await getGlanceableDelivery().unregisterTokens('activity');
 
-    expect(result).toEqual({ ok: false, tokens: ['token-1'] });
+    expect(result).toEqual({ ok: true, tokens: [] });
     expect(rows).toEqual(
       new Map([
         ['scope-token', 'org-1'],
@@ -1086,18 +1245,19 @@ describe('delivery registerTokens', () => {
       ])
     );
     await getGlanceableDelivery().unregisterTokens();
-    expect(rows.size).toBe(0);
+    // The journal, not this scope teardown, retries the failed activity row.
+    expect(rows).toEqual(new Map([['token-1', 'org-1']]));
   });
 
-  it('discovers a cold activity without a scope registration and retains a failed token after native end', async () => {
+  it('discovers a cold activity without a scope registration and journals a failed token after native end', async () => {
     const rows = trackRemoteTokens();
     rows.set('scope-token', 'org-1');
     rows.set('token-1', 'org-1');
     trpcMock.unregisterActivityToken.mutate.mockRejectedValueOnce(new Error('network'));
 
     expect(await getGlanceableDelivery().unregisterTokens('activity')).toEqual({
-      ok: false,
-      tokens: ['token-1'],
+      ok: true,
+      tokens: [],
     });
     expect(rows).toEqual(
       new Map([
@@ -1111,10 +1271,15 @@ describe('delivery registerTokens', () => {
       ok: true,
       tokens: [],
     });
-    expect(rows).toEqual(new Map([['scope-token', 'org-1']]));
+    expect(rows).toEqual(
+      new Map([
+        ['scope-token', 'org-1'],
+        ['token-1', 'org-1'],
+      ])
+    );
   });
 
-  it('returns only the failed iOS tokens on a partial unregister failure', async () => {
+  it('journals the failed iOS token on a partial unregister failure', async () => {
     expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'ptt-token' });
     activityMock.getPushToken.mockResolvedValue('activity-token-1');
 
@@ -1126,7 +1291,7 @@ describe('delivery registerTokens', () => {
 
     const result = await getGlanceableDelivery().unregisterTokens();
 
-    expect(result).toEqual({ ok: false, tokens: ['ptt-token'] });
+    expect(result).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
   });
 });
@@ -1172,6 +1337,7 @@ describe('delivery session card tokens', () => {
     logoutMock.awaitLogoutReconciliationSettled.mockResolvedValue(undefined);
     logoutMock.hasPendingActivityUnregister.mockResolvedValue(false);
     setSignOutTeardownActive(false);
+    setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     setActiveToken('access-1', null);
   });
 

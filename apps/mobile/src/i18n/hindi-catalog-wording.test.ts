@@ -32,14 +32,6 @@ const CASES: Case[] = [
   { key: 'authErrors.codeExpired', value: 'कोड समाप्त' },
   { key: 'chat.attachment.networkError', value: 'नेटवर्क त्रुटि' },
   { key: 'common.accessDenied', value: 'पहुँच अस्वीकृत' },
-  {
-    key: 'authErrors.codeInProgress',
-    value: 'आपका कोड संसाधित किया जा रहा है। थोड़ा इंतज़ार करें और फिर से कोशिश करें।',
-  },
-  {
-    key: 'authErrors.retryableAdmission',
-    value: 'इस डिवाइस की पुष्टि नहीं हो सकी। कृपया फिर से कोशिश करें।',
-  },
   { key: 'chat.attachmentPreview.accessibility', value: '{{filename}}, {{status}}' },
   {
     key: 'cloudAgent.triggers.bodySchemaHelp',

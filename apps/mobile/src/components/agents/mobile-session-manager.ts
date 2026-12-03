@@ -26,6 +26,7 @@ import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-ag
 import { CLOUD_AGENT_WS_URL, WEB_BASE_URL } from '@/lib/config';
 import {
   fetchCloudAgentStreamTicket,
+  fetchPersonalAgentHistoryStreamTicket,
   StreamTicketResponseSchema,
 } from '@/lib/cloud-agent-stream-ticket';
 import { SPAWNED_NOT_FOUND_MAX_ATTEMPTS } from '@/lib/spawned-not-found-retry';
@@ -309,7 +310,8 @@ export function createMobileAgentSessionManager({
   // write captured before a sign-out/sign-in must not land in the previous
   // account's scope, so the write path re-checks this epoch. An empty owner
   // skips the memory entirely.
-  const resolvedDeliveryOwner = { userId: userId ?? '', authEpoch: currentAuthEpoch() };
+  const authEpoch = currentAuthEpoch();
+  const resolvedDeliveryOwner = { userId: userId ?? '', authEpoch };
   // The manager's read scope: aborted by `destroy`, so a cloned-session first
   // page that is still waiting between re-reads stops instead of spending its
   // remaining delay and request budget for a caller that has already moved on.
@@ -411,8 +413,11 @@ export function createMobileAgentSessionManager({
       sessionId: CloudAgentSessionId
     ): Promise<{ ticket: string; expiresAt: number }> => {
       const result = await withCloudAgentDiagnostics('getTicket', organizationId, async () => {
-        const ticket = await fetchCloudAgentStreamTicket(sessionId, organizationId);
-        return ticket;
+        return organizationId
+          ? await fetchCloudAgentStreamTicket(sessionId, organizationId)
+          : await fetchPersonalAgentHistoryStreamTicket(sessionId, authEpoch, {
+              signal: readScope.signal,
+            });
       });
       return result;
     },

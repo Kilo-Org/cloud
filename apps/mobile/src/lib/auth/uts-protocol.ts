@@ -15,23 +15,27 @@ import {
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { fetch } from 'expo/fetch';
-import { z } from 'zod';
 
 import { mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
+import { nativeWidgetKeySchema } from './uts-record-schema';
 
 const endpointDeadlineMs = 15_000;
-export const refreshGrantSchema = z
-  .string()
-  .regex(new RegExp(`^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{65}$`));
 
-export const nativeWidgetKeySchema = z
-  .string()
-  .regex(
-    /^native:(development|staging|production):[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
-  );
+async function proofForTokenRequest(key: string, environment: UtsEnvironment, url: string) {
+  if (nativeWidgetKeySchema.safeParse(key).success) {
+    // The widget signer exists only in native builds with the widget bindings.
+    const { appUtsTokenProof } = await import('./uts-widget-key');
+    const proof = await appUtsTokenProof(key, environment);
+    return proof;
+  }
+  // The software signer also depends on device crypto; load it only when issuing a proof.
+  const { dpopProof } = await import('./uts-dpop');
+  return dpopProof(key, url);
+}
 
 async function requestUtsToken<T>(
   key: string,
@@ -46,15 +50,7 @@ async function requestUtsToken<T>(
     controller.abort();
   }, endpointDeadlineMs);
   try {
-    // Bootstrap and restore can load the protocol without the platform's device crypto.
-    let proof: string | undefined = undefined;
-    if (nativeWidgetKeySchema.safeParse(key).success) {
-      const { appUtsTokenProof } = await import('./uts-widget-key');
-      proof = await appUtsTokenProof(key, environment);
-    } else {
-      const { dpopProof } = await import('./uts-dpop');
-      proof = dpopProof(key, url);
-    }
+    const proof = await proofForTokenRequest(key, environment, url);
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', DPoP: proof },
@@ -62,6 +58,8 @@ async function requestUtsToken<T>(
       credentials: 'omit',
       redirect: 'error',
       signal: controller.signal,
+    }).catch(() => {
+      throw new MobileUtsError('network_unavailable');
     });
     const body: unknown = await response.json();
     if (!response.ok) {
@@ -204,8 +202,9 @@ export function tokenSelection(scopes: readonly string[]): URLSearchParams {
 }
 
 type Token = { value: string; expiresAt: number };
+
 function accessTokenClaims(token: string) {
-  // Consistency check on the issuer's exact TLS response. Each resource verifies the signature.
+  // Resources verify the signature; here only check consistency of the issuer's TLS response.
   const segments = token.split('.');
   const middle = segments[1];
   if (segments.length !== 3 || !middle) {

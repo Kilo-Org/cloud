@@ -75,11 +75,11 @@ describe('FormField reserved validation space', () => {
     'hides reserved messages and announces errors through recovery in %s',
     (_language, catalog) => {
       const reserveErrorMessages = [
-        catalog.login.pleaseEnterEmail,
-        catalog.authErrors.invalidRequest,
-        catalog.authErrors.invalidEmail,
+        catalog.profiles.skillNameRequired,
+        catalog.profiles.skillNameInvalid,
+        catalog.profiles.skillContentRequired,
       ];
-      const props = { label: catalog.login.emailAddress, reserveErrorMessages };
+      const props = { label: catalog.profiles.skillNameLabel, reserveErrorMessages };
       const mounted = mountField(props);
 
       // The slot exists only once the field is focused or in error, so the
@@ -116,19 +116,19 @@ describe('FormField reserved validation space', () => {
 
   it('preserves the unreserved behavior for other fields', () => {
     const mounted = mountField({
-      label: i18n.t('login.emailAddress'),
-      error: i18n.t('login.pleaseEnterEmail'),
+      label: i18n.t('profiles.nameLabel'),
+      error: i18n.t('profiles.nameRequired'),
     });
     expect(slot(mounted)).toHaveLength(0);
     expect(mounted.root.findByType(AccessibleStatus).findByType('Text').props.children).toBe(
-      i18n.t('login.pleaseEnterEmail')
+      i18n.t('profiles.nameRequired')
     );
   });
 
   it('reserves the slot from the first render when the caller opts out', () => {
     const mounted = mountField({
-      label: i18n.t('login.emailAddress'),
-      reserveErrorMessages: [i18n.t('login.pleaseEnterEmail')],
+      label: i18n.t('profiles.nameLabel'),
+      reserveErrorMessages: [i18n.t('profiles.nameRequired')],
       alwaysReserve: true,
     });
     // The async-error and autoFocus flows shift layout when the slot mounts
@@ -137,9 +137,9 @@ describe('FormField reserved validation space', () => {
   });
 
   it('opens the slot at the first focus and keeps it after blurs', () => {
-    const ownError = i18n.t('login.pleaseEnterEmail');
+    const ownError = i18n.t('profiles.nameRequired');
     const mounted = mountField({
-      label: i18n.t('login.emailAddress'),
+      label: i18n.t('profiles.nameLabel'),
       reserveErrorMessages: [ownError],
       validate: (value: string) => (value === '' ? ownError : null),
     });

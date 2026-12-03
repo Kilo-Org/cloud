@@ -19,7 +19,7 @@
     ],
     "permissions": ["android.permission.ACCESS_NOTIFICATION_POLICY"]
   },
-  "scheme": "kiloapp",
+  "scheme": ["kiloapp", "com.kilocode.kiloapp"],
   "orientation": "default",
   "platforms": ["ios", "android"],
   "locales": {

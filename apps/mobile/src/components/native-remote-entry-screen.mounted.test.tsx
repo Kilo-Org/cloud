@@ -42,11 +42,6 @@ vi.mock('@/lib/native-remote/use-native-session', () => ({
 }));
 vi.mock('@/components/native-remote/native-remote-demo', () => ({ NativeRemoteDemo: mocks.demo }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => mocks }));
-vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_USES_UTS() {
-    return mocks.hosted;
-  },
-}));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => mocks }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: () => null }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
@@ -150,6 +145,17 @@ describe('native remote entry', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('preserves organization relay for the incumbent in a hosted-enabled app', () => {
+    mocks.hosted = true;
+    mocks.organizationId = 'org-owned';
+    mount();
+    expect(mocks.demo).toHaveBeenLastCalledWith(
+      expect.objectContaining({ organizationID: 'org-owned' }),
+      undefined
+    );
+    expect(mocks.redirect).not.toHaveBeenCalled();
   });
 
   it('accepts the hosted session without a legacy token and refuses an organization-bound relay', () => {

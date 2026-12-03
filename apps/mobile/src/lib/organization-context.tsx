@@ -19,6 +19,7 @@ import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-me
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import { writePrivacySnapshotAndEnd } from '@/lib/glanceable/cleanup';
+import { recordOrganizationForReconnect } from '@/lib/glanceable/scope';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
 import { chainSave } from '@/lib/hooks/save-chain';
@@ -232,6 +233,7 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       if (generation.current === operation && isCurrentAuthEpoch(epoch)) {
         if (stored) {
           activeId.current = stored;
+          recordOrganizationForReconnect(stored);
           // The list has not confirmed this membership yet, so it publishes as
           // `restored`: the consumers keep it pending instead of loading it.
           setState({
@@ -242,6 +244,7 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
           });
         } else if (marker === PERSONAL_MARKER) {
           activeId.current = null;
+          recordOrganizationForReconnect(null);
           setState({
             token,
             selection: { status: 'personal-chosen' },
@@ -272,6 +275,7 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
     saveGeneration.current += 1;
     const save = saveGeneration.current;
     const epoch = currentAuthEpoch();
+    recordOrganizationForReconnect(id);
     setState(current => ({ ...current, isSaving: true }));
     let error: 'save' | null = null;
     // Registered before the first await, so a restore that starts now waits for
@@ -363,6 +367,8 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
     // an absent key with no marker is still 'not chosen yet'.
     if (defaultId) {
       void persist(defaultId);
+    } else {
+      recordOrganizationForReconnect(null);
     }
   }, [
     state.selection,

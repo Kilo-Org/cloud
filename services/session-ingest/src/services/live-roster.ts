@@ -61,33 +61,59 @@ export async function claimLiveRoster(
   const sessionIds = [...new Set(params.sessionIds)];
   if (sessionIds.length === 0) return { claimed: [], refused: [] };
 
-  const rows = await db
-    .update(cli_sessions_v2)
-    .set({
-      live_roster_claim_incarnation: params.incarnation,
-      live_roster_claim_fence: sql`${cli_sessions_v2.live_roster_fence}`,
-      live_roster_lease_expires_at: sql`now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond')`,
-    })
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
-        inArray(cli_sessions_v2.session_id, sessionIds),
-        params.organizationId === null
-          ? isNull(cli_sessions_v2.organization_id)
-          : eq(cli_sessions_v2.organization_id, params.organizationId),
-        activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.kiloUserId),
-        or(
-          isNull(cli_sessions_v2.live_roster_lease_expires_at),
-          lte(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`),
-          eq(cli_sessions_v2.live_roster_claim_incarnation, params.incarnation)
+  return db.transaction(async tx => {
+    const tenantFilter =
+      params.organizationId === null
+        ? isNull(cli_sessions_v2.organization_id)
+        : eq(cli_sessions_v2.organization_id, params.organizationId);
+    const memberFilter = activeOrganizationAccessSql(
+      cli_sessions_v2.organization_id,
+      params.kiloUserId
+    );
+    const claimable = or(
+      isNull(cli_sessions_v2.live_roster_lease_expires_at),
+      lte(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`),
+      eq(cli_sessions_v2.live_roster_claim_incarnation, params.incarnation)
+    );
+    const owned = and(
+      eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
+      inArray(cli_sessions_v2.session_id, sessionIds),
+      tenantFilter,
+      memberFilter
+    );
+
+    // A legacy row has no fence yet. Initialize it only for rows this claim may
+    // hold, under the same row lock the claim below takes: a concurrent first
+    // claim either initializes it first or reads the committed value. This is a
+    // metadata-shaped row update, never a table rewrite.
+    await tx
+      .update(cli_sessions_v2)
+      .set({ live_roster_fence: sql`pg_catalog.gen_random_uuid()` })
+      .where(and(owned, isNull(cli_sessions_v2.live_roster_fence), claimable));
+
+    // The claim records the row's current fence. A NULL fence is never written
+    // as a credential, and the fence can only change with the row's owner,
+    // tenant or lineage (trigger), so an older A claim cannot match B -> A.
+    const rows = await tx
+      .update(cli_sessions_v2)
+      .set({
+        live_roster_claim_incarnation: params.incarnation,
+        live_roster_claim_fence: sql`${cli_sessions_v2.live_roster_fence}`,
+        live_roster_lease_expires_at: sql`now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond')`,
+      })
+      .where(
+        and(
+          owned,
+          sql`${cli_sessions_v2.live_roster_fence} is not null`,
+          claimable
         )
       )
-    )
-    .returning({ session_id: cli_sessions_v2.session_id });
+      .returning({ session_id: cli_sessions_v2.session_id });
 
-  const claimed = rows.map(row => row.session_id);
-  const claimedSet = new Set(claimed);
-  return { claimed, refused: sessionIds.filter(sessionId => !claimedSet.has(sessionId)) };
+    const claimed = rows.map(row => row.session_id);
+    const claimedSet = new Set(claimed);
+    return { claimed, refused: sessionIds.filter(sessionId => !claimedSet.has(sessionId)) };
+  });
 }
 
 export type ReleaseLiveRosterParams = LiveRosterTenant & {
@@ -195,6 +221,8 @@ export async function readLiveRoster(
           ? isNull(cli_sessions_v2.organization_id)
           : eq(cli_sessions_v2.organization_id, params.organizationId),
         sql`${cli_sessions_v2.live_roster_claim_incarnation} is not null`,
+        // A legacy row's NULL fence is not a live credential, in either column.
+        sql`${cli_sessions_v2.live_roster_fence} is not null`,
         gt(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`),
         eq(cli_sessions_v2.live_roster_claim_fence, cli_sessions_v2.live_roster_fence),
         activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.kiloUserId)

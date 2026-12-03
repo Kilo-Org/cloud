@@ -23,6 +23,7 @@ import {
 } from '@kilocode/worker-uts-auth';
 import {
   developmentScopeEntry,
+  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   signerOfTokenKid,
@@ -44,11 +45,19 @@ export type KiloJwtAuthVariables = {
   utsRoute?: SessionIngestUserRoute | 'dev-cli';
   userBearer?: 'uts';
   utsUploadOrganizationId?: string | null;
+  /** The verified tenant of an `active-sessions.read` token: `null` is personal. */
+  utsOrganizationId?: string | null;
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
 
-type SessionIngestUserRoute = 'read' | 'write' | 'share' | 'instances' | 'ingest';
+type SessionIngestUserRoute =
+  | 'read'
+  | 'write'
+  | 'share'
+  | 'instances'
+  | 'ingest'
+  | 'active-sessions';
 
 const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
   audience: SESSION_INGEST_AUDIENCE,
@@ -61,6 +70,14 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
       scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
       requiresSession: true,
       org: 'forbidden',
+    },
+    // One exact tenant: the token's own organization when it carries one,
+    // otherwise personal. When the request names an organization, the token's
+    // organization must equal it (`decide` gets it as `requestOrg`).
+    'active-sessions': {
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      requiresSession: true,
+      org: 'optional',
     },
   },
 };
@@ -88,6 +105,21 @@ export function userBearerMetadata(env: Env): Response | null {
   const gate = env.WORKER_ENV === 'development' ? developmentUserGate : userGate;
   const response = gate.metadata(userBearerEnv(env));
   return response.ok ? response : null;
+}
+
+/**
+ * The tenant-scoped live roster route. One route accepts a personal token (no
+ * `org` claim) or an organization-bound token; when the request names an
+ * organization, the token's own organization must equal it.
+ */
+export function selectUtsActiveSessionsRoute() {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    const mode = c.env.USER_BEARER_ACCEPT;
+    if (mode && mode !== 'legacy-only' && c.req.raw.method === 'GET') {
+      c.set('utsRoute', 'active-sessions');
+    }
+    return next();
+  });
 }
 
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
@@ -204,10 +236,14 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     const ctx = requestContext(c);
     const bearerEnv = userBearerEnv(c.env);
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+    // Only this route reads a named organization; the library refuses a
+    // request organization on any other route.
+    const requestOrg =
+      route === 'active-sessions' ? (c.req.query('organizationId') ?? undefined) : undefined;
     const decision =
       route === 'dev-cli' || c.env.WORKER_ENV === 'development'
-        ? await developmentUserGate.decide(token, bearerEnv, route, waitUntil)
-        : await userGate.decide(token, bearerEnv, route, waitUntil);
+        ? await developmentUserGate.decide(token, bearerEnv, route, waitUntil, requestOrg)
+        : await userGate.decide(token, bearerEnv, route, waitUntil, requestOrg);
     if (decision.kind === 'refused') {
       console.warn({ event: 'session_ingest_user_bearer_refused', route, reason: decision.reason });
       if (
@@ -238,6 +274,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       c.set('user_id', userId);
       c.set('userBearer', 'uts');
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
+      if (route === 'active-sessions') c.set('utsOrganizationId', decision.caller.org);
       return next();
     }
   }

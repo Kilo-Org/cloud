@@ -15,6 +15,7 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_WEB_CLIENT_ID,
+  SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
@@ -390,6 +391,193 @@ async function mintInstancesReadToken(
   return mint.value.token;
 }
 
+const scopedRosterSessionSchema = z.object({
+  sessionId: z.string().min(1),
+  organizationId: z.string().uuid().nullable(),
+  title: z.string().nullable(),
+  connectionId: z.string().min(1),
+  leaseExpiresAt: z.string().min(1),
+});
+
+const scopedRosterResponseSchema = z.object({ sessions: z.array(scopedRosterSessionSchema) });
+
+/**
+ * Mints one exact tenant's `active-sessions.read` bearer from the caller's live
+ * UTS browser session: personal when `organizationId` is null, otherwise that
+ * organization. The token names the minting browser session in `sid`, which is
+ * what makes the read revocable. Any refusal is final and never falls back to
+ * the account-wide legacy read.
+ */
+async function mintScopedRosterToken(
+  ctx: {
+    user: { id: string };
+    headersList?: Headers;
+    webSessionId?: string;
+    webSessionPepper?: string | null;
+  },
+  organizationId: string | null,
+  signal: AbortSignal
+): Promise<string> {
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  if (
+    setup === null ||
+    SESSION_INGEST_WORKER_URL !== resourceOriginOf(setup.environment, SESSION_INGEST_AUDIENCE)
+  ) {
+    throw instancesReadUnavailable();
+  }
+  if (
+    !ctx.headersList ||
+    ctx.headersList.has('authorization') ||
+    ctx.webSessionId === undefined ||
+    ctx.webSessionPepper === undefined
+  ) {
+    throw staleBrowserSession();
+  }
+
+  const authority = await untilAborted(
+    readBrowserAuthority(ctx.headersList.get('cookie'), SECURE_BROWSER),
+    signal,
+    instancesReadUnavailable
+  );
+  if (authority.kind === 'unavailable') throw instancesReadUnavailable();
+  if (
+    authority.kind !== 'current' ||
+    authority.authority.family !== 'uts' ||
+    authority.authority.user_id !== ctx.user.id
+  ) {
+    throw staleBrowserSession();
+  }
+  const credential = decodeBrowserSessionCookie(authority.credential);
+  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, ctx.webSessionPepper)) {
+    throw staleBrowserSession();
+  }
+
+  const mint = await setup.client.mintAccountTokenWithDeadline(
+    credential.handle,
+    {
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      ...(organizationId === null ? {} : { org: organizationId }),
+    },
+    signal
+  );
+  if (mint.kind === 'invalid_session') throw staleBrowserSession();
+  if (mint.kind === 'retryable') throw instancesReadUnavailable();
+  if (mint.kind !== 'ok') {
+    if (mint.httpStatus === 403) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Scoped roster read denied' });
+    }
+    if (
+      mint.httpStatus === 400 ||
+      mint.reason === 'malformed_response' ||
+      mint.reason === 'refused'
+    ) {
+      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Scoped roster read refused' });
+    }
+    throw instancesReadUnavailable();
+  }
+
+  const claims = accessTokenClaims(mint.value.token);
+  if (
+    claims?.iss !== setup.issuer ||
+    claims.env !== setup.environment ||
+    claims.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.aud !== audienceOfScope(SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE) ||
+    claims.scope !== SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE ||
+    claims.sid !== ctx.webSessionId ||
+    claims.sub !== ctx.user.id ||
+    claims.org !== (organizationId ?? undefined) ||
+    claims.act !== undefined ||
+    claims.req !== undefined ||
+    claims.bot_user !== undefined
+  ) {
+    throw invalidInstanceReadToken();
+  }
+  if (mint.value.sessionDeadline === null || claims.exp > mint.value.sessionDeadline) {
+    throw invalidInstanceReadToken();
+  }
+  return mint.value.token;
+}
+
+/**
+ * Read one exact tenant's live roster. Requires an interactive UTS browser
+ * session: there is no legacy or account-wide fallback once the scoped read is
+ * selected, so a personal or organization answer can never silently widen.
+ */
+async function listScopedRoster(
+  ctx: {
+    user: { id: string };
+    headersList?: Headers;
+    webSessionId?: string;
+    webSessionPepper?: string | null;
+    interactiveUtsBrowser?: true;
+  },
+  organizationId: string | null,
+  signal: AbortSignal
+) {
+  if (ctx.interactiveUtsBrowser !== true) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'The scoped roster requires a browser session',
+    });
+  }
+  const token = await mintScopedRosterToken(ctx, organizationId, signal);
+  const url = new URL(`${SESSION_INGEST_WORKER_URL}/api/sessions/active/scoped`);
+  if (organizationId !== null) url.searchParams.set('organizationId', organizationId);
+
+  let response: Response;
+  try {
+    response = await fetchWithinBudget(
+      url.toString(),
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
+        redirect: 'error',
+      },
+      { budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS }
+    );
+  } catch (error) {
+    if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session ingest is unavailable',
+      cause: error,
+    });
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    if (response.status === 503 || response.status === 504) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session ingest is unavailable',
+      });
+    }
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message: `Session ingest worker returned ${response.status}`,
+    });
+  }
+
+  let raw: unknown;
+  try {
+    raw = await readJsonWithinBudget(
+      response,
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS
+    );
+  } catch (error) {
+    throw bodyReadFailureError(error, 'Invalid scoped roster response from session ingest');
+  }
+  const parsed = scopedRosterResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message: 'Invalid scoped roster response from session ingest',
+      cause: parsed.error,
+    });
+  }
+  return parsed.data;
+}
+
 export const activeSessionsRouter = createTRPCRouter({
   /**
    * Mint a web ticket. This is the path forward: minting is not idempotent,
@@ -577,4 +765,20 @@ export const activeSessionsRouter = createTRPCRouter({
     }
     return parsed.data;
   }),
+
+  /**
+   * One exact tenant's live roster: personal when `organizationId` is null, or
+   * the sessions of that organization. Only an interactive UTS browser session
+   * may read it; there is no legacy or account-wide fallback, so a personal or
+   * organization selection can never silently widen to the whole account.
+   */
+  scopedRoster: baseProcedure
+    .input(z.object({ organizationId: z.string().uuid().nullable() }))
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId !== null) {
+        await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+      }
+      const budgetSignal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      return listScopedRoster(ctx, input.organizationId, budgetSignal);
+    }),
 });

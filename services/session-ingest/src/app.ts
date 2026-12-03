@@ -12,6 +12,7 @@ import {
   kiloJwtAuthMiddleware,
   rejectUnscopedUtsBearer,
   rejectUtsBearerOnInvalidation,
+  selectUtsActiveSessionsRoute,
   selectUtsUserRoute,
   userBearerMetadata,
   type KiloJwtAuthVariables,
@@ -165,6 +166,9 @@ app.on(
   selectUtsUserRoute('share')
 );
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+// The tenant-scoped roster is a UTS user read and has no service-credential or
+// account-wide fallback: it never reaches the legacy `/api/sessions/active` arm.
+app.on('GET', '/api/sessions/active/scoped', selectUtsActiveSessionsRoute());
 app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',

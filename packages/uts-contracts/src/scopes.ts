@@ -186,6 +186,15 @@ export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read
  */
 export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
 
+/**
+ * One exact tenant's live session roster for the Web picker: the caller's
+ * personal sessions, or the sessions of the one organization the request names.
+ * Never account-wide — unlike the instance roster above, the answer is bounded
+ * to the selected tenant and rechecks the caller's live membership. Only the
+ * web BFF mints it from the caller's live browser session (`sid`).
+ */
+export const SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE = 'session-ingest:active-sessions.read';
+
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
@@ -367,6 +376,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [SESSION_INGEST_INSTANCES_READ_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
     accountOnly: true,
+  }),
+  // The tenant-scoped live roster: personal (no `org` claim) or exactly one
+  // organization (the token's `org` claim, which the route matches to the
+  // request). Only the web BFF mints it from the caller's browser session.
+  [SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+    requiresSession: true,
   }),
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,

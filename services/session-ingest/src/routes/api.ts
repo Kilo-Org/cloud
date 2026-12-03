@@ -55,6 +55,7 @@ import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
+import { readLiveRoster } from '../services/live-roster';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { resolveAccessibleKiloSession } from '../services/session-access';
@@ -1551,6 +1552,37 @@ api.get('/sessions/active', async c => {
   }
 
   return c.json({ sessions }, 200);
+});
+
+/**
+ * One exact tenant's live roster, for the Web picker. A UTS user token names
+ * the tenant (personal, or the organization whose claim the middleware matched
+ * to `?organizationId=`). There is no fallback: a legacy bearer or the
+ * account-wide `/api/sessions/active` arm is never consulted after this route
+ * is selected, so a scoped selection cannot silently widen to the account.
+ */
+api.get('/sessions/active/scoped', async c => {
+  if (c.get('userBearer') !== 'uts') {
+    return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
+      'cache-control': 'no-store',
+    });
+  }
+  const kiloUserId = c.get('user_id');
+  const organizationId = c.get('utsOrganizationId') ?? null;
+  try {
+    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+    const sessions = await readLiveRoster(db, { kiloUserId, organizationId });
+    return c.json({ sessions }, 200, { 'cache-control': 'no-store' });
+  } catch (error) {
+    console.error('Scoped active-session roster read failed', {
+      organizationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
+  }
 });
 
 api.get('/instances/active', async c => {

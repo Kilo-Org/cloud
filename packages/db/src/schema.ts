@@ -7437,9 +7437,13 @@ export const cli_sessions_v2 = pgTable(
     // ownership evidence: A -> B -> A re-mints twice and cannot revive the first
     // claim. A recreated row gets a fresh default. Never derived from a timestamp,
     // `xmin` or whole-row equality.
-    live_roster_fence: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`),
+    //
+    // Nullable: a volatile default cannot be added to a large table without a
+    // rewrite, so the migration adds the column with no default and then sets
+    // it (metadata-only). A legacy row keeps NULL until its first verified claim
+    // initializes it under that claim's own row lock. NULL is never a live
+    // credential: the reader requires both the fence and the claim fence.
+    live_roster_fence: uuid().default(sql`pg_catalog.gen_random_uuid()`),
     // Server-issued incarnation of the socket that most recently claimed the
     // session. A client-supplied connection id is never used for fencing.
     live_roster_claim_incarnation: text(),
@@ -7510,13 +7514,6 @@ export const cli_sessions_v2 = pgTable(
     index('IDX_cli_sessions_v2_git_url_pr_number')
       .on(table.git_url, table.pr_number)
       .concurrently(),
-    // The scoped roster read scans only a user's live claims. A partial index on
-    // that small set keeps the polled read off the full per-user scan (a user may
-    // own 100k+ sessions). Built concurrently — `cli_sessions_v2` is large.
-    index('IDX_cli_sessions_v2_live_roster')
-      .on(table.kilo_user_id)
-      .concurrently()
-      .where(isNotNull(table.live_roster_claim_incarnation)),
   ]
 );
 

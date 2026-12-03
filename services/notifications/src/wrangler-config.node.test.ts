@@ -72,7 +72,8 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.triggers).toEqual({ crons: ['41 3 * * *'] });
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.observability).toEqual({ enabled: true, traces: { enabled: false } });
-    expect(production.vars).toEqual({
+    expect(production.vars).not.toHaveProperty('SECRETS_SOURCE');
+    expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',

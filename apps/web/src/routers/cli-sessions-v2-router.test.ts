@@ -117,8 +117,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   };
 });
 
-// `after()` only works inside a Next request scope. Capture callbacks so rename
-// notify tests can flush them outside a request context.
+// `after()` requires a Next request scope. Capture callbacks for tests that run outside it.
 const afterCallbacks: Array<() => void | Promise<void>> = [];
 jest.mock('next/server', () => {
   return {
@@ -983,6 +982,7 @@ describe('cli-sessions-v2-router', () => {
               createContext: () => ({ user: regularUser, headersList }),
             });
           jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+          const afterCallbackStart = afterCallbacks.length;
           try {
             if (surface === 'prefetch') {
               Object.assign(globalThis, { React });
@@ -991,7 +991,20 @@ describe('cli-sessions-v2-router', () => {
               expect(await Promise.race([stalled.promise, chat])).toBeUndefined();
               await jest.advanceTimersByTimeAsync(1_500);
               expect((await chat).props.state.queries).toEqual([]);
-              await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1_500);
+              const callbacks = afterCallbacks.splice(afterCallbackStart);
+              expect(callbacks).toHaveLength(1);
+              const [completePrefetch] = callbacks;
+              let completed = false;
+              const postResponse = Promise.resolve(completePrefetch()).then(() => {
+                completed = true;
+              });
+              await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1_501);
+              expect(completed).toBe(false);
+              expect(log).not.toHaveBeenCalledWith(
+                expect.stringContaining('session_ingest_timeout')
+              );
+              await jest.advanceTimersByTimeAsync(1);
+              await postResponse;
             } else {
               const pending = requestPage();
               expect(await Promise.race([stalled.promise, pending])).toBeUndefined();
@@ -1029,6 +1042,7 @@ describe('cli-sessions-v2-router', () => {
               result: { data: { history } },
             });
           } finally {
+            afterCallbacks.splice(afterCallbackStart);
             jest.useRealTimers();
             upstream.mockRestore();
             log.mockRestore();

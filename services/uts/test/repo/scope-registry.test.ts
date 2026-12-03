@@ -1,5 +1,6 @@
 import {
   KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -230,21 +231,22 @@ describe('the UTS scope registry', () => {
     });
   });
 
-  it.each([KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE, KILO_API_BENCHMARK_CATALOG_SCOPE])(
-    'reserves %s for the organization-bound bot mint',
-    scope => {
-      expect(utsScopeEntry(scope)).toMatchObject({
-        issuance: 'bot_mint',
-        allowedClients: [],
-        requiresOrgClaim: true,
-        subjects: { kind: 'org_member', roles: ['owner', 'member'] },
-      });
-      expect(
-        clientScopeRefusal([scope], { kind: 'first_party', clientId: 'kilo-cli' }, utsScopeEntry)
-      ).toBe(scope);
-      expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
-    }
-  );
+  it.each([
+    KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+    KILO_API_BENCHMARK_CATALOG_SCOPE,
+    KILO_API_WATCH_CATALOG_SCOPE,
+  ])('reserves %s for the organization-bound bot mint', scope => {
+    expect(utsScopeEntry(scope)).toMatchObject({
+      issuance: 'bot_mint',
+      allowedClients: [],
+      requiresOrgClaim: true,
+      subjects: { kind: 'org_member', roles: ['owner', 'member'] },
+    });
+    expect(
+      clientScopeRefusal([scope], { kind: 'first_party', clientId: 'kilo-cli' }, utsScopeEntry)
+    ).toBe(scope);
+    expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+  });
 
   it('lists the one AI gateway scope for the CLI, the mobile app and the browser extension, 10 minutes, PAT-eligible', () => {
     expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe('kilo-gateway:inference');
@@ -469,6 +471,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:auto-routing.read',
       'kilo-api:auto-routing.write',
       KILO_API_BENCHMARK_CATALOG_SCOPE,
+      KILO_API_WATCH_CATALOG_SCOPE,
       KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
       'kilo-api:cloud-agent.repositories.read',
       'kilo-api:cloud-agent.session-history.hydrate',

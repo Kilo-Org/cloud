@@ -35,6 +35,13 @@ export const CiBotAccountResponseSchema = z.strictObject({ outcome: z.literal('e
 /** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
 export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
 
+/** The Watch issuer and both receivers bind this exact bot and payer. */
+export const BOUNCER_WATCH_BOT = {
+  workload: 'bouncer-watch',
+  userId: 'bot-internal-bouncer-watch',
+  organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+} as const;
+
 /**
  * A bot account id, in either shape the product makes: an internal bot as the web app makes it,
  * `bot-internal-` and a slug of 1 to 41 lower-case letters, digits and hyphens that starts with a

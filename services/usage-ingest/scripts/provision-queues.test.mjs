@@ -250,6 +250,9 @@ async function createFixture(
         if (f.fault === 'incomplete') result_info = undefined;
       } else {
         result = [...queues.values()].find(q => q.queue_id === url.pathname.split('/').at(-1));
+        if (result && f.fault === `EU hedge readback ${result.queue_name}`) {
+          result = { ...result, jurisdiction: 'eu' };
+        }
         if (f.fault === 'omitted enkrypt delivery pause' && result?.queue_name === enkryptSource) {
           result = structuredClone(result);
           delete result.settings.delivery_paused;
@@ -716,6 +719,56 @@ for (const environment of ['staging', 'production'])
     describe('stall hedge configuration', { concurrency: 1 }, () => {
       const hedged = (t, existing) => createFixture(t, existing, environment, { hedged: true });
       const writes = f => f.calls.filter(c => c.method !== 'GET');
+
+      for (const name of [globalDlq, globalSource]) {
+        test(`EU-bound existing hedge ${name} stops before any mutation`, async t => {
+          for (const existing of [[name], [dlq, source, globalDlq, globalSource]]) {
+            const f = await hedged(t, existing);
+            f.queues.get(name).jurisdiction = 'eu';
+            const before = structuredClone([...f.queues.values()]);
+            await assert.rejects(f.cli(), error =>
+              error.stderr.includes(`Global hedge queue ${name} is EU-bound`)
+            );
+            assert.deepEqual(writes(f), []);
+            assert.deepEqual([...f.queues.values()], before);
+          }
+        });
+
+        test(`EU-bound created hedge ${name} readback stops further mutation`, async t => {
+          const existing = [dlq, source, ...(name === globalSource ? [globalDlq] : [])];
+          const f = await createFixture(t, existing, environment, {
+            hedged: true,
+            seedTagged: false,
+          });
+          for (const queue of f.queues.values()) {
+            queue.settings.message_retention_period = maxRetention;
+          }
+          f.fault = `EU hedge readback ${name}`;
+          await assert.rejects(f.cli(), error =>
+            error.stderr.includes(`Global hedge queue ${name} is EU-bound`)
+          );
+          assert.deepEqual(
+            writes(f).map(c => [c.method, c.name]),
+            [['POST', name]]
+          );
+          assert.deepEqual([...f.queues.keys()], [...existing, name]);
+        });
+      }
+
+      test('other hedge jurisdiction metadata preserves existing preparation behavior', async t => {
+        for (const jurisdiction of [null, 'us', 'fedramp', 'unknown']) {
+          const f = await hedged(t, [dlq, source, globalDlq, globalSource]);
+          for (const name of [globalDlq, globalSource]) {
+            f.queues.get(name).jurisdiction = jurisdiction;
+          }
+          f.queues.get(dlq).settings.message_retention_period = maxRetention;
+          f.queues.get(globalDlq).settings.message_retention_period = maxRetention;
+          const before = structuredClone([...f.queues.values()]);
+          await f.cli();
+          assert.deepEqual(writes(f), []);
+          assert.deepEqual([...f.queues.values()], before);
+        }
+      });
 
       test('the committed config declares the hedge pair; the legacy fixture does not', async t => {
         const current = await hedged(t, []);

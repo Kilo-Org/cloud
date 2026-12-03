@@ -43,6 +43,7 @@ import {
 } from './kilo-facade/user-kilo-facade.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { isControlSession } from './session-identity.js';
+import { redeemUtsEntryTicket, selectsUtsEntryTicket } from './uts-entry-ticket.js';
 import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
@@ -213,6 +214,37 @@ async function handleTerminalWebSocket(
   if (!ticket) {
     logger.withFields({ cloudAgentSessionId }).warn('/terminal: Missing ticket');
     return new Response('Missing ticket', { status: 401 });
+  }
+
+  if (selectsUtsEntryTicket(env, ticket)) {
+    if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
+    const redeemed = await redeemUtsEntryTicket(env, ticket, {
+      purpose: 'terminal',
+      cloudAgentSessionId,
+      ptyId,
+    });
+    if (redeemed instanceof Response) {
+      logger.withFields({ cloudAgentSessionId }).warn('/terminal: UTS ticket refused');
+      return redeemed;
+    }
+    try {
+      await requireCurrentSessionAccess({
+        env,
+        kiloUserId: redeemed.userId,
+        cloudAgentSessionId,
+        expectedOrganizationId: redeemed.organizationId,
+      });
+    } catch (error) {
+      return projectSessionAccessHttpError(error);
+    }
+    const forwardRequest = createTerminalForwardRequest(request, '/terminal/browser', ptyId);
+    try {
+      return await getSandboxSessionStub(env, redeemed.userId, cloudAgentSessionId).fetch(
+        forwardRequest
+      );
+    } catch (error) {
+      return webSocketUnavailable(error, '/terminal', 'upgrade');
+    }
   }
 
   const nextAuthSecret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(
@@ -908,6 +940,35 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   if (!ticket) {
     logger.withFields({ cloudAgentSessionId }).warn('/stream: Missing ticket');
     return c.text('Missing ticket', 401);
+  }
+
+  if (selectsUtsEntryTicket(c.env, ticket)) {
+    if (!isControlSession(cloudAgentSessionId)) return c.text('Not found', 404);
+    const redeemed = await redeemUtsEntryTicket(c.env, ticket, {
+      purpose: 'stream',
+      cloudAgentSessionId,
+    });
+    if (redeemed instanceof Response) {
+      logger.withFields({ cloudAgentSessionId }).warn('/stream: UTS ticket refused');
+      return redeemed;
+    }
+    try {
+      await requireCurrentSessionAccess({
+        env: c.env,
+        kiloUserId: redeemed.userId,
+        cloudAgentSessionId,
+        expectedOrganizationId: redeemed.organizationId,
+      });
+    } catch (error) {
+      return projectSessionAccessHttpError(error);
+    }
+    try {
+      return await getSandboxSessionStub(c.env, redeemed.userId, cloudAgentSessionId).fetch(
+        c.req.raw
+      );
+    } catch (error) {
+      return webSocketUnavailable(error, '/stream', 'upgrade');
+    }
   }
 
   const nextAuthSecret = await readCloudAgentNextSecret(

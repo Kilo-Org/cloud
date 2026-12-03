@@ -3138,8 +3138,13 @@ describe('server control log routes', () => {
     droppedRecords: 0,
     records,
   });
-  const upload = (records: unknown[], put: ReturnType<typeof vi.fn>) =>
-    fetchWorker(
+  const upload = (records: unknown[], put: ReturnType<typeof vi.fn>) => {
+    const env = Object.assign(createEnv(), { R2_BUCKET: { put } });
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      isLogUploadAuthorized: vi.fn().mockResolvedValue(true),
+      reserveLogUpload: vi.fn().mockResolvedValue('admitted'),
+    });
+    return fetchWorker(
       new Request(`http://worker.test${batchPath}`, {
         method: 'PUT',
         headers: {
@@ -3148,8 +3153,9 @@ describe('server control log routes', () => {
         },
         body: JSON.stringify(batchFor(records)),
       }),
-      Object.assign(createEnv(), { R2_BUCKET: { put } })
+      env
     );
+  };
 
   it('projects only allowlisted board fields on a new write and not on replay', async () => {
     const sessionId = 'workspace_test';
@@ -3266,13 +3272,15 @@ describe('server control log routes', () => {
     { phase: 'failed', boardRead: 'unknown' },
     { phase: 'failed', boardRead: 'retry_failed', rawBody: 'synthetic' },
     { phase: 'completed', boardRead: 'recovered', sessionId: 'not validated!' },
-  ])('rejects invalid board diagnostics before storage or logging: %j', async fields => {
+  ])('rejects invalid board diagnostics before storage: %j', async fields => {
     const put = vi.fn();
     expect((await upload([{ timestamp: 100, event: 'control.request', fields }], put)).status).toBe(
       400
     );
     expect(put).not.toHaveBeenCalled();
-    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [{ logTag: 'control_log_upload', status: 400, reason: 'body_invalid' }],
+    ]);
   });
 
   it('does not project board diagnostics if storage fails and counts one failure', async () => {
@@ -3292,10 +3300,15 @@ describe('server control log routes', () => {
       ).status
     ).toBe(503);
     expect(put).toHaveBeenCalledOnce();
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+      logTag: 'control_log_upload',
+      status: 503,
+      reason: 'storage_unavailable',
+    });
     expect(loggerWithFieldsMock).not.toHaveBeenCalledWith(
       expect.objectContaining({ logTag: 'agent_board_startup' })
     );
-    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
       kind: 'batch',
       bytes: expect.any(Number),
       elapsedMs: expect.any(Number),
@@ -3314,6 +3327,11 @@ describe('server control log routes', () => {
       .mockRejectedValue(
         new Error('put: We encountered an internal error. Please try again. (10001)')
       );
+    const env = Object.assign(createEnv(), { R2_BUCKET: { put } });
+    env.SANDBOX_CONTROL.getByName.mockReturnValue({
+      isLogUploadAuthorized: vi.fn().mockResolvedValue(true),
+      reserveLogUpload: vi.fn().mockResolvedValue('admitted'),
+    });
     const body = new Uint8Array([1, 2, 3, 4]);
     const response = await fetchWorker(
       new Request(
@@ -3328,13 +3346,18 @@ describe('server control log routes', () => {
           body,
         }
       ),
-      Object.assign(createEnv(), { R2_BUCKET: { put } })
+      env
     );
 
     expect(response.status).toBe(503);
     expect(put).toHaveBeenCalledOnce();
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
+      logTag: 'control_log_upload',
+      status: 503,
+      reason: 'storage_unavailable',
+    });
     expect(loggerWithTagsMock).toHaveBeenCalledWith({ path: 'control-log-upload' });
-    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
       kind: 'archive',
       bytes: body.byteLength,
       elapsedMs: expect.any(Number),

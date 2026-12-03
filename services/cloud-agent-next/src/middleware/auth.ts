@@ -85,6 +85,11 @@ const kiloApiOperationRoutes = {
   'sessions.read.org': operationRoute('kilo-api:cloud-agent.sessions.read', 'required'),
   'sessions.write.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
   'sessions.prepare.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
+  // The effectful personal hydrator. Its own authority, never the passive read scope.
+  'sessions.history.hydrate': operationRoute(
+    'kilo-api:cloud-agent.session-history.hydrate',
+    'forbidden'
+  ),
 } as const satisfies Record<string, UtsUserRoute>;
 
 const kiloApiOperationGate = createUtsUserGate({
@@ -461,6 +466,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // request's organization through the handler's membership and ownership checks.
       const kiloApiReadOperation =
         c.req.method === 'GET' && readRoute !== null ? 'sessions.read' : null;
+      // The personal hydrator is a query (GET /trpc/getSessionMessagesPage). It is admitted only
+      // under its own signed kilo-api scope and only while the Worker switch is on; the passive
+      // read scope never selects it.
+      const kiloApiHistoryHydrateOperation =
+        c.req.method === 'GET' &&
+        pathname === '/trpc/getSessionMessagesPage' &&
+        c.env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true'
+          ? 'sessions.history.hydrate'
+          : null;
       const utsWriteEnabled = c.env.UTS_KILO_API_WRITE_ACCEPT === 'true';
       const kiloApiWriteOperation =
         utsWriteEnabled &&
@@ -493,7 +507,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const routing =
         family === 'uts' &&
         token !== null &&
-        (kiloApiWriteOperation || kiloApiReadOperation || kiloApiPrepareOperation)
+        (kiloApiWriteOperation ||
+          kiloApiReadOperation ||
+          kiloApiPrepareOperation ||
+          kiloApiHistoryHydrateOperation)
           ? (botRoute ?? readRoutingClaims(token))
           : undefined;
       const claims = routing?.claims;
@@ -501,16 +518,28 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const signedOrg = claims?.org;
       const kiloApiOperation =
         audience === 'kilo-api'
-          ? (kiloApiPrepareOperation ?? kiloApiWriteOperation ?? kiloApiReadOperation)
+          ? (kiloApiPrepareOperation ??
+            kiloApiWriteOperation ??
+            kiloApiReadOperation ??
+            kiloApiHistoryHydrateOperation)
           : null;
       // sendMessage may look up the model through getSession before submitting a new turn.
-      const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | 'sessions.prepare' | null =
+      const kiloApiBaseRoute:
+        | 'sessions.read'
+        | 'sessions.write'
+        | 'sessions.prepare'
+        | 'sessions.history.hydrate'
+        | null =
         kiloApiOperation === 'sessions.read' &&
         utsWriteEnabled &&
         pathname === '/trpc/getSession' &&
         claims?.scope === 'kilo-api:cloud-agent.sessions.write'
           ? 'sessions.write'
-          : kiloApiOperation;
+          : kiloApiOperation === 'sessions.read' ||
+              kiloApiOperation === 'sessions.write' ||
+              kiloApiOperation === 'sessions.prepare'
+            ? kiloApiOperation
+            : null;
       if (audience === 'kilo-api' && kiloApiBaseRoute !== null && signedOrg !== undefined) {
         if (requestOrg !== undefined && requestOrg !== signedOrg) {
           return buildTrpcErrorResponse(
@@ -520,8 +549,16 @@ export const authMiddleware = createMiddleware<HonoContext>(
           );
         }
       }
-      const kiloApiRoute =
-        kiloApiBaseRoute === null
+      // Hydration is its own personal-only authority: it never joins the read/write selector and
+      // never derives an organization-bound route. Any organization on the credential or request
+      // is refused outright.
+      const kiloApiHistoryHydrateRoute = kiloApiOperation === 'sessions.history.hydrate';
+      if (kiloApiHistoryHydrateRoute && (signedOrg !== undefined || requestOrg !== undefined)) {
+        return buildTrpcErrorResponse(403, 'Session access denied', procedureName ?? undefined);
+      }
+      const kiloApiRoute = kiloApiHistoryHydrateRoute
+        ? 'sessions.history.hydrate'
+        : kiloApiBaseRoute === null
           ? null
           : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;

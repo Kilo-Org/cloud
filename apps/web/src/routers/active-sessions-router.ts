@@ -593,8 +593,19 @@ export const activeSessionsRouter = createTRPCRouter({
   list: baseProcedure
     .input(listInputSchema)
     .query(async ({ ctx, input }): Promise<{ sessions: ActiveSession[] }> => {
-      const organizationId = input?.organizationId;
+      const requestedOrganizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
+      // A native UTS bearer reads only the caller's personal roster. An
+      // explicit organization is refused; an omitted one stays personal.
+      if (ctx.userBearerFamily === 'uts' && ctx.interactiveUtsBrowser !== true) {
+        if (requestedOrganizationId !== undefined && requestedOrganizationId !== null) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+        }
+      }
+      const organizationId =
+        ctx.userBearerFamily === 'uts' && ctx.interactiveUtsBrowser !== true
+          ? null
+          : requestedOrganizationId;
       if (organizationId !== undefined && ctx.interactiveUtsBrowser === true) {
         if (organizationId !== null) await ensureMemberOrganizationAccess(ctx.user, organizationId);
         const { sessions } = await listScopedRoster(

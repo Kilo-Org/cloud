@@ -34,7 +34,11 @@ import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
-import { cloudAgentTrpcFetch, cloudAgentTrpcHeaders } from './sender-auth';
+import {
+  CLOUD_AGENT_NEXT_CANONICAL_URL,
+  cloudAgentTrpcFetch,
+  cloudAgentTrpcHeaders,
+} from './sender-auth';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import {
   cloudSessionMessagesPageInputSchema,
@@ -93,8 +97,6 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
 export type { SendMessagePayload } from './types.js';
-
-const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
 
 // MCP server config types — CLI-native local/remote format.
 // Each env/header value is either a plain string (passed through verbatim)
@@ -843,6 +845,7 @@ export type CloudAgentNextClientOptions = {
    */
   skipBalanceCheck?: boolean;
   delegatedAuthority?: boolean;
+  forwardedUtsBearer?: boolean;
 };
 
 /**
@@ -855,25 +858,35 @@ export class CloudAgentNextClient {
   private client: CloudAgentNextTRPCClient;
 
   constructor(authToken: string, options: CloudAgentNextClientOptions = {}) {
+    const url = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
+    const forwardedUtsBearer = options.forwardedUtsBearer === true;
+    if (forwardedUtsBearer && url !== CLOUD_AGENT_NEXT_CANONICAL_URL) {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Cloud Agent is unavailable' });
+    }
+
     // Create TRPC client - only uses httpLink for mutations/queries
     // (streaming is handled via WebSocketManager)
     this.client = createTRPCClient({
       links: [
         httpLink({
-          url: `${CLOUD_AGENT_NEXT_API_URL}/trpc`,
+          url: `${url}/trpc`,
           headers: async ({ op }) => ({
             Authorization: `Bearer ${authToken}`,
             ...(typeof op.context?.organizationId === 'string'
               ? { 'x-kilocode-organizationid': op.context.organizationId }
               : {}),
-            ...(await cloudAgentTrpcHeaders(
-              CLOUD_AGENT_NEXT_API_URL,
-              op.path,
-              options.skipBalanceCheck === true,
-              options.delegatedAuthority === true
-            )),
+            ...(forwardedUtsBearer
+              ? {}
+              : await cloudAgentTrpcHeaders(
+                  url,
+                  op.path,
+                  options.skipBalanceCheck === true,
+                  options.delegatedAuthority === true
+                )),
           }),
-          fetch: (input, init) => cloudAgentTrpcFetch(CLOUD_AGENT_NEXT_API_URL, input, init),
+          fetch: forwardedUtsBearer
+            ? (input, init) => fetch(input, { ...init, redirect: 'error' })
+            : (input, init) => cloudAgentTrpcFetch(url, input, init),
         }),
       ],
     }) as unknown as CloudAgentNextTRPCClient;

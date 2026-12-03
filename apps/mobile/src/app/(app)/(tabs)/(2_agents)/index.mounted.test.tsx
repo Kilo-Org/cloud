@@ -426,7 +426,7 @@ describe('Agents tab return-outcome rendering', () => {
     await flushMicrotasks();
 
     expect(openBrowserMock).toHaveBeenCalledWith(
-      'https://web.test/app-shell/handoff?token=fresh-token'
+      'https://web.test/app-shell/handoff/start?page=github-app'
     );
     expect(openAuthSessionMock).not.toHaveBeenCalled();
     act(() => {

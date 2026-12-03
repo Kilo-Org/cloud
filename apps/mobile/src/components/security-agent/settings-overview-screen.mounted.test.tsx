@@ -54,6 +54,13 @@ vi.mock('@/components/security-agent/dashboard-screen', () => ({
 vi.mock('@/components/security-agent/security-agent-setup', () => ({
   SecurityAgentSetup: 'SecurityAgentSetup',
 }));
+// The hand-off helper imports the browser launcher and toast, which reach native
+// modules this project cannot load.
+vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
+  openAuthorizationAndWaitForReturn: vi.fn(),
+  reportLateLaunchFailure: vi.fn(),
+}));
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('react-native', () => ({
   View: 'View',

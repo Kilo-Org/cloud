@@ -428,7 +428,7 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
       (
         await request(RENAME_PATH, {
           ...options,
-          body: JSON.stringify({ title: 'x'.repeat(2_000) }),
+          body: JSON.stringify({ title: 'x'.repeat(5_000) }),
         })
       ).status
     ).toBe(413);

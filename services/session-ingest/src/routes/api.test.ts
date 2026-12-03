@@ -4367,12 +4367,12 @@ describe('api routes', () => {
     });
 
     it.each([
-      [null, 'org_later', 'personal to organization'],
-      ['org_before', null, 'organization to personal'],
-      ['org_before', 'org_after', 'one organization to another'],
+      { declared: null, current: 'org_later', label: 'personal to organization' },
+      { declared: 'org_before', current: null, label: 'organization to personal' },
+      { declared: 'org_before', current: 'org_after', label: 'one organization to another' },
     ])(
-      'refuses a notification whose committed tenant is %s but the row now reads %s (%s) without delivery',
-      async (declared, current) => {
+      'refuses a notification whose committed tenant is $declared but the row now reads $current ($label) without delivery',
+      async ({ declared, current }) => {
         const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
         const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
         vi.mocked(getUserConnectionDO).mockReturnValue({
@@ -4516,8 +4516,8 @@ describe('api routes', () => {
     });
 
     it('accepts a maximally escaped valid title with the tenant field inside the bound', async () => {
-      // 100 emoji are 200 UTF-16 units, the schema maximum, and serialize to 12 bytes each.
-      const maximal = '\u{1F600}'.repeat(100);
+      // 200 control characters are the schema maximum and serialize as six bytes each.
+      const maximal = '\u0001'.repeat(200);
       expect(maximal.length).toBe(200);
       const body = JSON.stringify({ title: maximal, organization_id: null });
       expect(new TextEncoder().encode(body).length).toBeGreaterThan(1024);

@@ -121,7 +121,7 @@ it.each([undefined, 'legacy', 'sts'])(
     expect(list?.[1]?.method).toBeUndefined();
     expect(rename?.[0]).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
     expect(rename?.[1]?.method).toBe('POST');
-    expect(rename?.[1]?.body).toBe(JSON.stringify({ title: 'Renamed' }));
+    expect(rename?.[1]?.body).toBe(JSON.stringify({ title: 'Renamed', organization_id: null }));
     expect(new Headers(rename?.[1]?.headers).get('content-type')).toBe('application/json');
     // The rename relay names internal-service provenance even with bounded issuance off.
     expect(new Headers(list?.[1]?.headers).get('authorization')).toBe(

@@ -60,12 +60,12 @@
       "webhook-agent-ingest:execution.callback",
       "security-auto-analysis:analysis.callback",
       "security-auto-analysis:remediation.callback",
-      "uts:token-exchange",
-      "uts:delegation-renew",
       "uts:runtime-handle.issue",
       "uts:runtime-handle.verify",
       "uts:preview-session.issue",
-      "uts:preview-session.verify"
+      "uts:preview-session.verify",
+      "uts:token-exchange",
+      "uts:delegation-renew"
     ]
   },
   "uts": {

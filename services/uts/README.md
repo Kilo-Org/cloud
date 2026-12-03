@@ -638,6 +638,9 @@ of Cloud Agent delegated tokens to be live. The initial pepper value is `1:<high
 Without the active pepper, exchange and renewal fail closed. Local development can use synthetic
 STS credentials and the local UTS secret bundle.
 
+The minute cron maintains expired delegation rows only when `UTS_RUNTIME_DELEGATION_MODE` is `on`.
+It is absent by default. Set it only after the migration has been applied in that environment.
+
 To rotate, publish the next generation and a new high-entropy value together as
 `<next generation>:<pepper>`. As `uts_owner`, call
 `uts.advance_runtime_delegation_pepper(environment, current_generation)` to activate it. This

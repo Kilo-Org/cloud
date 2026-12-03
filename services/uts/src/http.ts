@@ -133,14 +133,13 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
 
-/** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
-const workflowWindows: HandleWindows = new Map();
-
 const delegationWindows = {
   issue: newExchangeWindows(),
   renew: newExchangeWindows(),
   revoke: newExchangeWindows(),
 };
+/** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
+const workflowWindows: HandleWindows = new Map();
 
 /**
  * The bot-token mint of this environment's `BOT_TOKEN_POLICIES` (src/bot-token/). Its store

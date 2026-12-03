@@ -95,7 +95,10 @@ export async function scheduled(
   const botRuntimeDelegations = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on';
   await step('connect', () =>
     withIdentityStore(binding.connectionString, context, store =>
-      runMaintenance(store, { botRuntimeDelegations })
+      runMaintenance(store, {
+        runtimeDelegations: env.UTS_RUNTIME_DELEGATION_MODE === 'on',
+        botRuntimeDelegations,
+      })
     )
   );
   await step('notices', async () =>

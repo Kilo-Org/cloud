@@ -144,12 +144,6 @@ export const STS_BOUNCER_SIGNUP_DECIDE = {
   scope: 'bouncer:signup.decide',
 } as const;
 
-/** The signup-history import job writes signup history to Bouncer; no app holds this scope. */
-export const STS_BOUNCER_SIGNUP_HISTORY = {
-  audience: 'bouncer',
-  scope: 'bouncer:signup.history',
-} as const;
-
 /**
  * Security Auto Analysis pushes a finding's lifecycle event to the web app's
  * `POST /api/internal/security-agent/notifications`. Only the `security-auto-analysis` workload
@@ -907,7 +901,6 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_BOUNCER_DECIDE.scope,
       STS_BOUNCER_USAGE_WRITE.scope,
       STS_BOUNCER_SIGNUP_DECIDE.scope,
-      STS_BOUNCER_SIGNUP_HISTORY.scope,
     ],
   },
   'webhook-agent-ingest': {

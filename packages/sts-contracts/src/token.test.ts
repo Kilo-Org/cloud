@@ -12,7 +12,6 @@ import {
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
-  STS_BOUNCER_SIGNUP_HISTORY,
   STS_BOUNCER_USAGE_WRITE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
@@ -299,12 +298,7 @@ describe('STS scope registry', () => {
         ],
       },
       bouncer: {
-        scopes: [
-          'bouncer:decide',
-          'bouncer:usage.write',
-          'bouncer:signup.decide',
-          'bouncer:signup.history',
-        ],
+        scopes: ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
       },
       'webhook-agent-ingest': {
         scopes: ['webhook-agent-ingest:execution.callback', 'webhook-agent-ingest:internal.call'],
@@ -447,7 +441,6 @@ describe('STS scope registry', () => {
     ['bouncer:decide', 'bouncer', STS_BOUNCER_DECIDE],
     ['bouncer:usage.write', 'bouncer', STS_BOUNCER_USAGE_WRITE],
     ['bouncer:signup.decide', 'bouncer', STS_BOUNCER_SIGNUP_DECIDE],
-    ['bouncer:signup.history', 'bouncer', STS_BOUNCER_SIGNUP_HISTORY],
     ['web:security-notifications.lifecycle', 'web', STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE],
     ['web:compute-balance-alert.send', 'web', STS_WEB_COMPUTE_BALANCE_ALERT],
     ['web:scim.sync', 'web', STS_WEB_SCIM_SYNC],

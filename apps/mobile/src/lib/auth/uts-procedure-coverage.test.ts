@@ -44,7 +44,8 @@ const CLIENT_CONSTRUCTORS = [
 ] as const;
 
 /** `const|let|var <name or {a, b}> = <expression>` on one line. */
-const ASSIGNMENT = /\b(?:const|let|var)\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*([^\n;]*)/g;
+const ASSIGNMENT =
+  /\b(?:const|let|var)\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*([^\n;]*)/g;
 const IDENTIFIER = '[A-Za-z_$][A-Za-z0-9_$]*';
 const IDENTIFIER_END = /^[a-z][A-Za-z0-9]*$/;
 /** A module path such as `./utils.test.ts`, never a tRPC path. */

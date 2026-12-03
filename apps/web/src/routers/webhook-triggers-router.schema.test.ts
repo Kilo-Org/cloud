@@ -1027,6 +1027,35 @@ describe('webhook trigger variant inputs', () => {
     }
   );
 
+  it('preserves authenticated bearer capabilities but never falls back for a refused browser', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
+    });
+    try {
+      const organizationId = '00000000-0000-4000-8000-000000000003';
+      const ctx = { user, headersList: new Headers({ authorization: 'Bearer synthetic' }) };
+      mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
+      mockSelectWhere.mockResolvedValueOnce([{ id: organizationId }]);
+      await expect(createCaller(ctx).capabilities({ organizationId })).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
+      mockSelectWhere.mockResolvedValueOnce([]);
+      await expect(createCaller({ user }).capabilities({ organizationId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce({ enabled: true, options: [] });
+      await expect(
+        createCaller({ ...ctx, authViaToken: true }).capabilities({ organizationId })
+      ).resolves.toMatchObject({ canSetSandboxAllocation: true });
+      expect(mockGetSandboxSelectionOptions).toHaveBeenCalledTimes(1);
+    } finally {
+      env.restore();
+    }
+  });
+
   it('passes repository context through to Worker capabilities', async () => {
     const organizationId = '00000000-0000-4000-8000-000000000003';
     const capabilities = {
@@ -1051,6 +1080,23 @@ describe('webhook trigger variant inputs', () => {
       repositoryType: 'github',
       repositoryFullName: 'owner/repo',
     });
+  });
+
+  it('keeps personal capabilities disabled when the organization issuer is selected', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
+    });
+    try {
+      await expect(createCaller({ user }).capabilities({})).resolves.toEqual({
+        canSetSandboxAllocation: false,
+        sandboxSelection: undefined,
+      });
+      expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
   });
 
   it.each([false, true])('never enables personal selection for is_admin=%s', async is_admin => {

@@ -1,5 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   BotTokenResponseSchema,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
@@ -30,7 +30,7 @@ import { config, env } from './test-env';
 
 /**
  * The bot-token mint at `POST /internal/bot-tokens` (src/bot-token/route.ts): STS tokens signed by
- * an Ed25519 key the test serves as the staging STS key set to the deployed caller check, a
+ * an Ed25519 key the test serves as the local STS key set to the deployed caller check, a
  * recording bot-token store, and the test pool's real signer objects for the issued token, which
  * `@kilocode/verify` then checks for its one audience.
  */
@@ -66,7 +66,7 @@ async function stsToken(workload: string, scope: string = UTS_BOT_TOKEN_MINT_SCO
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
-    .setIssuer(STS_ISSUERS.staging)
+    .setIssuer(LOCAL_STS_ISSUER)
     .setAudience('uts')
     .setSubject(`service:${workload}`)
     .setJti(crypto.randomUUID())

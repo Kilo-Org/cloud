@@ -655,9 +655,10 @@ export function organizationAccessRole(
 export async function ensureOrganizationAccess(
   ctx: OrganizationAccessContext,
   organizationId: Organization['id'],
-  roles?: readonly OrganizationRole[]
+  roles?: readonly OrganizationRole[],
+  membershipRows?: { role: OrganizationRole }[]
 ): Promise<OrganizationRole> {
-  const access = await resolveOrganizationAccess(ctx, organizationId, { roles });
+  const access = await resolveOrganizationAccess(ctx, organizationId, { roles, membershipRows });
   const role = organizationAccessRole(ctx, access);
   if (roles && roles.length > 0 && !roles.includes(role)) {
     throw new TRPCError({

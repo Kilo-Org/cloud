@@ -1009,7 +1009,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       { act: { sub: 'another-workload' } },
       { act: { sub: 'cloud-agent-next' }, scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE },
       { act: { sub: 'cloud-agent-next' }, req: 'cloud-agent-next' },
-      { client_id: 'kilo-web' },
+      { client_id: 'fixture-disallowed-client' },
       { org: '9d278969-5453-4ae3-a51f-a8d2274a7b56' },
     ])('refuses inference with disallowed claims %j', async claims => {
       await runWithDualMode(async () => {
@@ -3562,6 +3562,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it.each([
     { kind: 'chatgpt-connection-unreadable', subject: 'Your ChatGPT connection' },
     { kind: 'byok-key-unreadable', subject: 'Your BYOK API key' },
+    { kind: 'custom-llm-credential-unreadable', subject: "This model's credentials" },
   ] as const)(
     'returns a retryable 503 instead of serving another billing path for $kind',
     async ({ kind, subject }) => {

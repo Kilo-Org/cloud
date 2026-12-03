@@ -9,7 +9,10 @@ export const namedPolicyKindLabels = {
 } as const;
 
 export type NamedPolicyKind = keyof typeof namedPolicyKindLabels;
-export type NamedPolicyEditorValue = NamedPolicyDocument & { name: string };
+export type NamedPolicyEditorValue = NamedPolicyDocument & {
+  name: string;
+  restrictToOrganization?: boolean;
+};
 
 export function newNamedPolicy(
   kind: NamedPolicyKind,
@@ -44,6 +47,21 @@ export const clientConfigurationFields = [
     description: 'Disallow bring-your-own-key (BYOK) use in Kilo clients.',
   },
 ] as const;
+
+export const organizationLockField = {
+  key: 'restrictToOrganization',
+  label: 'Block other organizations and personal profiles',
+  description: 'Applies only in Kilo CLI versions that enforce organization locks.',
+} as const;
+
+export function organizationLockChange(
+  organizationLocksEnabled: boolean,
+  restrictToOrganization: boolean | undefined
+): { restrictToOrganization?: boolean } {
+  return organizationLocksEnabled && restrictToOrganization !== undefined
+    ? { restrictToOrganization }
+    : {};
+}
 
 function nextPolicyName(kind: NamedPolicyKind, policies: readonly { name: string }[]) {
   const base = namedPolicyKindLabels[kind];

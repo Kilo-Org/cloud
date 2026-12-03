@@ -13,6 +13,9 @@ import {
 export const UTS_AUTHORITY_HOLD_PATH_PREFIX = '/internal/authority/hold/';
 export const AuthorityHoldActionSchema = z.enum(['prepare', 'status', 'commit', 'abort']);
 export type AuthorityHoldAction = z.infer<typeof AuthorityHoldActionSchema>;
+export const AUTHORITY_HOLD_CHUNK_SIZE = 64;
+export const AUTHORITY_HOLD_MAX_EFFECTS = 4096;
+export const AUTHORITY_HOLD_CHUNK_MAX_BYTES = 131_072;
 
 const AppSubject = SubjectSchema.refine(subject => !subject.startsWith('uts_'));
 const Digest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -32,7 +35,7 @@ export const AuthorityHoldPrepareSchema = z
     subject: AppSubject,
     predecessor_version: SourceVersionSchema,
     mutation_digest: Digest,
-    effects: z.array(Effect).min(1).max(64),
+    effects: z.array(Effect).min(1).max(AUTHORITY_HOLD_CHUNK_SIZE),
   })
   .refine(
     request =>
@@ -62,7 +65,7 @@ export const AuthorityHoldStateSchema = z.strictObject({
   outcome: z.enum(['prepared', 'committed', 'aborted']),
   intent_id: z.uuid(),
   batch_digest: AuthorityHoldReferenceSchema.shape.batch_digest,
-  applied_count: z.number().int().min(0).max(64),
+  applied_count: z.number().int().min(0).max(AUTHORITY_HOLD_MAX_EFFECTS),
 });
 export const AuthorityHoldRefusalSchema = z.strictObject({
   outcome: z.literal('refused'),
@@ -83,3 +86,92 @@ export const AuthorityHoldAnswerSchema = z.union([
   AuthorityHoldRefusalSchema,
 ]);
 export type AuthorityHoldAnswer = z.infer<typeof AuthorityHoldAnswerSchema>;
+
+export const AuthorityHoldCancelRequestSchema = AuthorityHoldReferenceSchema.omit({
+  batch_digest: true,
+});
+export type AuthorityHoldCancelRequest = z.infer<typeof AuthorityHoldCancelRequestSchema>;
+
+export const AuthorityHoldCancelAnswerSchema = z.union([
+  AuthorityHoldCancelRequestSchema.extend({ outcome: z.literal('canceled') }),
+  AuthorityHoldStateSchema.extend({ subject: AppSubject }),
+  AuthorityHoldRefusalSchema,
+]);
+export type AuthorityHoldCancelAnswer = z.infer<typeof AuthorityHoldCancelAnswerSchema>;
+
+const MembershipRevocations = z
+  .array(
+    z.strictObject({
+      kind: z.literal('membership'),
+      body: MembershipSyncRequestSchema.extend({ role: z.null() }),
+    })
+  )
+  .max(AUTHORITY_HOLD_CHUNK_SIZE);
+
+function membershipRevocations(text: string) {
+  try {
+    return MembershipRevocations.safeParse(JSON.parse(text)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+export const AuthorityHoldChunkRequestSchema = AuthorityHoldCancelRequestSchema.extend({
+  predecessor_version: SourceVersionSchema,
+  mutation_digest: Digest,
+  offset: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(AUTHORITY_HOLD_MAX_EFFECTS - 1),
+  total_effects: z
+    .number()
+    .int()
+    .min(AUTHORITY_HOLD_CHUNK_SIZE + 1)
+    .max(AUTHORITY_HOLD_MAX_EFFECTS),
+  plan_digest: Digest,
+  effects_json: z.string().max(AUTHORITY_HOLD_CHUNK_MAX_BYTES),
+}).refine(request => {
+  const { offset, total_effects: total, predecessor_version: predecessor } = request;
+  if (
+    offset >= total ||
+    offset % AUTHORITY_HOLD_CHUNK_SIZE !== 0 ||
+    predecessor > Number.MAX_SAFE_INTEGER - total
+  )
+    return false;
+  const effects = membershipRevocations(request.effects_json);
+  return (
+    effects !== undefined &&
+    effects.length === Math.min(AUTHORITY_HOLD_CHUNK_SIZE, total - offset) &&
+    effects.every(
+      ({ body }, index) =>
+        body.subject === request.subject &&
+        body.operation_id === body.operation_id.toLowerCase() &&
+        body.app_organization_id === body.app_organization_id.toLowerCase() &&
+        body.source_version === predecessor + offset + index + 1
+    )
+  );
+});
+export type AuthorityHoldChunkRequest = z.infer<typeof AuthorityHoldChunkRequestSchema>;
+
+export const AuthorityHoldChunkAnswerSchema = z.union([
+  AuthorityHoldCancelRequestSchema.extend({
+    outcome: z.literal('staged'),
+    plan_digest: Digest,
+    next_offset: z
+      .number()
+      .int()
+      .min(AUTHORITY_HOLD_CHUNK_SIZE)
+      .max(AUTHORITY_HOLD_MAX_EFFECTS - 1),
+  }),
+  AuthorityHoldAnswerSchema,
+]);
+export type AuthorityHoldChunkAnswer = z.infer<typeof AuthorityHoldChunkAnswerSchema>;
+
+export async function authorityHoldPlanDigest(parts: readonly string[]): Promise<string> {
+  const bytes = new TextEncoder().encode(parts.join('\n'));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  let hex = '';
+  for (const byte of hash) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}

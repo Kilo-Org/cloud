@@ -16,6 +16,7 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
 const shared = { enabled: true };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  NEXTAUTH_URL: 'https://example.test',
   isResourceTokenIssuanceEnabled: jest.fn(() => shared.enabled),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({

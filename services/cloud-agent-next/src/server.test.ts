@@ -28,7 +28,9 @@ const {
   runCloudAgentOpenStockCollectionMock,
   requireCurrentSessionAccessMock,
   getPgDbMock,
+  loggerInfoMock,
   loggerWarnMock,
+  loggerErrorMock,
   loggerWithFieldsMock,
 } = vi.hoisted(() => ({
   getRunningTerminalClientMock: vi.fn(),
@@ -38,16 +40,18 @@ const {
   runCloudAgentOpenStockCollectionMock: vi.fn().mockResolvedValue(undefined),
   requireCurrentSessionAccessMock: vi.fn(),
   getPgDbMock: vi.fn(),
+  loggerInfoMock: vi.fn(),
   loggerWarnMock: vi.fn(),
+  loggerErrorMock: vi.fn(),
   loggerWithFieldsMock: vi.fn(),
 }));
 
 vi.mock('./logger.js', () => {
   const logger = {
     setTags: vi.fn(),
-    info: vi.fn(),
+    info: loggerInfoMock,
     warn: loggerWarnMock,
-    error: vi.fn(),
+    error: loggerErrorMock,
     withFields: loggerWithFieldsMock,
   };
   loggerWithFieldsMock.mockReturnValue(logger);
@@ -273,7 +277,9 @@ beforeEach(() => {
   removeExpiredCloudAgentReportDataMock.mockClear();
   runCloudAgentOutcomeCollectionMock.mockClear();
   runCloudAgentOpenStockCollectionMock.mockClear();
+  loggerInfoMock.mockClear();
   loggerWarnMock.mockClear();
+  loggerErrorMock.mockClear();
   loggerWithFieldsMock.mockClear();
   getPgDbMock.mockReset();
   requireCurrentSessionAccessMock.mockReset().mockResolvedValue({
@@ -3143,6 +3149,176 @@ describe('server /sandbox-terminal', () => {
 });
 
 describe('server control log routes', () => {
+  const identity = {
+    sandboxId: 'sandbox_test',
+    allocationId: 'allocation_test',
+    wrapperInstanceId: '0fce125c-54a3-4143-b503-b7775c4d2135',
+  };
+  const batchId = '5886f962-cc33-43f7-bd94-a31c0ed6c13b';
+  const batchPath = `/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/logs/${batchId}`;
+  const batchFor = (records: unknown[]) => ({
+    version: 1,
+    sequence: 0,
+    droppedRecords: 0,
+    records,
+  });
+  const upload = (records: unknown[], put: ReturnType<typeof vi.fn>) =>
+    fetchWorker(
+      new Request(`http://worker.test${batchPath}`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${mintSandboxTransferGrant(identity, ['logs'], secret).grant}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(batchFor(records)),
+      }),
+      Object.assign(createEnv(), { R2_BUCKET: { put } })
+    );
+
+  it('projects only allowlisted board fields on a new write and not on replay', async () => {
+    const sessionId = 'workspace_test';
+    const outcomes = [
+      ['initial_discriminator_aborted', 'failed'],
+      ['startup_retry', 'retry_scheduled'],
+      ['recovered', 'completed'],
+      ['unsupported', 'completed'],
+      ['readiness_failed', 'failed'],
+      ['retry_failed', 'failed'],
+    ];
+    const records = outcomes.map(([boardRead, phase]) => ({
+      timestamp: 100,
+      event: 'control.request',
+      fields: {
+        phase,
+        boardRead,
+        elapsedMs: 12,
+        sessionId,
+        kiloSessionId: 'ses_test',
+        statusCode: 400,
+        detail: 'synthetic',
+      },
+    }));
+    const batch = [
+      ...records,
+      {
+        timestamp: 100,
+        event: 'wrapper.lifecycle',
+        fields: { phase: 'ready', boardRead: 'recovered' },
+      },
+    ];
+    const put = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+        return {};
+      })
+      .mockResolvedValueOnce(null);
+
+    expect((await upload(batch, put)).status).toBe(204);
+    expect((await upload(batch, put)).status).toBe(204);
+    expect(put.mock.calls).toEqual(
+      Array.from({ length: 2 }, () => [
+        `logs/control/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/${batchId}.json`,
+        expect.any(String),
+        {
+          onlyIf: { etagDoesNotMatch: '*' },
+          httpMetadata: { contentType: 'application/json' },
+          customMetadata: { sequence: '0' },
+        },
+      ])
+    );
+    expect(JSON.parse(put.mock.calls[0]?.[1])).toEqual(batchFor(batch));
+    expect(loggerWithFieldsMock.mock.calls).toEqual(
+      outcomes.map(([boardRead]) => [
+        {
+          logTag: 'agent_board_startup',
+          boardRead,
+          elapsedMs: 12,
+          sessionId,
+          sandboxId: identity.sandboxId,
+        },
+      ])
+    );
+    expect(loggerInfoMock.mock.calls).toEqual([
+      ['Agent board startup read'],
+      ['Agent board startup read'],
+    ]);
+    expect(loggerWarnMock.mock.calls).toEqual(
+      Array.from({ length: 4 }, () => ['Agent board startup read'])
+    );
+    expect(loggerErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts old batches and preserves owned-process projection', async () => {
+    const put = vi.fn().mockResolvedValue({});
+    expect(
+      (
+        await upload(
+          [
+            { timestamp: 100, event: 'control.request', fields: { phase: 'completed' } },
+            {
+              timestamp: 100,
+              event: 'session.task',
+              fields: {
+                phase: 'failed',
+                stage: 'process_cleanup',
+                ok: false,
+                sessionId: 'workspace_test',
+              },
+            },
+          ],
+          put
+        )
+      ).status
+    ).toBe(204);
+    expect(put).toHaveBeenCalledOnce();
+    expect(loggerWithFieldsMock.mock.calls).toEqual([
+      [
+        {
+          logTag: 'owned_process_unreaped',
+          sessionId: 'workspace_test',
+          sandboxId: identity.sandboxId,
+        },
+      ],
+    ]);
+    expect(loggerErrorMock).toHaveBeenCalledOnce();
+    expect(loggerInfoMock).not.toHaveBeenCalled();
+    expect(loggerWarnMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { phase: 'failed', boardRead: 'unknown' },
+    { phase: 'failed', boardRead: 'retry_failed', rawBody: 'synthetic' },
+    { phase: 'completed', boardRead: 'recovered', sessionId: 'not validated!' },
+  ])('rejects invalid board diagnostics before storage or logging: %j', async fields => {
+    const put = vi.fn();
+    expect((await upload([{ timestamp: 100, event: 'control.request', fields }], put)).status).toBe(
+      400
+    );
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
+  it('does not project board diagnostics if storage fails', async () => {
+    const put = vi.fn().mockRejectedValue(new Error('Storage unavailable'));
+    expect(
+      (
+        await upload(
+          [
+            {
+              timestamp: 100,
+              event: 'control.request',
+              fields: { phase: 'completed', boardRead: 'recovered' },
+            },
+          ],
+          put
+        )
+      ).status
+    ).toBe(503);
+    expect(put).toHaveBeenCalledOnce();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
   it('accepts a log-only grant without touching sandbox liveness', async () => {
     const env = Object.assign(createEnv(), { R2_BUCKET: { put: vi.fn().mockResolvedValue(null) } });
     const identity = {

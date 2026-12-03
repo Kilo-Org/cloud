@@ -256,7 +256,7 @@ import {
   answerPromptText,
   sameContinuationIntent,
 } from './answers.js';
-import { messageFailureText } from './failure-messages.js';
+import { messageFailureText, specificWorkspaceSubtypeMessage } from './failure-messages.js';
 import { projectMessageResult } from './message-result-projection.js';
 import {
   parseMessageSettlement,
@@ -4920,7 +4920,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.deliverQueued(pass);
         return;
       }
-      case 'failed':
+      case 'failed': {
         this.finishWorktreePreparation();
         logger
           .withFields({
@@ -4930,8 +4930,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             ...(route.subtype === undefined ? {} : { subtype: route.subtype }),
           })
           .warn('Control-plane workspace preparation failed');
-        this.finalizePreparingRoute(previous, { status: 'failed', safeError: route.reason });
-        this.emitCloudStatus({ type: 'error', message: route.reason });
+        // Only the reviewed opt-in subtype projects the specific sentence; the
+        // machine reason and every pre-existing subtype keep the legacy copy.
+        const failureText = specificWorkspaceSubtypeMessage(route.subtype) ?? route.reason;
+        this.finalizePreparingRoute(
+          previous,
+          { status: 'failed', safeError: failureText },
+          route.reason
+        );
+        this.emitCloudStatus({ type: 'error', message: failureText });
         await this.settleMessages(
           openMessages(this.messages).map(message => message.messageId),
           'failed',
@@ -4941,16 +4948,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           route.billingFailure
         );
         return;
+      }
     }
   }
 
   /** Close the previous route's open preparation row when the route leaves it. */
   private finalizePreparingRoute(
     previous: ControlPlaneRouteView,
-    outcome: PreparationOutcome
+    outcome: PreparationOutcome,
+    diagnosticReason?: string
   ): void {
     if (previous.state !== 'preparing') return;
-    this.finalizeAttempt(previous.attemptId, outcome);
+    this.finalizeAttempt(previous.attemptId, outcome, diagnosticReason);
   }
 
   /** Clears a `preparing` state that did not reach `ready` (spec §10 hooks). */
@@ -5466,8 +5475,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  /** Close one route attempt's open row by persisted identity, never by a scan. */
-  private finalizeAttempt(attemptId: string, outcome: PreparationOutcome): void {
+  /**
+   * Close one route attempt's open row by persisted identity, never by a scan.
+   * `diagnosticReason` is the machine reason for `session_startup_finished` when
+   * the attempt's stored copy is a display sentence; it defaults to the outcome's
+   * own `safeError`, which is already the machine reason.
+   */
+  private finalizeAttempt(
+    attemptId: string,
+    outcome: PreparationOutcome,
+    diagnosticReason?: string
+  ): void {
     this.preparationRecorders.delete(attemptId);
     const attempt = readPreparationAttempt(this.eventQueries, attemptId);
     const timestamp = Date.now();
@@ -5477,7 +5495,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
     if (events.length > 0 && attempt !== null) {
       const trigger = this.messages.find(message => message.messageId === attempt.triggerMessageId);
-      this.logStartupFinished(attemptId, outcome, timestamp, trigger?.createdAt, attempt.startedAt);
+      this.logStartupFinished(
+        attemptId,
+        outcome,
+        timestamp,
+        trigger?.createdAt,
+        attempt.startedAt,
+        diagnosticReason
+      );
     }
     for (const event of events) this.broadcast(event);
   }
@@ -5487,13 +5512,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     outcome: PreparationOutcome,
     timestamp: number,
     admittedAt: number | undefined,
-    preparationStartedAt?: number
+    preparationStartedAt?: number,
+    diagnosticReason?: string
   ): void {
     const container =
       this.route.state !== 'unknown' && this.route.attemptId === attemptId
         ? this.route.container
         : undefined;
-    const reason = outcome.status === 'failed' ? outcome.safeError : undefined;
+    // The machine reason is supplied explicitly (or is the outcome's own
+    // `safeError`); it is never inferred from the current route, so a
+    // replacement attempt and this attempt each keep their own reason.
+    const reason =
+      outcome.status === 'failed' ? (diagnosticReason ?? outcome.safeError) : undefined;
     logControlDiagnostic('session_startup_finished', {
       sessionId: this.sessionId,
       sandboxId: this.registration?.sandboxId,
@@ -5745,7 +5775,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
                 : { billingFailure: message.billingFailure }),
               ...(message.reason === null
                 ? {}
-                : { reason: message.reason, error: messageFailureText(message.reason) }),
+                : {
+                    reason: message.reason,
+                    error:
+                      specificWorkspaceSubtypeMessage(
+                        message.settlement?.facts?.workspaceSubtype
+                      ) ?? messageFailureText(message.reason),
+                  }),
             };
     const timestamp = message.settledAt ?? Date.now();
     const id = this.eventQueries.insertUnique({
@@ -5844,7 +5880,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       case 'reconnecting':
         return { type: 'ready' };
       case 'failed':
-        return { type: 'error', message: this.route.reason };
+        return {
+          type: 'error',
+          message: specificWorkspaceSubtypeMessage(this.route.subtype) ?? this.route.reason,
+        };
     }
   }
 
@@ -5968,7 +6007,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               : { billingFailure: message.billingFailure }),
             ...(message.reason === null
               ? { error: 'The message failed' }
-              : { reason: message.reason, error: messageFailureText(message.reason) }),
+              : {
+                  reason: message.reason,
+                  error:
+                    specificWorkspaceSubtypeMessage(message.settlement?.facts?.workspaceSubtype) ??
+                    messageFailureText(message.reason),
+                }),
             timestamp: message.settledAt ?? timestamp,
           };
         }

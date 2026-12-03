@@ -10,6 +10,7 @@ import {
   controlPlaneCredentialSourceSchema,
   controlPlaneFailureReasonSchema,
   controlPlaneRouteSpecSchema,
+  controlPlaneWorkspaceFailureSubtypeSchema,
   type ControlPlaneCredentialSource,
   type ControlPlaneFailureReason,
   type ControlPlanePreparationStep,
@@ -74,6 +75,12 @@ export type RouteRecord = {
   attemptId: string;
   attemptDeadlineAt: number;
   reason: ControlPlaneFailureReason | null;
+  /**
+   * The bounded workspace failure subtype of a failed route. Kept with the
+   * outcome so a recovery path that reads the passive view still sees the
+   * specific cause; cleared by the next attempt.
+   */
+  failureSubtype?: ControlPlaneWorkspaceFailureSubtype;
   billingFailure?: CustomerBillingFailure;
 };
 
@@ -134,7 +141,21 @@ function parseRouteState(value: string): RouteState {
   return found;
 }
 
+/**
+ * A stored subtype this version does not recognise is dropped, never thrown:
+ * the failed route still carries its reason, and a value written by a newer
+ * release must not break the read of an older one.
+ */
+function parseFailureSubtype(
+  value: string | null | undefined
+): ControlPlaneWorkspaceFailureSubtype | undefined {
+  if (value === null || value === undefined) return undefined;
+  const parsed = controlPlaneWorkspaceFailureSubtypeSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
+  const failureSubtype = parseFailureSubtype(row.failure_subtype);
   return {
     sessionId: row.session_id,
     spec: controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(JSON.parse(row.spec))),
@@ -151,6 +172,7 @@ export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
     attemptId: row.attempt_id,
     attemptDeadlineAt: row.attempt_deadline_at ?? 0,
     reason: row.reason === null ? null : controlPlaneFailureReasonSchema.parse(row.reason),
+    ...(failureSubtype === undefined ? {} : { failureSubtype }),
     ...(row.billing_failure == null
       ? {}
       : { billingFailure: readCustomerBillingFailure(row.billing_failure) }),
@@ -169,6 +191,7 @@ function routeToRow(route: RouteRecord): typeof routesTable.$inferInsert {
     attempt_id: route.attemptId,
     attempt_deadline_at: route.attemptDeadlineAt,
     reason: route.reason,
+    failure_subtype: route.failureSubtype ?? null,
     billing_failure:
       route.billingFailure === undefined ? null : JSON.stringify(route.billingFailure),
     updated_at: Date.now(),
@@ -218,6 +241,7 @@ export function routeView(
       state: 'failed',
       attemptId: route.attemptId,
       reason: route.reason ?? 'preparation_timeout',
+      ...(route.failureSubtype === undefined ? {} : { subtype: route.failureSubtype }),
       ...(route.billingFailure === undefined ? {} : { billingFailure: route.billingFailure }),
     };
   }
@@ -324,6 +348,7 @@ export async function failRoute(
     attemptId,
     attemptDeadlineAt: 0,
     reason,
+    ...(subtype === undefined ? {} : { failureSubtype: subtype }),
     ...(billingFailure === undefined ? {} : { billingFailure }),
   };
   writeRoute(ctx.db, route);
@@ -748,7 +773,7 @@ export async function onRouteFailed(
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
   if (route === null || route.state === 'failed') return;
-  writeRoute(ctx.db, { ...route, state: 'failed', reason });
+  writeRoute(ctx.db, { ...route, state: 'failed', reason, failureSubtype: subtype });
   logControlDiagnostic('route_failed', {
     sessionId,
     attemptId: route.attemptId,

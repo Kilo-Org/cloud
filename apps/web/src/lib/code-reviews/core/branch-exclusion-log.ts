@@ -3,7 +3,7 @@ import type { ReviewScope } from '@/lib/code-reviews/db/code-reviews';
 import type { BranchExclusionScope } from './branch-exclusions';
 
 /**
- * Structured log for an automatic review skipped by a target-branch exclusion.
+ * Structured log for an automatic review skipped by a branch exclusion.
  *
  * The line carries the review scope IDs reviewers already use and the exclusion
  * scope that matched. It never carries the branch name: the scope says which

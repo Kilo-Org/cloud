@@ -123,6 +123,40 @@ describe('projectSettledMessageFailure', () => {
     expect(failure?.subtype).toBeUndefined();
   });
 
+  it('keeps the legacy public subtype but the specific sentence for a commit read timeout', () => {
+    const failure = projectSettledMessageFailure(
+      message({ state: 'failed', reason: 'workspace_setup_failed' }),
+      { workspaceSubtype: 'commit_read_timeout' }
+    );
+
+    // Callback and polling receivers are not version-locked with this Worker:
+    // the legacy subtype keeps an old strict reader from dropping the whole
+    // record, and the message still names the exact cause.
+    expect(failure).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'workspace_setup_unknown',
+      message: 'Reading the repository commit timed out',
+    });
+  });
+
+  it('keeps the internal report on the specific subtype and its diagnostic', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'workspace_setup_failed' }),
+      facts: { workspaceSubtype: 'commit_read_timeout' },
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureCode: 'workspace_setup_failed',
+      workspaceFailureSubtype: 'commit_read_timeout',
+      failureResponsibility: 'platform',
+      failureReason: 'workspace_unknown',
+      diagnostic: { errorMessageRedacted: 'Reading the repository commit timed out' },
+    });
+  });
+
   it('returns undefined for a non-terminal message', () => {
     expect(projectSettledMessageFailure(message({ state: 'queued' }), {})).toBeUndefined();
     expect(projectSettledMessageFailure(message({ state: 'accepted' }), {})).toBeUndefined();

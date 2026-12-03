@@ -795,7 +795,7 @@ describe('recoverMissedReviews', () => {
     expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
   });
 
-  it('does not restart a pull request whose target branch the configuration excludes', async () => {
+  it('does not restart a review whose source branch is excluded', async () => {
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
       status: 'failed',
@@ -805,7 +805,7 @@ describe('recoverMissedReviews', () => {
     mockGetAgentConfig.mockResolvedValue({
       is_enabled: true,
       config: {
-        excluded_base_branches: ['main'],
+        excluded_base_branches: ['feature'],
         repository_excluded_base_branches: [
           { repository_id: 501, repo_full_name: 'acme/widgets', branches: ['release'] },
         ],
@@ -818,7 +818,7 @@ describe('recoverMissedReviews', () => {
     expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
   });
 
-  it('restarts a manual review on an excluded target branch', async () => {
+  it('restarts a manual review on an excluded source branch', async () => {
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
       status: 'failed',
@@ -831,7 +831,7 @@ describe('recoverMissedReviews', () => {
     });
     mockGetAgentConfig.mockResolvedValue({
       is_enabled: true,
-      config: { excluded_base_branches: ['main'] },
+      config: { excluded_base_branches: ['feature'] },
     });
 
     const summary = await recoverMissedReviews({ now: FROZEN_NOW });

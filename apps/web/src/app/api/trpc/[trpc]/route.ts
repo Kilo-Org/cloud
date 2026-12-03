@@ -86,7 +86,8 @@ const handler = async (req: Request): Promise<Response> => {
       try {
         const ctx = await createTRPCContext({
           ...opts,
-          uts: orgPendingInteractionsUtsPolicy(req, opts.info) ?? kiloApiUtsProcedurePolicy(opts.info),
+          uts:
+            orgPendingInteractionsUtsPolicy(req, opts.info) ?? kiloApiUtsProcedurePolicy(opts.info),
         });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;

@@ -19,10 +19,7 @@ import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
-import {
-  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-  untilAborted,
-} from '@/lib/bounded-service-fetch';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
 const MCP_CURRENT_PATH = '/internal/selected-organization-grants/mcp/current';
 
@@ -33,28 +30,46 @@ export async function queryOrgPendingInteractions(
   input: { organizationId: string; cloudAgentSessionId: string }
 ): Promise<unknown> {
   const authorization = headers?.get('authorization');
-  if (!authorization || userId !== grant.subject || input.organizationId.toLowerCase() !== grant.organizationId) {
+  if (
+    !authorization ||
+    userId !== grant.subject ||
+    input.organizationId.toLowerCase() !== grant.organizationId
+  ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
-  const unavailable = () => new TRPCError({
-    code: 'SERVICE_UNAVAILABLE',
-    message: 'Pending interactions are temporarily unavailable',
-  });
+  const unavailable = () =>
+    new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Pending interactions are temporarily unavailable',
+    });
   const worker = resourceOriginOf(environment, 'cloud-agent-next');
-  const local = environment === 'development' && process.env.NODE_ENV === 'development' &&
+  const local =
+    environment === 'development' &&
+    process.env.NODE_ENV === 'development' &&
     process.env.VERCEL !== '1';
-  const production = environment === 'production' && process.env.VERCEL_ENV === 'production' &&
-    process.env.VERCEL_TARGET_ENV === 'production' && (process.env.KILO_STS_WORKLOAD ?? 'web') === 'web';
+  const production =
+    environment === 'production' &&
+    process.env.VERCEL_ENV === 'production' &&
+    process.env.VERCEL_TARGET_ENV === 'production' &&
+    (process.env.KILO_STS_WORKLOAD ?? 'web') === 'web';
   if (worker === null || (!local && !production)) throw unavailable();
   const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
   try {
-    const mint = (scope: typeof STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT | typeof STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD) =>
+    const mint = (
+      scope:
+        | typeof STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT
+        | typeof STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD
+    ) =>
       local ? stsServiceTokenFrom(LOCAL_STS_ISSUER, scope) : stsServiceToken('production', scope);
     const issuer = UTS_ENDPOINTS[environment].issuer;
-    const path = grant.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
-      ? UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
-      : MCP_CURRENT_PATH;
-    const lookupProof = await untilAborted(mint(STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT), signal);
+    const path =
+      grant.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+        ? UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
+        : MCP_CURRENT_PATH;
+    const lookupProof = await untilAborted(
+      mint(STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT),
+      signal
+    );
     const response = await fetch(`${issuer}${path}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${lookupProof}`, 'Content-Type': 'application/json' },
@@ -69,7 +84,10 @@ export async function queryOrgPendingInteractions(
     }
     const { current } = SelectedOrganizationCurrentResponseSchema.parse(await response.json());
     if (!current) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization sign-in is no longer current' });
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Organization sign-in is no longer current',
+      });
     }
     const session = await untilAborted(
       queryOrgPendingInteractionsTarget(db, {
@@ -80,27 +98,36 @@ export async function queryOrgPendingInteractions(
       signal
     );
     if (!session) throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    const forwardProof = await untilAborted(mint(STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD), signal);
+    const forwardProof = await untilAborted(
+      mint(STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD),
+      signal
+    );
     const workerClient = createTRPCUntypedClient({
-      links: [httpLink({
-        url: `${worker}/trpc`,
-        headers: {
-          Authorization: authorization,
-          [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${forwardProof}`,
-          'x-kilocode-organizationid': grant.organizationId,
-        },
-        fetch: (url, init) => {
-          signal.throwIfAborted();
-          return fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
-        },
-      })],
+      links: [
+        httpLink({
+          url: `${worker}/trpc`,
+          headers: {
+            Authorization: authorization,
+            [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${forwardProof}`,
+            'x-kilocode-organizationid': grant.organizationId,
+          },
+          fetch: (url, init) => {
+            signal.throwIfAborted();
+            return fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
+          },
+        }),
+      ],
     });
-    return await workerClient.query('getPendingInteractions', {
-      cloudAgentSessionId: input.cloudAgentSessionId,
-      organizationId: grant.organizationId,
-      expectedKiloSessionId: session.kiloSessionId,
-      expectedWorktreeId: session.worktreeId,
-    }, { signal });
+    return await workerClient.query(
+      'getPendingInteractions',
+      {
+        cloudAgentSessionId: input.cloudAgentSessionId,
+        organizationId: grant.organizationId,
+        expectedKiloSessionId: session.kiloSessionId,
+        expectedWorktreeId: session.worktreeId,
+      },
+      { signal }
+    );
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (error instanceof TRPCClientError) {

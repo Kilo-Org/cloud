@@ -18,7 +18,10 @@ const grantIdentity = z.object({
   org: canonicalId,
 });
 
-type CallerClaims = Pick<UtsAccessTokenClaims, 'scope' | 'sub' | 'sid' | 'org' | 'client_id' | 'act' | 'req'> & {
+type CallerClaims = Pick<
+  UtsAccessTokenClaims,
+  'scope' | 'sub' | 'sid' | 'org' | 'client_id' | 'act' | 'req'
+> & {
   bot_user?: unknown;
 };
 
@@ -30,7 +33,9 @@ export type OrgPendingInteractionsGrant = {
   scope: OrgPendingInteractionsScope;
 };
 
-export function orgPendingInteractionsGrant(claims: CallerClaims): OrgPendingInteractionsGrant | null {
+export function orgPendingInteractionsGrant(
+  claims: CallerClaims
+): OrgPendingInteractionsGrant | null {
   if (claims.bot_user !== undefined) return null;
   const { scope, client_id: clientId, act, req } = claims;
   switch (scope) {
@@ -44,12 +49,19 @@ export function orgPendingInteractionsGrant(claims: CallerClaims): OrgPendingInt
         act.act !== undefined ||
         req !== UTS_TOKEN_EXCHANGE_ACTOR ||
         !URL.canParse(clientId)
-      ) return null;
+      )
+        return null;
       const client = new URL(clientId);
       if (
-        client.protocol !== 'https:' || client.href !== clientId || client.pathname === '/' ||
-        client.username !== '' || client.password !== '' || client.search !== '' || client.hash !== ''
-      ) return null;
+        client.protocol !== 'https:' ||
+        client.href !== clientId ||
+        client.pathname === '/' ||
+        client.username !== '' ||
+        client.password !== '' ||
+        client.search !== '' ||
+        client.hash !== ''
+      )
+        return null;
       break;
     }
     default:

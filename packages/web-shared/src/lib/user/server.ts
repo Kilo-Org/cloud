@@ -1535,7 +1535,8 @@ async function resolveKiloApiBearer(
     const grant = orgPendingInteractionsGrant(verified.claims);
     const scope = utsScopeEntry(uts.scope);
     if (
-      grant === null || scope === null ||
+      grant === null ||
+      scope === null ||
       verified.claims.exp - verified.claims.iat > scope.maxLifetimeSeconds
     ) {
       return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);

@@ -20,7 +20,8 @@ export function orgPendingInteractionsUtsPolicy(
   if (
     process.env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT !== 'true' ||
     !info.calls?.some(call => call.path === pendingPath)
-  ) return undefined;
+  )
+    return undefined;
 
   const authorization = request.headers.get('authorization');
   if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return undefined;
@@ -35,7 +36,8 @@ export function orgPendingInteractionsUtsPolicy(
   if (
     scope !== KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE &&
     scope !== KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
-  ) return undefined;
+  )
+    return undefined;
 
   const url = new URL(request.url);
   if (
@@ -44,7 +46,8 @@ export function orgPendingInteractionsUtsPolicy(
     info.calls.length !== 1 ||
     url.pathname !== `/api/trpc/${pendingPath}` ||
     url.searchParams.has('batch')
-  ) return KILO_API_UTS_MIXED_SCOPES;
+  )
+    return KILO_API_UTS_MIXED_SCOPES;
 
   return { scope, requiresSession: true, orgPendingInteractions: true };
 }

@@ -554,7 +554,10 @@ describe('the UTS scope registry', () => {
     const consentable = Object.entries(UTS_SCOPE_REGISTRY)
       .filter(([, entry]) => entry.consentText !== null)
       .map(([scope]) => scope);
-    expect(consentable).toEqual([KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE]);
+    expect(consentable).toEqual([
+      KILO_MCP_CATALOG_READ_SCOPE,
+      KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    ]);
   });
 
   it('names the membership roles of the identity store', () => {

@@ -314,7 +314,11 @@ export const authMiddleware = createMiddleware<HonoContext>(
           }
           const serviceAuthorization = c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
           if (!serviceAuthorization || c.req.raw.headers.has(INTERNAL_API_KEY_HEADER)) {
-            return buildTrpcErrorResponse(401, 'Web service proof required', 'getPendingInteractions');
+            return buildTrpcErrorResponse(
+              401,
+              'Web service proof required',
+              'getPendingInteractions'
+            );
           }
           const service = await verifyServiceToken(
             c.env,
@@ -328,7 +332,11 @@ export const authMiddleware = createMiddleware<HonoContext>(
           const { userId } = decision.caller;
           const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
           if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', 'getPendingInteractions');
+            return buildTrpcErrorResponse(
+              401,
+              'Invalid or expired token',
+              'getPendingInteractions'
+            );
           }
           c.set('userId', userId);
           c.set('utsSessionReaderUserId', userId);

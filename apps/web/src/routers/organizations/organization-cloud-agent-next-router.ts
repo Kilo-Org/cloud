@@ -1465,7 +1465,12 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       if (ctx.orgPendingInteractionsGrant !== undefined) {
         return baseGetPendingInteractionsNextOutputSchema.parse(
-          await queryOrgPendingInteractions(ctx.orgPendingInteractionsGrant, ctx.user.id, ctx.headersList, input)
+          await queryOrgPendingInteractions(
+            ctx.orgPendingInteractionsGrant,
+            ctx.user.id,
+            ctx.headersList,
+            input
+          )
         );
       }
       await assertOrganizationOwnsSession({

@@ -171,6 +171,51 @@ describe('the SignerKeys and FeedReads entrypoints', () => {
   });
 });
 
+describe('Session Sync TicketRedeemer bindings', () => {
+  const path = 'services/session-sync/wrangler.jsonc';
+  const binding = {
+    binding: 'UTS_TICKETS',
+    service: 'uts',
+    entrypoint: 'TicketRedeemer',
+    props: { caller: 'session-sync' },
+  };
+  const local = { ...binding, service: 'uts-local', props: { caller: 'session-sync-local' } };
+
+  it('limits the entrypoint to the reviewed production and local blocks', () => {
+    expect(
+      workerConfigProblems([
+        consumer(
+          {
+            name: 'session-sync',
+            services: [binding],
+            env: { local: { name: 'session-sync-local', services: [local] } },
+          },
+          path
+        ),
+      ])
+    ).toEqual([]);
+    expect(
+      workerConfigProblems([
+        consumer({ name: 'session-sync', services: [binding] }, 'services/other/wrangler.jsonc'),
+      ])
+    ).toEqual([expect.stringContaining('only the feed Worker may')]);
+    for (const raw of [
+      { services: [{ ...binding, entrypoint: 'FeedReads' }] },
+      { services: [{ ...binding, service: 'other' }] },
+      { services: [{ ...binding, environment: 'local' }] },
+      { services: [{ ...binding, props: { caller: 'other' } }] },
+      { services: [{ ...binding, props: { caller: 'session-sync', extra: true } }] },
+      { previews: { services: [binding] } },
+      { env: { local: { services: [binding] } } },
+      { env: { staging: { name: 'session-sync-local', services: [local] } } },
+    ]) {
+      expect(workerConfigProblems([consumer({ name: 'session-sync', ...raw }, path)])).toEqual([
+        expect.stringContaining('is not the Session Sync TicketRedeemer binding for this block'),
+      ]);
+    }
+  });
+});
+
 describe('the FeedReader entrypoint', () => {
   const readerBinding = (service: string, caller: unknown) => ({
     binding: 'UTS_FEED',
@@ -435,6 +480,9 @@ describe('the UTS configs themselves', () => {
       ),
       expect.stringContaining(
         '(top level): binds STS as sts-staging/SecretsBroker/uts; expected sts/SecretsBroker/uts'
+      ),
+      expect.stringContaining(
+        '(top level): binds STS_ROTATION as nothing; expected sts/SecretsBroker/uts-login-rotation'
       ),
     ]);
   });
@@ -749,11 +797,29 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('keep the bot-token mint off in production, and every configured bot-token policy list valid', () => {
+  it('admit only the benchmark bot policy in production, and keep every bot-token policy list valid', () => {
     const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() }).loose();
     const policiesOf = (block: unknown) => VarsSchema.parse(block).vars?.BOT_TOKEN_POLICIES;
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
-    expect(policiesOf(mint)).toBeUndefined();
+    expect(
+      botTokenPolicies({ BOT_TOKEN_POLICIES: z.string().parse(policiesOf(mint)) }, utsScopeEntry)
+    ).toEqual({
+      status: 'on',
+      policies: [
+        {
+          workload: 'auto-routing-benchmark',
+          account: 'bot-internal-benchmark',
+          org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+          scopes: [
+            'kilo-gateway:inference',
+            'kilo-gateway:benchmark-catalog.read',
+            'kilo-api:benchmark-catalog.read',
+            'kilo-api:auto-routing.read',
+          ],
+          lifetimeSeconds: 600,
+        },
+      ],
+    });
     const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
     for (const block of [
       staging,

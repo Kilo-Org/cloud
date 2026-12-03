@@ -25,6 +25,7 @@ export const MINT_DEV_CONFIG = 'services/uts/wrangler.dev.jsonc';
 export const MINT_TEST_CONFIG = 'services/uts/wrangler.test.jsonc';
 export const FEED_CONFIG = 'services/uts-feed/wrangler.jsonc';
 export const FEED_TEST_CONFIG = 'services/uts-feed/wrangler.test.jsonc';
+const SESSION_SYNC_CONFIG = 'services/session-sync/wrangler.jsonc';
 const UTS_CONFIGS = new Set([
   MINT_CONFIG,
   MINT_DEV_CONFIG,
@@ -364,11 +365,33 @@ function durableObjectProblems(path: string, block: Block): string[] {
  * The `SignerKeys` and `FeedReads` entrypoints answer one caller per environment: the feed
  * Worker, whose bindings name the mint deployment of its own environment at those named
  * entrypoints and carry its own deployed name as `props.caller`. The mint Worker's test config
- * binds itself. Nothing else binds the mint Worker, at any entrypoint.
+ * binds itself. Session Sync separately binds only `TicketRedeemer` in production and local.
  */
 function mintBindingProblems(path: string, block: Block, binding: ServiceBinding): string[] {
   const where = `${block.where}: ${binding.binding}`;
   if (path === MINT_TEST_CONFIG && binding.service === block.deployedName) return [];
+  if (path === SESSION_SYNC_CONFIG) {
+    const deployment =
+      block.env === null
+        ? { service: UTS_MINT_DEPLOYMENTS.production, caller: 'session-sync' }
+        : block.env === 'local'
+          ? { service: UTS_MINT_DEPLOYMENTS.development, caller: 'session-sync-local' }
+          : undefined;
+    if (
+      deployment &&
+      !block.preview &&
+      block.deployedName === deployment.caller &&
+      binding.binding === 'UTS_TICKETS' &&
+      binding.service === deployment.service &&
+      binding.entrypoint === 'TicketRedeemer' &&
+      binding.environment === undefined &&
+      binding.props?.caller === deployment.caller &&
+      Object.keys(binding.props).length === 1
+    ) {
+      return [];
+    }
+    return [`${where} is not the Session Sync TicketRedeemer binding for this block`];
+  }
   if (path !== FEED_CONFIG) {
     return [`${where} binds the UTS mint Worker ${binding.service}; only the feed Worker may`];
   }
@@ -436,8 +459,13 @@ function feedReaderProblems(path: string, block: Block, binding: ServiceBinding)
 
 function serviceBindingProblems(path: string, block: Block): string[] {
   return (block.bindings.services ?? []).flatMap(binding => {
+    if (
+      isMintName(binding.service) ||
+      (path === SESSION_SYNC_CONFIG && binding.binding === 'UTS_TICKETS')
+    ) {
+      return mintBindingProblems(path, block, binding);
+    }
     if (isFeedName(binding.service)) return feedReaderProblems(path, block, binding);
-    if (isMintName(binding.service)) return mintBindingProblems(path, block, binding);
     return [];
   });
 }
@@ -554,26 +582,29 @@ function hyperdriveProblems(
 /** The STS deployment whose bundle each deployed mint block reads. */
 const STS_SERVICES = { production: 'sts', staging: 'sts-staging' } as const;
 
-/**
- * A deployed mint block binds its own environment's STS exactly once as caller `uts`, the only
- * source of its runtime secrets.
- */
+/** A deployed mint block keeps login rotation separate from runtime secret access. */
 function stsBindingProblems(
   where: string,
   bindings: Bindings,
   environment: 'production' | 'staging'
 ): string[] {
-  const bound = (bindings.services ?? [])
-    .filter(binding => binding.binding === 'STS')
-    .map(
-      binding =>
-        `${binding.service}/${binding.entrypoint ?? '(default)'}/${String(binding.props?.caller)}`
-    )
-    .join(', ');
-  const expected = `${STS_SERVICES[environment]}/SecretsBroker/uts`;
-  return bound === expected
-    ? []
-    : [`${where}: binds STS as ${bound || 'nothing'}; expected ${expected}`];
+  const expectedBindings = [{ name: 'STS', caller: 'uts' }];
+  if (environment === 'production') {
+    expectedBindings.push({ name: 'STS_ROTATION', caller: 'uts-login-rotation' });
+  }
+  return expectedBindings.flatMap(({ name, caller }) => {
+    const bound = (bindings.services ?? [])
+      .filter(binding => binding.binding === name)
+      .map(
+        binding =>
+          `${binding.service}/${binding.entrypoint ?? '(default)'}/${String(binding.props?.caller)}`
+      )
+      .join(', ');
+    const expected = `${STS_SERVICES[environment]}/SecretsBroker/${caller}`;
+    return bound === expected
+      ? []
+      : [`${where}: binds ${name} as ${bound || 'nothing'}; expected ${expected}`];
+  });
 }
 
 /** Problems with the development config; `utsConfigProblems` lists its rules. */

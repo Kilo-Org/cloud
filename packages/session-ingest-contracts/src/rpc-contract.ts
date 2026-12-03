@@ -162,6 +162,9 @@ export const beginCloudAgentWorktreeDeletionSchema = cloudAgentWorktreeDeletionS
     // Begin-only precondition: the worktree must still have exactly one root
     // session and it must be this session. Descendants are allowed.
     onlyIfSoleSessionId: sessionIdSchema.optional(),
+    // Set only by the server-derived scoped delete. A completed tombstone must
+    // prove it belongs to this sole root before replaying success.
+    requireSoleRootProof: z.boolean().optional(),
   })
   .strict();
 export type BeginCloudAgentWorktreeDeletionParams = z.infer<
@@ -394,6 +397,11 @@ export const WORKSPACE_DELETING = 'workspace_deleting';
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */
 export const WORKSPACE_IDENTITY_CONFLICT = 'workspace_identity_conflict';
+/**
+ * Stable retryable conflict returned when a personal session delete lost two
+ * write-write races; the caller may retry the same request.
+ */
+export const SESSION_DELETE_RETRY = 'session_delete_retry';
 
 export const deleteHostedWorkspaceSessionSchema = z
   .object({

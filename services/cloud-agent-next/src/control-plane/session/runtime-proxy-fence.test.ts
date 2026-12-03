@@ -190,8 +190,14 @@ describe('classifyRuntimeProxyFenceError', () => {
   });
 
   it('falls back only for a revoked or expired local runtime authorization', () => {
-    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationRevokedError())).toBe('fallback');
-    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationExpiredError())).toBe('fallback');
+    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationRevokedError())).toEqual({
+      type: 'denied',
+      reason: 'revoked',
+    });
+    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationExpiredError())).toEqual({
+      type: 'denied',
+      reason: 'expired',
+    });
   });
 
   it('retries an unrecognized failure', () => {

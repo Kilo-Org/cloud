@@ -9,6 +9,12 @@ const mockEnsureBitbucketCodeReviewWorkspaceWebhook = jest.fn();
 const mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort = jest.fn();
 const mockEnsureBotUserForOrg = jest.fn();
 const mockFetchBitbucketPullRequest = jest.fn();
+const mockLogExceptInTest = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+}));
 
 jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
   codeReviewWorkerClient: {
@@ -99,6 +105,7 @@ import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { createOrEnableAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
 import { createDefaultCodeReviewConfig } from '@/lib/code-reviews/core/default-config';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -741,7 +748,7 @@ describe('personalReviewAgent.createManualReviewJob', () => {
           state: 'open',
           draft: false,
           user: { login: 'octocat', id: 583231 },
-          base: { ref: 'main', repo: { full_name: repo } },
+          base: { ref: 'main', repo: { id: 123, full_name: repo } },
           head: { ref: 'feature/manual', sha: 'manual-sha' },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -2229,7 +2236,7 @@ describe('review agent config REVIEW.md setting', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -2551,7 +2558,7 @@ describe('review agent config REVIEW.md setting', () => {
     // sync runs for the selection the client sent.
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202],
       [],
       {},
@@ -3796,13 +3803,371 @@ describe('review agent config repository model overrides', () => {
   });
 });
 
-describe('personalReviewAgent.patchReviewConfig', () => {
+describe('review agent config target branch exclusions', () => {
   let testUser: User;
 
   beforeAll(async () => {
     testUser = await insertTestUser();
   });
 
+  afterEach(async () => {
+    await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, testUser.id));
+  });
+
+  const basePersonalSave = {
+    platform: 'github' as const,
+    reviewStyle: 'balanced' as const,
+    focusAreas: [] as string[],
+    modelSlug: 'test-model',
+    autoConfigureWebhooks: false,
+  };
+
+  it('round-trips trimmed names and distinct native IDs that share a display name', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      excludedBaseBranches: ['  release  ', 'production'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 17, repoFullName: 'acme/one', branches: [' main '] },
+        { repositoryId: 18, repoFullName: 'acme/one', branches: ['develop'] },
+        { repositoryId: 19, repoFullName: 'acme/one', branches: ['release'] },
+      ],
+    });
+
+    const returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual(['release', 'production']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([
+      { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+      { repositoryId: 18, repoFullName: 'acme/one', branches: ['develop'] },
+      { repositoryId: 19, repoFullName: 'acme/one', branches: ['release'] },
+    ]);
+  });
+
+  it('rejects a string repository ID for GitHub on save and patch, including the default platform', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const stringIdEntry = {
+      repositoryId: '17',
+      repoFullName: 'acme/one',
+      branches: ['main'],
+    };
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'test-model',
+        autoConfigureWebhooks: false,
+        repositoryExcludedBaseBranches: [stringIdEntry],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        repositoryExcludedBaseBranches: [stringIdEntry],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'github',
+        repositoryExcludedBaseBranches: [stringIdEntry],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    // The patch platform is defaulted to GitHub too.
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        repositoryExcludedBaseBranches: [stringIdEntry],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('accepts numeric GitLab IDs on save and rejects a string ID on patch', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const gitlabEntry = { repositoryId: 42, repoFullName: 'group/project', branches: ['main'] };
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      platform: 'gitlab',
+      repositoryExcludedBaseBranches: [gitlabEntry],
+    });
+    const returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'gitlab' });
+    expect(returned.repositoryExcludedBaseBranches).toEqual([gitlabEntry]);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'gitlab',
+        repositoryExcludedBaseBranches: [
+          { repositoryId: '42', repoFullName: 'group/project', branches: ['main'] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it.each(['github', 'gitlab'] as const)(
+    'requires positive safe %s repository IDs on personal save and patch',
+    async platform => {
+      const caller = (await createCallerForUser(testUser.id)).personalReviewAgent;
+      const entryFor = (repositoryId: number) => ({
+        repositoryId,
+        repoFullName: 'example/widgets',
+        branches: ['release'],
+      });
+      const entries = [-1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1].map(entryFor);
+      const rejection = {
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('positive safe integers'),
+      };
+
+      for (const entry of entries) {
+        await expect(
+          caller.saveReviewConfig({
+            ...basePersonalSave,
+            platform,
+            repositoryExcludedBaseBranches: [entry],
+          })
+        ).rejects.toMatchObject(rejection);
+        await expect(
+          caller.patchReviewConfig({ platform, repositoryExcludedBaseBranches: [entry] })
+        ).rejects.toMatchObject(rejection);
+      }
+
+      mockLogExceptInTest.mockClear();
+      await expect(
+        caller.patchReviewConfig({ platform, repositoryExcludedBaseBranches: entries })
+      ).rejects.toMatchObject(rejection);
+      expect(mockLogExceptInTest.mock.calls).toEqual([
+        [JSON.stringify({ event: 'code_review.skip_branches_invalid_repository_id', platform })],
+      ]);
+
+      const saved = entryFor(1);
+      const patched = entryFor(Number.MAX_SAFE_INTEGER);
+      await caller.saveReviewConfig({
+        ...basePersonalSave,
+        platform,
+        repositoryExcludedBaseBranches: [saved],
+      });
+      expect((await caller.getReviewConfig({ platform })).repositoryExcludedBaseBranches).toEqual([
+        saved,
+      ]);
+      await caller.patchReviewConfig({ platform, repositoryExcludedBaseBranches: [patched] });
+      expect((await caller.getReviewConfig({ platform })).repositoryExcludedBaseBranches).toEqual([
+        patched,
+      ]);
+    }
+  );
+
+  it('does not overwrite a list a concurrent writer committed when the save omits it', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      excludedBaseBranches: ['seed-global'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 1, repoFullName: 'acme/seed', branches: ['seed'] },
+      ],
+    });
+
+    await runWithConcurrentAgentConfigWrite({
+      owner: { type: 'user', id: testUser.id },
+      platform: 'github',
+      concurrentConfigPatch: {
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },
+        ],
+        custom_instructions: 'concurrent',
+      },
+      // The save omits the repository list and explicitly clears the global list.
+      settingsCall: () =>
+        caller.personalReviewAgent.saveReviewConfig({
+          ...basePersonalSave,
+          excludedBaseBranches: [],
+        }),
+    });
+
+    const returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual([]);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([
+      { repositoryId: 17, repoFullName: 'acme/one', branches: ['concurrent'] },
+    ]);
+    // A full save replaces the unrelated field with the caller/default value, not the concurrent one.
+    expect(returned.customInstructions).toBeNull();
+  });
+
+  it('does not overwrite concurrent lists when a patch omits them', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      customInstructions: 'seed',
+      excludedBaseBranches: ['seed-global'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 1, repoFullName: 'acme/seed', branches: ['seed'] },
+      ],
+    });
+
+    await runWithConcurrentAgentConfigWrite({
+      owner: { type: 'user', id: testUser.id },
+      platform: 'github',
+      concurrentConfigPatch: {
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },
+        ],
+        custom_instructions: 'concurrent',
+      },
+      settingsCall: () =>
+        caller.personalReviewAgent.patchReviewConfig({ platform: 'github', reviewStyle: 'strict' }),
+    });
+
+    const returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual(['concurrent-global']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([
+      { repositoryId: 17, repoFullName: 'acme/one', branches: ['concurrent'] },
+    ]);
+    // A patch writes the value it read before the concurrent commit, not the concurrent one.
+    expect(returned.customInstructions).toBe('seed');
+  });
+
+  it('preserves each list omitted from a full save and clears only the explicit empty list', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const savedRepositoryEntry = {
+      repositoryId: 17,
+      repoFullName: 'acme/one',
+      branches: ['main'],
+    };
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      excludedBaseBranches: ['release'],
+      repositoryExcludedBaseBranches: [savedRepositoryEntry],
+    });
+
+    // Full save omitting both lists preserves both.
+    await caller.personalReviewAgent.saveReviewConfig(basePersonalSave);
+    let returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual(['release']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([savedRepositoryEntry]);
+
+    // Full save with one explicit empty list clears only that list.
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      excludedBaseBranches: [],
+    });
+    returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual([]);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([savedRepositoryEntry]);
+  });
+
+  it('preserves both lists when a patch omits them and clears only the patched list', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const savedRepositoryEntry = {
+      repositoryId: 17,
+      repoFullName: 'acme/one',
+      branches: ['main'],
+    };
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      ...basePersonalSave,
+      excludedBaseBranches: ['release'],
+      repositoryExcludedBaseBranches: [savedRepositoryEntry],
+    });
+
+    await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      reviewStyle: 'strict',
+    });
+    let returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual(['release']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([savedRepositoryEntry]);
+
+    await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      repositoryExcludedBaseBranches: [],
+    });
+    returned = await caller.personalReviewAgent.getReviewConfig({ platform: 'github' });
+    expect(returned.excludedBaseBranches).toEqual(['release']);
+    expect(returned.repositoryExcludedBaseBranches).toEqual([]);
+  });
+
+  it.each([
+    { name: 'an internal whitespace branch name', branch: 'ma in' },
+    { name: 'an over-long branch name', branch: 'a'.repeat(256) },
+    { name: 'a control character', branch: 'main\u0007' },
+  ])('rejects $name', async ({ branch }) => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        excludedBaseBranches: [branch],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects too many owner-wide branches', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const branches = Array.from({ length: 101 }, (_, index) => `branch-${index}`);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        excludedBaseBranches: branches,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects duplicate branch names after trimming, within one list', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        excludedBaseBranches: ['main', ' main '],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/one', branches: ['main', 'main'] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects a duplicate typed repository ID and an empty branch list', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
+          { repositoryId: 17, repoFullName: 'acme/two', branches: ['develop'] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalSave,
+        repositoryExcludedBaseBranches: [
+          { repositoryId: 17, repoFullName: 'acme/one', branches: [] },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+describe('personalReviewAgent.patchReviewConfig', () => {
+  let testUser: User;
+
+  beforeAll(async () => {
+    testUser = await insertTestUser();
+  });
   afterEach(async () => {
     await db
       .delete(agent_configs)
@@ -4097,7 +4462,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -4313,7 +4678,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -4548,7 +4913,7 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-access-token',
-      result.webhookSecret,
+      { secret: result.webhookSecret, integrationId: expect.any(String) },
       [101, 202],
       [],
       configured,
@@ -4615,7 +4980,7 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-access-token',
-      result.webhookSecret,
+      { secret: result.webhookSecret, integrationId: expect.any(String) },
       [1],
       [],
       configuredSelf,
@@ -4649,7 +5014,7 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
 
   it('persists the NEW secret even when the access-token lookup throws', async () => {
     const configured = {
-      '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z' },
+      '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z', signing_key_version: 'old' },
     };
     await seedPersonalGitLabIntegration(testUser.id, {
       gitlab_instance_url: 'https://gitlab.example.com',
@@ -4664,6 +5029,15 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
     expect(result.webhookSync.errors).toHaveLength(1);
     expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
     expect(await readPersonalWebhookSecret(testUser.id)).toBe(result.webhookSecret);
+    const integration = await db.query.platform_integrations.findFirst({
+      where: eq(platform_integrations.owned_by_user_id, testUser.id),
+    });
+    expect(integration?.metadata).toMatchObject({
+      configured_webhooks: { '505': { hook_id: 9050 } },
+    });
+    expect(integration?.metadata).not.toMatchObject({
+      configured_webhooks: { '505': { signing_key_version: 'old' } },
+    });
   });
 });
 

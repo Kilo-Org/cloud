@@ -34,7 +34,6 @@
     },
   ],
   "vars": {
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
@@ -43,22 +42,19 @@
     // `"sts"` sends a `web:usage.classifier.record` STS service token over the `STS` binding
     // instead; set it only once the Worker has that binding, STS grants the scope and the route
     // accepts STS. Removing it is the rollback.
-    // `BENCHMARK_ROUTING_TABLES_SENDER_AUTH` (decision D59) is unset, so the routing-table reads
-    // over `BENCHMARK_SERVICE` (src/benchmark-origin.ts) send `INTERNAL_API_SECRET` as the bearer.
-    // `"sts"` sends only an `auto-routing-benchmark:routing-tables.read` STS service token over
-    // the `STS` binding instead; set it only once STS grants that scope to `auto-routing` and the
-    // benchmark Worker's ADMIN_CREDENTIAL_ACCEPT admits STS. Removing it is the rollback.
-    // Client eval and gateway policy each keep their legacy bearer until their receiver admits STS.
-    // Set BENCHMARK_CLIENT_EVAL_SENDER_AUTH or AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH to "sts"
-    // independently; unset its switch to restore the legacy sender.
+    // `BENCHMARK_ROUTING_TABLES_SENDER_AUTH` (decision D59) sends only an
+    // `auto-routing-benchmark:routing-tables.read` STS service token over the `STS` binding for the
+    // routing-table reads over `BENCHMARK_SERVICE`; `BENCHMARK_CLIENT_EVAL_SENDER_AUTH` does the
+    // same for the client eval forwards with `auto-routing-benchmark:client-eval.execute`
+    // (src/benchmark-origin.ts). The benchmark Worker admits both. Unset either switch to restore
+    // the legacy `INTERNAL_API_SECRET` bearer for that edge (rollback).
+    "BENCHMARK_ROUTING_TABLES_SENDER_AUTH": "sts",
+    "BENCHMARK_CLIENT_EVAL_SENDER_AUTH": "sts",
+    "AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH": "sts",
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
-    // `sts` (the bundle over the `STS` binding). Production reads `sts`; an absent value means
-    // `secrets-store`, and any other value refuses every read. The `sts` source never falls back
-    // to the Secrets Store. Rollback is a redeploy with this set back to `secrets-store`.
-    "SECRETS_SOURCE": "sts",
-    // Keep serving from STS without reading the rollback bindings in the background.
-    "SECRETS_COMPARE_ENABLED": "false",
+    // Every runtime secret read goes through the `STS` binding, in production and under
+    // `pnpm dev` (whose local renderer binds a local STS). The Secrets Store bindings below stay
+    // bound but no longer serve a read.
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
   },
   "durable_objects": {

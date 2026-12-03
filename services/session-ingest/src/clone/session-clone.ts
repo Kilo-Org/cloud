@@ -191,7 +191,8 @@ async function materializeAndRewriteRow(
   row: CloneBatchRow,
   r2: R2Bucket,
   sourceSessionId: string,
-  destinationSessionId: string
+  destinationSessionId: string,
+  kiloUserId: string
 ): Promise<MaterializedCloneRow> {
   let rawText: string;
   if (row.itemDataR2Key !== null) {
@@ -258,7 +259,7 @@ async function materializeAndRewriteRow(
         itemId: row.itemId,
         itemType: row.itemType,
         itemData: '{}',
-        itemDataR2Key: `clone/${destinationSessionId}/${row.itemId}`,
+        itemDataR2Key: `items/${kiloUserId}/${destinationSessionId}/clone/${row.itemId}`,
         ingestedAt: row.ingestedAt,
         materializedByteLength,
       },
@@ -292,8 +293,10 @@ async function materializeSourceBatch(
   r2: R2Bucket,
   sourceSessionId: string,
   destinationSessionId: string,
+  kiloUserId: string,
   writtenR2Keys: string[],
-  chain: string
+  chain: string,
+  writeBody: (key: string, body: string) => Promise<boolean>
 ): Promise<{ rows: RewrittenCloneRow[]; chain: string; consumedSourceRows: number }> {
   const rewritten: RewrittenCloneRow[] = [];
   let batchChain = chain;
@@ -309,7 +312,8 @@ async function materializeSourceBatch(
       row,
       r2,
       sourceSessionId,
-      destinationSessionId
+      destinationSessionId,
+      kiloUserId
     );
     const staged = materialized.row;
     if (
@@ -321,7 +325,9 @@ async function materializeSourceBatch(
     if (materialized.destinationR2Body !== null) {
       // Write the body now and keep only the key, so the batch holds one body at
       // a time.
-      await r2.put(materialized.row.itemDataR2Key, materialized.destinationR2Body);
+      if (!(await writeBody(materialized.row.itemDataR2Key, materialized.destinationR2Body))) {
+        throw new CloneRejectionError('session_retired');
+      }
       writtenR2Keys.push(materialized.row.itemDataR2Key);
     }
     bytes += staged.materializedByteLength;
@@ -397,10 +403,14 @@ async function verifyCloneSource(params: {
   return 'verified';
 }
 
-async function resetDestinationStage(destinationStub: () => SessionIngestDOStub): Promise<void> {
+async function resetDestinationStage(
+  destinationStub: () => SessionIngestDOStub,
+  kiloUserId: string,
+  sessionId: string
+): Promise<void> {
   await withDORetry<SessionIngestDOStub, void>(
     destinationStub,
-    stub => stub.resetCloneStage(),
+    stub => stub.resetCloneStage(kiloUserId, sessionId),
     'SessionIngestDO.resetCloneStage'
   );
 }
@@ -466,8 +476,10 @@ export async function cloneSessionIntoDestination(
   };
 
   const reject = async (code: SessionCloneRejectionCode): Promise<CloneSessionOutcome> => {
-    await resetDestinationStage(destinationStub);
-    await deleteDestinationR2Bodies(r2, writtenDestinationR2Keys);
+    if (code !== 'session_retired') {
+      await resetDestinationStage(destinationStub, kiloUserId, destinationSessionId);
+      await deleteDestinationR2Bodies(r2, writtenDestinationR2Keys);
+    }
     return { status: 'rejected', code };
   };
 
@@ -521,7 +533,7 @@ export async function cloneSessionIntoDestination(
     if (inspected.storedStage === 'complete') {
       return { status: 'rejected', code: 'destination_conflict' };
     }
-    await resetDestinationStage(destinationStub);
+    await resetDestinationStage(destinationStub, kiloUserId, destinationSessionId);
   }
 
   const budget: SourceReadBudget = { rowsRead: 0 };
@@ -548,8 +560,15 @@ export async function cloneSessionIntoDestination(
           r2,
           sourceSessionId,
           destinationSessionId,
+          kiloUserId,
           writtenDestinationR2Keys,
-          chain
+          chain,
+          (key, body) =>
+            withDORetry(
+              destinationStub,
+              stub => stub.stageCloneR2Object(kiloUserId, destinationSessionId, key, body),
+              'SessionIngestDO.stageCloneR2Object'
+            )
         );
       } catch (error) {
         if (error instanceof CloneRejectionError) return reject(error.code);
@@ -578,7 +597,7 @@ export async function cloneSessionIntoDestination(
       const staged = await withDORetry<SessionIngestDOStub, StageCloneBatchResult>(
         destinationStub,
         stub =>
-          stub.stageCloneBatch({
+          stub.stageCloneBatch(kiloUserId, {
             ...stageIdentity,
             rows: batch.rows.map(row => ({
               itemId: row.itemId,
@@ -621,7 +640,7 @@ export async function cloneSessionIntoDestination(
     persist: progress =>
       withDORetry<SessionIngestDOStub, StageCloneVerificationResult>(
         destinationStub,
-        stub => stub.stageCloneVerification({ ...stageIdentity, ...progress }),
+        stub => stub.stageCloneVerification(kiloUserId, { ...stageIdentity, ...progress }),
         'SessionIngestDO.stageCloneVerification'
       ),
   });
@@ -634,7 +653,7 @@ export async function cloneSessionIntoDestination(
     const stagedEmpty = await withDORetry<SessionIngestDOStub, StageCloneBatchResult>(
       destinationStub,
       stub =>
-        stub.stageCloneBatch({
+        stub.stageCloneBatch(kiloUserId, {
           ...stageIdentity,
           rows: [
             {
@@ -659,7 +678,7 @@ export async function cloneSessionIntoDestination(
   const finalized = await withDORetry<SessionIngestDOStub, FinalizeCloneStageResult>(
     destinationStub,
     stub =>
-      stub.finalizeCloneStage({
+      stub.finalizeCloneStage(kiloUserId, {
         ...stageIdentity,
         finalDigest: chain,
         finalItemCount: copiedItemCount,

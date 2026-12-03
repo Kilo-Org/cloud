@@ -1,3 +1,4 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   isKiloExtensionRedirect,
   UTS_ENDPOINTS,
@@ -166,6 +167,8 @@ export type Env = {
   UTS_MANAGER_AUTH_DO: DurableObjectNamespace<UtsManagerAuthDO>;
   /** The one identity-store login rotation object (src/dos/UtsLoginRotationDO.ts). */
   UTS_LOGIN_ROTATION_DO: DurableObjectNamespace<UtsLoginRotationDO>;
+  STS_ROTATION?: BundleBinding;
+  UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
   /** `on` admits account import and authority sync; every other value leaves them paused. */

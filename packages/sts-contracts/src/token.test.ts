@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+  STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
@@ -11,7 +12,6 @@ import {
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
-  STS_BOUNCER_SIGNUP_HISTORY,
   STS_BOUNCER_USAGE_WRITE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
@@ -50,6 +50,7 @@ import {
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
@@ -257,6 +258,7 @@ describe('STS scope registry', () => {
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
+          'web:models-health.read',
           'web:bot-token.watch.mint',
           'web:bot-token.benchmark.mint',
         ],
@@ -282,6 +284,7 @@ describe('STS scope registry', () => {
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
+      'byok-kms': { scopes: ['byok-kms:envelope.create', 'byok-kms:envelope.decrypt'] },
       o11y: { scopes: ['o11y:api-metrics.write', 'o11y:alerting.read', 'o11y:alerting.write'] },
       'ai-attribution': {
         scopes: ['ai-attribution:admin.read', 'ai-attribution:admin.write'],
@@ -297,12 +300,7 @@ describe('STS scope registry', () => {
         ],
       },
       bouncer: {
-        scopes: [
-          'bouncer:decide',
-          'bouncer:usage.write',
-          'bouncer:signup.decide',
-          'bouncer:signup.history',
-        ],
+        scopes: ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
       },
       'webhook-agent-ingest': {
         scopes: ['webhook-agent-ingest:execution.callback', 'webhook-agent-ingest:internal.call'],
@@ -328,8 +326,10 @@ describe('STS scope registry', () => {
       'session-ingest': {
         scopes: [
           'session-ingest:session-access.invalidate',
+          'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
+          'session-ingest:security-analysis.result.read',
         ],
       },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
@@ -341,7 +341,12 @@ describe('STS scope registry', () => {
       'auto-routing': {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },
-      'ai-gateway': { scopes: ['ai-gateway:auto-routing.denied-models.read'] },
+      'ai-gateway': {
+        scopes: [
+          'ai-gateway:auto-routing.denied-models.read',
+          'ai-gateway:benchmark-case.inference',
+        ],
+      },
       'auto-routing-benchmark': {
         scopes: [
           'auto-routing-benchmark:routing-tables.read',
@@ -438,7 +443,6 @@ describe('STS scope registry', () => {
     ['bouncer:decide', 'bouncer', STS_BOUNCER_DECIDE],
     ['bouncer:usage.write', 'bouncer', STS_BOUNCER_USAGE_WRITE],
     ['bouncer:signup.decide', 'bouncer', STS_BOUNCER_SIGNUP_DECIDE],
-    ['bouncer:signup.history', 'bouncer', STS_BOUNCER_SIGNUP_HISTORY],
     ['web:security-notifications.lifecycle', 'web', STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE],
     ['web:compute-balance-alert.send', 'web', STS_WEB_COMPUTE_BALANCE_ALERT],
     ['web:scim.sync', 'web', STS_WEB_SCIM_SYNC],
@@ -503,6 +507,11 @@ describe('STS scope registry', () => {
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
     ],
     [
+      'session-ingest:security-analysis.result.read',
+      'session-ingest',
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+    ],
+    [
       'security-auto-analysis:internal.call',
       'security-auto-analysis',
       STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
@@ -545,6 +554,7 @@ describe('STS scope registry', () => {
       'ai-gateway',
       STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
     ],
+    ['ai-gateway:benchmark-case.inference', 'ai-gateway', STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE],
     [
       'auto-routing-benchmark:client-eval.execute',
       'auto-routing-benchmark',

@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { trpcServer } from '@hono/trpc-server';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import {
   createUtsFixture,
@@ -45,9 +48,16 @@ vi.mock('../logger.js', () => {
   };
 });
 
-const { authMiddleware } = await import('./auth.js');
+const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
+const { appRouter } = await import('../router.js');
+const { requestContext } = await import('../request-context.js');
+
+// One fixture for the whole file: the module-scope gates cache the verifier for an environment,
+// and a second fixture would sign with keys that verifier never learned.
+const utsFixture = createUtsFixture();
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 const { logger } = await import('../logger.js');
+const fixture = utsFixture;
 
 describe('authMiddleware', () => {
   beforeEach(() => {
@@ -196,7 +206,7 @@ describe('authMiddleware', () => {
 });
 
 describe('UTS session-reader admission', () => {
-  const fixture = createUtsFixture();
+  const fixture = utsFixture;
   const claims = {
     aud: 'cloud-agent-next',
     scope: 'cloud-agent-next:sessions.read',
@@ -218,10 +228,12 @@ describe('UTS session-reader admission', () => {
       path = '/trpc/getSession',
       method = 'GET',
       overrides = {},
+      headers = {},
     }: {
       path?: string;
       method?: string;
       overrides?: Partial<Env>;
+      headers?: Record<string, string>;
     } = {}
   ) {
     const secret = { get: vi.fn(async () => 'synthetic-legacy-secret') };
@@ -230,6 +242,8 @@ describe('UTS session-reader admission', () => {
     app.all('/trpc/*', c =>
       c.json({
         scoped: c.get('utsSessionReaderUserId'),
+        organization: c.get('utsSessionReaderOrganizationId'),
+        worktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
         userId: c.get('userId'),
         hasToken: c.get('authToken') !== undefined,
       })
@@ -245,7 +259,7 @@ describe('UTS session-reader admission', () => {
     } as Env;
     const response = await app.request(
       path,
-      { method, headers: { authorization: `Bearer ${token}` } },
+      { method, headers: { authorization: `Bearer ${token}`, ...headers } },
       env,
       {
         waitUntil: promise => void pending.push(promise),
@@ -273,12 +287,34 @@ describe('UTS session-reader admission', () => {
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
+  it('keeps the legacy status and body for a UTS-shaped bearer with a malformed org header when UTS is off', async () => {
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const token = await mint();
+    for (const mode of [undefined, 'legacy-only']) {
+      const { response } = await request(token, {
+        headers: { 'x-kilocode-organizationid': 'not-an-organization' },
+        overrides: { USER_BEARER_ACCEPT: mode },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    }
+    expect(validateKiloToken).toHaveBeenCalledTimes(2);
+  });
+
   it('admits only a scoped identity without reading NEXTAUTH_SECRET or doing warm feed I/O', async () => {
     const token = await mint();
     const { calls } = await fixture;
     const cold = await request(token);
     expect(cold.response.status).toBe(200);
-    expect(await cold.response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+    expect(await cold.response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
     expect(cold.secret.get).not.toHaveBeenCalled();
     const before = { ...calls };
     expect((await request(token)).response.status).toBe(200);
@@ -288,7 +324,6 @@ describe('UTS session-reader admission', () => {
   });
 
   it.each<[string, Partial<FixtureClaims>, number]>([
-    ['audience', { aud: 'kilo-api' }, 403],
     ['scope', { scope: 'cloud-agent-next:sessions.write' }, 403],
     ['issuer', { iss: 'https://sts.fixture.test' }, 401],
     ['environment', { env: 'production' }, 401],
@@ -342,7 +377,11 @@ describe('UTS session-reader admission', () => {
     expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
     expect((await request(token)).response.status).toBe(403);
     const { response, secret } = await request(token, { path, overrides });
-    expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+    expect(await response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
 
@@ -355,13 +394,44 @@ describe('UTS session-reader admission', () => {
     expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
   });
 
+  it('opts in only an exact preview-options GET with its own personal scope', async () => {
+    const path = '/trpc/getPreviewOptions';
+    const overrides = { UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true' };
+    const token = await mint({ scope: 'cloud-agent-next:preview-options.read' });
+    expect((await request(token, { path })).response.status).toBe(401);
+    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
+      401
+    );
+    vi.mocked(validateKiloToken).mockClear();
+    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    const orgToken = await mint({
+      scope: 'cloud-agent-next:preview-options.read',
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(token)).response.status).toBe(403);
+    const { response, secret } = await request(token, { path, overrides });
+    expect(await response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
   it('adds only the opted-in preparation GET using the same live personal reader policy', async () => {
     const path = '/trpc/getPreparationAttempts';
     const token = await mint();
     const overrides = { UTS_PREPARATION_READ_ACCEPT: 'true' };
     expect((await request(token, { path })).response.status).toBe(401);
     const { response, secret } = await request(token, { path, overrides });
-    expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+    expect(await response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
     expect(secret.get).not.toHaveBeenCalled();
     vi.mocked(validateKiloToken).mockClear();
 
@@ -388,6 +458,105 @@ describe('UTS session-reader admission', () => {
     }
   });
 
+  async function metadata(overrides: Partial<Env> = {}) {
+    const app = new Hono<HonoContext>();
+    app.get('/metadata', sessionReaderResourceMetadata);
+    const response = await app.request('/metadata', {}, {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      ...overrides,
+    } as Env);
+    return { response, body: (await response.json()) as { scopes_supported: string[] } };
+  }
+
+  it('advertises only the operation scopes whose dispatch is enabled', async () => {
+    const { response, body } = await metadata();
+    expect(response.status).toBe(200);
+    expect(body.scopes_supported).toEqual(['cloud-agent-next:sessions.read']);
+  });
+
+  it('adds the pending-interactions scope only when that dispatch is on', async () => {
+    const { body } = await metadata({ UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' });
+    expect(body.scopes_supported.sort()).toEqual([
+      'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:sessions.read',
+    ]);
+  });
+
+  it('adds the preview-options scope only when that dispatch is on', async () => {
+    const { body } = await metadata({ UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true' });
+    expect(body.scopes_supported.sort()).toEqual([
+      'cloud-agent-next:preview-options.read',
+      'cloud-agent-next:sessions.read',
+    ]);
+  });
+
+  it('takes the organization route for a named organization and carries it into the read', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const token = await mint({ org: organization });
+    const { response } = await request(token, {
+      headers: { 'x-kilocode-organizationid': organization.toUpperCase() },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scoped: claims.sub,
+      organization,
+      hasToken: false,
+    });
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization the token does not name', async () => {
+    const token = await mint({ org: '11111111-1111-4111-8111-111111111111' });
+    const { response } = await request(token, {
+      headers: { 'x-kilocode-organizationid': '22222222-2222-4222-8222-222222222222' },
+    });
+    expect(response.status).toBe(403);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses a personal token when the request names an organization', async () => {
+    const token = await mint();
+    const { response } = await request(token, {
+      headers: { 'x-kilocode-organizationid': '22222222-2222-4222-8222-222222222222' },
+    });
+    expect(response.status).toBe(403);
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('does not admit a control token on an operation the Worker does not serve', async () => {
+    const token = await mint();
+    const { response, secret } = await request(token, { path: '/trpc/start', method: 'POST' });
+    expect(response.status).toBe(401);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses an ungated UTS credential before reading the legacy secret', async () => {
+    const token = await mint();
+    const { response, secret } = await request(token, { path: '/trpc/getMessageResult' });
+    expect(response.status).toBe(401);
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('enforces uts-only before the legacy verifier', async () => {
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const { response, secret } = await request('legacy', {
+      overrides: { USER_BEARER_ACCEPT: 'uts-only' },
+    });
+    expect(response.status).toBe(401);
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
   it('does not offer UTS admission to other procedures, non-GET requests, or mixed batches', async () => {
     const token = await mint();
     const { calls } = await fixture;
@@ -403,5 +572,562 @@ describe('UTS session-reader admission', () => {
     }
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('accepts a live sole-worktree delete scope only on the enabled single POST', async () => {
+    const scope = 'cloud-agent-next:worktrees.delete-sole-session';
+    const path = '/trpc/deleteWorktree';
+    const options = {
+      path,
+      method: 'POST',
+      overrides: { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
+    };
+    const token = await mint({ scope });
+    const { response, secret } = await request(token, options);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ worktreeDeleteUserId: claims.sub, hasToken: false });
+    expect(validateKiloToken).not.toHaveBeenCalled();
+    expect(secret.get).not.toHaveBeenCalled();
+
+    for (const claims of [
+      { scope: 'cloud-agent-next:sessions.read' },
+      { scope, sid: FIXTURE_REVOKED_SESSION },
+      { scope, org: '11111111-1111-4111-8111-111111111111' },
+      { scope, client_id: 'kilo-cli' },
+    ]) {
+      expect([401, 403]).toContain((await request(await mint(claims), options)).response.status);
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
+
+    for (const outside of [
+      { ...options, overrides: {} },
+      { ...options, method: 'GET' },
+      { ...options, path: `${path}?batch=1` },
+      { ...options, path: `${path},deleteSession?batch=1` },
+      { ...options, path: '/trpc/deleteHostedWorkspaceSession' },
+      { ...options, path: '/trpc/deleteSession' },
+    ]) {
+      expect((await request(token, outside)).response.status).toBe(401);
+    }
+
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const legacy = await request('legacy', options);
+    expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
+  });
+});
+
+describe('UTS resource metadata', () => {
+  const fixture = createUtsFixture();
+  const metadataBody = z.object({ scopes_supported: z.array(z.string()) });
+
+  async function advertisedScopes(overrides: Partial<Env>): Promise<string[]> {
+    const app = new Hono<HonoContext>();
+    app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
+    const response = await app.request('/.well-known/oauth-protected-resource', undefined, {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      ...overrides,
+    } as Env);
+    expect(response.status).toBe(200);
+    return metadataBody.parse(await response.json()).scopes_supported;
+  }
+
+  it.each<[Partial<Env>, string[]]>([
+    [{}, ['cloud-agent-next:sessions.read']],
+    [
+      { UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' },
+      ['cloud-agent-next:sessions.read', 'cloud-agent-next:pending-interactions.read'],
+    ],
+    [
+      { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
+      ['cloud-agent-next:sessions.read', 'cloud-agent-next:worktrees.delete-sole-session'],
+    ],
+    [
+      {
+        UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
+        UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true',
+      },
+      [
+        'cloud-agent-next:sessions.read',
+        'cloud-agent-next:pending-interactions.read',
+        'cloud-agent-next:worktrees.delete-sole-session',
+      ],
+    ],
+  ])('advertises only the independently enabled scopes for %j', async (overrides, expected) => {
+    expect(await advertisedScopes(overrides)).toEqual(expected);
+  });
+});
+
+describe('UTS environment build-read admission', () => {
+  const claims = {
+    aud: 'cloud-agent-next',
+    scope: 'cloud-agent-next:environment-build.read',
+    sub: 'current-app-user',
+    client_id: 'kilo-web',
+  };
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({ ...claims, ...overrides });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  async function request(
+    token: string,
+    {
+      path = '/trpc/getEnvironmentBuildStatus',
+      method = 'GET',
+      overrides = {},
+    }: {
+      path?: string;
+      method?: string;
+      overrides?: Partial<Env>;
+    } = {}
+  ) {
+    const secret = { get: vi.fn(async () => 'synthetic-legacy-secret') };
+    const read = vi.fn();
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c => {
+      read();
+      return c.json({
+        scoped: c.get('utsEnvironmentBuildReadUserId'),
+        userId: c.get('userId'),
+        hasToken: c.get('authToken') !== undefined,
+      });
+    });
+    const pending: Promise<unknown>[] = [];
+    const env = {
+      NEXTAUTH_SECRET: secret,
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true',
+      ...overrides,
+    } as Env;
+    const response = await app.request(
+      path,
+      { method, headers: { authorization: `Bearer ${token}` } },
+      env,
+      {
+        waitUntil: promise => void pending.push(promise),
+        props: {},
+        passThroughOnException() {},
+      }
+    );
+    await Promise.allSettled(pending);
+    return { response, secret, read };
+  }
+
+  it('keeps legacy admission while the switch is off', async () => {
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const { calls } = await fixture;
+    const before = { ...calls };
+    for (const mode of [undefined, 'legacy-only', 'legacy-and-uts']) {
+      const { response } = await request('legacy', {
+        overrides: { USER_BEARER_ACCEPT: mode, UTS_ENVIRONMENT_BUILD_READ_ACCEPT: undefined },
+      });
+      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    }
+    expect(calls).toEqual(before);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('refuses an otherwise valid signed build-read bearer while the switch is unset', async () => {
+    const { response, read } = await request(await mint(), {
+      path: '/trpc/getEnvironmentBuildLogs',
+      overrides: {
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_ENVIRONMENT_BUILD_READ_ACCEPT: undefined,
+      },
+    });
+    expect(response.status).toBe(401);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('advertises the build scope only with its receiver switch enabled', async () => {
+    const app = new Hono<HonoContext>();
+    app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
+    const env = {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
+    } as Env;
+    const path = '/.well-known/oauth-protected-resource';
+    const off = await app.request(path, {}, env);
+    expect(await off.json()).toMatchObject({
+      scopes_supported: [
+        'cloud-agent-next:sessions.read',
+        'cloud-agent-next:pending-interactions.read',
+      ],
+    });
+    const on = await app.request(path, {}, { ...env, UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true' });
+    expect(await on.json()).toMatchObject({
+      scopes_supported: [
+        'cloud-agent-next:sessions.read',
+        'cloud-agent-next:pending-interactions.read',
+        claims.scope,
+      ],
+    });
+  });
+
+  it('admits a scoped identity on each exact read path without reading NEXTAUTH_SECRET', async () => {
+    const token = await mint();
+    const { calls } = await fixture;
+    for (const path of ['/trpc/getEnvironmentBuildStatus', '/trpc/getEnvironmentBuildLogs']) {
+      const { response, secret } = await request(token, { path });
+      expect(response.status, path).toBe(200);
+      expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+      expect(secret.get).not.toHaveBeenCalled();
+    }
+    const before = { ...calls };
+    expect((await request(token)).response.status).toBe(200);
+    expect(calls).toEqual(before);
+    expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Partial<FixtureClaims>, number]>([
+    ['audience', { aud: 'kilo-api' }, 403],
+    ['scope', { scope: 'cloud-agent-next:environment-build.write' }, 403],
+    ['session scope', { scope: 'cloud-agent-next:sessions.read' }, 403],
+    ['issuer', { iss: 'https://sts.fixture.test' }, 401],
+    ['environment', { env: 'production' }, 401],
+    ['session', { sid: undefined }, 401],
+    ['revoked session', { sid: FIXTURE_REVOKED_SESSION }, 401],
+    ['client', { client_id: 'kilo-cli' }, 403],
+    ['actor', { act: { sub: 'workload' } }, 403],
+    ['organization', { org: '11111111-1111-4111-8111-111111111111' }, 403],
+  ])(
+    'refuses wrong %s before account lookup without a legacy fallback',
+    async (_name, overrides, status) => {
+      const { response, secret } = await request(await mint(overrides));
+      expect(response.status).toBe(status);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(findKiloUserPepper).not.toHaveBeenCalled();
+      expect(validateKiloToken).not.toHaveBeenCalled();
+      expect(secret.get).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the app account block and outage checks', async () => {
+    const token = await mint();
+    const missingFeed = await request(token, { overrides: { UTS_FEED: undefined } });
+    expect(missingFeed.response.status).toBe(500);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce(undefined);
+    expect((await request(token)).response.status).toBe(401);
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
+    expect((await request(token)).response.status).toBe(401);
+    vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('app account query failed'));
+    expect((await request(token)).response.status).toBe(503);
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('offers the read to no other procedure, method or legacy-only deployment', async () => {
+    const token = await mint();
+    const { calls } = await fixture;
+    const before = { ...calls };
+    for (const options of [
+      { path: '/trpc/buildEnvironment' },
+      { path: '/trpc/cancelEnvironmentBuild' },
+      { path: '/trpc/getEnvironmentBuildStatus,getEnvironmentBuildLogs?batch=1' },
+      { method: 'POST' },
+      { overrides: { USER_BEARER_ACCEPT: 'legacy-only' } },
+    ]) {
+      expect((await request(token, options)).response.status).toBe(401);
+    }
+    expect((await request(token, { path: '/trpc/getSession' })).response.status).toBe(403);
+    expect(calls).toEqual(before);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+});
+
+describe('UTS kilo-api forwarded-grant admission', () => {
+  const fixture = utsFixture;
+  const readClaims = {
+    aud: 'kilo-api',
+    scope: 'kilo-api:cloud-agent.sessions.read',
+    sub: 'extension-user',
+    client_id: 'kilo-extension',
+  };
+  const writeClaims = { ...readClaims, scope: 'kilo-api:cloud-agent.sessions.write' };
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({ ...readClaims, ...overrides });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  async function request(
+    token: string,
+    {
+      path = '/trpc/getSession',
+      method = 'GET',
+      headers = {},
+    }: { path?: string; method?: string; headers?: Record<string, string> } = {}
+  ) {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c =>
+      c.json({
+        scoped: c.get('utsSessionReaderUserId'),
+        userId: c.get('userId'),
+        organization: c.get('utsSessionReaderOrganizationId'),
+        hasToken: c.get('authToken') !== undefined,
+      })
+    );
+    const pending: Promise<unknown>[] = [];
+    const response = await app.request(
+      path,
+      { method, headers: { authorization: `Bearer ${token}`, ...headers } },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_PREPARATION_READ_ACCEPT: 'true',
+        UTS_KILO_API_WRITE_ACCEPT: 'true',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env,
+      {
+        waitUntil: promise => void pending.push(promise),
+        props: {},
+        passThroughOnException() {},
+      }
+    );
+    await Promise.allSettled(pending);
+    return response;
+  }
+
+  it('admits a read grant on the session read and never a legacy token', async () => {
+    const response = await request(await mint());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      scoped: readClaims.sub,
+      userId: readClaims.sub,
+      hasToken: false,
+    });
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('admits a write grant on each write procedure and a read grant on none', async () => {
+    const write = await mint(writeClaims);
+    for (const path of [
+      'initiateFromKilocodeSessionV2',
+      'sendMessageV2',
+      'answerQuestion',
+      'answerPermission',
+      'interruptSession',
+      'rejectQuestion',
+    ]) {
+      expect((await request(write, { path: `/trpc/${path}`, method: 'POST' })).status, path).toBe(
+        200
+      );
+    }
+    const read = await mint();
+    for (const path of [
+      'initiateFromKilocodeSessionV2',
+      'sendMessageV2',
+      'answerQuestion',
+      'answerPermission',
+      'interruptSession',
+      'rejectQuestion',
+    ]) {
+      expect((await request(read, { path: `/trpc/${path}`, method: 'POST' })).status, path).toBe(
+        403
+      );
+    }
+  });
+
+  it('lets a write grant use the model lookup but not preparation history', async () => {
+    const write = await mint(writeClaims);
+    expect((await request(write, { path: '/trpc/getSession' })).status).toBe(200);
+    // The read does not widen to another read procedure.
+    expect((await request(write, { path: '/trpc/getPreparationAttempts' })).status).toBe(403);
+    expect((await request(write, { path: '/trpc/listWorkspaceArtifacts' })).status).toBe(401);
+  });
+
+  it('keeps the audiences isolated', async () => {
+    const cloudAgentNext = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.write',
+      client_id: 'kilo-web',
+    });
+    expect(
+      [401, 403].includes(
+        (await request(cloudAgentNext, { path: '/trpc/sendMessageV2', method: 'POST' })).status
+      )
+    ).toBe(true);
+    const kiloApiOnUndispatched = await mint();
+    expect(
+      (await request(kiloApiOnUndispatched, { path: '/trpc/listWorkspaceArtifacts' })).status
+    ).toBe(401);
+  });
+
+  it('carries a personal grant to the header organization and refuses a mismatched signed one', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const personal = await request(await mint(), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(personal.status).toBe(200);
+    expect(await personal.json()).toEqual({
+      scoped: readClaims.sub,
+      userId: readClaims.sub,
+      organization,
+      hasToken: false,
+    });
+
+    const other = '33333333-3333-4333-8333-333333333333';
+    const signed = await mint({ org: organization });
+    expect(
+      (
+        await request(signed, {
+          headers: { 'x-kilocode-organizationid': other },
+        })
+      ).status
+    ).toBe(403);
+    const noHeader = await request(signed);
+    expect(noHeader.status).toBe(200);
+    expect(await noHeader.json()).toMatchObject({ organization });
+  });
+
+  it('refuses a blocked account after the gate', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
+    expect((await request(await mint())).status).toBe(401);
+  });
+});
+
+/**
+ * The real Worker HTTP route: the exact `authMiddleware` then the exact tRPC router. The scoped
+ * context carries no legacy `authToken`, so a handler that required one would fail here.
+ */
+describe('scoped preview options over the real Worker HTTP route', () => {
+  const fixture = utsFixture;
+  const sessionId = 'workspace_55555555-5555-4555-8555-555555555555';
+  const organization = '11111111-1111-4111-8111-111111111111';
+
+  const mintScoped = async () =>
+    (await fixture).mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:preview-options.read',
+      sub: 'current-app-user',
+      client_id: 'kilo-web',
+    });
+
+  function previewRequest(token: string, input: unknown, method = 'GET') {
+    const body = JSON.stringify(input);
+    const url = new URL('https://worker.test/trpc/getPreviewOptions');
+    if (method === 'GET') url.searchParams.set('input', body);
+    return new Request(url, {
+      method,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      ...(method === 'GET' ? {} : { body }),
+    });
+  }
+
+  async function app() {
+    const server = new Hono<HonoContext>();
+    server.use('/trpc/*', authMiddleware);
+    server.use(
+      '/trpc/*',
+      trpcServer({
+        router: appRouter,
+        endpoint: '/trpc',
+        createContext: (_opts: unknown, c: Context<HonoContext>) => ({
+          env: c.env,
+          executionCtx: requestContext(c),
+          codeReviewBindingAction: c.get('codeReviewBindingAction'),
+          userId: c.get('userId'),
+          authToken: c.get('authToken'),
+          cloudAgentAuthority: c.get('cloudAgentAuthority'),
+          utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
+          utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
+          utsWriteBearer: c.get('utsWriteBearer'),
+          utsAdmittedModelId: c.get('utsAdmittedModelId'),
+          utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
+          utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
+          utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
+          botId: c.get('botId'),
+          validatedSessionAccess: c.get('validatedSessionAccess'),
+          request: c.req.raw,
+        }),
+      })
+    );
+    return server;
+  }
+
+  async function env(overrides: Partial<Env> = {}) {
+    return {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true',
+      PREVIEW_HOST_SUFFIX: 'preview.test',
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      ...overrides,
+    } as unknown as Env;
+  }
+
+  beforeEach(() => {
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  it('answers a personal preview target for a scoped-only context', async () => {
+    const res = await (
+      await app()
+    ).fetch(previewRequest(await mintScoped(), { cloudAgentSessionId: sessionId }), await env());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      result: { data: { enabled: boolean; hostTemplate?: string } };
+    };
+    expect(body.result.data.enabled).toBe(true);
+    expect(body.result.data.hostTemplate).toMatch(
+      /^p\{port\}-55555555555545558555555555555555\.preview\.test$/
+    );
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization input with the same scoped credential', async () => {
+    const res = await (
+      await app()
+    ).fetch(
+      previewRequest(await mintScoped(), {
+        cloudAgentSessionId: sessionId,
+        organizationId: organization,
+      }),
+      await env()
+    );
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: { data: { code: string } } };
+    expect(body.error.data.code).toBe('FORBIDDEN');
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses the scoped bearer before the handler when the Worker flag is off', async () => {
+    const res = await (
+      await app()
+    ).fetch(
+      previewRequest(await mintScoped(), { cloudAgentSessionId: sessionId }),
+      await env({ UTS_PREVIEW_OPTIONS_READ_ACCEPT: undefined })
+    );
+    expect(res.status).toBe(401);
   });
 });

@@ -4,6 +4,7 @@ import {
   IntrospectionResponseSchema,
   TokenResponseSchema,
   UtsAccessTokenClaimsSchema,
+  UTS_MAX_TOKENS_PER_CALL,
   UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
   signerOfTokenKid,
@@ -95,6 +96,23 @@ it('returns a prepared token response while the receipt recorder is still pendin
   }
 });
 
+it('refuses to sign an account-only scope bound to an organization', async () => {
+  const response = await completeMint(
+    oauthDeps(fakeGrants().access),
+    { kind: 'confidential_web', clientId: 'kilo-web' },
+    crypto.randomUUID(),
+    minted({
+      orgId: crypto.randomUUID(),
+      orgRole: 'member',
+      scopes: ['session-ingest:instances.read'],
+    }),
+    null,
+    'refresh_token'
+  );
+  expect(response.status).toBe(400);
+  expect(await errorOf(response)).toBe('invalid_grant');
+});
+
 describe('token endpoint: authorization_code', () => {
   it('exchanges a first-party code with a DPoP proof for a grant and signed tokens', async () => {
     const key = await dpopKey();
@@ -169,6 +187,60 @@ describe('token endpoint: authorization_code', () => {
     });
     expect(claims.exp - claims.iat).toBe(600);
     expect(signerOfTokenKid(kid)).toBe(await signerForGrant(exchange.grantId));
+  });
+
+  it('mints one token per extension scope at the per-call cap and refuses a ninth', async () => {
+    // The eight scopes the browser extension requests in one authorization. Each mints its own
+    // token, so the set names exactly the per-call cap and cannot grow without a design change.
+    const scopes = [
+      'kilo-api:profile.read',
+      'kilo-api:organizations.read',
+      'kilo-gateway:inference',
+      'kilo-api:model-preferences.read',
+      'kilo-api:model-preferences.write',
+      'kilo-api:exa.search',
+      'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.sessions.write',
+    ].sort();
+    expect(scopes).toHaveLength(UTS_MAX_TOKENS_PER_CALL);
+    const redirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
+    const fields = {
+      grant_type: 'authorization_code',
+      code: randomCredential(),
+      redirect_uri: redirect,
+      client_id: 'kilo-extension',
+      code_verifier: VERIFIER,
+      scope: scopes.join(' '),
+    };
+    const key = await dpopKey();
+    const grants = fakeGrants({
+      exchangeCode: async () => ({
+        outcome: 'issued',
+        refreshExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+        ...minted({ scopes, tokenIds: scopes.map(() => crypto.randomUUID()) }),
+        subjectId: 'extension-subject',
+      }),
+    });
+    const response = await call(
+      formRequest('/token', fields, { DPoP: await dpopProof(key) }),
+      oauthDeps(grants.access)
+    );
+    expect(response.status).toBe(200);
+    const body = TokenResponseSchema.parse(await response.json());
+    expect(body.issued_tokens).toHaveLength(UTS_MAX_TOKENS_PER_CALL);
+    expect(body.issued_tokens.map(token => token.scope).sort()).toEqual(scopes);
+
+    const ninth = 'kilo-api:sessions.write';
+    const refused = await call(
+      formRequest(
+        '/token',
+        { ...fields, code: randomCredential(), scope: [...scopes, ninth].join(' ') },
+        { DPoP: await dpopProof(key) }
+      ),
+      oauthDeps(fakeGrants().access)
+    );
+    expect(refused.status).toBe(400);
+    expect(await errorOf(refused)).toBe('invalid_scope');
   });
 
   it('needs a DPoP proof from a first-party client and refuses one from a third-party client', async () => {
@@ -801,7 +873,7 @@ describe('authorization endpoint', () => {
     }
   });
 
-  it('only issues extension codes for an enrolled callback and the personal profile scope', async () => {
+  it('only issues extension codes for an enrolled callback and a scope the registry admits', async () => {
     const redirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const deps = oauthDeps(grants.access, { handoff: approve });
@@ -825,7 +897,7 @@ describe('authorization endpoint', () => {
     expect(wrongCallback.headers.get('Location')).toBeNull();
 
     const wrongScope = redirectOf(
-      await call(authorizeUrl({ ...inputs, scope: 'kilo-api:organizations.read' }), enabled)
+      await call(authorizeUrl({ ...inputs, scope: 'kilo-api:sessions.write' }), enabled)
     );
     expect(wrongScope.searchParams.get('error')).toBe('invalid_scope');
     const wrongAudience = redirectOf(
@@ -977,6 +1049,41 @@ describe('authorization endpoint', () => {
       expect(redirectOf(issued).searchParams.get('code')).not.toBeNull();
       expect((withOrg.calls[0].input as IssueCodeInput).orgId).toBe(org);
     }
+  });
+
+  it('refuses an account-only scope bound to an organization before storing a code', async () => {
+    const org = crypto.randomUUID();
+    const inOrg: AuthorizationHandoff = async (request, pending) => {
+      const decision = await approve(request, pending);
+      return decision.status === 'approved'
+        ? {
+            status: 'approved',
+            approval: {
+              ...decision.approval,
+              clientKind: 'first_party',
+              browserSessionId: 'session-1',
+              orgId: org,
+            },
+          }
+        : decision;
+    };
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
+    });
+    const { dpop_jkt: _dpopJkt, ...webBase } = base;
+    const deps = oauthDeps(grants.access, { handoff: inOrg });
+    deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
+    const response = await call(
+      authorizeUrl({
+        ...webBase,
+        client_id: 'kilo-web',
+        redirect_uri: 'http://localhost:3000/api/auth/uts/callback',
+        scope: 'session-ingest:instances.read',
+      }),
+      deps
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
   });
 
   /** A third-party client whose metadata names one redirect URI. */

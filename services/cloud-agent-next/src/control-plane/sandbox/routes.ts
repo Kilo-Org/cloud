@@ -14,7 +14,7 @@ import {
   type ControlPlaneFailureReason,
   type ControlPlanePreparationStep,
   type ControlPlaneRouteSpec,
-  type ControlPlaneRouteUpdate,
+  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneWorkspaceFailureSubtype,
 } from '../../shared/control-plane-protocol.js';
@@ -106,7 +106,7 @@ export type RouteContext = {
   sendPrepare: (route: RouteRecord) => void;
   releasePreparation: (sessionId: string) => void;
   /** Short bounded notification to the session's V2 DO; dropped on failure. */
-  notify: (sessionId: string, update: ControlPlaneRouteUpdate) => Promise<void>;
+  notify: (sessionId: string, update: ControlPlaneRouteNotification) => Promise<void>;
   /**
    * Mints the route grant and returns the wrapper-safe spec. Only called when a
    * credential source is present; a null source means the route has no grant.
@@ -342,6 +342,7 @@ export async function failRoute(
     ...(subtype === undefined ? {} : { subtype }),
     ...(billingFailure === undefined ? {} : { billingFailure }),
   });
+  if (existing?.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
   return route;
 }
 
@@ -681,6 +682,7 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
       attemptId: route.attemptId,
       reason: 'preparation_timeout',
     });
+    await notifyWorkspacePreparationSettled(ctx);
   }
 }
 
@@ -733,6 +735,7 @@ export async function onRouteReady(
   writeRoute(ctx.db, { ...route, state: 'ready', reason: null });
   logControlDiagnostic('route_ready', { sessionId, attemptId: route.attemptId });
   await ctx.notify(sessionId, { state: 'ready', attemptId: route.attemptId });
+  if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
 }
 
 export async function onRouteFailed(
@@ -759,4 +762,15 @@ export async function onRouteFailed(
     reason,
     ...(subtype === undefined ? {} : { subtype }),
   });
+  if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
+}
+
+export async function notifyWorkspacePreparationSettled(
+  ctx: Pick<RouteContext, 'db' | 'notify'>
+): Promise<void> {
+  const routes = await listRoutes(ctx.db);
+  if (routes.some(route => route.state === 'preparing')) return;
+  for (const route of routes) {
+    await ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' });
+  }
 }

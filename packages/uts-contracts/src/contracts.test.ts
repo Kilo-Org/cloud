@@ -71,6 +71,7 @@ import {
   type SignerKeysEntry,
 } from './signer-keys';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
+import { BotTokenRequestSchema } from './bot-token';
 import {
   HomeWidgetGrantResponseSchema,
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
@@ -82,6 +83,7 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
   utsScopeEntry,
 } from './scopes';
 
@@ -137,6 +139,25 @@ describe('the AI gateway resource', () => {
       }
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
+  });
+});
+
+describe('the account-wide instance roster scope', () => {
+  it('is one explicit, session-bound read of the account roster on Session Ingest', () => {
+    const entry = utsScopeEntry(SESSION_INGEST_INSTANCES_READ_SCOPE);
+    expect(entry).toMatchObject({
+      audience: 'session-ingest',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      requiresOrgClaim: false,
+      accountOnly: true,
+      patEligible: false,
+      delegable: false,
+      thirdPartySafe: false,
+      issuance: 'grant',
+      consentText: null,
+    });
+    expect(resourceOriginOf('production', 'session-ingest')).toBe('https://ingest.kilosessions.ai');
   });
 });
 
@@ -915,6 +936,35 @@ describe('the home-widget exchange', () => {
     ];
     for (const body of refused) {
       expect(HomeWidgetGrantResponseSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the bot-token mint request', () => {
+  it('requires one account, one audience and one scope', () => {
+    expect(
+      BotTokenRequestSchema.parse({
+        account: 'bot-internal-benchmark',
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      })
+    ).toEqual({
+      account: 'bot-internal-benchmark',
+      audience: KILO_GATEWAY_AUDIENCE,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    });
+    for (const body of [
+      { account: 'bot-internal-benchmark', audience: KILO_API_AUDIENCE },
+      { account: 'bot-internal-benchmark', scope: 'kilo-api:auto-routing.read' },
+      { account: 'bot-internal-benchmark', audience: KILO_API_AUDIENCE, scope: '' },
+      {
+        account: 'bot-internal-benchmark',
+        audience: KILO_API_AUDIENCE,
+        scope: 'kilo-api:auto-routing.read',
+        extra: true,
+      },
+    ]) {
+      expect(BotTokenRequestSchema.safeParse(body).success).toBe(false);
     }
   });
 });

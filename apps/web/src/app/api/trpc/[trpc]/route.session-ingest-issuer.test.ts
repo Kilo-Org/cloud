@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
 import { decodeJwt, SignJWT } from 'jose';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   organization_memberships,
   organizations,
@@ -44,6 +46,7 @@ const issuer = 'http://localhost:8800';
 const ingest = 'http://localhost:8821';
 const readFlag = 'SESSION_INGEST_READ_TOKEN_ISSUER';
 const shareFlag = 'SESSION_INGEST_SHARE_TOKEN_ISSUER';
+const deleteFlag = 'SESSION_INGEST_DELETE_TOKEN_ISSUER';
 const handle = 'A'.repeat(43);
 const sid = randomUUID();
 const headers = { cookie: 'fixture=browser-authority' };
@@ -52,6 +55,7 @@ const organization = 'ses_00000000000000000000000002';
 const foreign = 'ses_00000000000000000000000003';
 const originalRead = process.env[readFlag];
 const originalShare = process.env[shareFlag];
+const originalDelete = process.env[deleteFlag];
 
 type CurrentAuthority = Extract<
   Awaited<ReturnType<typeof readBrowserAuthority>>,
@@ -64,6 +68,7 @@ let claimsOverrides: Record<string, unknown>;
 let issuerStatus: number;
 let workerStatus: number;
 let workerRetryAfter: string | null;
+let failDeleteCleanupOnce: boolean;
 const issuerScopes: string[] = [];
 const workerCalls: {
   method: string;
@@ -79,7 +84,7 @@ function send(
 ) {
   const input = { session_id: sessionId };
   const url = new URL(`http://localhost:3000/api/trpc/cliSessionsV2.${procedure}`);
-  if (procedure === 'share' || procedure === 'unshare') {
+  if (['share', 'unshare', 'delete'].includes(procedure)) {
     return POST(
       new Request(url, {
         method: 'POST',
@@ -95,12 +100,14 @@ function send(
 beforeEach(async () => {
   delete process.env[readFlag];
   delete process.env[shareFlag];
+  delete process.env[deleteFlag];
   issuerScopes.length = 0;
   workerCalls.length = 0;
   claimsOverrides = {};
   issuerStatus = 200;
   workerStatus = 200;
   workerRetryAfter = null;
+  failDeleteCleanupOnce = false;
   owner = await insertTestUser();
   const other = await insertTestUser();
   const org = randomUUID();
@@ -189,7 +196,13 @@ beforeEach(async () => {
         .setProtectedHeader({ alg: 'EdDSA' })
         .sign(privateKey);
       return Response.json(
-        { access_token: token, token_type: 'Bearer', expires_in: 300, scope },
+        {
+          access_token: token,
+          token_type: 'Bearer',
+          expires_in: 300,
+          session_deadline: 2_000_000_000,
+          scope,
+        },
         { headers: { 'cache-control': 'no-store' } }
       );
     }
@@ -203,6 +216,25 @@ beforeEach(async () => {
       scope: claims.scope,
       redirect: init?.redirect,
     });
+    if (failDeleteCleanupOnce && init?.method === 'DELETE') {
+      failDeleteCleanupOnce = false;
+      await db.transaction(async tx => {
+        await tx.insert(cli_session_retirements).values({
+          kilo_user_id: owner.id,
+          session_id: personal,
+          erase_root_session_id: personal,
+        });
+        await tx
+          .delete(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.kilo_user_id, owner.id),
+              eq(cli_sessions_v2.session_id, personal)
+            )
+          );
+      });
+      return Response.json({ success: false, error: 'session_delete_retry' }, { status: 409 });
+    }
     if (workerStatus !== 200)
       return Response.json(
         { success: false },
@@ -231,6 +263,8 @@ afterEach(() => {
   else process.env[readFlag] = originalRead;
   if (originalShare === undefined) delete process.env[shareFlag];
   else process.env[shareFlag] = originalShare;
+  if (originalDelete === undefined) delete process.env[deleteFlag];
+  else process.env[deleteFlag] = originalDelete;
 });
 
 it.each([
@@ -440,3 +474,88 @@ it.each(['share', 'unshare'])(
     expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.share']);
   }
 );
+
+it('opts personal delete in independently without changing the cleanup response', async () => {
+  process.env[readFlag] = 'uts';
+  const legacy = await send('delete');
+  expect(legacy.status).toBe(200);
+  expect(issuerScopes).toEqual([]);
+
+  process.env[deleteFlag] = 'uts';
+  const scoped = await send('delete');
+  expect(scoped.status).toBe(200);
+  expect(await scoped.json()).toEqual(await legacy.json());
+  expect(issuerScopes).toEqual(['session-ingest:sessions.delete-personal']);
+  expect(workerCalls).toEqual([
+    { method: 'DELETE', path: `/api/session/${personal}`, scope: undefined, redirect: undefined },
+    {
+      method: 'DELETE',
+      path: `/api/session/${personal}`,
+      scope: 'session-ingest:sessions.delete-personal',
+      redirect: 'error',
+    },
+  ]);
+  workerStatus = 404;
+  expect((await send('delete', foreign)).status).toBe(404);
+  workerStatus = 200;
+  expect((await send('delete', organization)).status).toBe(200);
+  expect(issuerScopes).toEqual(['session-ingest:sessions.delete-personal']);
+  expect(workerCalls.at(-1)?.scope).toBeUndefined();
+});
+
+it('retries committed personal deletion with the scoped bearer when the row is gone', async () => {
+  process.env[deleteFlag] = 'uts';
+  failDeleteCleanupOnce = true;
+  const first = await send('delete');
+  expect(first.status).toBe(503);
+  const retry = await send('delete');
+  expect(retry.status).toBe(200);
+  expect(await retry.json()).toEqual({
+    result: { data: { success: true, session_id: personal, cleanup: 'complete' } },
+  });
+  expect(workerCalls).toEqual(
+    Array.from({ length: 2 }, () => ({
+      method: 'DELETE',
+      path: `/api/session/${personal}`,
+      scope: 'session-ingest:sessions.delete-personal',
+      redirect: 'error',
+    }))
+  );
+
+  delete process.env[deleteFlag];
+  expect((await send('delete')).status).toBe(200);
+  expect(workerCalls.map(call => call.scope)).toEqual([
+    'session-ingest:sessions.delete-personal',
+    'session-ingest:sessions.delete-personal',
+    undefined,
+  ]);
+});
+
+it('keeps a managed delete and a fixed-cookie session on the legacy sender', async () => {
+  process.env[deleteFlag] = 'uts';
+  await db
+    .update(cli_sessions_v2)
+    .set({ cloud_agent_session_scope_id: 'fixture-scope' })
+    .where(
+      and(eq(cli_sessions_v2.kilo_user_id, owner.id), eq(cli_sessions_v2.session_id, personal))
+    );
+  expect((await send('delete')).status).toBe(200);
+
+  mockGetUserFromAuth.mockResolvedValue({
+    user: owner,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    webSessionId: sid,
+    webSessionPepper: null,
+  });
+  await db
+    .update(cli_sessions_v2)
+    .set({ cloud_agent_session_scope_id: null })
+    .where(
+      and(eq(cli_sessions_v2.kilo_user_id, owner.id), eq(cli_sessions_v2.session_id, personal))
+    );
+  expect((await send('delete')).status).toBe(200);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined, undefined]);
+});

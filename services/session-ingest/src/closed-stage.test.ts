@@ -148,7 +148,9 @@ describe('closed staging session-ingest', () => {
       method: 'POST',
       path: '/internal/session-access/invalidate',
       headers: internal,
-      status: 503,
+      // Staging configures no STS environment, so the invalidation guard refuses before the
+      // closed-stage layer; neither path reaches a Durable Object or the network.
+      status: 500,
     },
     { method: 'GET', path: `/internal/session/${SESSION_ID}/export`, headers: {}, status: 503 },
     {

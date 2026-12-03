@@ -5461,8 +5461,9 @@ describe('createSessionWithLedger takeover reconciliation ladder', () => {
       });
       const ctx = { ...makeContext(doStub), utsPrepareBearer: BEARER };
 
+      // A thrown DO outcome is unconfirmed: the admission helper answers its 503 contract.
       await expect(runCreate(ctx)).rejects.toThrow(
-        'Runtime delegation exchange outcome unavailable'
+        'Initial session admission could not be confirmed'
       );
 
       expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();

@@ -151,9 +151,10 @@ export async function automationWorkspaceId(source: AutomationRuntimeSource) {
   const name = new TextEncoder().encode(
     JSON.stringify(['automation-runtime-v1', ...runKey(source)])
   );
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', name), 0, 16);
-  digest[6] = (digest[6] & 0x0f) | 0x80;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
-  const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  const digest = new DataView(await crypto.subtle.digest('SHA-256', name), 0, 16);
+  digest.setUint8(6, (digest.getUint8(6) & 0x0f) | 0x80);
+  digest.setUint8(8, (digest.getUint8(8) & 0x3f) | 0x80);
+  const bytes = new Uint8Array(digest.buffer, digest.byteOffset, digest.byteLength);
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   return `workspace_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

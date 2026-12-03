@@ -290,7 +290,14 @@ export async function handleRequest(
     if (env.UTS_DISCORD_RUN_STREAMS !== 'on') return new Response(null, { status: 404 });
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
-    return handleDiscordStream(request, discordStreamPath, config, binding.connectionString, ctx, mint.serviceTokens);
+    return handleDiscordStream(
+      request,
+      discordStreamPath,
+      config,
+      binding.connectionString,
+      ctx,
+      mint.serviceTokens
+    );
   }
 
   const secrets = requestSecrets(env, config, ctx);

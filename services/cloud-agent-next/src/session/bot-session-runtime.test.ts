@@ -12,7 +12,11 @@ import { balanceMiddleware } from '../middleware/balance.js';
 import { createSessionPrepareHandlers } from '../router/handlers/session-prepare.js';
 import { createSessionExecutionV2Handlers } from '../router/handlers/session-execution.js';
 import { router } from '../router/auth.js';
-import { BOT_SESSION_ID, registerDiscordRunStream, type BotGrantBinding } from '../bot-work-grant.js';
+import {
+  BOT_SESSION_ID,
+  registerDiscordRunStream,
+  type BotGrantBinding,
+} from '../bot-work-grant.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import { createBotSessionRuntime } from './bot-session-runtime.js';
 import { sessionDoName } from '../session-identity.js';
@@ -250,9 +254,14 @@ beforeAll(() => {
       expect(authorization).toBe('Bearer fixture-uts:discord-stream.register');
       const reservation = await createBotSessionRuntime(doCtx, env, sessionId).read();
       expect(body).toEqual({
-        runId: launchId, kiloSessionId: reservation?.reservation.kiloSessionId,
-        subject, organizationId: org, payerId: subject, payerOrganizationId: org,
-        rootId: grantId, deadline: reservation?.reservation.deadline,
+        runId: launchId,
+        kiloSessionId: reservation?.reservation.kiloSessionId,
+        subject,
+        organizationId: org,
+        payerId: subject,
+        payerOrganizationId: org,
+        rootId: grantId,
+        deadline: reservation?.reservation.deadline,
       });
       return Response.json({ reference: streamReference });
     }
@@ -341,29 +350,50 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
   it('returns a stream receipt only for an admitted signed Discord launch and replays it', async () => {
     const runtime = resetRuntime();
     admittedPurpose = 'discord-bot';
-    session.admitDiscordRunStream.mockImplementation(async (messageId: string, binding: BotGrantBinding) => {
-      const bot = await runtime.read();
-      if (!bot || !(await runtime.matches(binding))) throw new Error('Missing live reservation');
-      expect(messageId).toBe(bot.reservation.initialMessageId);
-      expect(session.send).toHaveBeenCalledTimes(1);
-      return registerDiscordRunStream(env, bot.reservation);
-    });
+    session.admitDiscordRunStream.mockImplementation(
+      async (messageId: string, binding: BotGrantBinding) => {
+        const bot = await runtime.read();
+        if (!bot || !(await runtime.matches(binding))) throw new Error('Missing live reservation');
+        expect(messageId).toBe(bot.reservation.initialMessageId);
+        expect(session.send).toHaveBeenCalledTimes(1);
+        return registerDiscordRunStream(env, bot.reservation);
+      }
+    );
     const token = await launchToken({ scope: 'cloud-agent-next:discord.session.launch' });
     const args = { cloudAgentSessionId: sessionId, discordRunStream: true };
     const enabled = { ...env, UTS_DISCORD_RUN_STREAM_ACCEPT: 'true' };
-    expect((await request('prepareSession', token, { ...prepareBody, createdOnPlatform: 'discord' }, enabled)).status).toBe(200);
+    expect(
+      (
+        await request(
+          'prepareSession',
+          token,
+          { ...prepareBody, createdOnPlatform: 'discord' },
+          enabled
+        )
+      ).status
+    ).toBe(200);
     expect(session.admitDiscordRunStream).not.toHaveBeenCalled();
     expect((await request('initiateFromKilocodeSessionV2', token, args)).status).toBe(403);
     expect(session.send).not.toHaveBeenCalled();
     const started = await request('initiateFromKilocodeSessionV2', token, args, enabled);
     expect(started.status).toBe(200);
-    await expect(started.json()).resolves.toMatchObject({ result: { data: { discordRunStreamReference: streamReference } } });
+    await expect(started.json()).resolves.toMatchObject({
+      result: { data: { discordRunStreamReference: streamReference } },
+    });
     session.getMessageResult.mockImplementation(async (messageId: string) => ({
-      type: 'found', result: { messageId, cloudAgentSessionId: sessionId, status: 'queued', createdAt: Date.now() },
+      type: 'found',
+      result: {
+        messageId,
+        cloudAgentSessionId: sessionId,
+        status: 'queued',
+        createdAt: Date.now(),
+      },
     }));
     const retry = await request('initiateFromKilocodeSessionV2', token, args, enabled);
     expect(retry.status).toBe(200);
-    await expect(retry.json()).resolves.toMatchObject({ result: { data: { discordRunStreamReference: streamReference } } });
+    await expect(retry.json()).resolves.toMatchObject({
+      result: { data: { discordRunStreamReference: streamReference } },
+    });
     expect(session.send).toHaveBeenCalledTimes(1);
   });
 

@@ -58,7 +58,10 @@ CREATE FUNCTION uts.issue_discord_stream_ticket(
 DECLARE
   run uuid;
 BEGIN
-  SELECT run_id INTO run FROM uts.discord_run_streams WHERE reference = p_reference;
+  SELECT stream.run_id INTO run
+  FROM uts.discord_run_streams AS stream
+  JOIN uts.bot_runtime_delegations AS lease ON lease.id = stream.run_id
+  WHERE stream.reference = p_reference AND lease.environment = p_environment;
   IF NOT FOUND THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('bot_runtime:' || p_environment || ':' || run::text, 0));
   DELETE FROM uts.discord_run_stream_tickets WHERE run_id = run AND expires_at <= clock_timestamp();

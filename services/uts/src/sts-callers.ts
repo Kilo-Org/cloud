@@ -70,8 +70,11 @@ function internalAdmission(
   webAuthorityEnabled: boolean
 ): boolean {
   if (discordStreamScopes.some(scope => scope === routeScope)) {
-    return environment !== 'staging' && tokenScope === routeScope &&
-      workload === (routeScope === 'uts:discord-stream.issue' ? 'web' : 'cloud-agent-next');
+    return (
+      environment !== 'staging' &&
+      tokenScope === routeScope &&
+      workload === (routeScope === 'uts:discord-stream.issue' ? 'web' : 'cloud-agent-next')
+    );
   }
   if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
     return (

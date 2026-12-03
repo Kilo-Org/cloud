@@ -48,10 +48,29 @@ export async function handleDiscordStream(
       case '/internal/discord-stream/register': {
         const input = discordStreamRegistration.safeParse(data);
         if (!input.success) return oauthError('invalid_request', 400);
-        const { runId, kiloSessionId, subject, organizationId, payerId, payerOrganizationId, rootId, deadline } = input.data;
+        const {
+          runId,
+          kiloSessionId,
+          subject,
+          organizationId,
+          payerId,
+          payerOrganizationId,
+          rootId,
+          deadline,
+        } = input.data;
         const row = await statement(
           'SELECT uts.register_discord_stream_run($1,$2,$3,$4,$5,$6,$7,$8,$9) AS reference',
-          [environment, runId, kiloSessionId, subject, organizationId, payerId, payerOrganizationId, rootId, new Date(deadline * 1000)],
+          [
+            environment,
+            runId,
+            kiloSessionId,
+            subject,
+            organizationId,
+            payerId,
+            payerOrganizationId,
+            rootId,
+            new Date(deadline * 1000),
+          ],
           Registration
         );
         return row?.reference ? jsonResponse({ reference: row.reference }, 200) : invalid();

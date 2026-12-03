@@ -354,19 +354,41 @@ describe('server /stream', () => {
       UTS_DISCORD_RUN_STREAM_ACCEPT: 'false',
       STS: {
         async mintTokens({ tokens }) {
-          return { status: 'ok', tokens: tokens.map(entry => ({ ...entry, status: 'issued', token: 'fixture', jti: 'fixture-id', expiresAt: Math.floor(Date.now() / 1000) + 300 })) };
+          return {
+            status: 'ok',
+            tokens: tokens.map(entry => ({
+              ...entry,
+              status: 'issued',
+              token: 'fixture',
+              jti: 'fixture-id',
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            })),
+          };
         },
       },
     };
     const upgrade = vi.fn(async () => new Response('fixture WebSocket handler'));
-    fixture.SANDBOX_SESSION.get.mockReturnValue({ isDiscordRunStreamLive: async () => true, fetch: upgrade });
+    fixture.SANDBOX_SESSION.get.mockReturnValue({
+      isDiscordRunStreamLive: async () => true,
+      fetch: upgrade,
+    });
     requireCurrentSessionAccessMock.mockResolvedValue(target);
     const requested = vi.fn(async (_url: URL, options?: RequestInit) => {
-      if (options?.body !== JSON.stringify({ runId, ticket })) return new Response(null, { status: 403 });
-      return requested.mock.calls.length === 1 ? Response.json(target) : new Response(null, { status: 403 });
+      if (options?.body !== JSON.stringify({ runId, ticket }))
+        return new Response(null, { status: 403 });
+      return requested.mock.calls.length === 1
+        ? Response.json(target)
+        : new Response(null, { status: 403 });
     });
     vi.stubGlobal('fetch', requested);
-    const connect = () => fetchWorker(new Request(`http://worker.test/stream?cloudAgentSessionId=${cloudAgentSessionId}&ticket=${ticket}`, { headers: { Upgrade: 'websocket' } }), fixture);
+    const connect = () =>
+      fetchWorker(
+        new Request(
+          `http://worker.test/stream?cloudAgentSessionId=${cloudAgentSessionId}&ticket=${ticket}`,
+          { headers: { Upgrade: 'websocket' } }
+        ),
+        fixture
+      );
     try {
       expect((await connect()).status).toBe(401);
       expect(requested).not.toHaveBeenCalled();
@@ -374,9 +396,14 @@ describe('server /stream', () => {
       expect(await (await connect()).text()).toBe('fixture WebSocket handler');
       expect((await connect()).status).toBe(401);
       expect(upgrade).toHaveBeenCalledTimes(1);
-      expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(expect.objectContaining({
-        cloudAgentSessionId, kiloUserId: target.subject, expectedOrganizationId: null, expectedKiloSessionId: target.kiloSessionId,
-      }));
+      expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cloudAgentSessionId,
+          kiloUserId: target.subject,
+          expectedOrganizationId: null,
+          expectedKiloSessionId: target.kiloSessionId,
+        })
+      );
       expect(fixture.STREAM_TICKET_NONCE_DO.get).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();

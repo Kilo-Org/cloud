@@ -262,8 +262,13 @@ export async function registerDiscordRunStream(env: Env, reservation: BotReserva
   if (!environment) throw botDependencyUnavailable();
   const path = '/internal/discord-stream/register';
   const { binding, sessionId, kiloSessionId, deadline } = reservation;
-  const response = await post(env, undefined, new URL(path, UTS_ENDPOINTS[environment].issuer),
-    'uts', DISCORD_RUN_STREAM_PATHS[path], {
+  const response = await post(
+    env,
+    undefined,
+    new URL(path, UTS_ENDPOINTS[environment].issuer),
+    'uts',
+    DISCORD_RUN_STREAM_PATHS[path],
+    {
       runId: botDelegationId(sessionId),
       kiloSessionId,
       subject: binding.subject,
@@ -272,7 +277,8 @@ export async function registerDiscordRunStream(env: Env, reservation: BotReserva
       payerOrganizationId: binding.organizationId,
       rootId: binding.grantId,
       deadline,
-    });
+    }
+  );
   if (response.status === 403) throw botGrantDenied();
   if (!response.ok) throw botDependencyUnavailable();
   const receipt = discordStreamReference.safeParse(await response.json().catch(() => null));
@@ -280,15 +286,26 @@ export async function registerDiscordRunStream(env: Env, reservation: BotReserva
   return receipt.data.reference;
 }
 
-export async function redeemDiscordRunStream(env: Env, ctx: SecretsExecutionContext | undefined, sessionId: string, ticket: string) {
+export async function redeemDiscordRunStream(
+  env: Env,
+  ctx: SecretsExecutionContext | undefined,
+  sessionId: string,
+  ticket: string
+) {
   const workspace = BOT_SESSION_ID.safeParse(sessionId);
   if (!workspace.success) return null;
   const environment = utsEnvironmentOf(env.ENVIRONMENT);
   if (!environment) throw botDependencyUnavailable();
   const runId = botDelegationId(workspace.data);
   const path = '/internal/discord-stream/redeem';
-  const response = await post(env, ctx, new URL(path, UTS_ENDPOINTS[environment].issuer),
-    'uts', DISCORD_RUN_STREAM_PATHS[path], { runId, ticket });
+  const response = await post(
+    env,
+    ctx,
+    new URL(path, UTS_ENDPOINTS[environment].issuer),
+    'uts',
+    DISCORD_RUN_STREAM_PATHS[path],
+    { runId, ticket }
+  );
   if (response.status === 403 || response.status === 400) return null;
   if (!response.ok) throw botDependencyUnavailable();
   const target = discordStreamTarget.safeParse(await response.json().catch(() => null));

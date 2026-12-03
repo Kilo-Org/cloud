@@ -99,7 +99,10 @@ export function createSessionExecutionV2Handlers() {
             throw botGrantDenied();
           }
           const grant = ctx.botWorkGrant;
-          if (input.discordRunStream && (ctx.env.UTS_DISCORD_RUN_STREAM_ACCEPT !== 'true' || grant?.platform !== 'discord')) {
+          if (
+            input.discordRunStream &&
+            (ctx.env.UTS_DISCORD_RUN_STREAM_ACCEPT !== 'true' || grant?.platform !== 'discord')
+          ) {
             throw botGrantDenied();
           }
           const answer = async (ack: QueueAckResponse): Promise<LegacyExecutionResponse> => {

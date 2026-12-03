@@ -436,50 +436,124 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
   const handle = randomHash();
   const installation = `installation:${randomUUID()}`;
   const scope = 'cloud-agent-next:discord.session.launch';
-  await owner.query(`UPDATE uts.browser_sessions SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}' WHERE id=$1`, [browser, handle]);
-  const grant = (await app.query<{ grant_id: string }>(
-    `SELECT grant_id FROM uts.create_work_source('development', $1, $2, $3,
+  await owner.query(
+    `UPDATE uts.browser_sessions SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}' WHERE id=$1`,
+    [browser, handle]
+  );
+  const grant = (
+    await app.query<{ grant_id: string }>(
+      `SELECT grant_id FROM uts.create_work_source('development', $1, $2, $3,
        now()+interval '1 minute', 'discord-bot', 'web', $4, NULL, 'installation', 'kilo-api', $5, 'session')`,
-    [handle, randomHash(), randomUUID(), [scope], installation]
-  )).rows[0]?.grant_id;
+      [handle, randomHash(), randomUUID(), [scope], installation]
+    )
+  ).rows[0]?.grant_id;
   if (!grant) throw new Error('Missing Discord consent');
   const runId = randomUUID();
   const launchTime = Math.floor(Date.now() / 1000);
-  const absoluteDeadline = launchTime + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
+  const absoluteDeadline =
+    launchTime + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
   const signedLaunch = await new SignJWT({
-    iss: config.endpoints.issuer, aud: 'cloud-agent-next', sub: subject, sid: grant, client_id: 'kilo-web',
-    jti: runId, scope, target: installation, workflow_grant: true, act: { sub: 'web' }, req: 'web',
-    iat: launchTime, exp: launchTime + 60, env: environment,
-  }).setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid }).sign(keyPair.privateKey);
+    iss: config.endpoints.issuer,
+    aud: 'cloud-agent-next',
+    sub: subject,
+    sid: grant,
+    client_id: 'kilo-web',
+    jti: runId,
+    scope,
+    target: installation,
+    workflow_grant: true,
+    act: { sub: 'web' },
+    req: 'web',
+    iat: launchTime,
+    exp: launchTime + 60,
+    env: environment,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .sign(keyPair.privateKey);
   const stsKid = 'discord-stream-fixture';
-  const { serviceTokens } = deployedStsCallers(config, { ...context, props: undefined, passThroughOnException() {} }, () => async () => ({
-    body: { keys: [{ ...publicJwk, kid: stsKid, alg: 'EdDSA', use: 'sig' }] }, age: null, oldestAge: null,
-  }));
+  const { serviceTokens } = deployedStsCallers(
+    config,
+    { ...context, props: undefined, passThroughOnException() {} },
+    () => async () => ({
+      body: { keys: [{ ...publicJwk, kid: stsKid, alg: 'EdDSA', use: 'sig' }] },
+      age: null,
+      oldestAge: null,
+    })
+  );
   async function request(path: string, stsScope: string, workload: string, body: object) {
-    const authorization = await new SignJWT({ client_id: workload, req: workload, scope: stsScope, env: 'staging' })
+    const authorization = await new SignJWT({
+      client_id: workload,
+      req: workload,
+      scope: stsScope,
+      env: 'staging',
+    })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: stsKid })
-      .setIssuer(STS_ISSUERS.staging).setAudience('uts').setSubject(`service:${workload}`)
-      .setJti(randomUUID()).setIssuedAt().setExpirationTime('1m').sign(keyPair.privateKey);
+      .setIssuer(STS_ISSUERS.staging)
+      .setAudience('uts')
+      .setSubject(`service:${workload}`)
+      .setJti(randomUUID())
+      .setIssuedAt()
+      .setExpirationTime('1m')
+      .sign(keyPair.privateKey);
     return new Request(new URL(path, config.endpoints.issuer), {
-      method: 'POST', headers: { Authorization: `Bearer ${authorization}` }, body: JSON.stringify(body),
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authorization}` },
+      body: JSON.stringify(body),
     });
   }
   const runtime = botRuntimeDelegations(db.url('uts_app_a'), context);
-  const lease = await issueBotRuntime(await request(UTS_BOT_RUNTIME_ISSUE_PATH, UTS_BOT_RUNTIME_ISSUE_SCOPE, actor, {
-    launch_token: signedLaunch, session_id: `workspace_${runId}`, session_deadline: absoluteDeadline,
-  }), { config, store: runtime, sign, publish: async () => 'published', validateLink: async link =>
-    link.grantId === grant && link.subject === subject && link.target === installation ? 'valid' : 'invalid' }, {
-    callers: serviceTokens, keys: async () => ({ status: 'found', key }), pepper,
-    windows: newExchangeWindows(), now: () => launchTime * 1000,
-  });
+  const lease = await issueBotRuntime(
+    await request(UTS_BOT_RUNTIME_ISSUE_PATH, UTS_BOT_RUNTIME_ISSUE_SCOPE, actor, {
+      launch_token: signedLaunch,
+      session_id: `workspace_${runId}`,
+      session_deadline: absoluteDeadline,
+    }),
+    {
+      config,
+      store: runtime,
+      sign,
+      publish: async () => 'published',
+      validateLink: async link =>
+        link.grantId === grant && link.subject === subject && link.target === installation
+          ? 'valid'
+          : 'invalid',
+    },
+    {
+      callers: serviceTokens,
+      keys: async () => ({ status: 'found', key }),
+      pepper,
+      windows: newExchangeWindows(),
+      now: () => launchTime * 1000,
+    }
+  );
   expect(lease.status).toBe(200);
-  async function call(path: keyof typeof DISCORD_RUN_STREAM_PATHS, body: object, workload = 'cloud-agent-next') {
-    return handleDiscordStream(await request(path, DISCORD_RUN_STREAM_PATHS[path], workload, body), path, config, db.url('uts_app_a'), context, serviceTokens);
+  async function call(
+    path: keyof typeof DISCORD_RUN_STREAM_PATHS,
+    body: object,
+    workload = 'cloud-agent-next'
+  ) {
+    return handleDiscordStream(
+      await request(path, DISCORD_RUN_STREAM_PATHS[path], workload, body),
+      path,
+      config,
+      db.url('uts_app_a'),
+      context,
+      serviceTokens
+    );
   }
   const register = '/internal/discord-stream/register';
   const issueTicket = '/internal/discord-stream/issue';
   const redeem = '/internal/discord-stream/redeem';
-  const binding = { runId, kiloSessionId: 'ses_discord_fixture', subject, organizationId: null, payerId: subject, payerOrganizationId: null, rootId: grant, deadline: absoluteDeadline };
+  const binding = {
+    runId,
+    kiloSessionId: 'ses_discord_fixture',
+    subject,
+    organizationId: null,
+    payerId: subject,
+    payerOrganizationId: null,
+    rootId: grant,
+    deadline: absoluteDeadline,
+  };
   expect((await call(issueTicket, { reference: runId }, 'web')).status).toBe(403);
   expect((await call(register, { ...binding, payerId: 'another-payer' })).status).toBe(403);
   expect((await call(register, { ...binding, subject: 'different-owner' })).status).toBe(403);
@@ -491,19 +565,38 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
   expect((await call(register, { ...binding, kiloSessionId: 'ses_other' })).status).toBe(403);
   expect((await call(register, { ...binding, deadline: absoluteDeadline + 1 })).status).toBe(403);
   expect((await call(issueTicket, { reference })).status).toBe(401);
-  const first = discordStreamTicket.parse(await (await call(issueTicket, { reference }, 'web')).json());
+  const first = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
   expect((await call(redeem, { ...first, runId, purpose: 'terminal' })).status).toBe(400);
   expect((await call(redeem, { ...first, runId: randomUUID() })).status).toBe(403);
-  const redemptions = await Promise.all([call(redeem, { ...first, runId }), call(redeem, { ...first, runId })]);
+  const redemptions = await Promise.all([
+    call(redeem, { ...first, runId }),
+    call(redeem, { ...first, runId }),
+  ]);
   expect(redemptions.map(result => result.status).sort()).toEqual([200, 403]);
-  expect(await redemptions.find(result => result.ok)?.json()).toEqual({ runId, kiloSessionId: binding.kiloSessionId, subject, organizationId: null });
-  const renewed = discordStreamTicket.parse(await (await call(issueTicket, { reference }, 'web')).json());
+  expect(await redemptions.find(result => result.ok)?.json()).toEqual({
+    runId,
+    kiloSessionId: binding.kiloSessionId,
+    subject,
+    organizationId: null,
+  });
+  const renewed = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
   expect(renewed.ticket).not.toBe(first.ticket);
   expect((await call(redeem, { ...renewed, runId })).status).toBe(200);
-  const expiring = discordStreamTicket.parse(await (await call(issueTicket, { reference }, 'web')).json());
-  await owner.query(`UPDATE uts.discord_run_stream_tickets SET expires_at = clock_timestamp() WHERE run_id = $1`, [runId]);
+  const expiring = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  await owner.query(
+    `UPDATE uts.discord_run_stream_tickets SET expires_at = clock_timestamp() WHERE run_id = $1`,
+    [runId]
+  );
   expect((await call(redeem, { ...expiring, runId })).status).toBe(403);
-  const outstanding = discordStreamTicket.parse(await (await call(issueTicket, { reference }, 'web')).json());
+  const outstanding = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
   await runtime.revoke({ environment, id: runId });
   expect((await call(redeem, { ...outstanding, runId })).status).toBe(403);
   expect((await call(issueTicket, { reference }, 'web')).status).toBe(403);

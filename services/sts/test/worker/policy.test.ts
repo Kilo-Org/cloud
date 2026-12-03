@@ -1748,7 +1748,13 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         own.push('uts:work-grant.derive');
       }
       if (workload === 'cloud-agent-next')
-        own.push('uts:token-exchange', 'uts:delegation-renew', 'uts:work-grant.runtime', 'uts:discord-stream.register', 'uts:discord-stream.redeem');
+        own.push(
+          'uts:token-exchange',
+          'uts:delegation-renew',
+          'uts:work-grant.runtime',
+          'uts:discord-stream.register',
+          'uts:discord-stream.redeem'
+        );
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });

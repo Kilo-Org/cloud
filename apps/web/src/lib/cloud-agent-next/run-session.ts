@@ -159,8 +159,15 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   let hasSeenBusy = false;
 
   const mode = process.env.DISCORD_RUN_STREAM_TICKET_ISSUER;
-  if (mode !== undefined && (mode !== 'uts' || process.env.DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER !== 'uts')) {
-    return { response: 'Discord session stream authorization is unavailable.', hasError: true, statusMessages: [] };
+  if (
+    mode !== undefined &&
+    (mode !== 'uts' || process.env.DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER !== 'uts')
+  ) {
+    return {
+      response: 'Discord session stream authorization is unavailable.',
+      hasError: true,
+      statusMessages: [],
+    };
   }
   const useDiscordRunStream = mode === 'uts';
 
@@ -202,7 +209,9 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     });
     streamUrl = initiated.streamUrl;
     if (useDiscordRunStream) {
-      const parsed = discordStreamReference.safeParse({ reference: initiated.discordRunStreamReference });
+      const parsed = discordStreamReference.safeParse({
+        reference: initiated.discordRunStreamReference,
+      });
       if (!parsed.success) throw new Error('Discord session stream authorization is unavailable.');
       streamReference = parsed.data.reference;
     }
@@ -257,15 +266,21 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
     cloudAgentSessionId: sessionId,
     organizationId: ticketPayload.organizationId,
   };
-  const issueTicket = async () => streamReference === undefined
-    ? (await signStreamTicket(ticketFields)).ticket
-    : issueDiscordRunStreamTicket(streamReference);
+  const issueTicket = async () =>
+    streamReference === undefined
+      ? (await signStreamTicket(ticketFields)).ticket
+      : issueDiscordRunStreamTicket(streamReference);
   let ticket: string;
   try {
     ticket = await issueTicket();
   } catch (error) {
     if (!useDiscordRunStream) throw error;
-    return { response: 'Session stream authorization is unavailable.', sessionId, hasError: true, statusMessages: [...log.entries()] };
+    return {
+      response: 'Session stream authorization is unavailable.',
+      sessionId,
+      hasError: true,
+      statusMessages: [...log.entries()],
+    };
   }
 
   let resolveStream: (() => void) | undefined;

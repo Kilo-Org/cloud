@@ -1779,13 +1779,17 @@ describe('Bouncer Watch credentials', () => {
       dynamic: [],
     });
     expect(policyFor('staging', 'bouncer-watch')).toBeNull();
+    const productionHolders: Readonly<Record<string, readonly string[]>> = {
+      'uts:bot-token.mint': ['auto-routing-benchmark', 'bouncer-watch'],
+      'web:bot-token.watch.mint': ['bouncer-watch'],
+    };
     for (const environment of STS_ENVIRONMENTS) {
       for (const scope of mintScopes) {
         const holders = policyIndex
           .forEnvironment(environment)
           .filter(policy => policy.scopes.includes(scope))
           .map(policy => policy.workload);
-        expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+        expect(holders).toEqual(environment === 'production' ? productionHolders[scope] : []);
       }
     }
   });

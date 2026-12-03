@@ -62,6 +62,7 @@ export function fakeTickets(implementation: Partial<TicketStore> = {}) {
   const calls: Call[] = [];
   const store: TicketStore = {
     issue: recorded('issue', calls, implementation.issue),
+    issueForScope: recorded('issueForScope', calls, implementation.issueForScope),
     redeem: recorded('redeem', calls, implementation.redeem),
   };
   const access: TicketAccess = work => work(store);

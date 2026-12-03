@@ -70,6 +70,7 @@ environmentGrants:
       - POSTGRES_REPLICA_EU_URL_2
   production:
     audiences:
+      - byok-kms
       - bouncer
       - web
       - auto-routing
@@ -77,6 +78,8 @@ environmentGrants:
       - notifications
       - uts-feed
     scopes:
+      - byok-kms:envelope.create
+      - byok-kms:envelope.decrypt
       - bouncer:decide
       - bouncer:usage.write
       - web:usage.region-handoff.record

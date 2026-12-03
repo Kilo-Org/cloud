@@ -292,8 +292,24 @@ describe('token lifetimes in the audit row', () => {
     }
   });
 
-  it('agrees with the scope registry for every registered scope and an unknown one', async () => {
-    const scopes = [...Object.keys(UTS_SCOPE_REGISTRY), 'gateway:unknown.read'];
+  it('agrees with the scope registry for every scope a grant can mint and an unknown one', async () => {
+    // `uts.token_lifetimes` audits only the grant, exchange, PAT and browser mints. A runtime-lease
+    // scope never reaches them: no client may request it, no PAT may hold it and no scope
+    // delegates to it; its own mint (`uts.mint_session_ingest_runtime_token`) caps its expiry.
+    const registered = Object.keys(UTS_SCOPE_REGISTRY);
+    const runtimeOnly = registered.filter(
+      scope => utsScopeEntry(scope)?.issuance === 'runtime_lease'
+    );
+    for (const scope of runtimeOnly) {
+      expect(utsScopeEntry(scope)).toMatchObject({ allowedClients: [], patEligible: false });
+      expect(registered.filter(other => utsScopeEntry(other)?.delegatesTo.includes(scope))).toEqual(
+        []
+      );
+    }
+    const scopes = [
+      ...registered.filter(scope => !runtimeOnly.includes(scope)),
+      'gateway:unknown.read',
+    ];
     const result = await owner.query<{ lifetimes: unknown }>(
       'SELECT uts.token_lifetimes($1) AS lifetimes',
       [scopes]

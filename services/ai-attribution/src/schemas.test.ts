@@ -6,6 +6,8 @@
 jest.mock('cloudflare:workers', () => ({ DurableObject: class {} }), {
   virtual: true,
 });
+import { stsBinding } from './test-support/sts';
+
 jest.mock('./util/logger', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
@@ -271,7 +273,7 @@ describe('attribution tracking request validation', () => {
   const env = () =>
     ({
       ENVIRONMENT: 'development',
-      NEXTAUTH_SECRET: { get: async () => 'secret' },
+      STS: stsBinding({ NEXTAUTH_SECRET: 'secret' }),
       ATTRIBUTION_TRACK_ORG_RATE_LIMITER: { limit: orgLimit },
       ATTRIBUTION_TRACK_USER_RATE_LIMITER: { limit: userLimit },
     }) as unknown as HonoContext['Bindings'];

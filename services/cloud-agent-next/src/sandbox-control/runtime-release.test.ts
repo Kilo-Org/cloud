@@ -96,7 +96,7 @@ function descriptor(): RuntimeReleaseDescriptor {
 }
 
 describe('runtime release descriptor', () => {
-  it('forwards trusted telemetry through the downloaded runtime environment allowlist', () => {
+  it('forwards trusted telemetry and the commit-read gate through the downloaded runtime environment allowlist', () => {
     const command = renderRuntimeBootstrap({
       descriptor: JSON.stringify(descriptor()),
       artifactBaseUrl: 'https://runtime.example.com/artifacts',
@@ -106,7 +106,10 @@ describe('runtime release descriptor', () => {
       deadlineAt: Date.now() + 300_000,
     });
     const script = command.argv[2];
-    expect(script).toContain('/usr/bin/env -i');
+    const launch = script.split('\n').find(line => line.startsWith('exec /usr/bin/env -i '));
+    expect(launch).toContain(
+      'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE="${CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE:-}"'
+    );
     for (const key of ['CLOUD_AGENT_SENTRY_DSN', 'CLOUD_AGENT_SENTRY_ENVIRONMENT']) {
       expect(script).toContain(`${key}="\${${key}:-}"`);
     }

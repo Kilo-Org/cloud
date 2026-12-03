@@ -16,6 +16,11 @@ const mockFindReviewCoveringHeads = jest.fn();
 const mockGetCheckRunConclusion = jest.fn();
 const mockFindLatestCheckRunId = jest.fn();
 const mockIsCouncilEntitledForOwner = jest.fn();
+const mockLogBranchExclusionSkip = jest.fn();
+
+jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
+  logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
+}));
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: (organizationId: string, botType: string) =>
@@ -854,5 +859,149 @@ describe('handlePullRequest', () => {
       { status: 'completed', conclusion: 'cancelled' },
       'standard'
     );
+  });
+
+  describe('branch exclusions', () => {
+    function enabledConfig(config: Record<string, unknown>) {
+      mockGetBotUserId.mockResolvedValue('bot-user-1');
+      mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config });
+    }
+
+    it('skips every repository on the owner-wide list', async () => {
+      enabledConfig({ excluded_base_branches: ['feature/widgets'] });
+
+      const first = await handlePullRequest(pullRequestPayload(), platformIntegration());
+      expect(first.status).toBe(200);
+      expect(await first.json()).toEqual({ message: 'Skipped excluded branch' });
+
+      const second = await handlePullRequest(
+        pullRequestPayload({
+          repository: { id: 456, name: 'other', full_name: 'acme/other', owner: { login: 'acme' } },
+        }),
+        platformIntegration()
+      );
+      expect(second.status).toBe(200);
+      expect(await second.json()).toEqual({ message: 'Skipped excluded branch' });
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    });
+
+    it('isolates a per-repository exclusion to its own repository', async () => {
+      enabledConfig({
+        repository_excluded_base_branches: [
+          { repository_id: 999, repo_full_name: 'o/other', branches: ['feature/widgets'] },
+        ],
+      });
+
+      const otherRepo = await handlePullRequest(pullRequestPayload(), platformIntegration());
+      expect(otherRepo.status).toBe(202);
+      expect(mockCreateCodeReview).toHaveBeenCalled();
+
+      mockCreateCodeReview.mockClear();
+      enabledConfig({
+        repository_excluded_base_branches: [
+          { repository_id: 123, repo_full_name: 'o/widgets', branches: ['feature/widgets'] },
+        ],
+      });
+      const matchingRepo = await handlePullRequest(pullRequestPayload(), platformIntegration());
+      expect(matchingRepo.status).toBe(200);
+      expect(await matchingRepo.json()).toEqual({ message: 'Skipped excluded branch' });
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    });
+
+    it('skips a pull request whose source branch is excluded', async () => {
+      enabledConfig({ excluded_base_branches: ['test'] });
+      const payload = pullRequestPayload({ action: 'opened' });
+      payload.pull_request.head.ref = 'test';
+
+      const response = await handlePullRequest(payload, platformIntegration());
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Skipped excluded branch' });
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    });
+
+    it('creates a review when only the target branch is listed', async () => {
+      enabledConfig({ excluded_base_branches: ['test'] });
+      const payload = pullRequestPayload({ action: 'opened' });
+      payload.pull_request.head.ref = 'main';
+      payload.pull_request.base.ref = 'test';
+
+      const response = await handlePullRequest(payload, platformIntegration());
+
+      expect(response.status).toBe(202);
+      expect(mockCreateCodeReview).toHaveBeenCalled();
+    });
+
+    it('creates a review when only the checkout ref is listed', async () => {
+      enabledConfig({ excluded_base_branches: ['refs/pull/42/head'] });
+
+      const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+      expect(response.status).toBe(202);
+      expect(mockCreateCodeReview).toHaveBeenCalledWith(
+        expect.objectContaining({ headRef: 'refs/pull/42/head' })
+      );
+    });
+
+    it('cancels a superseded review on an excluded push and skips the merge-head read', async () => {
+      enabledConfig({ excluded_base_branches: ['feature/widgets'] });
+      mockCancelSupersededReviewsForPR.mockResolvedValue([
+        {
+          id: 'running-review',
+          prevStatus: 'running',
+          sessionId: 'session-running',
+          latestActiveAttemptId: 'running-attempt',
+          checkRunId: 555,
+          headSha: 'old-sha',
+          platform: 'github',
+          platformProjectId: null,
+          platformIntegrationId: 'integration-1',
+        },
+      ]);
+
+      const response = await handlePullRequest(pullRequestPayload(), platformIntegration());
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Skipped excluded branch' });
+      expect(mockCancelSupersededReviewsForPR).toHaveBeenCalled();
+      expect(mockCancelReview).toHaveBeenCalledWith(
+        'running-review',
+        'Superseded by new push',
+        'running-attempt'
+      );
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        '98765',
+        'acme',
+        'widgets',
+        555,
+        expect.objectContaining({ status: 'completed', conclusion: 'cancelled' }),
+        'standard'
+      );
+      // An excluded merge head must not be re-pointed to a new SHA with a fresh check run.
+      expect(mockResolveMergeHeadContent).not.toHaveBeenCalled();
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    });
+
+    it('reports the branch exclusion for a bot on an excluded branch and emits one event', async () => {
+      enabledConfig({ excluded_base_branches: ['feature/widgets'] });
+
+      const payload = pullRequestPayload();
+      payload.pull_request.user.type = 'Bot';
+      const response = await handlePullRequest(payload, platformIntegration());
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: 'Skipped excluded branch' });
+      expect(mockLogBranchExclusionSkip).toHaveBeenCalledTimes(1);
+      const [scope, exclusionScope] = mockLogBranchExclusionSkip.mock.calls[0] as [
+        { repoFullName: string },
+        string,
+      ];
+      expect(scope.repoFullName).toBe('acme/widgets');
+      expect(exclusionScope).toBe('global');
+      expect(JSON.stringify(mockLogBranchExclusionSkip.mock.calls)).not.toContain(
+        'feature/widgets'
+      );
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    });
   });
 });

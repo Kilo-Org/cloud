@@ -21,6 +21,74 @@
     ],
     "searchBlob": "activeSessions.getToken Get a short-lived authentication ticket/token for the current user to use with the web session. activesessions gettoken"
   },
+  "activeSessions.interruptScopedSession": {
+    "path": "activeSessions.interruptScopedSession",
+    "kind": "mutation",
+    "summary": "Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "worktreeId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connectionId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "fence": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "sessionId",
+        "worktreeId",
+        "connectionId",
+        "fence"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "activesessions",
+      "interruptscopedsession",
+      "organizationid",
+      "sessionid",
+      "worktreeid",
+      "connectionid",
+      "fence"
+    ],
+    "searchBlob": "activeSessions.interruptScopedSession Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused. activesessions interruptscopedsession organizationid sessionid worktreeid connectionid fence organizationId sessionId worktreeId connectionId fence"
+  },
   "activeSessions.list": {
     "path": "activeSessions.list",
     "kind": "query",
@@ -64,6 +132,38 @@
       "listinstances"
     ],
     "searchBlob": "activeSessions.listInstances List the currently active/connected agent instances or devices from the session ingest worker. activesessions listinstances"
+  },
+  "activeSessions.scopedRoster": {
+    "path": "activeSessions.scopedRoster",
+    "kind": "query",
+    "summary": "List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "activesessions",
+      "scopedroster",
+      "organizationid"
+    ],
+    "searchBlob": "activeSessions.scopedRoster List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list. activesessions scopedroster organizationid organizationId"
   },
   "activeSessions.widgetSnapshot": {
     "path": "activeSessions.widgetSnapshot",
@@ -19488,6 +19588,9 @@
             "member",
             "shared_services"
           ]
+        },
+        "cloudAgentSelectedModel": {
+          "type": "string"
         }
       }
     },
@@ -19495,9 +19598,10 @@
       "models",
       "selectorlist",
       "organizationid",
-      "audience"
+      "audience",
+      "cloudagentselectedmodel"
     ],
-    "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience organizationId audience"
+    "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience cloudagentselectedmodel organizationId audience cloudAgentSelectedModel"
   },
   "moderation.acceptTerms": {
     "path": "moderation.acceptTerms",
@@ -24736,6 +24840,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "create"
@@ -24771,6 +24878,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "update"
@@ -25785,6 +25895,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "create"
@@ -25820,6 +25933,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "update"
@@ -30548,6 +30664,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -30718,6 +30878,8 @@
       "selectedrepositorydelta",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
@@ -30726,7 +30888,7 @@
       "councilenabledrepositoryids",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
+    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
   },
   "organizations.reviewAgent.rotateGitLabWebhookSecret": {
     "path": "organizations.reviewAgent.rotateGitLabWebhookSecret",
@@ -30888,6 +31050,50 @@
               "repositoryId",
               "repoFullName",
               "modelSlug"
+            ]
+          }
+        },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
             ]
           }
         },
@@ -31064,6 +31270,8 @@
       "selectedrepositoryids",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
@@ -31072,7 +31280,7 @@
       "councilenabledrepositoryids",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "organizations.reviewAgent.saveReviewConfig Save the full configuration for an organization's code review agent, including repositories, model, and review style. Use to set up the review agent. organizations reviewagent savereviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
+    "searchBlob": "organizations.reviewAgent.saveReviewConfig Save the full configuration for an organization's code review agent, including repositories, model, and review style. Use to set up the review agent. organizations reviewagent savereviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
   },
   "organizations.reviewAgent.toggleReviewAgent": {
     "path": "organizations.reviewAgent.toggleReviewAgent",
@@ -34636,6 +34844,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -34679,13 +34931,15 @@
       "selectedrepositorydelta",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
       "gatethreshold",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
+    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
   },
   "personalReviewAgent.saveReviewConfig": {
     "path": "personalReviewAgent.saveReviewConfig",
@@ -34812,6 +35066,50 @@
             ]
           }
         },
+        "excludedBaseBranches": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "repositoryExcludedBaseBranches": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "repoFullName": {
+                "type": "string",
+                "maxLength": 511
+              },
+              "branches": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            },
+            "required": [
+              "repositoryId",
+              "repoFullName",
+              "branches"
+            ]
+          }
+        },
         "disableReviewMd": {
           "type": "boolean"
         },
@@ -34860,13 +35158,15 @@
       "selectedrepositoryids",
       "manuallyaddedrepositories",
       "repositorymodeloverrides",
+      "excludedbasebranches",
+      "repositoryexcludedbasebranches",
       "disablereviewmd",
       "reviewguidelinesourcerepositories",
       "skipbotpullrequests",
       "gatethreshold",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "personalReviewAgent.saveReviewConfig Save or replace the personal code review agent settings, such as review style, focus areas, custom instructions, model, and which repositories to review. Use it to create the review configuration for a user. personalreviewagent savereviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
+    "searchBlob": "personalReviewAgent.saveReviewConfig Save or replace the personal code review agent settings, such as review style, focus areas, custom instructions, model, and which repositories to review. Use it to create the review configuration for a user. personalreviewagent savereviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests gateThreshold autoConfigureWebhooks"
   },
   "personalReviewAgent.toggleReviewAgent": {
     "path": "personalReviewAgent.toggleReviewAgent",
@@ -41848,28 +42148,64 @@
     "summary": "Remove an activity token used for Live Activities or ongoing notifications.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "token": {
-          "type": "string",
-          "minLength": 1
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "token"
+          ]
         },
-        "sessionId": {
-          "type": "string",
-          "minLength": 1
+        {
+          "type": "object",
+          "properties": {
+            "registrations": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "updatedAt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "id",
+                  "updatedAt"
+                ]
+              }
+            }
+          },
+          "required": [
+            "registrations"
+          ]
         }
-      },
-      "required": [
-        "token"
       ]
     },
     "tags": [
       "user",
       "unregisteractivitytoken",
       "token",
-      "sessionid"
+      "sessionid",
+      "registrations"
     ],
-    "searchBlob": "user.unregisterActivityToken Remove an activity token used for Live Activities or ongoing notifications. user unregisteractivitytoken token sessionid token sessionId"
+    "searchBlob": "user.unregisterActivityToken Remove an activity token used for Live Activities or ongoing notifications. user unregisteractivitytoken token sessionid registrations token sessionId registrations"
   },
   "user.unregisterPushToken": {
     "path": "user.unregisterPushToken",
@@ -41877,23 +42213,55 @@
     "summary": "Remove a mobile device push notification token.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "token": {
-          "type": "string",
-          "minLength": 1
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "registration": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "id",
+                "updatedAt"
+              ]
+            }
+          },
+          "required": [
+            "registration"
+          ]
         }
-      },
-      "required": [
-        "token"
       ]
     },
     "tags": [
       "user",
       "unregisterpushtoken",
-      "token"
+      "token",
+      "registration"
     ],
-    "searchBlob": "user.unregisterPushToken Remove a mobile device push notification token. user unregisterpushtoken token token"
+    "searchBlob": "user.unregisterPushToken Remove a mobile device push notification token. user unregisterpushtoken token registration token registration"
   },
   "user.updateAutoTopUpAmount": {
     "path": "user.updateAutoTopUpAmount",

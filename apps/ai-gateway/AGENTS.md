@@ -20,8 +20,9 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
 - Tests live next to the routes and run in the `apps/web` Jest suite, which
   includes this app as a root. Import from this app and `@kilocode/web-shared`
   only; `@/` resolves to `apps/web` there.
-- `sfo1` is far from the Frankfurt primary database; follow "AI gateway
-  database access" in `packages/web-shared/AGENTS.md`.
+- `sfo1` is far from the Frankfurt primary database and web app; follow "AI
+  gateway database and Redis access" in `packages/web-shared/AGENTS.md`, which
+  covers reading routing and payer settings from the replica.
 - Route files are thin facades over handlers in `packages/web-shared`. Keep the
   `apps/web` `maxDuration` and `withRestTiming` usage, with route patterns that
   match this app's paths. Import them as `@kilocode/web-shared/…`; see
@@ -37,14 +38,13 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
 - `next.config.mjs` also inlines `KILO_STS_WORKLOAD=ai-gateway`, the workload
   STS grants the secure-proxy forward scope and the web internal sender scopes
   to; a build without it sends nothing rather than ask for a token it cannot
-  hold. Under `SECURE_PROXY_SENDER_AUTH=sts` the forward to the Secure Proxy
-  sends an STS token only from this build, and the destination is pinned: the
+  hold. The forward to the Secure Proxy uses only an STS token, and the
   forward is refused before any token read unless the proxy URL's origin is
   exactly `SECURE_PROXY_EXPECTED_ORIGIN` (the same value as the proxy's
-  `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`). The US-region usage handoffs and the
-  Claude payer-state read send an STS token under `WEB_INTERNAL_SENDER_AUTH=sts`
-  only from this build; STS refuses `kilocode-app` a token for its own `web`
-  audience.
+  `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`). The US-region usage handoffs use STS
+  under `WEB_INTERNAL_SENDER_AUTH=sts`; STS refuses `kilocode-app` a token for
+  its own `web` audience. These handoffs are deferred work, off the request
+  path.
 - Requests only arrive here under `/api/v1`. The LLM proxy's path validation
   accepts only `/api/v1` and rejects the legacy `apps/web` prefixes.
 - `pnpm dev` runs with the web app's environment files. `pnpm dev:start`
@@ -61,10 +61,11 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   `packages/web-shared/src/lib/observability`, registered in
   `src/instrumentation.ts` with the `kilocode-ai-gateway` service name. The app
   has no client or Edge runtime code, so it has no client or Edge Sentry config.
-- Runtime secret source is selected per project by `SECRETS_SOURCE` (`ENVIRONMENT.md`).
-  Before promoting code that enrolls more names, verify the deployed STS policy serves a complete
-  bundle for `src/instrumentation.ts`. The first selected request read rejects an incomplete
-  bundle without env fallback; `sts_secret_read_failed` reports the failure reason.
+- Runtime secret reads come from STS on the exact production target for every name enrolled in
+  `src/instrumentation.ts`; there is no per-project source selector. The staging target keeps its
+  environment values. Before promoting code that enrolls more names, verify the deployed STS
+  policy serves a complete bundle for `src/instrumentation.ts`. The first request read rejects an
+  incomplete bundle without env fallback; `sts_secret_read_failed` reports the failure reason.
 - `src/instrumentation.ts` also installs the shared Bouncer auth
   (`installBouncerAuth('kilocode-ai-gateway')`, `packages/web-shared/src/lib/bouncer/sts-auth.ts`):
   every Bouncer call names this app in `x-kilo-caller`, and `BOUNCER_CLIENT_AUTH` on the

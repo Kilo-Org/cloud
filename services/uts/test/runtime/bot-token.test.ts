@@ -1,13 +1,16 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   BotTokenResponseSchema,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_BOT_TOKEN_PATH,
+  UTS_CI_BOT_ACCOUNT_PATH,
+  UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UtsAccessTokenClaimsSchema,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -19,6 +22,7 @@ import {
   BotTokenPolicySchema,
   botTokenPolicies,
 } from '../../src/bot-token/policy';
+import { handleCiBotAccount } from '../../src/bot-token/ci-account';
 import { type BotTokenDeps, handleBotTokenRequest } from '../../src/bot-token/route';
 import type { BotTokenAccess, BotTokenInput, BotTokenResult } from '../../src/bot-token/store';
 import { handleRequest } from '../../src/http';
@@ -30,7 +34,7 @@ import { config, env } from './test-env';
 
 /**
  * The bot-token mint at `POST /internal/bot-tokens` (src/bot-token/route.ts): STS tokens signed by
- * an Ed25519 key the test serves as the staging STS key set to the deployed caller check, a
+ * an Ed25519 key the test serves as the local STS key set to the deployed caller check, a
  * recording bot-token store, and the test pool's real signer objects for the issued token, which
  * `@kilocode/verify` then checks for its one audience.
  */
@@ -66,7 +70,7 @@ async function stsToken(workload: string, scope: string = UTS_BOT_TOKEN_MINT_SCO
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
-    .setIssuer(STS_ISSUERS.staging)
+    .setIssuer(LOCAL_STS_ISSUER)
     .setAudience('uts')
     .setSubject(`service:${workload}`)
     .setJti(crypto.randomUUID())
@@ -129,6 +133,67 @@ async function errorOf(response: Response): Promise<unknown> {
 afterEach(() => {
   resetStsCallerVerifier();
   vi.useRealTimers();
+});
+
+it('provisions only for the signed Web caller, exact scope and configured payer', async () => {
+  const ensure = vi.fn(async () => true);
+  const verify = deployedStsCallers(config, createExecutionContext(), () => stsJwks).serviceTokens;
+  const invoke = async (workload: string, scope: string, organizationId = ORG) =>
+    handleCiBotAccount(
+      new Request(`${config.endpoints.issuer}${UTS_CI_BOT_ACCOUNT_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await stsToken(workload, scope)}` },
+        body: JSON.stringify({ organizationId }),
+      }),
+      ORG,
+      verify,
+      ensure
+    );
+
+  expect((await invoke(WORKLOAD, UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE)).status).toBe(403);
+  expect((await invoke('web', UTS_AUTHORITY_SCOPE)).status).toBe(403);
+  expect(
+    (await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, crypto.randomUUID())).status
+  ).toBe(403);
+  expect(ensure).not.toHaveBeenCalled();
+  const response = await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, ORG.toUpperCase());
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ outcome: 'ensured' });
+  expect(ensure.mock.calls).toEqual([[ORG]]);
+});
+
+it('derives the CI bot subject and rejects an account chosen by the caller', async () => {
+  const workload = 'ci-kilocode-docs-sync';
+  const account = `bot-ci-${ORG}`;
+  const store = recordingStore();
+  const policies = botTokenPolicies(
+    {
+      CI_BOT_PAYER_ORGANIZATION_ID: ORG,
+      BOT_TOKEN_POLICIES: JSON.stringify([
+        {
+          workload,
+          account,
+          org: ORG,
+          scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+          lifetimeSeconds: 600,
+        },
+      ]),
+    },
+    utsScopeEntry
+  );
+  if (policies.status !== 'on') throw new Error('CI bot policy did not load');
+  const ports = deps({ mint: { ...policies, store: store.access } });
+  const token = await stsToken(workload);
+  const body = { audience: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE };
+  expect(
+    (await handleBotTokenRequest(mintRequest({ ...body, account }, token), ports)).status
+  ).toBe(400);
+  expect(store.calls).toEqual([]);
+  const response = await handleBotTokenRequest(mintRequest(body, token), ports);
+  expect(response.status).toBe(200);
+  const receipt = BotTokenResponseSchema.parse(await response.json());
+  expect(decodeJwt(receipt.access_token)).toMatchObject({ sub: account, org: ORG, bot_user: true });
+  expect(receipt.expires_in).toBe(600);
 });
 
 describe('the bot-token mint', () => {
@@ -196,14 +261,26 @@ describe('the bot-token mint', () => {
     expect(store.calls.map(call => call.accountId)).toEqual([account]);
   });
 
-  it('serves the two Benchmark bot-only catalog policies but no inference', async () => {
+  it('serves the production Benchmark policy on exactly its four scopes, for its bot alone', async () => {
     const benchmark = 'auto-routing-benchmark';
     const account = 'bot-internal-benchmark';
-    const scopes = [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE, KILO_API_BENCHMARK_CATALOG_SCOPE];
+    const destinations = [
+      ['kilo-gateway', KILO_GATEWAY_INFERENCE_SCOPE],
+      ['kilo-gateway', KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
+      ['kilo-api', KILO_API_BENCHMARK_CATALOG_SCOPE],
+      ['kilo-api', KILO_API_AUTO_ROUTING_READ_SCOPE],
+    ] as const;
+    // The production value in wrangler.jsonc, pinned there by test/repo/worker-configs.test.ts.
     const configured = botTokenPolicies(
       {
         BOT_TOKEN_POLICIES: JSON.stringify([
-          { workload: benchmark, account, org: ORG, scopes, lifetimeSeconds: 600 },
+          {
+            workload: benchmark,
+            account,
+            org: ORG,
+            scopes: destinations.map(([, scope]) => scope),
+            lifetimeSeconds: 600,
+          },
         ]),
       },
       utsScopeEntry
@@ -213,17 +290,16 @@ describe('the bot-token mint', () => {
     const store = recordingStore();
     const route = deps({ mint: { ...configured, store: store.access } });
     const token = await stsToken(benchmark);
-    for (const [audience, scope] of [
-      ['kilo-gateway', KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
-      ['kilo-api', KILO_API_BENCHMARK_CATALOG_SCOPE],
-    ] as const) {
+    for (const [audience, scope] of destinations) {
       const response = await handleBotTokenRequest(
         mintRequest({ account, audience, scope }, token),
         route
       );
       expect(response.status).toBe(200);
       const body = BotTokenResponseSchema.parse(await response.json());
-      expect(body).toMatchObject({ audience, scope, expires_in: 600 });
+      expect(body.audience).toBe(audience);
+      expect(body.scope).toBe(scope);
+      expect(body.expires_in).toBeLessThanOrEqual(600);
       expect(decodeJwt(body.access_token)).toMatchObject({
         aud: audience,
         scope,
@@ -234,20 +310,24 @@ describe('the bot-token mint', () => {
         bot_user: true,
       });
     }
-    const inference = await handleBotTokenRequest(
-      mintRequest({ ...gatewayBody, account }, token),
+    const otherScope = await handleBotTokenRequest(
+      mintRequest({ account, audience: 'kilo-api', scope: ORGANIZATIONS_READ }, token),
       route
     );
-    expect(inference.status).toBe(400);
-    const otherWorkload = await handleBotTokenRequest(
-      mintRequest(
-        { account, audience: 'kilo-gateway', scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE },
-        await stsToken('web')
-      ),
+    expect(otherScope.status).toBe(400);
+    const otherAccount = await handleBotTokenRequest(
+      mintRequest({ ...gatewayBody, account: BOT }, token),
       route
     );
-    expect(otherWorkload.status).toBe(403);
-    expect(store.calls).toHaveLength(2);
+    expect(otherAccount.status).toBe(403);
+    for (const workload of [WORKLOAD, 'web']) {
+      const otherWorkload = await handleBotTokenRequest(
+        mintRequest({ ...gatewayBody, account }, await stsToken(workload)),
+        route
+      );
+      expect(otherWorkload.status).toBe(403);
+    }
+    expect(store.calls.map(call => call.scope)).toEqual(destinations.map(([, scope]) => scope));
   });
 
   it('caps a scope that is not PAT-eligible at its registered lifetime', async () => {

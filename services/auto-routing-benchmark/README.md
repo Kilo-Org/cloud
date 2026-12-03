@@ -140,18 +140,11 @@ invariant 7), the PUT also accepts and ignores the retired `providerConcurrency`
 `GET /admin/scheduler-config` returns each limit's `effective` value, its `source`
 (`admin`, `env`, or `default`), the `override`, and the `fallback` used without one.
 
-```sh
-curl -s -X PUT "$WORKER_URL/admin/scheduler-config" \
-  -H "Authorization: Bearer $INTERNAL_API_SECRET_PROD" -H 'content-type: application/json' \
-  -H 'x-updated-by: you@kilocode.ai' -d '{"modelConcurrency":12}'
-```
-
-Once `ADMIN_CREDENTIAL_ACCEPT` admits STS (see [Admin endpoints](#admin-endpoints)), a workload
-with an STS sender sends its service token in the same header instead of the secret, here of
-scope `auto-routing-benchmark:admin.write`. Never send both.
+Supply a service token issued to the `web` workload for `auto-routing-benchmark:admin.write`
+as `STS_SERVICE_TOKEN`.
 
 ```sh
-curl -s -X PUT "$WORKER_URL/admin/scheduler-config" \
+curl -fsS -X PUT "$WORKER_URL/admin/scheduler-config" \
   -H "Authorization: Bearer $STS_SERVICE_TOKEN" -H 'content-type: application/json' \
   -H 'x-updated-by: you@kilocode.ai' -d '{"modelConcurrency":12}'
 ```
@@ -1096,46 +1089,42 @@ Reports from the earlier sequential runner remain readable.
 Persisted in-flight reservations become conservative `unsettledCostUsd` charges
 on resume because their actual spend may be unknown; they are not discarded.
 A report with indeterminate grader spend cannot resume safely.
+
+## Secret reader rollback
+
+The Worker reads its secrets from STS. If the reader needs to roll back, restore the Secrets
+Store reader from before this cutover and redeploy against the bindings listed in `src/secrets.ts`.
+The old reader selector no longer takes effect. Keep the scoped STS route authentication in
+`src/auth.ts`; rolling back the secret source does not roll back who can call these routes.
+
 ## Admin endpoints
 
-All under `/admin`, gated by `Authorization: Bearer <INTERNAL_API_SECRET_PROD>` (the gateway's
-admin panel proxies these with the internal secret), or by an STS service token once the switch
-below admits one.
+All `/admin` routes (including paid benchmark requests under `/admin/custom-router-benchmark`),
+the client eval routes (`/v1/eval/*`), and `POST /internal/case-admit` use scoped STS bearer
+tokens (`src/auth.ts`). The admin panel sends its own scoped tokens. The shared secret no longer
+admits these routes; `/health` retains its existing shared-secret behavior.
 
-`ADMIN_CREDENTIAL_ACCEPT` (`src/auth.ts`) chooses the credential of every `/admin` route:
-
-| Value | `/admin` accepts |
-|---|---|
-| unset, empty or `legacy-only` | only the secret, exactly as before; no key set is fetched |
-| `legacy-and-sts` | the secret, or an STS token of the route's scope |
-| `sts-only` | only an STS token; the secret is never read |
-| `disabled` | nothing (401) |
-
-Any other value answers 500. An STS mode also needs `STS_ENVIRONMENT` (`production` in the
-production deployment), or an STS token answers 500. Rollback is a redeploy with the switch unset or
-`legacy-only`. Routes outside `/admin` (`/health`, the client eval routes) keep the secret in every
-mode. While the switch admits STS, `GET /.well-known/oauth-protected-resource` serves the RFC 9728
-metadata that every STS challenge names; otherwise that path stays behind the secret.
+`STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
+invalid, an STS token answers 500. `GET /.well-known/oauth-protected-resource` serves the RFC 9728
+metadata that every STS challenge names; the `auto-routing-benchmark:case-inference` scope appears
+only for a production STS environment.
 
 Each route takes one scope, and the route also checks the token's workload:
 `auto-routing-benchmark:routing-tables.read` (routing table, classifier winner, custom router
 table, table version and epoch: `web`, `ai-gateway`, `auto-routing`),
-`auto-routing-benchmark:admin.read` (the other reads: `web`) and
-`auto-routing-benchmark:admin.write` (every mutation: `web`). `GOVERNED_ROUTES` in `src/auth.ts`
-maps each route; a new `/admin` route needs its entry there. Both credentials travel in
-`Authorization`, so a repeated or comma-joined header is refused with 400, and a refused STS token
-is never retried as the secret.
+`auto-routing-benchmark:admin.read` (the other reads: `web`),
+`auto-routing-benchmark:admin.write` (every mutation: `web`),
+`auto-routing-benchmark:case-inference` (`ai-gateway`) and
+`auto-routing-benchmark:client-eval.execute` (`auto-routing`). `GOVERNED_ROUTES` in `src/auth.ts`
+maps each route; a new governed route needs its entry there.
 
-Before `legacy-and-sts`, confirm the secret contains no dots or commas: a bearer shaped like a
-compact JWS goes to STS, and a comma reads as two credentials. Before `sts-only`, every caller
-needs an STS sender first: the web admin clients, the gateway's routing-table reads, the
-auto-routing Worker's binding calls, and the operator steps in this README
-(`scripts/legacy-cancel.mjs` and the curl examples), which today hold only the secret.
+Use the route's scoped service token for the HTTP examples. `scripts/legacy-cancel.mjs` operates
+on D1 directly; it does not call these HTTP routes.
 
 GET endpoints accept `?router=efficient|frontier`; mutations accept `router` in their body
 or query. Omission selects efficient. Registry, custom router and paid-request endpoints accept
 both routers. The classifier-winner endpoint returns the shared winner.
-The client eval routes (`/v1/eval/*`, below) use the same bearer secret.
+The client eval routes (`/v1/eval/*`, below) require their own `auto-routing-benchmark:client-eval.execute` scope.
 
 
 | Endpoint | Purpose |
@@ -1887,28 +1876,32 @@ the local database before `wrangler dev` starts, so a fresh stack has every tabl
   (`http://localhost:3000`) and `KILO_CLI_API_URL`
   (`http://host.docker.internal:3000` under OrbStack — containers can't reach
   `localhost`).
-- **Secrets store** (seeded via `pnpm dev:env -y auto-routing-benchmark`, not
-  `.dev.vars`): `INTERNAL_API_SECRET_PROD` (same value as the gateway's
-  `INTERNAL_API_SECRET`), `BOT_TOKEN_MINT_SECRET` (same value as the gateway's
-  `BOT_TOKEN_MINT_SECRET`; it authenticates only the decider CLI token mint)
-  and `OPENROUTER_API_KEY`.
+- **Local STS**: Put `OPENROUTER_API_KEY` in `apps/web/.env.local` if that file exists, otherwise
+  use the repository root's `.env.local`. An exported key or a key in `.env.development.local`
+  (same file precedence) overrides it. The local secrets manager serves the key through STS and
+  skips the example placeholder; without a key the Worker fails closed before contacting
+  OpenRouter. The manager also reads the local app's `INTERNAL_API_SECRET` and
+  `BOT_TOKEN_MINT_SECRET`. Restart the local stack after changing a key.
 
 ### Hitting it locally
 
+Supply a service token from the local STS issuer, issued to `web` for
+`auto-routing-benchmark:admin.read`, as `STS_SERVICE_TOKEN`.
+
 ```bash
-SECRET=$(grep '^INTERNAL_API_SECRET=' ../../.env.local | cut -d= -f2- | tr -d '"')
-curl -s http://localhost:8814/admin/config -H "Authorization: Bearer $SECRET"
+curl -fsS http://localhost:8814/admin/config -H "Authorization: Bearer $STS_SERVICE_TOKEN"
 ```
 
 A fresh local database has no benchmark configuration, and none is fabricated
 (ADR 0002): profile admission, custom routers, and client evals
 answer 400 `benchmark config not set` until one is saved. Save one per base router
 you use, with models from your local catalog, through the admin panel's Benchmarks
-tab or this call (repeat with `?router=frontier` for frontier):
+tab or this call (repeat with `?router=frontier` for frontier). For the `PUT`, use a token scoped
+to `auto-routing-benchmark:admin.write` instead:
 
 ```bash
-curl -s -X PUT 'http://localhost:8814/admin/config?router=efficient' \
-  -H "Authorization: Bearer $SECRET" -H 'content-type: application/json' \
+curl -fsS -X PUT 'http://localhost:8814/admin/config?router=efficient' \
+  -H "Authorization: Bearer $STS_SERVICE_TOKEN" -H 'content-type: application/json' \
   -H 'x-updated-by: you@kilocode.ai' \
   -d '{"classifierModels":["<system-one-model>"],"deciderModels":[{"id":"<catalog-model>"}],
        "minAccuracy":0.7,"benchmarkUserId":null,
@@ -1936,12 +1929,27 @@ its audience. The AI Gateway must already serve `BENCHMARK_CATALOG_BEARER_ACCEPT
 with authenticated UTS feed access and a live bot membership. Confirm both
 catalog reads and check that active runs use the default bot and organization
 before switching the Worker. A mint or admission failure does not retry
-through Web; unset the Worker flag to roll back.
+through Web.
 
-The paid case capability still authorizes inference. `/admin/debug-cli` runs
-without the case proxy and still sends one legacy key to multiple audiences.
-It is not switched by this flag; keep the Web mint and its secret until the
-debug CLI and any other unsplit callers can use destination-specific credentials.
+The paid case capability still authorizes inference. For `/admin/debug-cli`,
+`BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` replaces the legacy key with separate
+credentials for chat (`kilo-gateway:inference`), model discovery
+(`kilo-api:benchmark-catalog.read` for the fixed benchmark organization and
+`kilo-gateway:benchmark-catalog.read` for the general catalog), and the
+organization-bound custom-router list (`kilo-api:auto-routing.read`).
+The container keeps all credentials in its per-run loopback proxy. Custom
+routers that need a local client model decision are not supported in split
+debug runs; the proxy refuses the decision call without contacting the worker.
+
+Before enabling split debug, set `BENCHMARK_BOT_TOKEN_SOURCE=uts` and grant
+the four scopes in the benchmark UTS policy. Use `legacy-and-uts-additive`
+for `KILO_GATEWAY_BEARER_ACCEPT` and `KILO_API_BEARER_ACCEPT` so existing
+multi-audience tokens still work; use `legacy-and-uts` for the separate
+`BENCHMARK_CATALOG_BEARER_ACCEPT` selector. Keep Web minting available until
+the benchmark catalog and split debug runs succeed on UTS
+and Bouncer Watch has verified a fresh UTS mint and used the resulting token
+successfully. Only then retire Web minting. For rollback, restore Web minting
+and verify a legacy mint and use before rolling any caller back.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of

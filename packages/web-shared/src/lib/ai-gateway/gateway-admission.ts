@@ -95,6 +95,11 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
  * call this before reading the account. The key comes from the signed legacy
  * token or the verified UTS subject, so a flooded request costs no database query.
  * Autocomplete routes skip it; see `packages/web-shared/AGENTS.md`.
+ *
+ * A bot grant or bot runtime lease counts against the source address here, not
+ * the linked account: its live link is only rechecked during authorization, so
+ * until that passes a revoked grant must not spend the account's allowance.
+ * `gatewayValidatedBotRateLimitRejection` charges the account afterwards.
  */
 export async function gatewayAccountRateLimitRejection(
   request: NextRequest,
@@ -103,9 +108,19 @@ export async function gatewayAccountRateLimitRejection(
 ): Promise<NextResponse | null> {
   let accountKey: string;
   try {
-    if (gatewayBearer?.kind === 'uts' || gatewayBearer?.kind === 'uts-ci') {
+    if (
+      gatewayBearer?.kind === 'uts' ||
+      gatewayBearer?.kind === 'uts-ci' ||
+      gatewayBearer?.kind === 'uts-ci-bot' ||
+      gatewayBearer?.kind === 'uts-benchmark'
+    ) {
       accountKey = gatewayBearer.subject;
-    } else if (gatewayBearer?.kind === 'refused') accountKey = getAnonymousUserId(ipAddress ?? '');
+    } else if (
+      gatewayBearer?.kind === 'refused' ||
+      gatewayBearer?.kind === 'uts-bot' ||
+      gatewayBearer?.kind === 'uts-bot-runtime'
+    )
+      accountKey = getAnonymousUserId(ipAddress ?? '');
     else {
       const bearer = extractBearerToken(request.headers.get('authorization'));
       accountKey = await (bearer === null
@@ -117,6 +132,22 @@ export async function gatewayAccountRateLimitRejection(
   }
   if (!(await isGatewayAccountRateLimited(request, accountKey))) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${accountKey}`);
+  return gatewayAccountRateLimitResponse();
+}
+
+/**
+ * The account charge for a bot bearer whose authorization already passed (live
+ * link rechecked, or a runtime lease's account resolved). Bot bearers were
+ * IP-capped by `gatewayAccountRateLimitRejection` before that check, so this
+ * is the only subject charge they take. Null for every other bearer.
+ */
+export async function gatewayValidatedBotRateLimitRejection(
+  request: NextRequest,
+  gatewayBearer?: GatewayBearer
+): Promise<NextResponse | null> {
+  if (gatewayBearer?.kind !== 'uts-bot' && gatewayBearer?.kind !== 'uts-bot-runtime') return null;
+  if (!(await isGatewayAccountRateLimited(request, gatewayBearer.subject))) return null;
+  console.warn(`Gateway account rate limit exceeded, user: ${gatewayBearer.subject}`);
   return gatewayAccountRateLimitResponse();
 }
 
@@ -231,7 +262,7 @@ export function resolveGatewayCaller(
 }
 
 /** Free models are not usage-funded, so reading their balance skips auto top-up. */
-export function readGatewayBalance(
+export async function readGatewayBalance(
   user: User,
   organizationId: string | undefined,
   model: string,
@@ -243,7 +274,7 @@ export function readGatewayBalance(
   options: { noAutoTopUp?: boolean; fresh?: boolean } = {}
 ): Promise<BalanceAndOrgSettings> {
   const read = gatewayBalanceRead({
-    isFreeModel: isFreeModel(model),
+    isFreeModel: await isFreeModel(model),
     benchmark: Boolean(options.fresh || options.noAutoTopUp),
   });
   return getBalanceAndOrgSettings(

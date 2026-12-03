@@ -165,15 +165,21 @@ async function stsCheck(
   return null;
 }
 
+function internalRoutesAcceptance(env: Env) {
+  return credentialAcceptance(
+    env.ENVIRONMENT === 'production' ? 'sts-only' : env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT
+  );
+}
+
 /**
- * The guard of one `/internal/*` route under `INTERNAL_ROUTES_CREDENTIAL_ACCEPT`: null admits, a
- * response refuses. `legacy-only` (the default) builds no verifier and reads no new header.
+ * The guard of one `/internal/*` route: null admits, a response refuses. `legacy-only` builds no
+ * verifier and reads no new header.
  */
 export async function requireInternalApi(
   c: Context<HonoContext>,
   route: InternalRoute
 ): Promise<Response | null> {
-  const acceptance = credentialAcceptance(c.env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT);
+  const acceptance = internalRoutesAcceptance(c.env);
   if (acceptance === null) {
     logMisconfigured('accept_mode');
     return Response.json({ error: 'server_misconfigured' }, { status: 500, headers: NO_STORE });
@@ -199,7 +205,7 @@ export async function requireInternalApi(
  */
 export function internalResourceMetadata(env: Env): Response | null {
   const scopes = new Set<string>();
-  if (credentialAcceptance(env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT)?.sts) {
+  if (internalRoutesAcceptance(env)?.sts) {
     for (const route of Object.values(INTERNAL_ROUTES)) scopes.add(route.scope);
   }
   if (credentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT)?.sts) {

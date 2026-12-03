@@ -16,10 +16,19 @@ function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
   return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
 }
 
-// Config can load before instrumentation registers the secret reader.
+/** The running function's deployment identity, read at call time rather than at module load. */
+export function isConfirmedProductionRuntime(): boolean {
+  return isConfirmedVercelProduction({
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  });
+}
+
+// Config can load before instrumentation registers the secret reader. A confirmed production
+// Gateway reads every enrolled name from the bundle at request time, so its module-scope
+// fallbacks stay empty.
 const gatewayUsesStsSecrets =
   process.env.KILO_STS_WORKLOAD === 'ai-gateway' &&
-  process.env.SECRETS_SOURCE === 'sts' &&
   isConfirmedVercelProduction(deploymentEnvironment);
 
 function gatewaySecretEnvFallback(name: (typeof GATEWAY_PRODUCTION_SECRET_NAMES)[number]): string {
@@ -399,6 +408,15 @@ export const MODEL_EVAL_INGEST_SENDER_AUTH = getEnvVariable('MODEL_EVAL_INGEST_S
 export const WEBHOOK_AGENT_INGEST_SENDER_AUTH = getEnvVariable('WEBHOOK_AGENT_INGEST_SENDER_AUTH');
 export const SESSION_SYNC_SENDER_AUTH = getEnvVariable('SESSION_SYNC_SENDER_AUTH');
 export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AUTH');
+// The AI gateway's own edge to the same dispatch route: the low-balance push only, under its
+// registered `notifications:low-balance.dispatch` scope. Absent or empty keeps the existing
+// NOTIFICATIONS_SENDER_AUTH behavior; `sts` is only used in the ai-gateway build.
+export const NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH = getEnvVariable(
+  'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH'
+);
+// The web app's post-as-user edge to Kilo Chat (kilo-chat-internal-client.ts): absent, empty or
+// `legacy` sends the internal API secret; `sts` only a `kilo-chat:messages.post-as-user` token.
+export const KILO_CHAT_SENDER_AUTH = getEnvVariable('KILO_CHAT_SENDER_AUTH');
 
 // Session ingest worker (public share proxy)
 export const SESSION_INGEST_WORKER_URL = getEnvVariable('SESSION_INGEST_WORKER_URL') || '';
@@ -453,17 +471,11 @@ export const SECURITY_AUTO_ANALYSIS_WORKER_URL =
 export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
 export const O11Y_API_METRICS_SENDER_AUTH = getEnvVariable('O11Y_API_METRICS_SENDER_AUTH');
 export const O11Y_ALERTING_SENDER_AUTH = getEnvVariable('O11Y_ALERTING_SENDER_AUTH');
-// The credential the AI Gateway presents to the Secure Proxy (providers/secure-proxy-sender.ts):
-// absent, empty or `legacy` sends the custom LLM credential's proxy secret; `sts` an STS service
-// token for `ai-gateway-secure-proxy:request.forward`.
-export const SECURE_PROXY_SENDER_AUTH = getEnvVariable('SECURE_PROXY_SENDER_AUTH');
-// Under `sts`, the only proxy origin that may receive that token: the proxy's own
-// KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN. Unset or another origin refuses the forward before any
-// token read.
+// The only proxy origin that may receive an STS service token. Unset or another origin
+// refuses the forward before any token read.
 export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');
-// The credential the AI Gateway's US-region senders present to the web app's own /api/internal/*
-// routes (web-internal-sts.ts): absent, empty or `legacy` sends the internal secret; `sts` an STS
-// service token.
+// The credential for AI Gateway's US-region usage handoffs: unset, empty or `legacy`
+// sends the internal secret; `sts` sends a service token.
 export const WEB_INTERNAL_SENDER_AUTH = getEnvVariable('WEB_INTERNAL_SENDER_AUTH');
 
 /**

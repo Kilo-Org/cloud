@@ -6,18 +6,23 @@ import { STS_STAND_IN_TOKEN, stsStandIn, stsStandInToken } from './sts-stand-in.
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage } from './usage.test-fixture';
 
-// The committed `USAGE_WRITER_AUTH`: production (no entry) is unset, so legacy sends the secret;
-// staging is `sts`, so it sends only the token its STS binding issued, which the stand-in issued
-// for exactly audience `web` and scope `web:usage.record`.
+const stsCredential = {
+  secret: undefined,
+  authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}`,
+};
+
 it.each([
-  [undefined, { secret: 'local-writer', authorization: undefined }],
-  [
-    'staging',
-    { secret: undefined, authorization: `Bearer ${stsStandInToken('web', 'web:usage.record')}` },
-  ],
+  { mode: 'production', env: undefined, writerAuth: undefined, credential: stsCredential },
+  { mode: 'staging', env: 'staging', writerAuth: undefined, credential: stsCredential },
+  {
+    mode: 'production rollback',
+    env: undefined,
+    writerAuth: 'legacy',
+    credential: { secret: 'local-writer', authorization: undefined },
+  },
 ])(
-  'processes the configured %s entry through Queues and the real HTTP writer client',
-  async (env, credential) => {
+  'processes $mode through Queues and the real HTTP writer client',
+  async ({ env, writerAuth, credential }) => {
     const calls: {
       path: string | undefined;
       body: unknown;
@@ -67,6 +72,7 @@ it.each([
             env,
             vars: {
               USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
+              ...(writerAuth === undefined ? {} : { USAGE_WRITER_AUTH: writerAuth }),
               USAGE_INGEST_PUBLISH_AUTH: 'legacy',
             },
             secrets: {

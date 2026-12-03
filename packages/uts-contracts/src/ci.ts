@@ -53,6 +53,20 @@ export function isGatewayCiClientId(clientId: string): clientId is GatewayCiClie
   return Object.hasOwn(GATEWAY_CI_INFERENCE.policies, clientId);
 }
 
+export const GATEWAY_CI_BOT_WORKLOADS = [
+  'ci-kilocode-docs-sync',
+  'ci-kilocode-v2-port-tracker',
+  'ci-kilocode-landing-review-bot',
+] as const;
+
+export function isGatewayCiBotWorkload(value: string): boolean {
+  return GATEWAY_CI_BOT_WORKLOADS.some(workload => workload === value);
+}
+
+export function gatewayCiBotAccountId(organizationId: string): string {
+  return `bot-ci-${organizationId.toLowerCase()}`;
+}
+
 /** The success answer (RFC 8693 section 2.2.1). No refresh token is issued. */
 export const CiTokenResponseSchema = z.strictObject({
   access_token: z.string().min(1),

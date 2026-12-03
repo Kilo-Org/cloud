@@ -834,6 +834,7 @@ describe('trusted case stop', () => {
       'cancelled',
       'not_live',
       'infra_unavailable',
+      'server_misconfigured',
       'model_permanently_failed',
     ]);
   });
@@ -844,6 +845,7 @@ describe('trusted case stop', () => {
     ['cancelled', 499],
     ['not_live', 409],
     ['infra_unavailable', 503],
+    ['server_misconfigured', 500],
     ['model_permanently_failed', 409],
   ] as const)('trusts a Worker refusal carrying %s', (reason, status) => {
     const response = new Response('{}', {

@@ -7,6 +7,7 @@ import {
   organizations,
   transactional_email_log,
   user_auth_provider,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import type { DirectorySyncDeleteResult } from '@kilocode/scim-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -52,7 +53,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
 
 // WorkOS is not reachable in tests either (`.env.test` carries an invalid
 // key), and the domain gate now asks it which domains the organization
-// verified through DNS. Default to none, so the existing cases still exercise
+// verified. Default to none, so the existing cases still exercise
 // the refusal path, and let a case opt into a verified set.
 // Both error classes are exported, not just the lookup one: `directory-sync`
 // branches on `instanceof VerifiedDomainOwnerMissingError` first, and an
@@ -66,12 +67,12 @@ jest.mock('@/lib/scim/directory-verified-domains', () => {
   return {
     VerifiedDomainLookupError,
     VerifiedDomainOwnerMissingError,
-    listDnsVerifiedDomains: jest.fn().mockResolvedValue([]),
+    listVerifiedDomains: jest.fn().mockResolvedValue([]),
   };
 });
 
 const verifiedDomains = jest.requireMock<{
-  listDnsVerifiedDomains: jest.Mock;
+  listVerifiedDomains: jest.Mock;
   VerifiedDomainLookupError: new (message: string) => Error;
   VerifiedDomainOwnerMissingError: new (message: string) => Error;
 }>('@/lib/scim/directory-verified-domains');
@@ -82,6 +83,7 @@ const organizationBilling = jest.requireMock<{
 
 import {
   addDirectoryMembership,
+  assertDirectoryMailboxProof,
   deleteDirectoryOrganization,
   deleteDirectorySubOrganization,
   DirectorySyncConflictError,
@@ -91,6 +93,7 @@ import {
   upsertDirectorySubOrganization,
   upsertDirectoryUser,
 } from './directory-sync';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 // WorkOS identifiers, shaped like the real ones from a directory-sync payload.
 let suffix: string;
@@ -119,8 +122,8 @@ beforeEach(() => {
   email = `scim-${suffix}@example.test`;
   // Default to no verified domains, so a `mockResolvedValueOnce` in one test
   // cannot leak into the next and silently admit a bind it asserts is refused.
-  verifiedDomains.listDnsVerifiedDomains.mockReset();
-  verifiedDomains.listDnsVerifiedDomains.mockResolvedValue([]);
+  verifiedDomains.listVerifiedDomains.mockReset();
+  verifiedDomains.listVerifiedDomains.mockResolvedValue([]);
   organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
   jest.mocked(createAnthropicUserProfile).mockReset();
 });
@@ -473,6 +476,33 @@ describe('upsertDirectoryOrganization', () => {
     expect(row.ssoDomain).toBe(domain);
   });
 
+  test('replays an unchanged binding while its domain key is locked', async () => {
+    const domain = `unchanged-${suffix}.test`;
+    const id = await seedOrganizationWithDomain(domain);
+    let replay: Promise<unknown> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await lockSsoDomainAuthorities(tx, [domain]);
+        replay = upsertDirectoryOrganization(directoryId, {
+          workOSOrganizationId,
+          name: `SCIM Org ${suffix}`,
+          capturedDomains: [domain],
+        });
+        const blocker = await backendPid(tx);
+        const result = await Promise.race([
+          replay,
+          blockedBackend(blocker).then(
+            () => 'blocked',
+            () => 'not observed'
+          ),
+        ]);
+        expect(result).toEqual({ id, created: false });
+      });
+    } finally {
+      await replay;
+    }
+  });
+
   test('a reordered or extended domain list does not move a captured domain', async () => {
     const primary = `acme-${suffix}.test`;
     const secondary = `subsidiary-${suffix}.test`;
@@ -548,6 +578,49 @@ describe('upsertDirectorySubOrganization', () => {
 
     const [child] = await db.select().from(organizations).where(eq(organizations.id, first));
     expect(child.name).toBe(`kilo-admins-${suffix}`);
+  });
+
+  test('refuses to rebind a group away from an enrolled directory root', async () => {
+    const rootId = await seedOrganizationWithDomain(`held-${suffix}.test`);
+    const childId = await seedSubOrganization();
+    const otherDirectoryId = `directory_rebind_${suffix}`;
+    trackOrganization(
+      (
+        await upsertDirectoryOrganization(otherDirectoryId, {
+          workOSOrganizationId: `org_rebind_${suffix}`,
+          name: 'Other directory',
+        })
+      ).id
+    );
+    const previous = process.env;
+    process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
+    try {
+      await db.insert(uts_web_authority_versions).values({
+        stream: 'organization',
+        subject: rootId,
+        source_version: 1,
+        hold_required: true,
+      });
+      const response = await putSubOrganization(
+        directoryRequest({
+          directoryId: otherDirectoryId,
+          directoryIdpId,
+          name: 'Moved group',
+        }),
+        { params: Promise.resolve({ directoryGroupId }) }
+      );
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({
+        code: 'held_organization_rebind_unsupported',
+      });
+      const [child] = await db.select().from(organizations).where(eq(organizations.id, childId));
+      expect(child.parent_organization_id).toBe(rootId);
+    } finally {
+      process.env = previous;
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, rootId));
+    }
   });
 
   test('rejects a group whose directory has no organization', async () => {
@@ -705,17 +778,17 @@ describe('upsertDirectoryUser', () => {
     expect(await securityNoticeKeys(userId)).toEqual([]);
   });
 
-  test('creates a user at a second domain the organization verified through DNS', async () => {
+  test('creates a user at a second domain the organization verified', async () => {
     // The enterprise runs several mail domains through one directory, and only
     // one of them can be the SSO authority (Policy Resolution rules 4 and 6).
-    // A DNS-verified domain is the organization proving it owns the others.
+    // A verified domain is the organization proving it owns the others.
     //
     // `upsertDirectoryUser` is called directly rather than through
     // `seedUser()`: that helper captures the fixture address's own domain as
     // `sso_domain`, which satisfies the gate on its no-network fast path and
-    // leaves the DNS lookup unreached.
+    // leaves the verified-domain lookup unreached.
     await seedOrganizationWithDomain(`primary-${suffix}.test`);
-    verifiedDomains.listDnsVerifiedDomains.mockResolvedValueOnce(['example.test']);
+    verifiedDomains.listVerifiedDomains.mockResolvedValueOnce(['example.test']);
 
     const created = await upsertDirectoryUser(externalId, {
       directoryId,
@@ -729,15 +802,15 @@ describe('upsertDirectoryUser', () => {
     expect(row.external_id).toBe(externalId);
     expect(row.google_user_email).toBe(email);
     // The lookup is what authorized this bind, so it must have happened.
-    expect(verifiedDomains.listDnsVerifiedDomains).toHaveBeenCalledWith(workOSOrganizationId);
+    expect(verifiedDomains.listVerifiedDomains).toHaveBeenCalledWith(workOSOrganizationId);
   });
 
-  test('creates a user at a DNS-verified domain when the organization has no SSO domain', async () => {
-    // No `sso_domain`, so the Effective SSO policy is `not_required`. DNS
-    // verification is itself the proof of ownership and does not depend on
+  test('creates a user at a verified domain when the organization has no SSO domain', async () => {
+    // No `sso_domain`, so the Effective SSO policy is `not_required`.
+    // Verification is itself the proof of ownership and does not depend on
     // which domain is the SSO authority, so the bind is allowed — rule 13.
     await seedOrganization();
-    verifiedDomains.listDnsVerifiedDomains.mockResolvedValueOnce(['example.test']);
+    verifiedDomains.listVerifiedDomains.mockResolvedValueOnce(['example.test']);
 
     const created = await upsertDirectoryUser(externalId, {
       directoryId,
@@ -749,7 +822,7 @@ describe('upsertDirectoryUser', () => {
 
     const [row] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, created.id));
     expect(row.external_id).toBe(externalId);
-    expect(verifiedDomains.listDnsVerifiedDomains).toHaveBeenCalledWith(workOSOrganizationId);
+    expect(verifiedDomains.listVerifiedDomains).toHaveBeenCalledWith(workOSOrganizationId);
   });
 
   test('parks rather than retries when the organization carries no WorkOS id', async () => {
@@ -776,38 +849,12 @@ describe('upsertDirectoryUser', () => {
     expect((failure as DirectorySyncConflictError).code).toBe('domain_not_captured');
     expect(failure instanceof Error ? failure.message : '').toContain('no WorkOS organization id');
     // And WorkOS was never asked, since there is nothing to ask about.
-    expect(verifiedDomains.listDnsVerifiedDomains).not.toHaveBeenCalled();
-  });
-
-  test('refuses a domain WorkOS verified by hand rather than through DNS', async () => {
-    await seedOrganizationWithDomain(`primary-${suffix}.test`);
-    // `listDnsVerifiedDomains` filters on `verificationStrategy === 'dns'`, so
-    // a `manual` domain never reaches the gate: WorkOS reaches `verified` by a
-    // dashboard tick as well, which is an assertion rather than evidence of
-    // control, and this authorizes taking over an existing account.
-    verifiedDomains.listDnsVerifiedDomains.mockResolvedValueOnce([]);
-
-    const failure = await upsertDirectoryUser(externalId, {
-      directoryId,
-      email,
-      firstName: 'Bob',
-      lastName: 'Bobert',
-    }).catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(DirectorySyncConflictError);
-    expect((failure as DirectorySyncConflictError).code).toBe('domain_not_captured');
-    expect(failure instanceof Error ? failure.message : '').toContain('no DNS-verified domain');
-    // Nothing was provisioned.
-    const rows = await db
-      .select({ id: kilocode_users.id })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.external_id, externalId));
-    expect(rows).toEqual([]);
+    expect(verifiedDomains.listVerifiedDomains).not.toHaveBeenCalled();
   });
 
   test('holds rather than refuses when WorkOS cannot be reached', async () => {
     await seedOrganizationWithDomain(`primary-${suffix}.test`);
-    verifiedDomains.listDnsVerifiedDomains.mockRejectedValueOnce(
+    verifiedDomains.listVerifiedDomains.mockRejectedValueOnce(
       new verifiedDomains.VerifiedDomainLookupError('WorkOS unavailable')
     );
 
@@ -832,7 +879,7 @@ describe('upsertDirectoryUser', () => {
 
   test('parks when the WorkOS organization no longer exists', async () => {
     await seedOrganizationWithDomain(`primary-${suffix}.test`);
-    verifiedDomains.listDnsVerifiedDomains.mockRejectedValueOnce(
+    verifiedDomains.listVerifiedDomains.mockRejectedValueOnce(
       new verifiedDomains.VerifiedDomainOwnerMissingError('org gone')
     );
 
@@ -910,8 +957,8 @@ describe('upsertDirectoryUser', () => {
       lastName: 'Comer',
     }).catch((error: unknown) => error);
     expect(retryError).toBeInstanceOf(DirectorySyncConflictError);
-    // Names the domain and why it was refused, never the address.
-    expect(retryError instanceof Error ? retryError.message : '').toContain('DNS-verified');
+    // Names why it was refused, never the address.
+    expect(retryError instanceof Error ? retryError.message : '').toContain('no verified domain');
   });
 
   test('is idempotent: a replayed event returns the same user', async () => {
@@ -1658,6 +1705,40 @@ describe('revokeAllDirectoryMemberships', () => {
     expect(user.google_user_email).toBe(email);
   });
 
+  test.each([true, false])(
+    'revokes a group whose parent directory is unbound (parent member: %s)',
+    async parentMember => {
+      const parentId = await seedOrganization();
+      const childId = await seedSubOrganization();
+      const userId = await seedUser();
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await db
+        .update(organizations)
+        .set({ directory_id: null })
+        .where(eq(organizations.id, parentId));
+      if (!parentMember) {
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, parentId),
+              eq(organization_memberships.kilo_user_id, userId)
+            )
+          );
+      }
+
+      await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).resolves.toEqual({
+        kiloUserId: userId,
+        revokedOrganizationIds: parentMember ? [childId, parentId] : [childId],
+      });
+      const remaining = await db
+        .select({ id: organization_memberships.organization_id })
+        .from(organization_memberships)
+        .where(eq(organization_memberships.kilo_user_id, userId));
+      expect(remaining).toEqual([]);
+    }
+  );
+
   test('a user holding only the parent membership of a directory organization loses it', async () => {
     const parentId = await seedOrganization();
     await seedSubOrganization();
@@ -2104,5 +2185,70 @@ describe('live-row scoping', () => {
       .where(and(eq(organizations.directory_id, directoryId), isNull(organizations.deleted_at)));
 
     expect(live).toEqual([]);
+  });
+});
+
+describe('SCIM mailbox authority proof', () => {
+  test('binds a move to the locked owner, provider mapping and destination', async () => {
+    const ownerId = await seedOrganization();
+    const domain = `mail-${suffix}.test`;
+    await db.update(organizations).set({ sso_domain: domain }).where(eq(organizations.id, ownerId));
+    const [owner] = await db
+      .select({ externalOrgId: organizations.external_org_id })
+      .from(organizations)
+      .where(eq(organizations.id, ownerId));
+    if (!owner?.externalOrgId) throw new Error('missing directory provider mapping');
+    const subject = await insertTestUser();
+    createdUserIds.push(subject.id);
+    const destination = `moved-${suffix}@${domain}`;
+    const proof = {
+      ownerId,
+      ownerDomain: domain,
+      externalOrgId: owner.externalOrgId,
+      verifiedDomains: [],
+      emailDomain: domain,
+    };
+    const lockedOwner = { id: ownerId, domain, externalOrgId: owner.externalOrgId };
+
+    await expect(
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(tx, proof, lockedOwner, subject.id, destination)
+      )
+    ).resolves.toBeUndefined();
+
+    // The domain was cleared after the proof was accepted.
+    await expect(
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(
+          tx,
+          proof,
+          { ...lockedOwner, domain: null },
+          subject.id,
+          destination
+        )
+      )
+    ).rejects.toThrow();
+
+    // The provider mapping was replaced after the proof was accepted.
+    await expect(
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(
+          tx,
+          proof,
+          { ...lockedOwner, externalOrgId: 'org_replacement' },
+          subject.id,
+          destination
+        )
+      )
+    ).rejects.toThrow();
+
+    // Another account took the destination address after the pre-check.
+    const holder = await insertTestUser({ google_user_email: destination });
+    createdUserIds.push(holder.id);
+    await expect(
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(tx, proof, lockedOwner, subject.id, destination)
+      )
+    ).rejects.toMatchObject({ code: 'address_held_by_another_account' });
   });
 });

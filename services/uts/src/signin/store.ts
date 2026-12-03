@@ -225,7 +225,10 @@ export type DeviceExchangeResult =
     };
 
 export type SignInStore = {
-  readSession(sessionTokenHash: Uint8Array): Promise<BrowserSession | null>;
+  readSession(
+    sessionTokenHash: Uint8Array,
+    selectedOrganizationId?: string
+  ): Promise<BrowserSession | null>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
@@ -403,9 +406,14 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
   }
 
   return {
-    async readSession(sessionTokenHash) {
+    async readSession(sessionTokenHash, selectedOrganizationId) {
       const row = await store.maybeOne(
-        { text: 'SELECT * FROM uts.read_browser_session($1)', values: [sessionTokenHash] },
+        selectedOrganizationId === undefined
+          ? { text: 'SELECT * FROM uts.read_browser_session($1)', values: [sessionTokenHash] }
+          : {
+              text: 'SELECT * FROM uts.read_selected_org_browser_session($1, $2)',
+              values: [sessionTokenHash, selectedOrganizationId],
+            },
         SessionRowSchema
       );
       return row === null

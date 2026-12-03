@@ -46,6 +46,8 @@ const GitHubSessionCapabilityClaimsBaseSchema = z.object({
   accessPurpose: z.enum(['workflow', 'agent']).optional(),
   owner: GitHubPathPartSchema,
   repo: GitHubPathPartSchema,
+  /** Immutable repository ID; when present every redemption mints a token restricted to it. */
+  repositoryId: z.number().int().positive().safe().optional(),
   source: z.enum(['user', 'installation']),
   identity: GitHubSessionIdentitySchema,
   issuedAt: z.number().int().nonnegative(),
@@ -95,6 +97,7 @@ export type GitHubSessionCapabilitySubject = {
   accessPurpose?: 'workflow' | 'agent';
   owner: string;
   repo: string;
+  repositoryId?: number;
   source: GitHubAuthSource;
   identity: GitHubSessionIdentity;
 };

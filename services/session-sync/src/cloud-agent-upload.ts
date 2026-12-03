@@ -2,6 +2,7 @@ import {
   cloudAgentSyncAuthorizationSchema,
   cloudAgentSyncUploadSession,
   isCloudAgentSyncHandle,
+  RUNTIME_PROXY_ORIGIN_HEADER,
   type CloudAgentSyncAuthorizationBinding,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -26,12 +27,40 @@ function failure(status: number, code: string, message: string): Response {
   );
 }
 
-async function resolve(env: CloudAgentUploadEnv, handle: string, sessionID?: string) {
+function dependencyFailureReason(error: unknown): 'deadline' | 'runtime_abort' | 'other' {
+  if (!(error instanceof Error)) return 'other';
+  const { message } = error;
+  if (
+    message === 'Cloud Agent upload authorization timed out' ||
+    message === 'Native session ownership lookup timed out' ||
+    message === 'Durable Object retry deadline exceeded'
+  ) {
+    return 'deadline';
+  }
+  if (
+    /^(?:The )?Workers runtime canceled this request because it detected (?:the Worker code had hung\.?|that your Worker's code had hung and would never generate a response\.(?: Refer to: .*)?)$/.test(
+      message
+    )
+  ) {
+    return 'runtime_abort';
+  }
+  return 'other';
+}
+
+async function resolve(
+  env: CloudAgentUploadEnv,
+  input: { handle: string; sessionID?: string; originProof?: string }
+) {
   if (!env.CLOUD_AGENT_SYNC_AUTH)
     return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
+  const { originProof, ...credential } = input;
   try {
     const result = await withTimeout(
-      env.CLOUD_AGENT_SYNC_AUTH.authorizeUpload({ handle, sessionID }),
+      env.CLOUD_AGENT_SYNC_AUTH.authorizeUpload({
+        ...credential,
+        // Older Cloud Agent bindings reject unknown fields, including undefined ones.
+        ...(originProof === undefined ? {} : { originProof }),
+      }),
       5_000,
       'Cloud Agent upload authorization timed out'
     );
@@ -45,6 +74,7 @@ async function resolve(env: CloudAgentUploadEnv, handle: string, sessionID?: str
     console.error('Session sync auth dependency failure', {
       operation: 'cloud-agent-upload',
       errorClass: error instanceof Error ? error.name : typeof error,
+      reason: dependencyFailureReason(error),
     });
     return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
   }
@@ -62,10 +92,11 @@ function principal(authorization: { userID: string; organizationID?: string }): 
 export async function exchangeCloudAgentUpload(
   token: string,
   organizationID: string | undefined,
-  env: CloudAgentUploadEnv
+  env: CloudAgentUploadEnv,
+  originProof?: string
 ): Promise<Response | undefined> {
   if (!isCloudAgentSyncHandle(token)) return undefined;
-  const authorization = await resolve(env, token);
+  const authorization = await resolve(env, { handle: token, originProof });
   if (authorization instanceof Response) return authorization;
   if (authorization.organizationID !== organizationID)
     return failure(
@@ -95,6 +126,10 @@ export async function authorizeCloudAgentUpload(
   const sessionID = url.search ? null : cloudAgentSyncUploadSession(request.method, url.pathname);
   if (sessionID === null)
     return failure(403, 'upload_only', 'Cloud Agent credentials permit session uploads only');
-  const authorization = await resolve(env, token, sessionID);
+  const authorization = await resolve(env, {
+    handle: token,
+    sessionID,
+    originProof: request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER) ?? undefined,
+  });
   return authorization instanceof Response ? authorization : principal(authorization);
 }

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
 import {
   buildControlNetworkPolicy,
   prepareCredentialGrant,
@@ -84,6 +86,42 @@ describe('contained runtime organization projection', () => {
       })
     ).rejects.toThrow();
   });
+});
+
+describe('Bitbucket review target projection', () => {
+  it.each(['code-review', 'cloud-agent-web'])(
+    'only projects the target from trusted review metadata for %s',
+    async createdOnPlatform => {
+      const input = localPreparation();
+      const gitUrl = 'https://bitbucket.org/o/r.git';
+      const reviewTarget = { pullRequestId: 42, expectedHeadSha: 'a'.repeat(40) };
+      input.source.orgId = 'org-1';
+      input.source.createdOnPlatform = createdOnPlatform;
+      input.source.repository = {
+        type: 'bitbucket',
+        url: gitUrl,
+        workspaceUuid: '33333333-3333-4333-8333-333333333333',
+        repositoryUuid: '44444444-4444-4444-8444-444444444444',
+        reviewTarget,
+      };
+      input.payload.env = { [BITBUCKET_REVIEW_TARGET_ENV]: 'not-trusted' };
+      Object.assign(input.env, {
+        GIT_TOKEN_SERVICE: {
+          issueBitbucketSessionCapability: vi.fn().mockResolvedValue({
+            success: true,
+            capability: `${CURRENT_CAPABILITY_PREFIX.bitbucket}synthetic`,
+            gitUrl,
+          }),
+        },
+      });
+
+      const { payload } = await prepareCredentialGrant(input);
+
+      expect(payload.env?.[BITBUCKET_REVIEW_TARGET_ENV]).toBe(
+        createdOnPlatform === 'code-review' ? JSON.stringify(reviewTarget) : undefined
+      );
+    }
+  );
 });
 
 describe('Vercel credentials with private control-plane upstreams', () => {

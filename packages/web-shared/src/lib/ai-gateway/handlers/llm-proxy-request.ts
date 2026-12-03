@@ -12,6 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import {
   extractHeaderAndLimitLength,
+  extractParentSessionId,
   invalidRequestResponse,
   malformedJsonResponse,
   modelDoesNotExistResponse,
@@ -43,6 +44,7 @@ export function readLlmProxyHeaders(request: NextRequest) {
     // `x-kilo-session` is the fallback session id for clients that send no
     // `x-kilocode-taskid` (e.g. non-kilocode clients).
     sessionId: taskId ?? extractHeaderAndLimitLength(request, 'x-kilo-session'),
+    parentSessionId: extractParentSessionId(request),
     // Per-message id from the kilocode client. Joinable to PostHog
     // `Feedback Submitted.parentMessageID`.
     clientRequestId: extractHeaderAndLimitLength(request, 'x-kilo-request'),

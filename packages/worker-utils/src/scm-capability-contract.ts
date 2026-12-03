@@ -8,6 +8,7 @@ export const CURRENT_CAPABILITY_PREFIX = {
 
 /** Issued only when the caller supplies a GitHub task policy. */
 export const GITHUB_TASK_CAPABILITY_PREFIX = 'kgh3.';
+export const MAX_GITHUB_TASK_JSON_BYTES = 256 * 1024;
 
 export const LEGACY_CAPABILITY_PREFIX = {
   github: 'kgh1.',
@@ -17,7 +18,11 @@ export const LEGACY_CAPABILITY_PREFIX = {
 } as const;
 
 export const ACCEPTED_CAPABILITY_PREFIXES = {
-  github: [LEGACY_CAPABILITY_PREFIX.github, CURRENT_CAPABILITY_PREFIX.github],
+  github: [
+    LEGACY_CAPABILITY_PREFIX.github,
+    CURRENT_CAPABILITY_PREFIX.github,
+    GITHUB_TASK_CAPABILITY_PREFIX,
+  ],
   gitlab: [LEGACY_CAPABILITY_PREFIX.gitlab, CURRENT_CAPABILITY_PREFIX.gitlab],
   bitbucket: [CURRENT_CAPABILITY_PREFIX.bitbucket],
 } as const satisfies Record<CapabilityPurpose, readonly string[]>;

@@ -1,4 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
+import { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
   KILO_API_UTS_MIXED_SCOPES,
   KILO_API_UTS_SCOPES,
@@ -35,6 +36,23 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test('a batch of the two global model reads takes the MCP read scope with a session', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'models.preferred', 'models.providerNames'))
+    ).toEqual({ scope: KILO_API_MCP_READ_SCOPE, requiresSession: true });
+  });
+
+  test.each([
+    ['beside an unlisted read', calls('query', 'models.preferred', 'models.list')],
+    ['beside a first-party read', calls('query', 'models.providerNames', 'user.getMe')],
+  ])('a global model read %s needs more than one scope', (_label, info) => {
+    expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
+
+  test('a mutation request never takes the MCP read scope', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', 'models.preferred'))).toBeUndefined();
+  });
+
   test('delivery retirement needs a live delivery grant but cannot read notification settings', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.lookupDeliveryRegistrations'))).toEqual({
       scope: KILO_API_UTS_SCOPES.deliveryManage,
@@ -69,11 +87,21 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test.each([
     ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
     ['models.list, which reads the caller country', calls('query', 'models.list')],
-    ['the global model reads', calls('query', 'models.preferred', 'models.providerNames')],
     ['no procedure', calls('query')],
     ['no request info', undefined],
   ])('%s keep the legacy bearer only', (_label, info) => {
     expect(kiloApiUtsProcedurePolicy(info)).toBeUndefined();
+  });
+
+  test('a delegated MCP read token on an unlisted request is verified, then refused', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.list'), 'kilo-api:mcp.read')).toEqual({
+      scope: KILO_API_MCP_READ_SCOPE,
+      requiresSession: true,
+      refuseVerified: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'models.list'), KILO_API_UTS_SCOPES.profileRead)
+    ).toBeUndefined();
   });
 
   test('a path that only resembles an approved one is unlisted', () => {
@@ -175,6 +203,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     expect(
       kiloApiUtsProcedurePolicy(
         calls('query', 'organizations.cloudAgentNext.getSession'),
+        null,
         organizationId
       )
     ).toEqual({
@@ -182,12 +211,13 @@ describe('kiloApiUtsProcedurePolicy', () => {
       allowedClients: ['kilo-extension', 'kilo-mobile'],
       organizationId,
     });
-    expect(kiloApiUtsProcedurePolicy(calls('query', 'organizations.list'), organizationId)).toEqual(
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'organizations.list'), null, organizationId)).toEqual(
       { scope: KILO_API_UTS_SCOPES.organizationsRead }
     );
     expect(
       kiloApiUtsProcedurePolicy(
         calls('mutation', 'organizations.cloudAgentNext.sendMessage'),
+        null,
         organizationId
       )
     ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId });
@@ -195,7 +225,11 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test('a personal procedure keeps no organization, so the gate refuses a signed one', () => {
     expect(
-      kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSession'), crypto.randomUUID())
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'cloudAgentNext.getSession'),
+        null,
+        crypto.randomUUID()
+      )
     ).toEqual({
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
       allowedClients: ['kilo-extension', 'kilo-mobile'],
@@ -203,6 +237,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     expect(
       kiloApiUtsProcedurePolicy(
         calls('query', 'organizations.cloudAgentNext.getSession', 'cloudAgentNext.getSession'),
+        null,
         crypto.randomUUID()
       )
     ).toEqual({
@@ -334,8 +369,7 @@ describe('hosted CLI GitHub inventory authorization', () => {
 
 describe('policy table against the router', () => {
   const leaves = new Map(collectCatalogLeaves(rootRouter).map(leaf => [leaf.path, leaf]));
-
-  test.each(Object.keys(KILO_API_UTS_PROCEDURE_SCOPES))('first-party %s exists', path => {
+  test.each(Object.keys(KILO_API_UTS_PROCEDURE_SCOPES))('%s exists', path => {
     expect(leaves.has(path)).toBe(true);
   });
 
@@ -352,7 +386,11 @@ describe('policy table against the router', () => {
     }
   );
 
-  test('no listed procedure takes the delegated MCP scope', () => {
-    expect(Object.values(KILO_API_UTS_PROCEDURE_SCOPES)).not.toContain('kilo-api:mcp.read');
+  test('only the two global model queries take the delegated MCP read scope', () => {
+    const paths = Object.entries(KILO_API_UTS_PROCEDURE_SCOPES)
+      .filter(([, scope]) => scope === KILO_API_MCP_READ_SCOPE)
+      .map(([path]) => path);
+    expect(paths).toEqual(['models.preferred', 'models.providerNames']);
+    for (const path of paths) expect(leaves.get(path)?.type).toBe('query');
   });
 });

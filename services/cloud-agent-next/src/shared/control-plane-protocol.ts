@@ -28,6 +28,7 @@ import {
 import { sessionGitSummaryPayloadSchema, worktreeRecoverySchema } from './worktree-changes-wire.js';
 import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
+import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
 
 const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
 
@@ -684,6 +685,7 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       workspaceUuid: z.string().uuid(),
       repositoryUuid: z.string().uuid(),
       bitbucketIntegrationId: z.string().uuid().optional(),
+      reviewTarget: bitbucketReviewTargetSchema.optional(),
     })
     .strict(),
   z

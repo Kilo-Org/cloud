@@ -45,6 +45,7 @@ import {
 import { SandboxStatusSessionIdSchema } from '../shared/sandbox-status.js';
 import { GetEgressAuditInputSchema } from '../shared/egress-audit.js';
 import { mcpServersRecordSchema } from '../shared/prepare-session-limits.js';
+import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
 
 export { GetEgressAuditResponseSchema as GetEgressAuditOutput } from '../shared/egress-audit.js';
 export type { GetEgressAuditResponse } from '../shared/egress-audit.js';
@@ -543,7 +544,7 @@ const PrepareSessionSharedFields = {
     .regex(/^[A-Za-z0-9_.-]+$/)
     .optional(),
   bitbucketIntegrationId: z.string().uuid().optional(),
-  bitbucketPullRequestId: z.number().int().positive().safe().optional(),
+  bitbucketPullRequestId: bitbucketReviewTargetSchema.shape.pullRequestId.optional(),
   githubPullRequestNumber: z
     .number()
     .int()
@@ -558,10 +559,7 @@ const PrepareSessionSharedFields = {
     .safe()
     .optional()
     .describe('GitLab merge request IID the code review must publish its summary to'),
-  bitbucketExpectedHeadSha: z
-    .string()
-    .regex(/^[0-9a-f]{40}$/)
-    .optional(),
+  bitbucketExpectedHeadSha: bitbucketReviewTargetSchema.shape.expectedHeadSha.optional(),
 
   envVars: envVarsSchema.optional().describe('Environment variables to inject into the session'),
   encryptedSecrets: EncryptedSecretsSchema.optional().describe(

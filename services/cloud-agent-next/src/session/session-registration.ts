@@ -251,6 +251,7 @@ function unsupportedEgressMessage(
 
 export type SessionRegistrationContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
+  sidebarAdmission?: string;
   env: Env;
   /** The invocation's context, for a secret read's bundle revalidation. */
   executionCtx?: SecretsExecutionContext;
@@ -1902,8 +1903,13 @@ async function registerControlPlaneSession(
   return invoke(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
     stub =>
-      ctx.utsPrepareBearer !== undefined
-        ? stub.registerSessionFromMetadata(input, botOwnership, ctx.utsPrepareBearer)
+      ctx.utsPrepareBearer !== undefined || ctx.sidebarAdmission !== undefined
+        ? stub.registerSessionFromMetadata(
+            input,
+            botOwnership,
+            ctx.utsPrepareBearer,
+            ctx.sidebarAdmission
+          )
         : botOwnership === undefined
           ? stub.registerSessionFromMetadata(input)
           : stub.registerSessionFromMetadata(input, botOwnership)
@@ -2035,7 +2041,8 @@ async function admitInitialTurn(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
     v2Input,
     ctx.signal,
-    ctx.utsPrepareBearer
+    ctx.utsPrepareBearer,
+    ctx.sidebarAdmission
   );
 }
 
@@ -2368,6 +2375,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         workspaceUuid: repository.workspaceUuid,
         repositoryUuid: repository.repositoryUuid,
         bitbucketIntegrationId: repository.bitbucketIntegrationId,
+        reviewTarget: repository.reviewTarget,
         branch: repository.branch,
       };
     case 'git':

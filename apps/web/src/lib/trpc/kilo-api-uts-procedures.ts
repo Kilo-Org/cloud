@@ -3,7 +3,11 @@ import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { decodeJwt } from 'jose';
 import * as z from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { KILO_CLI_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_READ_SCOPE,
+  KILO_CLI_CLIENT_ID,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import {
   AuthContextError,
@@ -16,15 +20,19 @@ import {
   type KiloApiUtsPolicy,
   type KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import {
+  kiloApiBearerFamily,
+  presentedUtsScope,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 
 /**
- * The `/api/trpc` procedures that accept a first-party UTS token, each with the one scope it
- * needs. Only ordinary self-scoped procedures whose scope is already registered belong here: never
- * an admin, step-up, test, debug, KiloClaw, credential, cross-resource or cost-incurring
- * procedure. Cloud Agent and session reads appear only where the registry entry itself admits
- * the mobile client, and those routes stay personal. Every other procedure takes the legacy
- * bearer only.
+ * The `/api/trpc` procedures that accept a UTS token, each with the one scope it needs. First-party
+ * scopes are for ordinary self-scoped procedures whose scope is already registered: never an admin,
+ * step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
+ * cost-incurring procedure — except the Cloud Agent and session reads that appear only where the
+ * registry entry itself admits the mobile client, and those routes stay personal. The delegated
+ * Kilo MCP read scope covers only the two global model queries its consent names. Every other
+ * procedure takes the legacy bearer only.
  */
 export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
@@ -37,6 +45,8 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+  'models.preferred': KILO_API_MCP_READ_SCOPE,
+  'models.providerNames': KILO_API_MCP_READ_SCOPE,
 
   'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -116,7 +126,9 @@ export function hostedRepositoryUtsPolicy(
  * listed procedure is not opted in and keeps the legacy bearer only, whatever the mode. A request
  * whose procedures all share one scope accepts a token for that scope. Any other request needs
  * more than one scope: a UTS token gets 403, and a legacy bearer follows the mode as on every
- * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). No procedure accepts a delegated token.
+ * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). Only a query takes the delegated MCP read scope,
+ * and only with a live session. A delegated MCP read token on a request with no listed procedure
+ * is verified and then refused with 403 (`presentedScope` is its unverified scope).
  */
 /** The one procedure family whose input names an organization the credential may be bound to. */
 const TARGET_BOUND_ORGANIZATION_PREFIX = 'organizations.cloudAgentNext.';
@@ -138,26 +150,36 @@ export function kiloApiUtsProcedureIsTargetBound(
 
 export function kiloApiUtsProcedurePolicy(
   info: ControlPlaneRequestInfo | undefined,
-  signedOrganizationId?: string,
-  ticketScope?: string
+  presentedScope: string | null = null,
+  signedOrganizationId?: string
 ): KiloApiUtsPolicy | undefined {
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
   for (const { path } of info?.calls ?? []) {
-    if (!Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)) {
+    let next = Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)
+      ? KILO_API_UTS_PROCEDURE_SCOPES[path]
+      : undefined;
+    if (next === KILO_API_MCP_READ_SCOPE && info?.type !== 'query') next = undefined;
+    if (next === undefined) {
       if (scope !== undefined) return KILO_API_UTS_MIXED_SCOPES;
       unlisted = true;
       continue;
     }
-    const next =
+    if (
       path === 'activeSessions.createWebTicket' &&
-      ticketScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead
-        ? KILO_API_UTS_SCOPES.cloudAgentSessionsRead
-        : KILO_API_UTS_PROCEDURE_SCOPES[path];
+      presentedScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+    ) {
+      next = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+    }
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
     scope = next;
   }
-  if (scope === undefined) return undefined;
+  if (scope === undefined) {
+    return presentedScope === KILO_API_MCP_READ_SCOPE
+      ? { scope: KILO_API_MCP_READ_SCOPE, requiresSession: true, refuseVerified: true }
+      : undefined;
+  }
+  if (scope === KILO_API_MCP_READ_SCOPE) return { scope, requiresSession: true };
   // A signed organization selects only a target-bound Cloud Agent procedure, whose own middleware
   // compares the input target with it before any membership check. Every other procedure is
   // personal: a signed-organization token is refused there, and a personal grant reaches an
@@ -212,11 +234,8 @@ export async function kiloApiUtsRequestPolicy(
 ) {
   const hosted = info === undefined ? undefined : hostedRepositoryUtsPolicy(method, info);
   const isTargetBound = kiloApiUtsProcedureIsTargetBound(info);
-  const hasTicket = info?.calls?.some(({ path }) => path === 'activeSessions.createWebTicket');
   const claims =
-    hosted !== undefined || isTargetBound || hasTicket
-      ? await utsRoutingClaims(authorization)
-      : undefined;
+    hosted !== undefined || isTargetBound ? await utsRoutingClaims(authorization) : undefined;
   // The CLI's account-wide repository grant takes the hosted picker policy. A Cloud Agent session
   // grant on the same picker keeps its procedure scope and organization binding.
   if (
@@ -225,10 +244,11 @@ export async function kiloApiUtsRequestPolicy(
   ) {
     return hosted;
   }
+  const token = extractBearerToken(authorization);
   return kiloApiUtsProcedurePolicy(
     info,
-    isTargetBound ? claims?.org : undefined,
-    hasTicket ? claims?.scope : undefined
+    token === null ? null : presentedUtsScope(token),
+    isTargetBound ? claims?.org : undefined
   );
 }
 

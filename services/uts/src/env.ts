@@ -186,6 +186,7 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` admits account import and authority sync; every other value leaves them paused. */
   UTS_AUTHORITY_SYNC_MODE?: string;
+  CI_BOT_PAYER_ORGANIZATION_ID?: string;
   /** `on` additionally admits Web credential removals; absent or `off` keeps them paused. */
   UTS_CREDENTIAL_REMOVAL_SYNC_MODE?: string;
   /** `on` lets Web prepare and resolve a durable subject authority hold. */
@@ -197,6 +198,8 @@ export type Env = {
   UTS_WORK_SOURCES?: string;
   UTS_SECURITY_WORK_GRANTS?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
+  UTS_WORKTREE_RUNTIME_GRANTS?: string;
+  UTS_WORKSPACE_SIDEBAR_GRANTS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
   UTS_SANDBOX_GRANT_ROUTES?: string;

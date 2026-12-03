@@ -27,6 +27,7 @@ import {
   type SandboxKind,
 } from '../sandbox-placement.js';
 import { isControlSession } from '../session-identity.js';
+import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../types.js';
 import {
@@ -198,6 +199,7 @@ const MetadataRepositorySchema = z.preprocess(
           repositoryUuid: z.string().uuid(),
           bitbucketIntegrationId: z.string().uuid().optional(),
           bitbucketTokenManaged: z.boolean().optional(),
+          reviewTarget: bitbucketReviewTargetSchema.optional(),
           upstreamBranch: branchNameSchema.optional(),
           baseBranch: branchNameSchema.optional(),
           baseSha: z

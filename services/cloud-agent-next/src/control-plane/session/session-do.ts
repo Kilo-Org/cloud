@@ -43,6 +43,8 @@ import {
   workspaceSessionIdForMetadata,
   type WorkspaceAuthoritySeed,
 } from '../../cloud-agent-authority.js';
+import { acceptSidebarParent, replaySidebarParent } from '../../workspace-uts-grants.js';
+import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { getWorkspaceStub } from '../workspace/workspace-stub.js';
 import { sessionCallbackContext } from './callback-context.js';
 import {
@@ -846,10 +848,14 @@ function repositoryFingerprint(repository: SessionMetadata['repository']): strin
       return `github:${repository.repo}:${repository.githubIntegrationId ?? ''}:${
         repository.githubAccessPurpose ?? 'workflow'
       }:${repository.allowUserAuthorization === true ? 'user' : 'installation'}`;
-    case 'bitbucket':
-      return `bitbucket:${repository.workspaceUuid}:${repository.repositoryUuid}:${
+    case 'bitbucket': {
+      const identity = `bitbucket:${repository.workspaceUuid}:${repository.repositoryUuid}:${
         repository.bitbucketIntegrationId ?? ''
       }`;
+      return repository.reviewTarget
+        ? `${identity}:${repository.reviewTarget.pullRequestId}:${repository.reviewTarget.expectedHeadSha}`
+        : identity;
+    }
     case 'gitlab':
     case 'git':
       return `${repository.type}:${normalizeGitUrl(repository.url)}`;
@@ -1435,6 +1441,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
+  async assertRegisteredSidebarParent(admission: string): Promise<void> {
+    await this.initialized;
+    await replaySidebarParent(
+      this.env,
+      this.ctx,
+      admission,
+      this.metadata,
+      this.runtimeAuthorization,
+      await this.ctx.storage.get('uts_sidebar_parent')
+    );
+  }
+
   /**
    * Worker-facing create RPC (spec §5, plan B4). Stores grouped metadata and the
    * registration derived from it (the Worker selected the sandbox), then admits
@@ -1444,7 +1462,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   async createSessionWithInitialAdmission(
     input: ControlPlaneSessionCreateInput,
-    utsPrepareBearer?: string
+    utsPrepareBearer?: string,
+    sidebarAdmission?: string
   ): Promise<ControlPlaneSessionCreateResult> {
     await this.initialized;
     const parsed = controlPlaneSessionCreateInputSchema.safeParse(input);
@@ -1470,6 +1489,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           'BAD_REQUEST',
           'Registration does not match the existing session intent'
         );
+      }
+      if (sidebarAdmission !== undefined) {
+        await this.assertRegisteredSidebarParent(sidebarAdmission);
       }
       const sent = await this.send(message);
       // A replay carries the stored initial message id, so the queued bound
@@ -1510,6 +1532,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, validated.data);
     if (sealed.type === 'failure') return sealed.failure;
+    const sidebarParent = await acceptSidebarParent(
+      this.env,
+      this.ctx,
+      sidebarAdmission,
+      validated.data,
+      sealed.authorization
+    );
 
     const registrationFailure = await this.enqueue(async () => {
       if (this.isRetiredRegistration(validated.data))
@@ -1544,6 +1573,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
+      if (sidebarParent !== undefined)
+        await this.ctx.storage.put('uts_sidebar_parent', sidebarParent);
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
       this.metadata = validated.data;
       if (sealed.authorization !== undefined) {
@@ -1661,7 +1692,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async registerSessionFromMetadata(
     input: ControlPlaneSessionRegisterInput,
     botOwnership?: CreateSessionForCloudAgentParams,
-    utsPrepareBearer?: string
+    utsPrepareBearer?: string,
+    sidebarAdmission?: string
   ): Promise<ControlPlaneSessionRegisterResult> {
     await this.initialized;
     const parsed = controlPlaneSessionRegisterInputSchema.safeParse(input);
@@ -1672,7 +1704,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       };
     }
     return this.enqueue(() =>
-      this.registerSplitSession(parsed.data, botOwnership, utsPrepareBearer)
+      this.registerSplitSession(parsed.data, botOwnership, utsPrepareBearer, sidebarAdmission)
     );
   }
 
@@ -1684,7 +1716,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       initialCommands,
     }: ControlPlaneSessionRegisterInput,
     botOwnership?: CreateSessionForCloudAgentParams,
-    utsPrepareBearer?: string
+    utsPrepareBearer?: string,
+    sidebarAdmission?: string
   ): Promise<ControlPlaneSessionRegisterResult> {
     // N3: a repeated register (for example a `withDORetry` replay carrying the
     // seal) must not touch the seal again. Match the stored intent and replay
@@ -1760,6 +1793,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           rejectionReason: 'intent_mismatch',
         };
       }
+      if (sidebarAdmission !== undefined) {
+        await this.assertRegisteredSidebarParent(sidebarAdmission);
+      }
       return { success: true };
     }
     // A missing key stays optional: the registration builder fails closed only when a route
@@ -1830,6 +1866,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         };
       }
     }
+    const sidebarParent = await acceptSidebarParent(
+      this.env,
+      this.ctx,
+      sidebarAdmission,
+      metadata,
+      sealed.authorization
+    );
     // Finish seeding before metadata can make a registration retry return success.
     if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
     if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
@@ -1848,6 +1891,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.ctx.storage.put({
       [REGISTRATION_KEY]: registration,
       [SESSION_METADATA_KEY]: serialized,
+      ...(sidebarParent === undefined ? {} : { uts_sidebar_parent: sidebarParent }),
       ...(sealed.authorization === undefined
         ? {}
         : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
@@ -2048,6 +2092,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const authorization = await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY);
     if (authorization === undefined) return null;
+    const sidebarParent = WorkspaceParentBindingSchema.safeParse(
+      await this.ctx.storage.get('uts_sidebar_parent')
+    );
     const children = this.db
       .select({
         cloudAgentSessionId: cloudAgentChildSessions.child_session_id,
@@ -2061,6 +2108,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return {
       metadata,
       authorization,
+      ...(sidebarParent.success ? { sidebarParent: sidebarParent.data } : {}),
       children: children.map(row => ({
         cloudAgentSessionId: row.cloudAgentSessionId,
         ...(row.initialMessageId === null ? {} : { initialMessageId: row.initialMessageId }),

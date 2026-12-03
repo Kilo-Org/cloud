@@ -238,6 +238,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
       'cloud-agent-next',
       'cloudflare-git-token-service',
       'cloudflare-session-ingest',
+      'sts',
     ],
     dir: 'services/security-auto-analysis',
   },

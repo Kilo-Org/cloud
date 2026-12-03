@@ -51,6 +51,7 @@ import { githubPrReviewRouter } from '@/routers/github-pr-review-router';
 import { providerReviewRouter } from '@/routers/provider-review-router';
 import { moderationRouter } from '@/routers/moderation-router';
 import { userExportsRouter } from '@/routers/user-exports-router';
+import { factoryRouter } from '@/routers/factory-router';
 import { spendAlertRouter } from '@/routers/spend-alert-router';
 import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks-router';
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
@@ -109,6 +110,7 @@ export const rootRouter = createTRPCRouter({
   providerReview: providerReviewRouter,
   moderation: moderationRouter,
   userExports: userExportsRouter,
+  factory: factoryRouter,
   spendAlerts: spendAlertRouter,
   customRouterBenchmarks: customRouterBenchmarksRouter,
   agentBriefing: agentBriefingRouter,

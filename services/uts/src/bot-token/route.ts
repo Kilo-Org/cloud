@@ -3,6 +3,8 @@ import {
   BotTokenRequestSchema,
   type BotTokenResponse,
   UTS_BOT_TOKEN_MINT_SCOPE,
+  CiBotTokenRequestSchema,
+  isGatewayCiBotWorkload,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
 } from '@kilocode/uts-contracts';
@@ -95,7 +97,7 @@ export async function handleBotTokenRequest(
   const workload = check.workload;
   const policies =
     workload === null ? [] : mint.policies.filter(policy => policy.workload === workload);
-  if (workload === null || policies.length === 0) {
+  if (check.status !== 'verified' || workload === null || policies.length === 0) {
     console.warn(
       JSON.stringify({
         event: 'uts.internal.workload_refused',
@@ -112,22 +114,34 @@ export async function handleBotTokenRequest(
   }
 
   // 3. The request.
-  const body = BotTokenRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const ci = isGatewayCiBotWorkload(workload);
+  const raw = await request.json().catch(() => undefined);
+  const body = ci ? CiBotTokenRequestSchema.safeParse(raw) : BotTokenRequestSchema.safeParse(raw);
   if (!body.success) {
-    return oauthError('invalid_request', 400, 'the body names account, audience and scope');
+    return oauthError(
+      'invalid_request',
+      400,
+      ci ? 'the body names audience and scope' : 'the body names account, audience and scope'
+    );
   }
-  const { account, audience, scope } = body.data;
+  const { audience, scope } = body.data;
+  const account = 'account' in body.data ? body.data.account : undefined;
   if (audienceOfScope(scope) !== audience) {
     return oauthError('invalid_target', 400, 'audience must be the audience of the scope');
   }
-  const policy = policies.find(candidate => candidate.account === account);
+  const policy = ci
+    ? policies.length === 1
+      ? policies[0]
+      : undefined
+    : policies.find(candidate => candidate.account === account);
   if (policy === undefined) {
-    refused('unknown_account', workload, account);
+    if (typeof account === 'string') refused('unknown_account', workload, account);
     return oauthError('access_denied', 403, 'unknown_account');
   }
+  const accountId = policy.account;
   const entry = deps.scopes(scope);
   if (entry === null || !policy.scopes.includes(scope)) {
-    refused('scope_not_granted', workload, account);
+    refused('scope_not_granted', workload, accountId);
     return oauthError('invalid_scope', 400, 'the policy does not grant this scope');
   }
   const lifetimeSeconds = botTokenLifetimeSeconds(policy, entry);
@@ -140,7 +154,7 @@ export async function handleBotTokenRequest(
       store.mint({
         environment: deps.config.environment,
         workload,
-        accountId: account,
+        accountId,
         orgId: policy.org,
         scope,
         lifetimeSeconds,
@@ -150,7 +164,7 @@ export async function handleBotTokenRequest(
     return failureResponse(error, 'bot_token');
   }
   if (stored.outcome !== 'issued') {
-    refused(stored.outcome, workload, account);
+    refused(stored.outcome, workload, accountId);
     return oauthError('access_denied', 403, stored.outcome);
   }
 
@@ -159,7 +173,7 @@ export async function handleBotTokenRequest(
     iss: deps.config.endpoints.issuer,
     exp: nowSeconds + lifetimeSeconds,
     aud: audience,
-    sub: account,
+    sub: accountId,
     client_id: workload,
     iat: nowSeconds,
     jti: stored.tokenId,

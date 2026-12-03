@@ -160,6 +160,12 @@ type AccountTokenTarget =
       org: string;
     }
   | {
+      scope:
+        | 'cloud-agent-next:worktrees.chat.create'
+        | 'cloud-agent-next:workspaces.parent.register';
+      org?: string;
+    }
+  | {
       scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
       org?: never;
     }
@@ -477,6 +483,8 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:allocation-offers.read':
         case 'cloud-agent-next:org-message-result.read':
         case 'cloud-agent-next:environment-build.read':
+        case 'cloud-agent-next:worktrees.chat.create':
+        case 'cloud-agent-next:workspaces.parent.register':
           resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
           break;
         case 'session-ingest:sessions.read':

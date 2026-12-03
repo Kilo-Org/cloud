@@ -42,6 +42,7 @@ import {
   zeroDataRetentionUnavailableResponse,
   extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
+  extractParentSessionId,
   gatewayAccountRateLimitResponse,
   getOrganizationProviderPrivacy,
   inferenceRegionRefusedResponse,
@@ -111,6 +112,7 @@ export async function gatewayAccountRateLimitRejection(
     if (
       gatewayBearer?.kind === 'uts' ||
       gatewayBearer?.kind === 'uts-ci' ||
+      gatewayBearer?.kind === 'uts-ci-bot' ||
       gatewayBearer?.kind === 'uts-benchmark'
     ) {
       accountKey = gatewayBearer.subject;
@@ -430,6 +432,7 @@ export function gatewayUsageContextBase(
     session_id:
       extractHeaderAndLimitLength(request, 'x-kilocode-taskid') ??
       extractHeaderAndLimitLength(request, 'x-kilo-session'),
+    parent_session_id: extractParentSessionId(request),
     posthog_distinct_id: caller.kind === 'signed-in' ? caller.user.google_user_email : undefined,
     prior_microdollar_usage: caller.user.microdollars_used,
     requestStartedAt: opts.requestStartedAt,

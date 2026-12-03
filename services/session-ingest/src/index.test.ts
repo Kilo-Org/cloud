@@ -45,7 +45,10 @@ import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { signSessionShareToken } from './services/session-share-token';
-import { resolveAccessibleKiloSession, type AccessibleKiloSession } from './services/session-access';
+import {
+  resolveAccessibleKiloSession,
+  type AccessibleKiloSession,
+} from './services/session-access';
 import type { Env } from './env';
 
 type TestBindings = {

@@ -182,6 +182,8 @@ export type Env = {
   UTS_WEB_AUTHORITY_CALLERS?: string;
   /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
   UTS_SANDBOX_GRANT_ROUTES?: string;
+  /** `on` serves the runtime Session Ingest mint (src/session-ingest-runtime/); else 404. */
+  UTS_SESSION_INGEST_RUNTIME_MINT?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */

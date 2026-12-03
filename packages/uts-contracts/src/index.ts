@@ -18,6 +18,7 @@ export * from './revocation';
 export * from './sandbox';
 export * from './scopes';
 export * from './signin';
+export * from './session-ingest-runtime';
 export * from './signin-methods';
 export * from './security';
 export * from './signer-keys';

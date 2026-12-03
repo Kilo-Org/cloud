@@ -1,7 +1,6 @@
 import 'server-only';
 import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
-import * as z from 'zod';
 import {
   LOCAL_STS_ISSUER,
   STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD,
@@ -10,6 +9,8 @@ import {
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_ENDPOINTS,
+  UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
+  SelectedOrganizationCurrentResponseSchema,
   resourceOriginOf,
   type OrgPendingInteractionsGrant,
   type UtsEnvironment,
@@ -23,7 +24,7 @@ import {
   untilAborted,
 } from '@/lib/bounded-service-fetch';
 
-const CurrentGrantResponse = z.strictObject({ current: z.boolean() });
+const MCP_CURRENT_PATH = '/internal/selected-organization-grants/mcp/current';
 
 export async function queryOrgPendingInteractions(
   { environment, ...grant }: OrgPendingInteractionsGrant & { environment: UtsEnvironment },
@@ -50,9 +51,11 @@ export async function queryOrgPendingInteractions(
     const mint = (scope: typeof STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT | typeof STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD) =>
       local ? stsServiceTokenFrom(LOCAL_STS_ISSUER, scope) : stsServiceToken('production', scope);
     const issuer = UTS_ENDPOINTS[environment].issuer;
-    const client = grant.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE ? 'mobile' : 'mcp';
+    const path = grant.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+      ? UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
+      : MCP_CURRENT_PATH;
     const lookupProof = await untilAborted(mint(STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT), signal);
-    const response = await fetch(`${issuer}/internal/selected-organization-grants/${client}/current`, {
+    const response = await fetch(`${issuer}${path}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${lookupProof}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(grant),
@@ -64,7 +67,7 @@ export async function queryOrgPendingInteractions(
       await response.body?.cancel();
       throw unavailable();
     }
-    const { current } = CurrentGrantResponse.parse(await response.json());
+    const { current } = SelectedOrganizationCurrentResponseSchema.parse(await response.json());
     if (!current) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization sign-in is no longer current' });
     }

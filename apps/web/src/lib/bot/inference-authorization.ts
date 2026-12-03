@@ -188,9 +188,10 @@ export async function botInferenceAuthorization(input: {
       // A grant retired between the exchange and this request, or during a later step that reuses
       // the cached credential, is refused here rather than at UTS. Reconnect; never sign legacy.
       if (response.status === 403) {
+        // Inspect a copy: the caller (and the SDK) must still read the response we return.
         const refusal = GatewayRefusalSchema.safeParse(
           await readTextWithinBudget(
-            response,
+            response.clone(),
             CONTROL_PLANE_UPSTREAM_BUDGET_MS,
             CONTROL_PLANE_UPSTREAM_BUDGET_MS,
             4_096,

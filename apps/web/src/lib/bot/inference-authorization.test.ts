@@ -231,6 +231,56 @@ it('turns a Gateway bot-link refusal into reconnect and never signs a legacy tok
   expect(sent).toEqual([`${issuer}/token`, `${gateway}/api/openrouter/chat/completions`]);
 });
 
+it('returns a non-matching 403 untouched so the caller still reads its body', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url === `${issuer}/token`) {
+      const second = Math.floor(Date.now() / 1000);
+      const token = await new SignJWT({
+        iss: issuer,
+        aud: 'kilo-gateway',
+        sub: binding.subject,
+        org: binding.organizationId ?? undefined,
+        env: 'development',
+        client_id: 'kilo-web',
+        req: 'web',
+        act: { sub: 'web' },
+        sid: grant,
+        target: `installation:${installation}`,
+        workflow_grant: true,
+        iat: second,
+        exp: second + 300,
+        jti: crypto.randomUUID(),
+        scope: 'kilo-gateway:slack.inference',
+      })
+        .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
+        .sign(privateKey);
+      return Response.json({
+        access_token: token,
+        issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+        token_type: 'Bearer',
+        expires_in: 300,
+        scope: 'kilo-gateway:slack.inference',
+      });
+    }
+    // Another 403 class (a domain block), which is not a retired link.
+    return Response.json(
+      { success: false, error: 'Access denied (R0)' },
+      { status: 403, headers: { 'x-fixture': 'kept' } }
+    );
+  });
+  const sender = await botInferenceAuthorization(binding);
+  if (!sender) throw new Error('Expected the inference switch to be armed');
+  const response = await sender.fetch(`${sender.baseURL}/chat/completions`, {
+    method: 'POST',
+    body: '{}',
+  });
+  expect(response.status).toBe(403);
+  expect(response.headers.get('x-fixture')).toBe('kept');
+  await expect(response.json()).resolves.toEqual({ success: false, error: 'Access denied (R0)' });
+});
+
 it('leaves the existing sender untouched with the selector unset', async () => {
   delete process.env.SLACK_BOT_INFERENCE_TOKEN_ISSUER;
   const net = jest

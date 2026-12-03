@@ -59,7 +59,6 @@ const BindingSchema = z.strictObject({
 });
 type Binding = z.infer<typeof BindingSchema>;
 
-
 /**
  * The whole C5 state of a session in one storage value: the current route attempt (the only one
  * that may admit), the reserved grant and the ends still owed. A Stop rewrites it together with

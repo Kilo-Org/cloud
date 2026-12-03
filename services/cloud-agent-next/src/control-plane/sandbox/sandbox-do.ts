@@ -756,10 +756,7 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
   /** A wrapper restart replaced the ready attempt; makes the new attempt current first. */
-  onRestartedAttempt(input: {
-    lostAttemptId: string;
-    view: ControlPlaneRouteView;
-  }): Promise<void>;
+  onRestartedAttempt(input: { lostAttemptId: string; view: ControlPlaneRouteView }): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
   onOutcome(outcome: ControlPlaneOutcome): Promise<void>;
   /** False when the session no longer reads the worktree, so it is not notified again. */

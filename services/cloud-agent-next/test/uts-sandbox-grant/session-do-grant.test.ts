@@ -370,7 +370,11 @@ describe('C5 sandbox grant through the Session DO', () => {
     // retries it.
     await utsReachable(stub, false);
     await runInDurableObject(stub, async instance => {
-      await Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now(), 'attempt_2']);
+      await Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [
+        1,
+        Date.now(),
+        'attempt_2',
+      ]);
     });
     const pending = await state();
     expect(pending?.current).toBeNull();
@@ -431,8 +435,16 @@ describe('C5 sandbox grant through the Session DO', () => {
   it('reaches the writer from the accepted admission route at the launched allocation', async () => {
     // No direct call: admission launches the sandbox, the wrapper connects for the allocation the
     // Sandbox DO reserved, and its `session.prepare` asks the Session DO for the handle.
-    const { session, sandbox, sessionId, sandboxId, allocationId, credential, authorizationId, kiloToken } =
-      await launchThroughSandbox();
+    const {
+      session,
+      sandbox,
+      sessionId,
+      sandboxId,
+      allocationId,
+      credential,
+      authorizationId,
+      kiloToken,
+    } = await launchThroughSandbox();
 
     // Before the wrapper connects, nothing is granted.
     const before = await runInDurableObject(session, (_instance, state) =>
@@ -529,7 +541,11 @@ describe('C5 sandbox grant through the Session DO', () => {
     const stopped = runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
         () =>
-          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now(), ATTEMPT.attemptId]),
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [
+            1,
+            Date.now(),
+            ATTEMPT.attemptId,
+          ]),
       ])
     );
     gated.gate = null;
@@ -590,7 +606,11 @@ describe('C5 sandbox grant through the Session DO', () => {
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
         () =>
-          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now(), ATTEMPT.attemptId]),
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [
+            1,
+            Date.now(),
+            ATTEMPT.attemptId,
+          ]),
       ])
     );
     peer.runtimeCredentialProxyFence = fence('alloc_1');
@@ -628,7 +648,11 @@ describe('C5 sandbox grant through the Session DO', () => {
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
         () =>
-          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now(), ATTEMPT.attemptId]),
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [
+            1,
+            Date.now(),
+            ATTEMPT.attemptId,
+          ]),
       ])
     );
     const pending = await state();
@@ -920,7 +944,11 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(await utsMints(grantB)).toBe(200);
 
     // A delayed Stop notification for attempt A arrives after B was admitted.
-    await session.onWorkspaceStopped({ stopEpoch: 1, requestedAt: Date.now(), attemptId: attemptA });
+    await session.onWorkspaceStopped({
+      stopEpoch: 1,
+      requestedAt: Date.now(),
+      attemptId: attemptA,
+    });
     const afterStop = await runInDurableObject(session, (_instance, state) =>
       state.storage.get<{ attempt: string | null } & GrantState>(UTS_SANDBOX_GRANT_KEY)
     );

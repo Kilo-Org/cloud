@@ -215,7 +215,10 @@ export async function kiloApiUtsRequestPolicy(
       : undefined;
   // The CLI's account-wide repository grant takes the hosted picker policy. A Cloud Agent session
   // grant on the same picker keeps its procedure scope and organization binding.
-  if (hosted !== undefined && (claims === undefined || claims.scope === hosted.scope)) {
+  if (
+    hosted !== undefined &&
+    (claims === undefined || claims.scope === KILO_API_UTS_SCOPES.hostedRepositoriesRead)
+  ) {
     return hosted;
   }
   return kiloApiUtsProcedurePolicy(

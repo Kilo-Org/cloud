@@ -5,7 +5,10 @@ import { KILO_API_UTS_REFUSAL_HEADERS } from '@kilocode/web-shared/lib/trpc/tran
 import { sessionCheckResponseHeaders } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { sessionIngestResponseHeaders } from '@/lib/session-ingest-client';
 import { rootRouter } from '@/routers/root-router';
-import { kiloApiUtsRequestPolicy, kiloApiUtsResponseMeta } from '@/lib/trpc/kilo-api-uts-procedures';
+import {
+  kiloApiUtsRequestPolicy,
+  kiloApiUtsResponseMeta,
+} from '@/lib/trpc/kilo-api-uts-procedures';
 
 export const maxDuration = 800;
 

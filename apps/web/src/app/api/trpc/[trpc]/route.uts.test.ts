@@ -127,7 +127,6 @@ import {
   browserSessionPepperBinding,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { platform_integrations, type User } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
 import type * as EventService from '@kilocode/event-service';

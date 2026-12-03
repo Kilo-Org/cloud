@@ -141,7 +141,7 @@ async function utsRuntimeFixture() {
     mode: 'contained',
     delegation: custody,
   });
-  if (!handle) throw new Error('Expected a proxy handle');
+  if (typeof handle !== 'string') throw new Error('Expected a proxy handle');
   return {
     custody,
     currentMetadata,

@@ -230,6 +230,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   if (issuer === null) return null;
   const persistUtsHandle = async (grant: RuntimeProxyGrant, issuedAt: number) => {
     const { allocationId, ...fence } = current.fence;
+    if (fence.plane === 'control' && fence.connectionOrdinal === undefined) return null;
     const answer = await requestUtsLocalCredential(
       input.env,
       UTS_RUNTIME_HANDLE_PATH,
@@ -264,6 +265,18 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       leaseExpiresAt > grant.leaseExpiresAt ||
       !matchesRuntimeProxyGrantHandle(stored, claims.data) ||
       !runtimeProxyClaimsMatchFence(claims.data, current.fence)
+    )
+      return null;
+    const pending = runtimeProxyGrantSchema.safeParse(
+      await input.storage.get(RUNTIME_PROXY_GRANT_KEY)
+    );
+    if (
+      !pending.success ||
+      pending.data.grantId !== grant.grantId ||
+      !samePersistedGrantFence(pending.data, current.fence) ||
+      (pending.data.plane === 'control' &&
+        current.fence.plane === 'control' &&
+        pending.data.connectionId !== current.fence.connectionId)
     )
       return null;
     await input.storage.put(RUNTIME_PROXY_GRANT_KEY, stored);

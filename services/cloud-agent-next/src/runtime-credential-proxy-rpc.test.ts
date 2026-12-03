@@ -135,7 +135,7 @@ async function issue(input: {
   });
 }
 
-it('recovers a committed first issue whose reply was lost without extending its deadline', async () => {
+it('recovers a lost first issue on the next connection at the original deadline', async () => {
   const store = storage();
   const auth = authorization();
   const session = metadata();
@@ -145,12 +145,17 @@ it('recovers a committed first issue whose reply was lost without extending its 
   const issuer = vi
     .spyOn(localCredentials, 'requestUtsLocalCredential')
     .mockImplementation(async (_env, _path, _scope, body) => {
-      const { binding } = RuntimeHandleIssueSchema.parse(body);
+      const { binding, previous } = RuntimeHandleIssueSchema.parse(body);
       if (committed === undefined) {
         committed = binding;
         return { status: 'unavailable' };
       }
-      expect(binding).toEqual(committed);
+      const first = RuntimeHandleBindingSchema.parse(committed);
+      expect(binding).toEqual({
+        ...first,
+        fence: { ...first.fence, connectionId: 'connection_2', connectionOrdinal: 2 },
+      });
+      expect(previous).toBeUndefined();
       const claims = {
         ...binding,
         aud: UTS_RUNTIME_HANDLE_AUDIENCE,
@@ -165,12 +170,16 @@ it('recovers a committed first issue whose reply was lost without extending its 
       storage: store,
       metadata: session,
       authorization: auth,
-      fence: controlFence('connection_1'),
+      fence: controlFence('connection_1', { connectionOrdinal: 1 }),
       token: signedToken(issueAt + 60_000),
       mode: 'contained' as const,
     };
     expect(await issuePersistedRuntimeProxyGrant({ ...options, now: issueAt })).toBeNull();
-    const recovered = await issuePersistedRuntimeProxyGrant({ ...options, now: issueAt + 5_000 });
+    const recovered = await issuePersistedRuntimeProxyGrant({
+      ...options,
+      fence: controlFence('connection_2', { connectionOrdinal: 2 }),
+      now: issueAt + 5_000,
+    });
     const first = RuntimeHandleBindingSchema.parse(committed);
     expect(recovered === null ? null : jwt.decode(recovered)).toMatchObject({
       grantId: first.grantId,

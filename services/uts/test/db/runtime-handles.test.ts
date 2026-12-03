@@ -27,6 +27,7 @@ async function grant() {
     fence: {
       plane: 'control',
       connectionId: randomUUID(),
+      connectionOrdinal: 1,
       providerInstanceId: randomUUID(),
       wrapperInstanceId: randomUUID(),
     },
@@ -83,10 +84,10 @@ describe('UTS runtime handles', () => {
     const nextBinding = {
       ...binding,
       exp: binding.exp + 1_000,
-      fence: { ...binding.fence, connectionId: randomUUID() },
+      fence: { ...binding.fence, connectionId: randomUUID(), connectionOrdinal: 2 },
     };
     const nextHash = randomHash();
-    const next = await issue(nextBinding, nextHash, firstHash);
+    const next = await issue(nextBinding, nextHash);
     expect(next.rows[0]).toEqual({
       reused: false,
       claims: { ...first, fence: nextBinding.fence },

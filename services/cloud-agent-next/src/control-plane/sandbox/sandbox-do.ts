@@ -794,6 +794,7 @@ export type ControlRuntimeCredentialProxyFence = {
   allocationId: string;
   providerInstanceId: string;
   connectionId: string;
+  connectionOrdinal?: number;
   wrapperInstanceId: string;
 };
 
@@ -2775,6 +2776,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         claims.kiloSessionId !== input.kiloSessionId
       ) {
         throw new Error('Invalid runtime credential proxy member handle');
+      }
+      if ('fence' in claims) {
+        const current = this.runtimeProxyFenceFor(await this.readAllocation());
+        if (!current || !runtimeProxyClaimsMatchFence(claims, current)) {
+          throw new Error('Runtime credential proxy member connection changed');
+        }
       }
       const updated: SessionCredentialGrant = {
         ...grant,
@@ -4865,6 +4872,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
         }
       }
       await onWrapperConnected(this.routeContext(next), restarted);
+      if (
+        this.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
+        !restarted &&
+        previous.connectionId !== null &&
+        previous.connectionId !== next.connectionId
+      ) {
+        this.ctx.waitUntil(this.refreshReadyRuntimeHandles(next).catch(() => undefined));
+      }
       return;
     }
     if (previous.kind === 'connected' && next.kind === 'disconnected') {
@@ -5249,6 +5264,59 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
+  private async refreshReadyRuntimeHandles(state: AllocationState): Promise<void> {
+    const fence = this.runtimeProxyFenceFor(state);
+    if (fence === null) return;
+    const ownerId = await this.requireOwner();
+    if (ownerId === null) return;
+    for (const route of await listRoutes(this.db)) {
+      const grant = route.grant;
+      if (route.state !== 'ready' || grant?.kilo.runtimeProxy === undefined) continue;
+      const shared = await this.enqueue(async () => {
+        const current = await this.readAllocation();
+        if (current.kind !== 'connected' || current.connectionId !== fence.connectionId)
+          return true;
+        if (!(await this.isAdoptedScopeAtFence(grant, fence))) return false;
+        await this.ensureRouteCredentialsCurrent(route.sessionId, current);
+        return true;
+      });
+      if (shared) continue;
+      const peer = this.sessionPeerFor(ownerId, route.sessionId);
+      if (peer === null) continue;
+      const handle = await this.mintRuntimeProxyGrant(peer, fence);
+      if (typeof handle !== 'string') continue;
+      try {
+        await this.bindRuntimeCredentialProxyHandle({
+          ownerId,
+          sessionId: route.sessionId,
+          directory: route.spec.directory,
+          kiloSessionId: route.spec.kiloSessionId,
+          handle,
+        });
+      } catch {
+        continue;
+      }
+      await this.enqueue(async () => {
+        const current = await this.readAllocation();
+        if (current.kind !== 'connected' || current.connectionId !== fence.connectionId) return;
+        const latest = await readRoute(this.db, route.sessionId);
+        if (
+          latest?.state !== 'ready' ||
+          latest.grant === null ||
+          memberHandleForSession(latest.grant, route.sessionId) !== handle
+        )
+          return;
+        const socket = this.boundWrapperSocket(current);
+        if (socket !== null) {
+          this.trySendFrame(socket, {
+            type: 'session.credentials',
+            ...sessionCredentialsPayloadFromGrant(latest.grant, route.sessionId),
+          });
+        }
+      });
+    }
+  }
+
   /**
    * The per-session path: mint through the requesting member, bind when the
    * stored handle is stale, then send. Used for legacy grants, non-worktree
@@ -5301,7 +5369,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // handle the proxy cannot resolve.
       if (
         member === undefined ||
-        runtimeProxyHandleGrantId(member.handle) !== runtimeProxyHandleGrantId(handle)
+        runtimeProxyHandleGrantId(member.handle) !== runtimeProxyHandleGrantId(handle) ||
+        (this.env.RUNTIME_HANDLE_ISSUER === 'uts' && member.handle !== handle)
       ) {
         try {
           await this.bindRuntimeCredentialProxyHandle({
@@ -5785,11 +5854,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return null;
     }
+    const stamp =
+      this.env.RUNTIME_HANDLE_ISSUER === 'uts'
+        ? this.ctx.storage.kv.get<{ connectionId: string; ordinal: number }>(
+            'runtime_proxy_connection'
+          )
+        : undefined;
     return {
       plane: 'control',
       allocationId,
       providerInstanceId: providerRef,
       connectionId,
+      ...(this.env.RUNTIME_HANDLE_ISSUER === 'uts'
+        ? { connectionOrdinal: stamp?.connectionId === connectionId ? stamp.ordinal : 0 }
+        : {}),
       wrapperInstanceId: wrapperId,
     };
   }
@@ -7473,6 +7551,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     }
     const connectionId = crypto.randomUUID();
+    if (this.env.RUNTIME_HANDLE_ISSUER === 'uts') {
+      const previous = this.ctx.storage.kv.get<{ ordinal: number }>('runtime_proxy_connection');
+      this.ctx.storage.kv.put('runtime_proxy_connection', {
+        connectionId,
+        ordinal: (previous?.ordinal ?? 0) + 1,
+      });
+    }
     this.releaseBoundSockets(ws, frame.allocationId);
     ws.serializeAttachment({
       credential,

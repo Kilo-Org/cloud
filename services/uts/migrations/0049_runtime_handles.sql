@@ -55,13 +55,16 @@ BEGIN
   SELECT * INTO held FROM uts.runtime_handles AS handle WHERE handle.sandbox_grant_id = authority.id;
   IF FOUND THEN
     IF held.expires_at <= request_time OR (
-      (held.binding - 'exp') #- '{fence,connectionId}'
-    ) IS DISTINCT FROM ((p_binding - 'exp') #- '{fence,connectionId}') THEN
+      (held.binding - 'exp') #- '{fence,connectionId}' #- '{fence,connectionOrdinal}'
+    ) IS DISTINCT FROM ((p_binding - 'exp') #- '{fence,connectionId}' #- '{fence,connectionOrdinal}') THEN
       RETURN;
     END IF;
     deadline := least(deadline, held.expires_at);
-    IF (held.binding -> 'fence') IS DISTINCT FROM (p_binding -> 'fence')
-      AND held.credential_hash IS DISTINCT FROM p_previous THEN
+    IF (held.binding -> 'fence') IS DISTINCT FROM (p_binding -> 'fence') AND (
+      held.binding #>> '{fence,connectionId}' = p_binding #>> '{fence,connectionId}'
+      OR coalesce((p_binding #>> '{fence,connectionOrdinal}')::bigint, -1)
+         <= coalesce((held.binding #>> '{fence,connectionOrdinal}')::bigint, -1)
+    ) THEN
       RETURN;
     END IF;
   END IF;

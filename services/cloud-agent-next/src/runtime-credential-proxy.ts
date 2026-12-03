@@ -76,6 +76,7 @@ const controlRuntimeProxyGrantV2Schema = runtimeProxyGrantBaseSchema.extend({
   plane: z.literal('control'),
   providerInstanceId: z.string().min(1),
   connectionId: z.string().min(1),
+  connectionOrdinal: z.number().int().nonnegative().optional(),
   wrapperInstanceId: z.string().min(1),
 });
 const legacyRuntimeProxyGrantV1Schema = runtimeProxyGrantBaseSchema
@@ -106,6 +107,7 @@ export type RuntimeProxyFence =
       allocationId: string;
       providerInstanceId: string;
       connectionId: string;
+      connectionOrdinal?: number;
       wrapperInstanceId: string;
     };
 type RuntimeProxyGrantInput =

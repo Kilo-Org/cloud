@@ -95,6 +95,7 @@ const fenceSchema = z
     allocationId: z.string().min(1),
     providerInstanceId: z.string().min(1),
     connectionId: z.string().min(1),
+    connectionOrdinal: z.number().int().nonnegative().optional(),
     wrapperInstanceId: z.string().min(1),
   })
   .strict();

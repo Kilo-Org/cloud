@@ -322,6 +322,7 @@ export async function handleDevRequest(
       request.headers.get('Kilo-Dev-Signing') === 'unavailable'
         ? async () => ({ status: 'unavailable' })
         : null;
+    const stsCallers = devStsCallers(env);
     return await handleRequest(request, env, ctx, {
       authorizationHandoff: signInPages => async (authorization, pending) =>
         new URL(authorization.url).searchParams.get('dev_handoff') === 'signin'
@@ -332,8 +333,18 @@ export async function handleDevRequest(
       recordingMailer,
       serviceTokens: developmentServiceTokens,
       botTokenCallers: developmentServiceTokens,
-      stsCallers: devStsCallers(env),
+      stsCallers,
       metadataFetcher: devMetadataFetcher(env) ?? ((url, init) => fetch(url, init)),
+      runtimeDelegationCallers: async (authorization, scope) => {
+        const bearer = authorization?.match(/^Bearer (\S+)$/)?.[1];
+        if (stsCallers === null || bearer === undefined) return { status: 'invalid' };
+        const checked = await stsCallers(bearer);
+        if (checked.status === 'unavailable')
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        if (checked.status !== 'verified' || checked.caller.scope !== scope)
+          return { status: 'invalid' };
+        return { status: 'verified', workload: checked.caller.workload };
+      },
       recordMintCompletion: recordFixtureMint(env, ctx),
     });
   }

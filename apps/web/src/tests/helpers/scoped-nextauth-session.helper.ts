@@ -6,7 +6,7 @@ import {
   readBrowserAuthority,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { publishLegacyBrowserSignIn } from './legacy-browser-publication.fixture';
+import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 
 export async function scopedNextAuthSessionCookie(
   user: User,

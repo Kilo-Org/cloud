@@ -31,12 +31,12 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   createBrowserBinding,
-  publishBrowserAuthority,
+  type publishBrowserAuthority,
   readBrowserAuthority,
   readBrowserContinuation,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { publishLegacyBrowserSignIn } from '@/tests/helpers/legacy-browser-publication.fixture';
+import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
   createFakeUts,
   generateKiloWebTestKey,

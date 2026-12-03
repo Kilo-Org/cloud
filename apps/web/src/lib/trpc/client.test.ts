@@ -122,6 +122,20 @@ describe('TRPCContext transport', () => {
     expect(url.searchParams.get('batch')).toBe('1');
   });
 
+  it('sends the request log project filter in the POST body', async () => {
+    const input = {
+      organizationId: crypto.randomUUID(),
+      projectId: 'Team/PrivateRepo_% ',
+    };
+    await client.organizations.requestLogs.list.query(input);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, options] = mockFetch.mock.calls[0];
+    expect(url).toBe('/api/trpc/organizations.requestLogs.list');
+    expect(options?.method).toBe('POST');
+    expect(JSON.parse(String(options?.body))).toEqual(input);
+  });
+
   it('keeps skipBatch queries separate from normal batched GET requests', async () => {
     await Promise.all([
       client.admin.gatewayConfig.getOrganizationFeatures.query(),

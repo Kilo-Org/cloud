@@ -25,6 +25,10 @@ import type {
   EnkryptGuardrailDirection,
 } from '@kilocode/db/schema-types';
 import {
+  ClassifierSubtaskTypeSchema,
+  ClassifierTaskTypeSchema,
+} from '@kilocode/auto-routing-contracts';
+import {
   CLASSIFICATION_SOURCE_CODES,
   CONTEXT_COMPLEXITY_CODES,
   EXECUTION_MODE_CODES,
@@ -56,8 +60,10 @@ import {
   ENKRYPT_USAGE_WINDOW_HOURS,
   REQUEST_LOGS_LIMIT,
   REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH,
+  REQUEST_LOGS_PROJECT_ID_MAX_LENGTH,
   REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
   REQUEST_LOGS_WINDOW_HOURS,
+  RequestLogAutoModelSchema,
   isRequestLogStartTimeInBounds,
   type EnkryptUsageOutcome,
 } from '@/lib/request-logs/filters';
@@ -85,6 +91,15 @@ const RequestLogsListInputSchema = OrganizationIdInputSchema.extend({
   startTime: StartTimeSchema.optional(),
   userId: z.string().min(1).max(256).optional(),
   modelPrefix: z.string().trim().max(REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH).optional(),
+  projectId: z
+    .string()
+    .min(1)
+    .max(REQUEST_LOGS_PROJECT_ID_MAX_LENGTH)
+    .refine(value => value.isWellFormed() && !value.includes('\0'))
+    .optional(),
+  autoModel: RequestLogAutoModelSchema.optional(),
+  taskType: ClassifierTaskTypeSchema.optional(),
+  subtask: ClassifierSubtaskTypeSchema.optional(),
 });
 
 const EnkryptUsageListInputSchema = OrganizationIdInputSchema.extend({
@@ -251,6 +266,7 @@ export const organizationRequestLogsRouter = createTRPCRouter({
         queryLabel: 'org_latest_requests',
         scope: 'org',
         period: `${REQUEST_LOGS_WINDOW_HOURS}h`,
+        omitErrorMessage: true,
       },
       tx =>
         tx
@@ -294,7 +310,25 @@ export const organizationRequestLogsRouter = createTRPCRouter({
               input.userId === undefined
                 ? undefined
                 : eq(microdollar_usage.kilo_user_id, input.userId),
-              input.modelPrefix ? microdollarUsageModelStartsWith(input.modelPrefix) : undefined
+              input.modelPrefix ? microdollarUsageModelStartsWith(input.modelPrefix) : undefined,
+              input.projectId === undefined
+                ? undefined
+                : eq(microdollar_usage.project_id, input.projectId),
+              input.autoModel === undefined
+                ? undefined
+                : eq(
+                    microdollar_usage_metadata.auto_model_id,
+                    tx
+                      .select({ id: auto_model.auto_model_id })
+                      .from(auto_model)
+                      .where(eq(auto_model.auto_model, input.autoModel))
+                  ),
+              input.taskType === undefined
+                ? undefined
+                : eq(microdollar_usage_metadata.task_type, TASK_TYPE_CODES[input.taskType]),
+              input.subtask === undefined
+                ? undefined
+                : eq(microdollar_usage_metadata.subtask_type, SUBTASK_TYPE_CODES[input.subtask])
             )
           )
           .orderBy(desc(microdollar_usage.created_at))

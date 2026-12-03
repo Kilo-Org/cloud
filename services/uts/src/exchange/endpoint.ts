@@ -8,6 +8,7 @@ import {
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
   UTS_EXCHANGE_POLICY,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
@@ -239,7 +240,7 @@ export async function handleTokenExchange(
     if (!parsed.success || parsed.data <= nowSeconds) {
       return oauthError('invalid_request', 400, 'session_deadline must be a future Unix timestamp');
     }
-    deadline = parsed.data;
+    deadline = Math.min(parsed.data, nowSeconds + UTS_RUNTIME_DELEGATION_MAX_SECONDS);
   }
   const verified = await verifySubject(
     subjectToken,

@@ -8,6 +8,7 @@ import {
   UTS_RUNTIME_DELEGATION_ACTOR,
   RuntimeDelegationSlowDownSchema,
   UTS_RUNTIME_DELEGATION_LIMITS,
+  UTS_RUNTIME_DELEGATION_MAX_SECONDS,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -101,7 +102,8 @@ async function exchange(
   orgId?: string,
   subjectKid = kid,
   bundle = cachedBundle,
-  enabled = true
+  enabled = true,
+  overrides: { sessionDeadline?: number; grantExpiresIn?: string } = {}
 ) {
   const accountId = await insertAccount(owner);
   const sessionId = await insertDeviceSession(owner, accountId, 'desktop');
@@ -111,8 +113,17 @@ async function exchange(
        id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
        allowed_scopes, org_id, idle_expires_at, expires_at
      ) VALUES ($1, $2, $3, 'kilo-extension', 'desktop', $4, $5, $6, $7,
-       now() + interval '1 day', now() + interval '2 days')`,
-    [grantId, accountId, sessionId, randomHash(), randomHash(), [scope], orgId ?? null]
+       least(now() + interval '1 day', now() + $8::interval), now() + $8::interval)`,
+    [
+      grantId,
+      accountId,
+      sessionId,
+      randomHash(),
+      randomHash(),
+      [scope],
+      orgId ?? null,
+      overrides.grantExpiresIn ?? '2 days',
+    ]
   );
   const subject = await new SignJWT({
     iss: config.endpoints.issuer,
@@ -144,7 +155,7 @@ async function exchange(
         subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
         resource,
         scope: KILO_GATEWAY_INFERENCE_SCOPE,
-        session_deadline: String(deadline),
+        session_deadline: String(overrides.sessionDeadline ?? deadline),
       })
     ),
     {
@@ -472,5 +483,103 @@ describe('Cloud Agent runtime delegation', () => {
     expect(spied.revoke).toHaveBeenCalledTimes(1);
     const gone = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE id = $1', [id]);
     expect(gone.rowCount).toBe(0);
+  });
+
+  describe('stored deadline', () => {
+    const storedDeadline = async (accountId: string) =>
+      (
+        await owner.query<{ deadline: Date }>(
+          'SELECT deadline FROM uts.runtime_delegations WHERE account_id = $1',
+          [accountId]
+        )
+      ).rows.map(row => row.deadline.getTime() / 1000);
+
+    it('caps a far-future session_deadline at 24 hours', async () => {
+      const far = await exchange(subjectScope, undefined, kid, cachedBundle, true, {
+        sessionDeadline: now + 30 * 24 * 60 * 60,
+      });
+      expect(far.response.status).toBe(200);
+      expect(await storedDeadline(far.accountId)).toEqual([
+        now + UTS_RUNTIME_DELEGATION_MAX_SECONDS,
+      ]);
+    });
+
+    it('caps a far-future session_deadline at the live refresh grant expiry', async () => {
+      const bound = await exchange(subjectScope, undefined, kid, cachedBundle, true, {
+        sessionDeadline: now + 30 * 24 * 60 * 60,
+        grantExpiresIn: '1 hour',
+      });
+      expect(bound.response.status).toBe(200);
+      const expiry = await owner.query<{ expires_at: Date }>(
+        'SELECT expires_at FROM uts.refresh_grants WHERE id = $1',
+        [bound.grantId]
+      );
+      expect(await storedDeadline(bound.accountId)).toEqual([
+        expiry.rows[0].expires_at.getTime() / 1000,
+      ]);
+    });
+
+    it.each([
+      ['ends before the first token would', "now() + interval '5 seconds'", 'active', 'active'],
+      ['has expired', "now() - interval '1 second'", 'active', 'active'],
+      ['was revoked', "now() + interval '1 hour'", 'revoked', 'active'],
+      ['has a revoked device session', "now() + interval '1 hour'", 'active', 'revoked'],
+    ])('refuses a refresh grant that %s', async (_case, expiresAt, grantStatus, sessionStatus) => {
+      const accountId = await insertAccount(owner);
+      const sessionId = await insertDeviceSession(owner, accountId, 'desktop');
+      if (sessionStatus === 'revoked') {
+        await owner.query(
+          `UPDATE uts.device_sessions SET status = 'revoked', revoked_at = now(),
+             revoke_reason = 'user_revoke' WHERE id = $1`,
+          [sessionId]
+        );
+      }
+      const grantId = randomUUID();
+      await owner.query(
+        `INSERT INTO uts.refresh_grants (
+           id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+           allowed_scopes, created_at, last_used_at, idle_expires_at, expires_at, status,
+           revoked_at, revoke_reason
+         ) VALUES ($1, $2, $3, 'kilo-extension', 'desktop', $4, $5, $6,
+           now() - interval '1 hour', now() - interval '1 hour', ${expiresAt}, ${expiresAt},
+           $7::uts.grant_status,
+           CASE WHEN $7 = 'revoked' THEN now() END,
+           CASE WHEN $7 = 'revoked' THEN 'user_revoke'::uts.revoke_reason END)`,
+        [grantId, accountId, sessionId, randomHash(), randomHash(), [subjectScope], grantStatus]
+      );
+      const proof = await pepper(randomUUID());
+      if (proof === null) throw new Error('missing test pepper');
+      expect(
+        await store.create({
+          environment,
+          clientKind: 'first_party',
+          accountId,
+          clientId: 'kilo-extension',
+          grantId,
+          orgId: null,
+          subjectScope,
+          subjectIssuedAt: new Date(),
+          subjectTokenId: randomUUID(),
+          subjectKid: kid,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          actor,
+          lifetimeSeconds: 60,
+          id: randomUUID(),
+          deadline: new Date((now + 3600) * 1000),
+          pepper: proof,
+        })
+      ).toEqual({ outcome: 'invalid_grant' });
+      expect(await storedDeadline(accountId)).toEqual([]);
+    });
+
+    it('refuses a past session_deadline before any SQL', async () => {
+      const past = await exchange(subjectScope, undefined, kid, cachedBundle, true, {
+        sessionDeadline: now - 1,
+      });
+      expect(past.response.status).toBe(400);
+      expect(await past.response.json()).toMatchObject({ error: 'invalid_request' });
+      expect(past.grantCalls).toBe(0);
+      expect(await storedDeadline(past.accountId)).toEqual([]);
+    });
   });
 });

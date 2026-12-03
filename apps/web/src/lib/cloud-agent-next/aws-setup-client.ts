@@ -1,7 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { AWS_SETUP_ERRORS, type AwsSetupErrorCode } from '@kilocode/worker-utils/aws-onboarding';
@@ -15,13 +15,16 @@ function knownError(code: string): code is AwsSetupErrorCode {
 export async function awsSetupRequest<T>(input: AwsSetupRequest, schema: z.ZodType<T>): Promise<T> {
   try {
     const base = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
-    if (!base || !INTERNAL_API_SECRET) throw new Error('AWS setup service unavailable');
+    if (!base) throw new Error('AWS setup service unavailable');
+    const secret = await readInternalApiSecret();
+    if (!secret) throw new Error('AWS setup service unavailable');
     const response = await fetch(`${base}/internal/byoc/aws/setup`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-internal-api-key': INTERNAL_API_SECRET },
+      headers: { 'Content-Type': 'application/json', 'x-internal-api-key': secret },
       body: JSON.stringify(input),
       signal: AbortSignal.timeout(55_000),
       cache: 'no-store',
+      redirect: 'manual',
     });
     if (!response.body) throw new Error('AWS setup response is empty');
     const result = await readBoundedStream(response.body, 128 * 1024);

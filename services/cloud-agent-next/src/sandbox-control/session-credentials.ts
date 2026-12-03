@@ -40,6 +40,7 @@ import {
   runtimeCredentialProxyFacadeBaseUrl,
 } from '../runtime-credential-proxy.js';
 import { CONTROL_RUNTIME_RESERVED_ENV_VARS } from '../shared/runtime-environment.js';
+import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../shared/credential-upgrade.js';
 import type { GitHubReviewTarget } from '../shared/github-review-target.js';
 import {
@@ -1070,6 +1071,7 @@ export const ISSUED_CREDENTIAL_ENV_KEYS = [
   'KILO_BITBUCKET_REPOSITORY_SLUG',
   'KILO_BITBUCKET_WORKSPACE_UUID',
   'KILO_BITBUCKET_REPOSITORY_UUID',
+  BITBUCKET_REVIEW_TARGET_ENV,
   ...CONTROL_RUNTIME_RESERVED_ENV_VARS,
 ] as const;
 
@@ -1156,6 +1158,7 @@ function preparedPayload(input: {
   env.KILOCODE_TOKEN = kiloToken;
   const networkEnv = networkSecretEnvironment(grant.networkSecrets);
   Object.assign(env, networkEnv);
+  delete env[BITBUCKET_REVIEW_TARGET_ENV];
   if (grant.scm?.purpose === 'github' && scmToken) {
     if (input.source.createdOnPlatform === 'code-review') {
       env.GH_TOKEN = scmToken;
@@ -1186,6 +1189,13 @@ function preparedPayload(input: {
     env.KILO_BITBUCKET_REPOSITORY_SLUG = canonical.repositorySlug;
     env.KILO_BITBUCKET_WORKSPACE_UUID = `{${repository.workspaceUuid}}`;
     env.KILO_BITBUCKET_REPOSITORY_UUID = `{${repository.repositoryUuid}}`;
+    if (
+      input.source.createdOnPlatform === 'code-review' &&
+      reviewRepository?.type === 'bitbucket' &&
+      reviewRepository.reviewTarget
+    ) {
+      env[BITBUCKET_REVIEW_TARGET_ENV] = JSON.stringify(reviewRepository.reviewTarget);
+    }
   }
   return {
     ...payloadWithoutGit,
@@ -1623,6 +1633,7 @@ function credentialRepositoryFromMetadata(
         ...(repository.bitbucketIntegrationId
           ? { bitbucketIntegrationId: repository.bitbucketIntegrationId }
           : {}),
+        ...(repository.reviewTarget ? { reviewTarget: repository.reviewTarget } : {}),
       };
     case 'git':
       return {

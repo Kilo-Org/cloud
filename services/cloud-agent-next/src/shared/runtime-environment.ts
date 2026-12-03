@@ -1,4 +1,5 @@
 import { GIT_CREDENTIAL_HELPER } from './runtime-distribution';
+import { BITBUCKET_REVIEW_TARGET_ENV } from './bitbucket-review-target';
 
 export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';
@@ -95,6 +96,7 @@ export const SESSION_RESERVED_ENV_VARS = [
   'SESSION_ID',
   'SESSION_HOME',
   PNPM_STORE_ENV_VAR,
+  BITBUCKET_REVIEW_TARGET_ENV,
 ] as const;
 
 /**

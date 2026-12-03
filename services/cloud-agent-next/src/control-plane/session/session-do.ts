@@ -834,10 +834,14 @@ function repositoryFingerprint(repository: SessionMetadata['repository']): strin
       return `github:${repository.repo}:${repository.githubIntegrationId ?? ''}:${
         repository.githubAccessPurpose ?? 'workflow'
       }:${repository.allowUserAuthorization === true ? 'user' : 'installation'}`;
-    case 'bitbucket':
-      return `bitbucket:${repository.workspaceUuid}:${repository.repositoryUuid}:${
+    case 'bitbucket': {
+      const identity = `bitbucket:${repository.workspaceUuid}:${repository.repositoryUuid}:${
         repository.bitbucketIntegrationId ?? ''
       }`;
+      return repository.reviewTarget
+        ? `${identity}:${repository.reviewTarget.pullRequestId}:${repository.reviewTarget.expectedHeadSha}`
+        : identity;
+    }
     case 'gitlab':
     case 'git':
       return `${repository.type}:${normalizeGitUrl(repository.url)}`;

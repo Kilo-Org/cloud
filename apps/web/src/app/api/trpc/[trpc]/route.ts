@@ -117,11 +117,14 @@ const handler = async (req: Request): Promise<Response> => {
     },
     // Context refusals set their own status and headers; any other error caused by an unchecked
     // browser session keeps its Retry-After.
-    responseMeta: ({ errors }) =>
+    responseMeta: ({ errors, info }) =>
       contextRefusalMeta(contextFailures.at(-1)?.error ?? null) ?? {
         headers: {
           ...sessionCheckResponseHeaders(errors),
           ...sessionIngestResponseHeaders(errors),
+          ...(info?.calls.some(call => call.path === 'factory.uiAccess') && {
+            'cache-control': 'private, no-store',
+          }),
         },
       },
     allowMethodOverride: true,

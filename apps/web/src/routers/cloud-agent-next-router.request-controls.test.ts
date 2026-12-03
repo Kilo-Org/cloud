@@ -80,6 +80,8 @@ jest.mock('@/lib/cloud-agent-next/preview-worktree-access', () => ({
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 
 const PREVIEW_FLAG = 'CLOUD_AGENT_PREVIEW_OPTIONS_TOKEN_ISSUER';
+const WORKER_URL_VAR = 'NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL';
+const originalWorkerUrl = process.env[WORKER_URL_VAR];
 const STACKED_FLAG = 'CLOUD_AGENT_STACKED_WORKSPACE_READ_TOKEN_ISSUER';
 const originalPreviewFlag = process.env[PREVIEW_FLAG];
 const originalStackedFlag = process.env[STACKED_FLAG];
@@ -88,6 +90,17 @@ const user = { id: 'request-controls-owner', is_admin: false } as User;
 const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';
 const worktreeId = 'worktree_22222222-2222-4222-8222-222222222222';
 const hostTemplate = 'p{port}-11111111111141118111111111111111.preview.test';
+const stackedSource = {
+  worktreeId,
+  repository: 'acme/widgets',
+  gitUrl: 'https://github.com/acme/widgets',
+  platform: 'github' as const,
+  branch: 'feature/stack',
+  prNumber: null,
+  basePushed: false,
+  githubIntegrationId: null,
+  providerInput: { githubRepo: 'acme/widgets', githubIntegrationId: null },
+};
 
 type CallerContext = {
   user: User;
@@ -141,13 +154,16 @@ beforeEach(() => {
     userId: user.id,
     branchName: 'feature/stack',
   });
+  process.env[WORKER_URL_VAR] = 'wss://worker.test';
   mockResolveStackedWorkspaceSource.mockImplementation(async params => {
     await params.client.getSession('workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
-    return { source: { branch: 'feature/stack' } } as never;
+    return { source: stackedSource } as never;
   });
 });
 
 afterEach(() => {
+  if (originalWorkerUrl === undefined) delete process.env[WORKER_URL_VAR];
+  else process.env[WORKER_URL_VAR] = originalWorkerUrl;
   if (originalPreviewFlag === undefined) delete process.env[PREVIEW_FLAG];
   else process.env[PREVIEW_FLAG] = originalPreviewFlag;
   if (originalStackedFlag === undefined) delete process.env[STACKED_FLAG];
@@ -247,7 +263,7 @@ describe('cloudAgentNextRouter.getStackedWorkspaceSource request controls', () =
 
   it('passes the scoped reader as the session source and never mints a legacy token', async () => {
     const result = await createCaller(scopedContext()).getStackedWorkspaceSource({ worktreeId });
-    expect(result).toEqual({ branch: 'feature/stack' });
+    expect(result).toEqual(stackedSource);
     expect(mockReadPersonalUtsStackedWorkspaceSource).toHaveBeenCalledTimes(1);
     expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
   });

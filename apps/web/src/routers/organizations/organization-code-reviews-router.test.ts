@@ -1330,7 +1330,7 @@ describe.each(['false', 'true'])(
   }
 );
 
-describe('organization review agent router: target branch exclusions', () => {
+describe('organization review agent router: source branch exclusions', () => {
   afterAll(async () => {
     for (const organizationId of createdOrganizationIds) {
       await db

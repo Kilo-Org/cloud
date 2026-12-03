@@ -117,7 +117,6 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
   const method = route === 'read' || route === 'instances' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
-    if (route === 'dev-cli' && c.env.WORKER_ENV !== 'development') return next();
     if (route === 'renameNotify') {
       if (renameArm(c.env) !== 'ready' || c.req.raw.method !== method) return next();
       // In a mixed receiver only a UTS-family bearer is claimed here; the grandfathered

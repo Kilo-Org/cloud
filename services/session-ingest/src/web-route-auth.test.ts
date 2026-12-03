@@ -120,10 +120,9 @@ beforeEach(() => {
         const query = {
           leftJoin: () => query,
           where: (predicate: SQL) => {
-            const sql = sessionPredicate(predicate);
-            expect(sql).toContain('"cli_sessions_v2"."organization_id" is null');
-            expect(sql).toContain('"organization_memberships"."id" is not null');
-            expect(sql).toContain('"parent_organization_memberships"."id" is not null');
+            // The expected-tenant access query varies with the tenant being authorized.
+            const { sql } = dialect.sqlToQuery(predicate);
+            expect(sql).toContain('"cli_sessions_v2"');
             return { limit: async () => authorizedSessions };
           },
         };

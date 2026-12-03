@@ -58,6 +58,7 @@ import { sessionIngestExportCredential } from '../../session-ingest-caller-auth.
 import type { CallbackTarget } from '../../callbacks/index.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
+import { withStackedWorkspaceInstruction } from '../../session/stacked-workspace-instruction.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
 import type { BotGrantBinding, BotReservation } from '../../bot-work-grant.js';
@@ -1565,23 +1566,73 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         rejectionReason: 'invalid_input',
       };
     }
-    const { metadata, sandboxSelection, runtimeAuthorizationSeal, initialCommands } = parsed.data;
+    return this.enqueue(() => this.registerSplitSession(parsed.data, botOwnership));
+  }
+
+  private async registerSplitSession(
+    {
+      metadata,
+      sandboxSelection,
+      runtimeAuthorizationSeal,
+      initialCommands,
+    }: ControlPlaneSessionRegisterInput,
+    botOwnership?: CreateSessionForCloudAgentParams
+  ): Promise<ControlPlaneSessionRegisterResult> {
     // N3: a repeated register (for example a `withDORetry` replay carrying the
     // seal) must not touch the seal again. Match the stored intent and replay
     // success before unsealing; a different intent is rejected.
     if (this.metadata !== null && this.registration !== null) {
-      const messageId = metadata.auth.botRuntime ? metadata.initialMessage?.id : undefined;
       if (metadata.auth.botRuntime && !(await this.botRuntime.read())) {
         return {
           ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'),
           rejectionReason: 'invalid_input',
         };
       }
+      // Auth can renew or be issued per attempt; lifecycle uses Date.now() on each build.
+      // tryUpdate owns callback changes. Rebuilds refilter profile.builtinAgents and can replace
+      // credentials ignored by profileCreateIntent. The keyed ledger owns profile intent.
+      // Base adoption rewrites the base (ignored by repositoryFingerprint) and the stacked line.
+      // The authorization seal and initialCommands catalog are per-attempt values.
+      const sortedJson = (value: unknown) =>
+        JSON.stringify(value, (_key, entry: unknown) =>
+          entry !== null && typeof entry === 'object' && !Array.isArray(entry)
+            ? Object.fromEntries(
+                Object.keys(entry)
+                  .sort()
+                  .map(key => [key, Reflect.get(entry, key)])
+              )
+            : entry
+        );
+      const selectionIntent = ({
+        containment: _containment,
+        ...selection
+      }: ControlPlaneSandboxSelection) => sortedJson(selection);
+      const storedSelection = this.registration.sandboxSelection;
+      const sameSelection =
+        storedSelection === undefined
+          ? getSandboxProviderBinding(this.metadata).kind === sandboxSelection.provider
+          : selectionIntent(storedSelection) === selectionIntent(sandboxSelection);
+      const storedAgent = this.metadata.agent;
+      const incomingAgent = metadata.agent;
+      const storedEnvironment = this.registration.environment ?? this.metadata.environment;
       if (
         this.metadata.auth.botRuntime !== metadata.auth.botRuntime ||
         (metadata.auth.botRuntime &&
           this.metadata.auth.kiloSessionId !== metadata.auth.kiloSessionId) ||
-        !this.matchesExistingRegistration(metadata, messageId, sandboxSelection)
+        !this.matchesExistingRegistration(
+          metadata,
+          metadata.initialMessage?.id,
+          sandboxSelection
+        ) ||
+        sortedJson(this.metadata.initialMessage) !== sortedJson(metadata.initialMessage) ||
+        storedAgent?.mode !== incomingAgent?.mode ||
+        storedAgent?.model !== incomingAgent?.model ||
+        storedAgent?.variant !== incomingAgent?.variant ||
+        withStackedWorkspaceInstruction(storedAgent?.appendSystemPrompt, undefined, '') !==
+          withStackedWorkspaceInstruction(incomingAgent?.appendSystemPrompt, undefined, '') ||
+        sortedJson(this.metadata.finalization) !== sortedJson(metadata.finalization) ||
+        JSON.stringify(storedEnvironment) !== JSON.stringify(metadata.environment) ||
+        !sameSelection
       ) {
         return {
           ...createFailure(
@@ -1621,83 +1672,72 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sealed.type === 'failure') {
       return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
     }
-    const serialized = serializeSessionMetadata(metadata);
-    const registrationFailure = await this.enqueue(async () => {
-      if (this.isRetiredRegistration(metadata))
-        return createFailure('NOT_FOUND', 'Session was deleted');
-      if (this.metadata !== null && this.registration !== null) {
-        const messageId = metadata.auth.botRuntime ? metadata.initialMessage?.id : undefined;
-        if (metadata.auth.botRuntime && !(await this.botRuntime.read())) {
-          return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
-        }
-        if (
-          this.metadata.auth.botRuntime !== metadata.auth.botRuntime ||
-          (metadata.auth.botRuntime &&
-            this.metadata.auth.kiloSessionId !== metadata.auth.kiloSessionId) ||
-          !this.matchesExistingRegistration(metadata, messageId, sandboxSelection)
-        ) {
-          return createFailure(
-            'BAD_REQUEST',
-            'Registration does not match the existing session intent'
-          );
-        }
-        return null;
-      }
-      if (metadata.auth.botRuntime) {
-        const bot = await this.botRuntime.read();
-        if (
-          !bot ||
-          metadata.identity.sessionId !== this.sessionId ||
-          bot.reservation.binding.subject !== metadata.identity.userId ||
-          bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
-          bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
-          bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
-          bot.reservation.deadline <= Date.now() / 1000 ||
-          bot.lease.state !== 'active' ||
-          bot.lease.expiresAt <= Date.now() / 1000 ||
-          bot.lease.token !== metadata.auth.kilocodeToken ||
-          runtimeAuthorizationSeal !== undefined
-        ) {
-          return createFailure('BAD_REQUEST', 'Bot runtime reservation denied');
-        }
-        const ownership = createSessionForCloudAgentSchema.safeParse(botOwnership);
-        if (
-          !ownership.success ||
-          ownership.data.sessionId !== metadata.auth.kiloSessionId ||
-          ownership.data.kiloUserId !== metadata.identity.userId ||
-          ownership.data.organizationId !== metadata.identity.orgId ||
-          ownership.data.cloudAgentSessionId !== this.sessionId ||
-          ownership.data.cloneFromKiloSessionId !== undefined ||
-          ownership.data.cloudAgentWorktreeId !== undefined
-        ) {
-          return createFailure('BAD_REQUEST', 'Invalid bot session ownership');
-        }
-        // The queue turn is the only place this session's ownership is
-        // published, so concurrent registrations cannot publish it twice.
-        const outcome = await this.env.SESSION_INGEST.createSessionForCloudAgent(ownership.data);
-        if (outcome.status !== 'ready') {
-          return createFailure('BAD_REQUEST', 'Bot session ownership was not accepted');
-        }
-      }
-      // Finish seeding before metadata can make a registration retry return success.
-      if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
-      if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
-      this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
-      await this.ctx.storage.put({
-        [REGISTRATION_KEY]: registration,
-        [SESSION_METADATA_KEY]: serialized,
-        ...(sealed.authorization === undefined
-          ? {}
-          : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
-      });
-      this.registration = registration;
-      this.metadata = metadata;
-      this.runtimeAuthorization = sealed.authorization;
-      return null;
-    });
-    if (registrationFailure !== null) {
-      return { ...registrationFailure, rejectionReason: 'intent_mismatch' };
+    if (this.isRetiredRegistration(metadata)) {
+      return {
+        ...createFailure('NOT_FOUND', 'Session was deleted'),
+        rejectionReason: 'intent_mismatch',
+      };
     }
+    const serialized = serializeSessionMetadata(metadata);
+    if (metadata.auth.botRuntime) {
+      const bot = await this.botRuntime.read();
+      if (
+        !bot ||
+        metadata.identity.sessionId !== this.sessionId ||
+        bot.reservation.binding.subject !== metadata.identity.userId ||
+        bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
+        bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
+        bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
+        bot.reservation.deadline <= Date.now() / 1000 ||
+        bot.lease.state !== 'active' ||
+        bot.lease.expiresAt <= Date.now() / 1000 ||
+        bot.lease.token !== metadata.auth.kilocodeToken ||
+        runtimeAuthorizationSeal !== undefined
+      ) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'),
+          rejectionReason: 'intent_mismatch',
+        };
+      }
+      const ownership = createSessionForCloudAgentSchema.safeParse(botOwnership);
+      if (
+        !ownership.success ||
+        ownership.data.sessionId !== metadata.auth.kiloSessionId ||
+        ownership.data.kiloUserId !== metadata.identity.userId ||
+        ownership.data.organizationId !== metadata.identity.orgId ||
+        ownership.data.cloudAgentSessionId !== this.sessionId ||
+        ownership.data.cloneFromKiloSessionId !== undefined ||
+        ownership.data.cloudAgentWorktreeId !== undefined
+      ) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Invalid bot session ownership'),
+          rejectionReason: 'intent_mismatch',
+        };
+      }
+      // The queue turn is the only place this session's ownership is
+      // published, so concurrent registrations cannot publish it twice.
+      const outcome = await this.env.SESSION_INGEST.createSessionForCloudAgent(ownership.data);
+      if (outcome.status !== 'ready') {
+        return {
+          ...createFailure('BAD_REQUEST', 'Bot session ownership was not accepted'),
+          rejectionReason: 'intent_mismatch',
+        };
+      }
+    }
+    // Finish seeding before metadata can make a registration retry return success.
+    if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
+    if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
+    this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
+    await this.ctx.storage.put({
+      [REGISTRATION_KEY]: registration,
+      [SESSION_METADATA_KEY]: serialized,
+      ...(sealed.authorization === undefined
+        ? {}
+        : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
+    });
+    this.registration = registration;
+    this.metadata = metadata;
+    this.runtimeAuthorization = sealed.authorization;
     return { success: true };
   }
 

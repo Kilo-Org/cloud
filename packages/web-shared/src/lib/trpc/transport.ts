@@ -138,6 +138,10 @@ export const TrpcErrorDataSchema = z
     billingFailure: customerBillingFailureSchema.optional(),
     bearerRefusal: z.object({ error: z.string(), scope: z.string().optional() }).optional(),
     supportAccessReason: z.string().optional(),
+    retryable: z.boolean().optional(),
+    clientError: z
+      .object({ code: z.string(), message: z.string(), retryable: z.boolean() })
+      .optional(),
   })
   .passthrough();
 
@@ -185,7 +189,10 @@ export type KiloTrpcErrorShape = Omit<TRPCDefaultErrorShape, 'data'> & {
   data: KiloTrpcErrorData;
 };
 
-export const trpcErrorFormatter = (({ shape, error }) => {
+export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape> = ({
+  shape,
+  error,
+}) => {
   // Cloud Agent's worker tRPC error is rethrown with a structured cause. Parse
   // it through the SDK contract before exposing it at the browser boundary.
   const billingFailure = parseCustomerBillingFailure({ data: error.cause });
@@ -225,7 +232,7 @@ export const trpcErrorFormatter = (({ shape, error }) => {
         : {}),
     },
   };
-}) satisfies TRPCErrorFormatter<unknown, KiloTrpcErrorShape>;
+};
 
 function readSupportAccessReason(cause: unknown): string | undefined {
   if (cause === null || typeof cause !== 'object') return undefined;

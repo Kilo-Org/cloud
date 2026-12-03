@@ -29,6 +29,8 @@ import {
   workspaceSessionIdForMetadata,
   type WorkspaceAuthoritySeed,
 } from '../../cloud-agent-authority.js';
+import { acceptSidebarParent, replaySidebarParent } from '../../workspace-uts-grants.js';
+import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { getWorkspaceStub } from '../workspace/workspace-stub.js';
 import { sessionCallbackContext } from './callback-context.js';
 import {
@@ -1364,6 +1366,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
+  async assertRegisteredSidebarParent(admission: string): Promise<void> {
+    await this.initialized;
+    await replaySidebarParent(
+      this.env,
+      this.ctx,
+      admission,
+      this.runtimeAuthorization,
+      await this.ctx.storage.get('uts_sidebar_parent')
+    );
+  }
+
   /**
    * Worker-facing create RPC (spec §5, plan B4). Stores grouped metadata and the
    * registration derived from it (the Worker selected the sandbox), then admits
@@ -1372,7 +1385,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * is rejected. Worktree siblings use `registerSessionFromMetadata`.
    */
   async createSessionWithInitialAdmission(
-    input: ControlPlaneSessionCreateInput
+    input: ControlPlaneSessionCreateInput,
+    sidebarAdmission?: string
   ): Promise<ControlPlaneSessionCreateResult> {
     await this.initialized;
     const parsed = controlPlaneSessionCreateInputSchema.safeParse(input);
@@ -1385,6 +1399,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           'BAD_REQUEST',
           'Registration does not match the existing session intent'
         );
+      }
+      if (sidebarAdmission !== undefined) {
+        await this.assertRegisteredSidebarParent(sidebarAdmission);
       }
       const sent = await this.send(message);
       // A replay carries the stored initial message id, so the queued bound
@@ -1424,11 +1441,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, validated.data);
     if (sealed.type === 'failure') return sealed.failure;
+    const sidebarParent = await acceptSidebarParent(
+      this.env, this.ctx, sidebarAdmission, validated.data, sealed.authorization
+    );
 
     await this.enqueue(async () => {
       if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
+      if (sidebarParent !== undefined) await this.ctx.storage.put('uts_sidebar_parent', sidebarParent);
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
       this.metadata = validated.data;
       if (sealed.authorization !== undefined) {
@@ -1453,7 +1474,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * metadata so no caller has to. No message is admitted.
    */
   async registerSessionFromMetadata(
-    input: ControlPlaneSessionRegisterInput
+    input: ControlPlaneSessionRegisterInput,
+    sidebarAdmission?: string
   ): Promise<ControlPlaneSessionRegisterResult> {
     await this.initialized;
     const parsed = controlPlaneSessionRegisterInputSchema.safeParse(input);
@@ -1476,6 +1498,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           ),
           rejectionReason: 'intent_mismatch',
         };
+      }
+      if (sidebarAdmission !== undefined) {
+        await this.assertRegisteredSidebarParent(sidebarAdmission);
       }
       return { success: true };
     }
@@ -1507,12 +1532,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sealed.type === 'failure') {
       return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
     }
+    const sidebarParent = await acceptSidebarParent(
+      this.env, this.ctx, sidebarAdmission, metadata, sealed.authorization
+    );
     await this.enqueue(async () => {
       // Finish seeding before metadata can make a registration retry return success.
       if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
       if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
+      if (sidebarParent !== undefined) await this.ctx.storage.put('uts_sidebar_parent', sidebarParent);
       await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(metadata));
       this.metadata = metadata;
       if (sealed.authorization !== undefined) {
@@ -1562,6 +1591,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const authorization = await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY);
     if (authorization === undefined) return null;
+    const sidebarParent = WorkspaceParentBindingSchema.safeParse(
+      await this.ctx.storage.get('uts_sidebar_parent')
+    );
     const children = this.db
       .select({
         cloudAgentSessionId: cloudAgentChildSessions.child_session_id,
@@ -1575,6 +1607,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return {
       metadata,
       authorization,
+      ...(sidebarParent.success ? { sidebarParent: sidebarParent.data } : {}),
       children: children.map(row => ({
         cloudAgentSessionId: row.cloudAgentSessionId,
         ...(row.initialMessageId === null ? {} : { initialMessageId: row.initialMessageId }),

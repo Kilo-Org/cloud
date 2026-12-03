@@ -33,13 +33,13 @@ BEGIN
     source_deadline := uts.check_worktree_browser_source(
       owner_id, p_browser_session_id, org_id, p_subject_issued_at, p_subject_kid);
     IF source_deadline IS NULL OR cutoff <= clock_timestamp()
-      OR cutoff > least(source_deadline, now() + interval '24 hours') THEN RETURN; END IF;
+      OR cutoff > now() + interval '24 hours' THEN RETURN; END IF;
     INSERT INTO uts.workspace_sidebar_grants (
       id, authorization_id, account_id, browser_session_id, org_id,
       subject_issued_at, subject_kid, parent_binding, expires_at
     ) VALUES (
       grant_id, (p_parent->>'authorizationId')::uuid, owner_id, p_browser_session_id, org_id,
-      p_subject_issued_at, p_subject_kid, p_parent, cutoff
+      p_subject_issued_at, p_subject_kid, p_parent, least(cutoff, date_trunc('second', source_deadline))
     ) ON CONFLICT DO NOTHING;
   END IF;
 

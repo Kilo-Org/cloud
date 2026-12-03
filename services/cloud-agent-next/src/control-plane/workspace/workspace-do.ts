@@ -19,6 +19,11 @@ import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import {
+  SIDEBAR_GRANT_PATH,
+  SidebarGrantProofSchema,
+  SidebarOperationSchema,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import {
@@ -49,6 +54,7 @@ import {
 import { sessionIdFromDoName } from '../../session-identity.js';
 import type { Env } from '../../types.js';
 import { withDORetry } from '../../utils/do-retry.js';
+import { callWorkspaceUtsGrant } from '../../workspace-uts-grants.js';
 
 const RECORD_KEY = 'authority';
 const DELETED_KEY = 'deleted';
@@ -188,6 +194,36 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   /** Checks a presented authority against the stored grant and the live owner and organization. */
   async assertAuthority(authority: unknown): Promise<void> {
     await this.liveAuthority(authority, checkRuntimeAuthorization);
+  }
+
+  async authorizeSidebar(input: {
+    authority: CloudAgentAuthority;
+    operation: unknown;
+    proof?: string;
+  }): Promise<{ proof: string } | { verified: true }> {
+    if (this.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true') throw denied();
+    const { record } = await this.liveAuthority(input.authority, checkRuntimeAuthorization);
+    const parent = record.sidebarParent;
+    if (parent === undefined) throw denied();
+    const operation = SidebarOperationSchema.parse(input.operation);
+    if (operation.type === 'move') {
+      const child = await this.readChildMetadata(input.authority, operation.childSessionId);
+      if (operation.childSessionId === record.workspaceSessionId || child?.workspace?.worktreeId !== operation.worktreeId) {
+        throw denied();
+      }
+    }
+    const response = await callWorkspaceUtsGrant(
+      this.env,
+      this.ctx,
+      SIDEBAR_GRANT_PATH,
+      input.proof === undefined
+        ? { action: 'derive', parent, operation }
+        : { action: 'verify', parent, operation, proof: input.proof }
+    );
+    assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
+    return input.proof === undefined
+      ? { proof: SidebarGrantProofSchema.parse(await response.json()).token }
+      : { verified: true };
   }
 
   /** Authority check for a launch, plus the workspace policy the child inherits. */
@@ -351,7 +387,11 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (unavailable === 'stored_authorization_revoked') return { status: 'denied' };
     if (unavailable === undefined) return { status: 'not-needed' };
     if (current.authorization.id !== input.expectedAuthorizationId) return { status: 'retry' };
-    const next = WorkspaceAuthorityRecordSchema.parse({ ...current, authorization: fresh });
+    const next = WorkspaceAuthorityRecordSchema.parse({
+      ...current,
+      authorization: fresh,
+      sidebarParent: undefined,
+    });
     await this.ctx.storage.put(RECORD_KEY, next);
     logger
       .withFields({ workspaceSessionId: current.workspaceSessionId })

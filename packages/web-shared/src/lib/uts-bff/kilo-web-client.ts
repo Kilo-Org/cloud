@@ -114,6 +114,12 @@ type AccountTokenTarget =
     }
   /** One tenant's allocation offers; the grant names that organization and only that one. */
   | { scope: 'cloud-agent-next:allocation-offers.read'; org: string }
+  | {
+      scope:
+        | 'cloud-agent-next:worktrees.chat.create'
+        | 'cloud-agent-next:workspaces.parent.register';
+      org?: string;
+    }
   | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
 
 export type KiloWebClient = {
@@ -413,6 +419,8 @@ export function createKiloWebClient(config: {
           case 'cloud-agent-next:pending-interactions.read':
           case 'cloud-agent-next:allocation-offers.read':
           case 'cloud-agent-next:worktrees.delete-sole-session':
+          case 'cloud-agent-next:worktrees.chat.create':
+          case 'cloud-agent-next:workspaces.parent.register':
             resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
             break;
           case 'session-ingest:sessions.read':

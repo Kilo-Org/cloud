@@ -19,6 +19,7 @@ import {
   parseWorkspaceSessionCallbackTarget,
   WORKSPACE_SESSION_CALLBACK_PREFIX,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { SIDEBAR_PARENT_ADMISSION_HEADER } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as z from 'zod';
 import { logger, withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
@@ -304,6 +305,16 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
+      const sidebarAdmission = ctx.request.headers.get(SIDEBAR_PARENT_ADMISSION_HEADER);
+      if (sidebarAdmission !== null && (
+        ctx.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
+        ctx.cloudAgentAuthority !== undefined ||
+        ctx.botId !== undefined ||
+        sidebarAdmission.length === 0 ||
+        sidebarAdmission.length > 8192
+      )) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
+      }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
       const request = prepareInputToSessionCreateRequest({ ...input, callbackTarget });
       if (ctx.cloudAgentAuthority) {
@@ -338,6 +349,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
         authToken: ctx.authToken,
         botId: ctx.botId,
         cloudAgentAuthority: ctx.cloudAgentAuthority,
+        ...(sidebarAdmission === null ? {} : { sidebarAdmission }),
       };
       const billingOrigin = {
         billingOrigin: ctx.cloudAgentAuthority
@@ -357,6 +369,13 @@ const prepareSessionHandler = internalApiProtectedProcedure
           : input.autoInitiate === true
             ? await startNewSession(requestWithProfile, registrationContext, billingOrigin)
             : await registerNewSession(requestWithProfile, registrationContext, billingOrigin);
+      if (sidebarAdmission !== null && 'replayed' in result && result.replayed === true) {
+        await withDORetry(
+          () => getSandboxSessionStub(ctx.env, ctx.userId, result.cloudAgentSessionId),
+          stub => stub.assertRegisteredSidebarParent(sidebarAdmission),
+          'assertRegisteredSidebarParent'
+        );
+      }
 
       const response = {
         cloudAgentSessionId: result.cloudAgentSessionId,

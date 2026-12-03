@@ -308,7 +308,10 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
   const renew = { action: 'renew', binding } as const;
   expect((await call(renew)).status).toBe(200);
   expect((await call({ ...renew, binding: { ...binding, allocationId: randomUUID() } })).status).toBe(403);
-  await owner.query("UPDATE uts.browser_sessions SET status='revoked', revoked_at=now() WHERE id=$1", [session]);
+  await owner.query(
+    "UPDATE uts.browser_sessions SET status='revoked', revoked_at=now(), revoke_reason='sign_out' WHERE id=$1",
+    [session]
+  );
   expect((await call(renew)).status).toBe(403);
   expect((await call(issue)).status).toBe(403);
 });

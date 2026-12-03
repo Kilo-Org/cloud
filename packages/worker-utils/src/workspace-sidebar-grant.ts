@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const WORKSPACE_PARENT_SCOPE = 'cloud-agent-next:workspaces.parent.register';
 export const SIDEBAR_GRANT_PATH = '/internal/workspace-sidebar-grants';
+export const SIDEBAR_PARENT_ADMISSION_HEADER = 'x-kilo-workspace-parent-admission';
 export const SIDEBAR_OPERATION_SCOPES = {
   list: 'cloud-agent-next:sidebar.folders.list',
   move: 'cloud-agent-next:sidebar.worktree.move',
@@ -17,7 +18,7 @@ export const WorkspaceParentBindingSchema = z.strictObject({
   worktreeId: worktree,
   ownerId: z.string().min(1).max(255),
   organizationId: z.uuid().nullable(),
-  deadline: z.number().int().positive(),
+  deadline: z.number().int().positive().max(253402300799),
 });
 
 export const SidebarOperationSchema = z.discriminatedUnion('type', [

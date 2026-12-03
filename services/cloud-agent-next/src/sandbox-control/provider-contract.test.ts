@@ -35,6 +35,7 @@ import {
 import type { SessionCredentialGrant } from './session-credentials.js';
 import { buildControlNetworkPolicy } from './session-credentials.js';
 import { CONTROL_SUPERVISOR_PATH, CONTROL_WRAPPER_LOG_PATH } from './container-paths.js';
+import { LEGACY_CONTROL_WRAPPER_LOG_PATH } from './control-wrapper-log.js';
 import { leaseAtLeastMs } from './deadlines.js';
 import { awsProviderFixture } from '../../test/fixtures/aws-provider.js';
 import { encodeAwsProviderRef } from './aws-operation.js';
@@ -124,6 +125,10 @@ type ContractHarness = {
   /** Container providers: how many backend billing reads the adapter made. */
   billingReads?(): number;
   launchSudo?(): boolean | undefined;
+  /** Container and Vercel providers: paths the adapter asked the backend to read. */
+  logReadPaths?(): string[];
+  /** Container and Vercel providers: override one path's body, or make it throw. */
+  setLogResult?(path: string, result: string | Error): void;
 };
 
 async function requireRef(adapter: ProviderAdapter): Promise<string> {
@@ -149,6 +154,8 @@ function containersHarness(
     leaseMs: [] as number[],
     billingBlocked: false,
     billingReads: 0,
+    logReads: [] as string[],
+    logsByPath: new Map<string, string | Error>(),
   };
   const container = {
     isBillingBlocked: async () => {
@@ -190,7 +197,12 @@ function containersHarness(
       if (state.stopThrows) throw new Error('containers stop failed');
       return state.stopResult;
     },
-    readLog: async () => 'container-log-body',
+    readLog: async (_ref: string, path: string) => {
+      state.logReads.push(path);
+      const entry = state.logsByPath.get(path);
+      if (entry instanceof Error) throw entry;
+      return entry ?? 'container-log-body';
+    },
   } as unknown as DurableObjectStub<SandboxContainers>;
   const adapter = createCloudflareContainersProviderAdapter({
     logicalSandboxId: SANDBOX,
@@ -241,6 +253,10 @@ function containersHarness(
       state.billingBlocked = blocked;
     },
     billingReads: () => state.billingReads,
+    logReadPaths: () => [...state.logReads],
+    setLogResult: (path, result) => {
+      state.logsByPath.set(path, result);
+    },
   };
 }
 function vercelHarness(): ContractHarness {
@@ -255,6 +271,8 @@ function vercelHarness(): ContractHarness {
     extendedMs: [] as number[],
     policies: [] as unknown[],
     grantReads: 0,
+    logReads: [] as string[],
+    logsByPath: new Map<string, string | Error>(),
   };
   const session = (status: VercelSandboxSession['status']): VercelSandboxSession => ({
     id: 'session-1',
@@ -307,7 +325,12 @@ function vercelHarness(): ContractHarness {
       if (state.stopThrows) throw new Error('vercel stop failed');
       return session(state.stopStatus);
     },
-    readFile: async () => new TextEncoder().encode('vercel-log-body'),
+    readFile: async (_sessionId, path) => {
+      state.logReads.push(path);
+      const entry = state.logsByPath.get(path);
+      if (entry instanceof Error) throw entry;
+      return new TextEncoder().encode(entry ?? 'vercel-log-body');
+    },
     updateNetworkPolicy: async (_sessionId, _sandboxName, policy) => {
       state.policies.push(policy);
       return session('running');
@@ -350,6 +373,10 @@ function vercelHarness(): ContractHarness {
     grantReads: () => state.grantReads,
     appliedPolicies: () => [...state.policies],
     launchSudo: () => state.commands.at(-1)?.sudo,
+    logReadPaths: () => [...state.logReads],
+    setLogResult: (path, result) => {
+      state.logsByPath.set(path, result);
+    },
   };
 }
 
@@ -447,7 +474,7 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
         PROVIDER_INSTANCE_ID: ref,
         WRAPPER_LOG_PATH: CONTROL_WRAPPER_LOG_PATH,
       });
-      expect(harness.launchedEnv()?.WRAPPER_LOG_PATH).toBe('/tmp/kilocode-control-wrapper.log');
+      expect(harness.launchedEnv()?.WRAPPER_LOG_PATH).toBe(CONTROL_WRAPPER_LOG_PATH);
     });
 
     it('runs exactly the supplied argv, preserving shell metacharacters and empty arguments', async () => {
@@ -547,6 +574,78 @@ describe.each(Object.values(harnessFactories).map(factory => [factory().name, fa
     });
   }
 );
+
+describe('wrapper log fallback', () => {
+  const factories = [
+    ['cloudflare-containers', containersHarness],
+    ['vercel', vercelHarness],
+  ] as const;
+
+  describe.each(factories)('%s', (_name, factory) => {
+    it('prefers the current path and never reads the legacy path', async () => {
+      const harness = factory();
+      const ref = await harness.create();
+      harness.setLogResult!(CONTROL_WRAPPER_LOG_PATH, 'current-body');
+      harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, 'legacy-body');
+
+      await expect(harness.adapter.logs(ref)).resolves.toBe('current-body');
+      expect(harness.logReadPaths!()).toEqual([CONTROL_WRAPPER_LOG_PATH]);
+    });
+
+    it('reads the exact legacy path when an old container DO rejects the current path with an empty read', async () => {
+      const harness = factory();
+      const ref = await harness.create();
+      harness.setLogResult!(CONTROL_WRAPPER_LOG_PATH, '');
+      harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, 'legacy-body');
+
+      await expect(harness.adapter.logs(ref)).resolves.toBe('legacy-body');
+      expect(harness.logReadPaths!()).toEqual([
+        CONTROL_WRAPPER_LOG_PATH,
+        LEGACY_CONTROL_WRAPPER_LOG_PATH,
+      ]);
+    });
+
+    it('reads the exact legacy path when the current read is rejected', async () => {
+      const harness = factory();
+      const ref = await harness.create();
+      harness.setLogResult!(
+        CONTROL_WRAPPER_LOG_PATH,
+        new VercelSandboxRestError('request_failed', 'read-file', 404)
+      );
+      harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, 'legacy-body');
+
+      await expect(harness.adapter.logs(ref)).resolves.toBe('legacy-body');
+      expect(harness.logReadPaths!()).toEqual([
+        CONTROL_WRAPPER_LOG_PATH,
+        LEGACY_CONTROL_WRAPPER_LOG_PATH,
+      ]);
+    });
+
+    it('returns the empty log for two empty reads and either order of empty and throw', async () => {
+      for (const [current, legacy] of [
+        ['', ''],
+        ['', new Error('legacy read failed')],
+        [new Error('current read failed'), ''],
+      ] as const) {
+        const harness = factory();
+        const ref = await harness.create();
+        harness.setLogResult!(CONTROL_WRAPPER_LOG_PATH, current);
+        harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, legacy);
+
+        await expect(harness.adapter.logs(ref)).resolves.toBe('');
+      }
+    });
+
+    it('reports the existing unavailable text when both reads throw', async () => {
+      const harness = factory();
+      const ref = await harness.create();
+      harness.setLogResult!(CONTROL_WRAPPER_LOG_PATH, new Error('current read failed'));
+      harness.setLogResult!(LEGACY_CONTROL_WRAPPER_LOG_PATH, new Error('legacy read failed'));
+
+      await expect(harness.adapter.logs(ref)).resolves.toMatch(/logs unavailable$/);
+    });
+  });
+});
 
 describe('provider-specific contract differences', () => {
   it('reports the actual snapshot launch source even if its initial lease renewal fails', async () => {

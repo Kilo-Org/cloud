@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CONTROL_PLANE_GIT_PLATFORMS } from './control-plane-protocol.js';
 import { ISOLATED_CONTAINER_WORKSPACE_PATH } from './environment-workspace.js';
+import { SANDBOX_LOG_DIRECTORY } from './runtime-distribution.js';
 import { setupScriptSchema } from './setup-script.js';
 
 /**
@@ -16,7 +17,7 @@ import { setupScriptSchema } from './setup-script.js';
 /** The directory a V1 builder prepares; the same path every V1 session uses. */
 export const ENVIRONMENT_BUILD_WORKSPACE = ISOLATED_CONTAINER_WORKSPACE_PATH;
 
-export const ENVIRONMENT_BUILD_LOG_PATH = '/tmp/kilocode-environment-builder.log';
+export const ENVIRONMENT_BUILD_LOG_PATH = `${SANDBOX_LOG_DIRECTORY}/kilocode-environment-builder.log`;
 
 /**
  * Where the builder's endpoint and credential arrive. The container DO writes

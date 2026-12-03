@@ -145,7 +145,15 @@ export type WrapperBootstrapDeps = {
   restoreSession?: typeof restoreSession;
   beforeFailureCleanup?: () => Promise<void>;
   workspacePreparationTimeoutMs?: number;
+  sessionImportDirectory?: string;
 };
+
+/**
+ * The wrapper state directory the empty-session import file is written to. It
+ * is the same `/var/lib/kilo` root the workspace artifact state uses, created
+ * with restrictive modes; tests inject `sessionImportDirectory` instead.
+ */
+const SESSION_IMPORT_DIRECTORY = '/var/lib/kilo';
 
 const GIT_PROGRESS_PATTERN =
   /\b(Receiving objects|Resolving deltas|Updating files|Checking out files|Compressing objects):\s+(\d+)%/g;
@@ -638,7 +646,8 @@ async function writeCloudAgentRules(request: WrapperSessionReadyRequest): Promis
 
 async function bootstrapEmptyKiloSession(
   request: WrapperSessionReadyRequest,
-  restore: typeof restoreSession
+  restore: typeof restoreSession,
+  importDirectory: string
 ): Promise<void> {
   const now = Date.now();
   const minimalSessionJson = JSON.stringify({
@@ -653,11 +662,15 @@ async function bootstrapEmptyKiloSession(
     },
     messages: [],
   });
-  const importFilePath = `/tmp/kilo-empty-session-${request.kiloSessionId}.json`;
+  const importFilePath = path.join(
+    importDirectory,
+    `kilo-empty-session-${request.kiloSessionId}.json`
+  );
   logToFile(
     `bootstrap empty kilo session writing kiloSessionId=${request.kiloSessionId} importFilePath=${importFilePath} workspacePath=${request.workspace.workspacePath} sessionHome=${request.workspace.sessionHome} jsonChars=${minimalSessionJson.length}`
   );
-  await fs.writeFile(importFilePath, minimalSessionJson);
+  await fs.mkdir(importDirectory, { recursive: true, mode: 0o700 });
+  await fs.writeFile(importFilePath, minimalSessionJson, { mode: 0o600 });
   const result = await restore(
     request.kiloSessionId,
     request.workspace.workspacePath,
@@ -682,7 +695,8 @@ async function bootstrapEmptyKiloSession(
 
 async function restoreOrBootstrapKiloSession(
   request: WrapperSessionReadyRequest,
-  restore: typeof restoreSession
+  restore: typeof restoreSession,
+  importDirectory: string
 ): Promise<WrapperRestoreTelemetry | undefined> {
   if (request.workspace.preferSnapshot) {
     logToFile(
@@ -725,7 +739,7 @@ async function restoreOrBootstrapKiloSession(
   } else {
     logToFile(`bootstrap fresh session using empty import kiloSessionId=${request.kiloSessionId}`);
   }
-  await bootstrapEmptyKiloSession(request, restore);
+  await bootstrapEmptyKiloSession(request, restore, importDirectory);
   return { path: 'cold' };
 }
 
@@ -1236,7 +1250,11 @@ async function prepareWrapperBootstrapWorkspaceWithinDeadline(
         'kilo_session',
         request.workspace.preferSnapshot ? 'Restoring session...' : 'Importing session...'
       );
-      restoreTelemetry = await restoreOrBootstrapKiloSession(request, restore);
+      restoreTelemetry = await restoreOrBootstrapKiloSession(
+        request,
+        restore,
+        deps.sessionImportDirectory ?? SESSION_IMPORT_DIRECTORY
+      );
       const incomplete = restoreTelemetry
         ? await reportRestoreIncomplete({
             diffs: restoreTelemetry.diffs ?? { applied: 0, skipped: 0, total: 0 },

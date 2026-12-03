@@ -20,7 +20,8 @@ import {
   CONTROL_WRAPPER_LOG_PATH,
   ENVIRONMENT_BUILDER_PATH,
 } from '../sandbox-control/container-paths.js';
-import { RUNTIME_BUN_PATH } from '../shared/runtime-distribution.js';
+import { RUNTIME_BUN_PATH, SANDBOX_LOG_DIRECTORY } from '../shared/runtime-distribution.js';
+import { LEGACY_CONTROL_WRAPPER_LOG_PATH } from '../sandbox-control/control-wrapper-log.js';
 import { logger } from '../logger.js';
 import {
   SandboxContainers,
@@ -2855,7 +2856,7 @@ describe('SandboxContainers lease and log', () => {
     expect(container.leaseCalls).toEqual([90_000]);
   });
 
-  it('reads the wrapper log with an argv array, clamps maxBytes, and rejects other refs and paths', async () => {
+  it('reads the current and legacy wrapper logs with an argv array, clamps maxBytes, and rejects other refs and paths', async () => {
     const { instance, container } = setup({
       record: { ...idleRecord, state: 'running', allocationRef: REF_A },
     });
@@ -2863,18 +2864,30 @@ describe('SandboxContainers lease and log', () => {
     container.execHandler = () => makeExecProcess({ exitCode: 0, stdout: 'log-bytes' });
 
     await expect(instance.readLog(REF_B, CONTROL_WRAPPER_LOG_PATH, 100)).resolves.toBe('');
-    await expect(instance.readLog(REF_A, '/tmp/other.log', 100)).resolves.toBe('');
+    for (const rejected of [
+      '/tmp/other.log',
+      `${SANDBOX_LOG_DIRECTORY}/other.log`,
+      `${SANDBOX_LOG_DIRECTORY}/kilocode-control-wrapper.log.1`,
+      `${SANDBOX_LOG_DIRECTORY}/../../tmp/kilocode-control-wrapper.log`,
+      '/tmp/kilocode-wrapper.log',
+    ]) {
+      await expect(instance.readLog(REF_A, rejected, 100)).resolves.toBe('');
+    }
     expect(container.execCalls).toEqual([]);
 
     await expect(instance.readLog(REF_A, CONTROL_WRAPPER_LOG_PATH, 5 * 1024 * 1024)).resolves.toBe(
       'log-bytes'
     );
+    await expect(instance.readLog(REF_A, LEGACY_CONTROL_WRAPPER_LOG_PATH, 100)).resolves.toBe(
+      'log-bytes'
+    );
     expect(container.execCalls).toEqual([
       { cmd: ['tail', '-c', String(1024 * 1024), CONTROL_WRAPPER_LOG_PATH] },
+      { cmd: ['tail', '-c', '100', LEGACY_CONTROL_WRAPPER_LOG_PATH] },
     ]);
 
     await expect(instance.readLog(REF_A, CONTROL_WRAPPER_LOG_PATH, Number.NaN)).resolves.toBe('');
-    expect(container.execCalls).toHaveLength(1);
+    expect(container.execCalls).toHaveLength(2);
   });
 
   it('returns an empty log when the owner ref is not backed by a running container', async () => {

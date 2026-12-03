@@ -713,7 +713,9 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
         identity.jobWorkflowEvents !== undefined ||
         identity.directWorkflow !== undefined
       ) {
-        problems.push(`${KILO_BENCH_READ_GRANT} requires the exact production release smoke identity`);
+        problems.push(
+          `${KILO_BENCH_READ_GRANT} requires the exact production release smoke identity`
+        );
       }
       continue;
     }

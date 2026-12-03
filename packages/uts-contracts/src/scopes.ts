@@ -406,6 +406,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // The Worker's preview host template for one personal session or worktree. It grants no preview
+  // entry: opening one still needs the ticket. The organization-bound read keeps the legacy token.
+  'cloud-agent-next:preview-options.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   // The sandbox allocation offers one tenant is shown before saving a choice. The grant names
   // that tenant: it is a preview read only, so it never reaches a build or a cost operation.
   'cloud-agent-next:allocation-offers.read': firstPartyScope('cloud-agent-next', [BFF], {

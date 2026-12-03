@@ -112,6 +112,7 @@ function createFinding(user: User): SecurityFinding {
     owned_by_user_id: user.id,
     platform_integration_id: null,
     repo_full_name: 'acme/repo',
+    provider_repository_id: null,
     source: 'dependabot',
     source_id: '42',
     severity: 'high',

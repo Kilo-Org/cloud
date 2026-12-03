@@ -238,11 +238,24 @@ No secret is in this repository.
 | `CLOUDFLARE_API_TOKEN` | Repository secret, read by `deploy-workers.yml` | Publishes the Worker |
 | `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Worker secret on `pages-dev` | Session keyring |
 | `PAGES_KILO_EXCHANGE_SECRET` | Worker secret on `pages-dev` | Sign-in handoff with the web app |
-| `PAGES_DEV_AUTH_SECRET` | The web app's Vercel environment (`pnpm web:env set`) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
+| `PAGES_DEV_AUTH_SECRET` | Infisical `/workloads/web` with the `web` STS grant ([guide](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret)) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
 
-`wrangler deploy` keeps the secrets already on the Worker, so a deploy never
-reads or writes them. Set or rotate one with
-`wrangler secret put NAME --name pages-dev`.
+`wrangler deploy` keeps the secrets already on the Worker: secrets persist across deployments,
+unlike plain vars. A standalone `sync-pages-secrets` workflow (`workflow_dispatch`, GitHub
+environment `deploy-pages-dev`) reads the selected secrets from the `ci-deploy-pages-dev` STS
+bundle and writes them to the existing `pages-dev` Worker in one bulk PATCH (one new version);
+it never uploads code. Choose `all` to sync all four values or `session-keyring` to rotate only
+the session keyring. Secrets outside the selection remain bound to the Worker unchanged.
+The GitHub repository variable `PAGES_SECRETS_SOURCE` must be exactly `sts` or the dispatch does
+nothing. The protected job uses GitHub OIDC to read its STS bundle, including
+`PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` from the CI-only secret folder. This account-owned
+token grants access to the existing `pages-dev` Worker only and is never written to the Worker.
+The activation policy marks `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` in `localOnlySecrets`
+so a same-named `/shared` entry cannot supply the token. Leave `PAGES_SECRETS_SOURCE` unset until
+the STS policy grant is deployed, the selected shared Infisical rows and the local token are in
+place, and the GitHub environment `deploy-pages-dev` exists. Configure its deployment branch
+policy to allow only `main` and verify that rule in the environment settings before enabling the
+workflow.
 
 To rotate the exchange secret, set a new value in both places. Until both
 match, sign-in fails and nothing else changes.

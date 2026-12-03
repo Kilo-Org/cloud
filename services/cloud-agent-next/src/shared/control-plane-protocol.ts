@@ -80,6 +80,13 @@ export type ControlPlanePreparationStep = (typeof CONTROL_PLANE_PREPARATION_STEP
  */
 export const CONTROL_PLANE_WRAPPER_FINALIZING_EVENT = 'wrapper_finalizing';
 
+export const gitLabReviewRecoveryWarningSchema = z.enum([
+  'unverified',
+  'submission_rejected',
+  'submission_timeout',
+]);
+export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
+
 /**
  * Setup-command lifecycle events the wrapper sends inside `session.events`.
  * The Session DO renders them as per-command preparation steps. `command` is
@@ -194,6 +201,7 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'invalid_configuration',
   'network_secret_configuration_invalid',
   'sandbox_create_failed',
+  'sandbox_unreachable',
   'runtime_artifact_unauthorized',
   'runtime_artifact_invalid',
   'runtime_cli_probe_failed',
@@ -270,6 +278,7 @@ export type ControlPlaneProviderOwnership =
 export const CONTROL_PLANE_WORKSPACE_FAILURE_SUBTYPES = [
   'git_clone_timeout',
   'git_checkout_timeout',
+  'commit_read_timeout',
   'git_authentication_failed',
   'git_rate_limited',
   'git_network_failed',
@@ -411,6 +420,23 @@ export const controlPlaneWorkspaceRootSchema = z
   .strict();
 export type ControlPlaneWorkspaceRoot = z.infer<typeof controlPlaneWorkspaceRootSchema>;
 
+/**
+ * The trusted GitLab code-review publication target, projected by the Sandbox DO
+ * from the session's credential repository and the issued grant. The wrapper
+ * reads it to classify a direct `glab` summary post for the recovery decision;
+ * it carries no credential.
+ */
+export const controlPlaneReviewPublicationTargetSchema = z
+  .object({
+    platform: z.literal('gitlab'),
+    projectPath: z.string().min(1).max(500),
+    mergeRequestIid: z.number().int().positive(),
+  })
+  .strict();
+export type ControlPlaneReviewPublicationTarget = z.infer<
+  typeof controlPlaneReviewPublicationTargetSchema
+>;
+
 const routeSpecObjectSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -426,6 +452,12 @@ const routeSpecObjectSchema = z
       })
       .strict()
       .optional(),
+    /**
+     * The trusted GitLab code-review publication target. Only a GitLab
+     * code-review session carries it; the wrapper uses it to classify a direct
+     * `glab` summary post. GitHub behavior never depends on it.
+     */
+    reviewPublicationTarget: controlPlaneReviewPublicationTargetSchema.optional(),
     permission: z
       .record(
         z.string().min(1).max(256),
@@ -629,6 +661,7 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       pullRequestNumber: z.number().int().positive().optional(),
       token: z.string().min(1).optional(),
       githubIntegrationId: z.string().uuid().optional(),
+      githubRepositoryId: z.number().int().positive().safe().optional(),
       hostedRepositoryId: hostedGitHubRepositoryIdentitySchema.shape.id.optional(),
       githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
       allowUserAuthorization: z.boolean().optional(),
@@ -640,6 +673,8 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       url: z.string().min(1),
       token: z.string().min(1).optional(),
       gitlabTokenManaged: z.boolean().optional(),
+      /** GitLab merge request IID the review must publish its summary to. */
+      mergeRequestIid: z.number().int().positive().optional(),
     })
     .strict(),
   z
@@ -955,6 +990,11 @@ export const controlPlaneRouteUpdateSchema = z.discriminatedUnion('state', [
   controlPlaneRouteReconnectingSchema,
   controlPlaneRouteFailedSchema,
   controlPlaneRouteLostSchema,
+]);
+
+export const controlPlaneRouteNotificationSchema = z.union([
+  controlPlaneRouteUpdateSchema,
+  z.strictObject({ state: z.literal('workspace-preparation-settled') }),
 ]);
 
 export const controlPlaneEventSchema = z
@@ -1898,6 +1938,7 @@ export type ControlPlanePromptTurn = z.infer<typeof controlPlanePromptTurnSchema
 export type ControlPlanePromptPayload = z.infer<typeof controlPlanePromptPayloadSchema>;
 export type ControlPlaneRouteView = z.infer<typeof controlPlaneRouteViewSchema>;
 export type ControlPlaneRouteUpdate = z.infer<typeof controlPlaneRouteUpdateSchema>;
+export type ControlPlaneRouteNotification = z.infer<typeof controlPlaneRouteNotificationSchema>;
 export type ControlPlaneEvent = z.infer<typeof controlPlaneEventSchema>;
 export type ControlPlaneEventsNotification = z.infer<typeof controlPlaneEventsNotificationSchema>;
 export type ControlPlaneOutcome = z.infer<typeof controlPlaneOutcomeSchema>;

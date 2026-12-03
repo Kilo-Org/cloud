@@ -3,6 +3,7 @@ import {
   UtsGuidedProviderSchema,
   type GuidedClaimAnswer,
   type GuidedResumePrepareRequest,
+  type GuidedImportBinding,
   type GuidedSsoAuthority,
   type UtsEnvironment,
   type UtsGuidedProvider,
@@ -32,7 +33,8 @@ type GuidedSignInStore = {
     launchHash: Uint8Array,
     expiresAt: string,
     authority?: GuidedSsoAuthority,
-    flowId?: string
+    flowId?: string,
+    importBinding?: GuidedImportBinding
   ): Promise<{ workos_connection_id: string | null } | null>;
   launch(
     launchHash: Uint8Array,
@@ -71,10 +73,21 @@ export function identityStoreGuidedSignIn(
   environment: UtsEnvironment
 ): GuidedSignInStore {
   return {
-    async begin(intentId, provider, registration, launchHash, expiresAt, authority, flowId) {
+    async begin(
+      intentId,
+      provider,
+      registration,
+      launchHash,
+      expiresAt,
+      authority,
+      flowId,
+      binding
+    ) {
       const result = await store.maybeOne(
         {
-          text: 'SELECT * FROM uts.begin_guided_provider_attempt($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+          text: binding
+            ? 'SELECT * FROM uts.begin_bound_guided_provider_attempt($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)'
+            : 'SELECT * FROM uts.begin_guided_provider_attempt($1, $2, $3, $4, $5, $6, $7, $8, $9)',
           values: [
             environment,
             intentId,
@@ -85,6 +98,9 @@ export function identityStoreGuidedSignIn(
             authority?.app_organization_id ?? null,
             authority?.workos_organization_id ?? null,
             flowId ?? null,
+            ...(binding
+              ? [binding.app_user_id, binding.web_flow_id, binding.legacy_provider_subject]
+              : []),
           ],
         },
         z.object({ created: z.boolean(), workos_connection_id: z.string().nullable() })

@@ -43,16 +43,40 @@ async function credentialRefusal(response: Response) {
   return CredentialErrorSchema.safeParse(await response.json().catch(() => null)).data?.error;
 }
 
+/**
+ * Where a card sign-in goes: reauth keeps its independent start route, while a fresh setup goes
+ * through the server-bound selector so only an assigned browser is launched.
+ */
+export function credentialSignInPath(
+  reauth: boolean,
+  sessionRef: string | null,
+  pathname: string,
+  freshSetupPath = '/api/auth/uts/start'
+): string {
+  const params = new URLSearchParams({ callbackPath: pathname });
+  if (reauth && sessionRef !== null) {
+    params.set('reauth', sessionRef);
+    return `/api/auth/uts/start?${params}`;
+  }
+  return `${freshSetupPath}?${params}`;
+}
+
 export function AccountCredentialsCard({
   orgId,
   allowCreate,
   sessionRef,
   canSignIn,
+  utsSetupAllowed = true,
+  freshSetupPath = '/api/auth/uts/start',
 }: {
   orgId?: string;
   allowCreate: boolean;
   sessionRef: string | null;
   canSignIn: boolean;
+  /** False when the cohort has not selected this browser for a fresh UTS setup. */
+  utsSetupAllowed?: boolean;
+  /** The fresh setup link: the original direct start while no cohort stage is on. */
+  freshSetupPath?: string;
 }) {
   const organization = orgId !== undefined;
   const fieldId = useId();
@@ -230,9 +254,7 @@ export function AccountCredentialsCard({
   }
 
   function startSignIn(reauth: boolean) {
-    const params = new URLSearchParams({ callbackPath: location.pathname });
-    if (reauth && sessionRef !== null) params.set('reauth', sessionRef);
-    location.assign(`/api/auth/uts/start?${params}`);
+    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname, freshSetupPath));
   }
 
   return (
@@ -263,13 +285,13 @@ export function AccountCredentialsCard({
           (load.status === 'ready' && changeState.status === 'reauth')) && (
           <div className="space-y-2">
             <p role="status">
-              {canSignIn
+              {canSignIn && (changeState.status === 'reauth' || utsSetupAllowed)
                 ? changeState.status === 'reauth'
                   ? 'Sign in again before continuing.'
                   : 'Sign in with Kilo to manage these keys.'
                 : 'A new sign-in is unavailable. Your current session has not ended.'}
             </p>
-            {canSignIn && (
+            {canSignIn && (changeState.status === 'reauth' || utsSetupAllowed) && (
               <Button
                 className="min-h-11"
                 variant="outline"

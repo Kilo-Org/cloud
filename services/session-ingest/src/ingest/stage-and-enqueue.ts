@@ -1,7 +1,7 @@
 import type { Env } from '../env';
 import { withDORetry } from '@kilocode/worker-utils';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
-import type { IngestQueueMessage } from '../queue-consumer';
+import { encodeIngestQueueMessage, type IngestQueueMessage } from './queue-message';
 import type { SessionIngestDO } from '../dos/SessionIngestDO';
 import { INGEST_CHUNK_MAX_BYTES } from '../util/ingest-limits';
 import { readBoundedStream } from './bounded-stream-reader';
@@ -98,7 +98,7 @@ export async function stageAndEnqueue(
   };
 
   try {
-    await env.INGEST_QUEUE.send(message);
+    await env.INGEST_QUEUE.send(encodeIngestQueueMessage(message));
   } catch (error) {
     await env.SESSION_INGEST_R2.delete(params.r2Key).catch(() => {});
     throw new StageAndEnqueueError('queue_send', error);

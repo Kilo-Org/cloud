@@ -7,8 +7,10 @@ import {
 import { z } from 'zod';
 import { protectedProcedure } from '../auth.js';
 import { hostedSessionSummarySchema } from './hosted-session-list.js';
+import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import {
   readWorkspacePullRequestSummaries,
+  workspacePullRequestKey,
   workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
@@ -82,17 +84,24 @@ export const listHostedWorkspaces = protectedProcedure
   .input(listHostedWorkspacesInput)
   .output(listHostedWorkspacesOutput)
   .query(async ({ input, ctx }) => {
-    const page = await ctx.env.SESSION_INGEST.listCloudAgentWorkspaces({
-      kiloUserId: ctx.userId,
-      ...input,
-    });
+    const params = { kiloUserId: ctx.userId, ...input };
+    const page = ctx.hostedTenant
+      ? await ctx.env.SESSION_INGEST.listTenantCloudAgentWorkspaces(
+          ctx.hostedTenant.organizationId,
+          params
+        )
+      : await ctx.env.SESSION_INGEST.listCloudAgentWorkspaces(params);
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
-      workspaces: page.items.map(workspace => ({ workspaceId: workspace.workspaceId })),
+      workspaces: page.items,
     });
     return {
       items: page.items.map(workspace =>
-        projectWorkspace(workspace, ctx.userId, pullRequests.get(workspace.workspaceId) ?? null)
+        projectWorkspace(
+          workspace,
+          ctx.userId,
+          pullRequests.get(workspacePullRequestKey(workspace)) ?? null
+        )
       ),
       nextCursor: page.nextCursor,
     };
@@ -102,16 +111,18 @@ export const getHostedWorkspace = protectedProcedure
   .input(getHostedWorkspaceInput)
   .output(getHostedWorkspaceOutput)
   .query(async ({ input, ctx }) => {
-    const workspace = await ctx.env.SESSION_INGEST.getCloudAgentWorkspace({
-      kiloUserId: ctx.userId,
-      ...input,
-    });
+    // Another tenant's workspace is as absent to a hosted CLI token as a missing one.
+    const workspace = await getCloudAgentWorkspace(ctx, { kiloUserId: ctx.userId, ...input });
     if (!workspace) return null;
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
-      workspaces: [{ workspaceId: workspace.workspaceId }],
+      workspaces: [workspace],
     });
-    return projectWorkspace(workspace, ctx.userId, pullRequests.get(workspace.workspaceId) ?? null);
+    return projectWorkspace(
+      workspace,
+      ctx.userId,
+      pullRequests.get(workspacePullRequestKey(workspace)) ?? null
+    );
   });
 
 function projectWorkspace(

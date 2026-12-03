@@ -31,7 +31,12 @@ function fixture() {
     KILO_CLI_API_URL: 'http://127.0.0.1:9',
     KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     BOT_TOKEN_MINT_SECRET: { get },
-    STS: { mintTokens },
+    STS: {
+      mintTokens,
+      getBundle: async () => {
+        throw new Error('unexpected bundle read');
+      },
+    },
   };
   return { env, get, mintTokens };
 }

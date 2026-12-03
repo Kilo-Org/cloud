@@ -601,6 +601,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   {
+    id: 'rest.appShell.handoffStart',
+    surface: 'rest',
+    route: '/app-shell/handoff/start',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.payments.topup',
     surface: 'rest',
     route: '/payments/topup*',
@@ -857,6 +865,13 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
+    id: 'internal.lib.auth.browserSessionCohort',
+    file: 'apps/web/src/lib/auth/browser-session-cohort.ts',
+    actionClass: 'platform_read',
+    surface: 'rest',
+    reads: [{ snippet: 'user?.is_admin===true?user.id:null', use: 'guard' }],
+  },
+  {
     id: 'internal.lib.auth.signInMethodChange',
     file: 'apps/web/src/lib/auth/sign-in-method-change.ts',
     actionClass: 'sensitive_write',
@@ -1066,7 +1081,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         // Owner authority for staff below owner: the awaited owner-role check
         // admits them only through the organization's staff admission.
         snippet:
-          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner']))==='owner')",
+          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner'],actorRoles))==='owner')",
         use: 'grant',
         guard: 'requireOrganizationStaffAuthority',
         through: {
@@ -1326,12 +1341,12 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
   {
-    route: '/api/claw/openclaw-export',
-    method: 'POST',
+    route: '/app-shell/handoff/start',
+    method: 'GET',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
   {
-    route: '/api/cloud-agent/sessions/stream-ticket',
+    route: '/api/claw/openclaw-export',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },

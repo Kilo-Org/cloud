@@ -21,6 +21,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-app-changelog-history.yml` | `rewrite` | `ci-kilo-app-changelog-history` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/auto-docs.yml` | `call-valtown` (disabled) | `ci-auto-docs` | `DOC_WEBHOOK_URL`, `DOC_WEBHOOK_SECRET` |
+| `.github/workflows/uts-production-migrations.yml` | `migrate` | `ci-uts-migrate` | `UTS_MIGRATION_DB_PASSWORD` |
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`
@@ -50,9 +51,16 @@ in Infisical production `/shared/KILOCODE_MAINTAINER_APP_KEY`. The workflow read
 `CLOUD_MCP_RELEASE_KEY_SOURCE` selects it. Unset or `secret` keeps the legacy
 `KILO_MAINTAINER_APP_SECRET` in environment `release`, so the workflow moves one arm at a time.
 
-`RELEASE_CATALOG_SECRET_SOURCE=sts` selects STS separately for release notes and the manual
-changelog history rewrite. These two jobs use `release-catalog-notes` and receive neither the
-Expo token nor the App key.
+`CATALOG_MINT_SECRET_SOURCE` selects the catalog merge job's mint authentication;
+`RELEASE_CATALOG_SECRET_SOURCE` does the same for release notes and the manual changelog rewrite.
+Unset or `secret` uses the original GitHub secret; `sts` reads the same shared secret from its
+existing bundle. `service-token` instead uses GitHub OIDC to mint just `web:mcp-catalog-token.mint`
+and never loads the legacy key. The PR check has no mint credential. The release notes jobs use
+`release-catalog-notes` and receive neither the Expo token nor the App key.
+
+Before enabling `service-token`, deploy the exact workload grants at STS and set
+`MCP_CATALOG_TOKEN_RECEIVER_AUTH=dual` on Web. To roll back, restore each workflow variable to its
+prior value (`secret`/unset or `sts`) before reverting Web to `legacy`.
 
 ## What it does
 
@@ -124,6 +132,11 @@ job therefore installs nothing: the `build` job installs with `--frozen-lockfile
 has no `id-token`, and hands the installed workspace over as an artifact. The `tests` job reads the
 bundle, downloads that workspace and runs the driver with the package's own `tsx`, without a
 package manager. The exposure left is the runtime code of packages pinned by the lockfile.
+
+`uts-production-migrations.yml` `migrate` follows the same split: the UTS migration launcher runs
+`pg` and `zod` from the workspace that the `build` job (no `id-token`) installs with
+`--frozen-lockfile --ignore-scripts`. The `migrate` job reads the bundle, then downloads that
+workspace and runs the launcher with a root-owned copy of the pinned Node release.
 
 **Exception, `decide-vercel-apps.yml` `verify` (M64).** The decision workflow is reusable because
 both deploy pipelines call it with their own guarded inputs, so its token carries its own

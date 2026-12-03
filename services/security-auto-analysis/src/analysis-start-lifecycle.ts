@@ -344,17 +344,6 @@ export async function transitionAnalysisStartLifecycle(
 ): Promise<{ transitioned: boolean }> {
   try {
     return await db.transaction(async tx => {
-      const [previousFinding] = await tx
-        .select()
-        .from(security_findings)
-        .where(eq(security_findings.id, params.claim.findingId))
-        .for('update')
-        .limit(1);
-      const [updatedFinding] = await transitionFinding(tx, params.claim, params.outcome);
-      if (!updatedFinding) {
-        return { transitioned: false };
-      }
-
       const queueRows = await tx
         .update(security_analysis_queue)
         .set({
@@ -394,6 +383,16 @@ export async function transitionAnalysisStartLifecycle(
         .returning({ id: security_analysis_queue.id });
 
       if (queueRows.length === 0) {
+        throw new AnalysisStartQueueTransitionRejected();
+      }
+      const [previousFinding] = await tx
+        .select()
+        .from(security_findings)
+        .where(eq(security_findings.id, params.claim.findingId))
+        .for('update')
+        .limit(1);
+      const [updatedFinding] = await transitionFinding(tx, params.claim, params.outcome);
+      if (!updatedFinding) {
         throw new AnalysisStartQueueTransitionRejected();
       }
 

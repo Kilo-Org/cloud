@@ -90,9 +90,9 @@ Reconcile the outbox high-water mark and exact sequence coverage in R2, and the 
 
 Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
 with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It uses `SECRETS_SOURCE=sts`
-and reads the canonical paging name. Do not unset `SECRETS_SOURCE` or deploy an older version
-that reads the staging-only paging name. This does not replace the archive and custody
-constraints above.
+and reads the canonical paging name. Current releases do not use a selector. Do not deploy an
+older version that reads the staging-only paging name. This does not replace the archive and
+custody constraints above.
 
 ## Configuration and local checks
 

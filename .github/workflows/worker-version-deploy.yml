@@ -24,10 +24,12 @@ on:
           - kilo-code-review-worker
           - kilo-mcp
           - kilo-ops
+          - kiloclaw # Only versions that preserve the serving instance image can be pinned.
           - kiloclaw-billing
           - kiloclaw-inbound-email
           - latency-ingest
           - model-eval-ingest
+          - models-health-check
           - notifications
           - nteract-pages-outputs
           - o11y
@@ -39,6 +41,8 @@ on:
           - usage-ingest
           - uts
           - uts-feed
+          # Manual-only: deploy-workers.yml keeps it out of automatic deployment.
+          - user-data-export
       version_id:
         description: Full UUID of the existing Worker version
         required: true

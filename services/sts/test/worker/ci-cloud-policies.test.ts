@@ -1,3 +1,4 @@
+import { STS_WEB_MCP_CATALOG_TOKEN_MINT } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
@@ -30,6 +31,7 @@ type Expected = {
   workflow: string;
   events: string[];
   secrets: string[];
+  mint?: { audience: string; scope: string };
   /** Inside D53_M112_CI_BUNDLE_CARVE_OUT. */
   carveOut: boolean;
 };
@@ -128,6 +130,7 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-mcp-catalog.yml',
     events: ['push'],
     secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
   {
@@ -164,6 +167,7 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-app-release.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
     secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
   {
@@ -173,6 +177,7 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-app-changelog-history.yml',
     events: ['workflow_dispatch'],
     secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
   {
@@ -182,6 +187,30 @@ const EXPECTED: Expected[] = [
     workflow: 'auto-docs.yml',
     events: ['push', 'workflow_dispatch'],
     secrets: ['DOC_WEBHOOK_URL', 'DOC_WEBHOOK_SECRET'],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-deploy-pages-dev',
+    stsEnvironment: 'production',
+    environment: 'deploy-pages-dev',
+    workflow: 'sync-pages-secrets.yml',
+    events: ['workflow_dispatch'],
+    secrets: [
+      'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
+      'PAGES_KILO_EXCHANGE_SECRET',
+      'PAGES_SLACK_BOT_TOKEN',
+      'PAGES_SLACK_SIGNING_SECRET',
+      'PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN',
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-uts-migrate',
+    stsEnvironment: 'production',
+    environment: 'uts-production-migrations',
+    workflow: 'uts-production-migrations.yml',
+    events: ['workflow_dispatch'],
+    secrets: ['UTS_MIGRATION_DB_PASSWORD'],
     carveOut: false,
   },
 ];
@@ -201,6 +230,8 @@ const GITHUB_ENVIRONMENTS = [
   'kilo-mcp-release',
   'cloud-agent-e2e',
   'cloud-agent-runtime-publication',
+  'deploy-pages-dev',
+  'uts-production-migrations',
   'copilot',
   'scheduled-deploy-production',
   undefined,
@@ -284,8 +315,8 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         workload: expected.workload,
         environments: [expected.stsEnvironment],
         secrets: expected.secrets,
-        audiences: [],
-        scopes: [],
+        audiences: expected.mint ? [expected.mint.audience] : [],
+        scopes: expected.mint ? [expected.mint.scope] : [],
         dynamic: [],
         identity: {
           kind: 'github-oidc',

@@ -27,8 +27,8 @@ export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
 };
 
 /**
- * The sender's environment, which picks the STS it mints from: Vercel production is production,
- * and a process outside Vercel (local development) is development, which mints from staging STS.
+ * The sender's environment selects the issuer: Vercel production pins production STS,
+ * and the local development stack uses its loopback issuer.
  * Every other deployment has none.
  */
 function stsEnvironmentOf(runtime: VercelRuntime): ServiceSenderStsEnvironment | null {

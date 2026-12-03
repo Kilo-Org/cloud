@@ -26,10 +26,7 @@ jest.mock('node:dns/promises', () => ({
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  // Read at each send, so a test sets both through `mockConfig`.
-  get SECURE_PROXY_SENDER_AUTH() {
-    return mockConfig.auth;
-  },
+  // Read at each send, so tests can override the expected origin.
   get SECURE_PROXY_EXPECTED_ORIGIN() {
     return mockConfig.expectedOrigin;
   },
@@ -50,8 +47,7 @@ jest.mock('next/server', () => ({
   after: jest.fn(),
 }));
 
-const mockConfig: { auth: string | undefined; expectedOrigin: string | undefined } = {
-  auth: undefined,
+const mockConfig: { expectedOrigin: string | undefined } = {
   expectedOrigin: undefined,
 };
 const mintedToken = jest.mocked(stsServiceToken);
@@ -79,7 +75,6 @@ function secureProxyProvider(disable_url_suffix: boolean, user_hash_as_mt_user_i
       type: 'secure_proxy',
       credentials: {
         type: 'secure_proxy',
-        proxy_secret: 'proxy-secret',
         config: {
           url: 'https://llm.example.com/v1',
           extra_headers: { Authorization: 'Bearer upstream-key' },
@@ -154,25 +149,31 @@ async function sendThroughSecureProxy(
 }
 
 describe('upstreamRequest through the secure proxy', () => {
+  beforeEach(() => {
+    mockConfig.expectedOrigin = PROXY_ORIGIN;
+    Object.assign(process.env, PRODUCTION);
+    process.env.KILO_STS_WORKLOAD = 'ai-gateway';
+    mintedToken.mockResolvedValue('sts-token');
+  });
+
   afterEach(() => {
     global.fetch = originalFetch;
-    mockConfig.auth = undefined;
+    mockConfig.expectedOrigin = undefined;
     mintedToken.mockReset();
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
     delete process.env.KILO_STS_WORKLOAD;
   });
 
-  it('sends only the proxy secret to the proxy and moves upstream auth into the body', async () => {
+  it('sends only the service token to the proxy and moves upstream auth into the body', async () => {
     const { url, init, headers, body, sent } = await sendThroughSecureProxy(false);
 
     expect(url).toBe('https://secure-proxy.example.com/api/proxy');
-    expect(init?.redirect).toBe('follow');
+    expect(init?.redirect).toBe('error');
     expect(Object.fromEntries(headers)).toEqual({
       'content-type': 'application/json',
-      authorization: 'Bearer proxy-secret',
+      authorization: 'Bearer sts-token',
     });
-    expect(mintedToken).not.toHaveBeenCalled();
     expect(body).toEqual({
       ...sent,
       kilo_secure_proxy: {
@@ -218,10 +219,9 @@ describe('upstreamRequest through the secure proxy', () => {
   );
 });
 
-describe('the secure proxy forward under SECURE_PROXY_SENDER_AUTH', () => {
+describe('secure proxy STS admission', () => {
   afterEach(() => {
     global.fetch = originalFetch;
-    mockConfig.auth = undefined;
     mockConfig.expectedOrigin = undefined;
     mintedToken.mockReset();
     delete process.env.VERCEL_ENV;
@@ -235,8 +235,7 @@ describe('the secure proxy forward under SECURE_PROXY_SENDER_AUTH', () => {
     jest.restoreAllMocks();
   });
 
-  function useSts(auth: string = 'sts') {
-    mockConfig.auth = auth;
+  function useSts() {
     mockConfig.expectedOrigin = PROXY_ORIGIN;
     Object.assign(process.env, PRODUCTION);
     process.env.KILO_STS_WORKLOAD = 'ai-gateway';
@@ -364,15 +363,6 @@ describe('the secure proxy forward under SECURE_PROXY_SENDER_AUTH', () => {
     retryable: boolean;
   }> = [
     {
-      name: 'an unknown switch value',
-      setup: () => {
-        mockConfig.auth = 'dual';
-      },
-      status: 500,
-      code: 'secure_proxy_credential_misconfigured',
-      retryable: false,
-    },
-    {
       name: 'a build that is not the ai-gateway workload',
       setup: () => {
         useSts();
@@ -468,13 +458,10 @@ describe('the secure proxy forward under SECURE_PROXY_SENDER_AUTH', () => {
     }
   );
 
-  it('never mints for an origin mismatch or a misconfigured switch', async () => {
+  it('never mints for an origin mismatch', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     useSts();
     mockConfig.expectedOrigin = undefined;
-    await sendUpstream(false);
-    mockConfig.expectedOrigin = PROXY_ORIGIN;
-    mockConfig.auth = 'dual';
     await sendUpstream(false);
     expect(mintedToken).not.toHaveBeenCalled();
   });

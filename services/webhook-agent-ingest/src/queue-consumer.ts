@@ -12,6 +12,14 @@ import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import {
+  readUnconfirmedSessionRegistration,
+  UnconfirmedSessionRegistrationError,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
+} from '@kilocode/worker-utils/github-authorization';
 import { CALLBACK_CAPABILITY_HEADER, issueCallbackCapability } from './util/callback-capability';
 import {
   isSelectableSandboxAllocation,
@@ -318,6 +326,7 @@ async function processWebhookMessage(
   const webhook = message.body;
   let sessionCreated = false;
   let canRetryInitiate = false;
+  let prepareRetryDelaySeconds: number | undefined;
   let cloudAgentSessionId: string | null = null;
   // An unread request may already belong to another delivery. Use the conditional failure
   // write until this delivery knows its path or has confirmed its own session claim.
@@ -465,6 +474,7 @@ async function processWebhookMessage(
         headers: {
           'X-Callback-Token': callbackToken,
           [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
+          'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
           'x-webhook-namespace': webhook.namespace,
           'x-webhook-trigger-id': webhook.triggerId,
           'x-webhook-request-id': webhook.requestId,
@@ -575,6 +585,8 @@ async function processWebhookMessage(
 
       if (!prepareResponse.ok) {
         const errorBody = await prepareResponse.text();
+        const unconfirmed = readUnconfirmedSessionRegistration(prepareResponse.status, errorBody);
+        if (unconfirmed) throw unconfirmed;
         const errorMessage = (() => {
           try {
             const parsed = JSON.parse(errorBody) as { error?: { message?: string } };
@@ -584,6 +596,14 @@ async function processWebhookMessage(
           }
         })();
         if (prepareResponse.status >= 500) {
+          if (
+            prepareResponse.status === 503 &&
+            (errorMessage === GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE ||
+              (errorMessage.startsWith('Repository ') &&
+                errorMessage.endsWith(`: ${GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE}`)))
+          ) {
+            prepareRetryDelaySeconds = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+          }
           throw new Error(`prepareSession failed: ${prepareResponse.status} - ${errorMessage}`);
         }
 
@@ -747,6 +767,7 @@ async function processWebhookMessage(
 
     if (
       !(error instanceof CreatorExecutionAuthorizationError) &&
+      !(error instanceof UnconfirmedSessionRegistrationError) &&
       (!(error instanceof ExistingChatDeliveryError) || error.retryable) &&
       (!sessionCreated || canRetryInitiate) &&
       message.attempts < MAX_RETRY_ATTEMPTS
@@ -755,7 +776,8 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         attempt: message.attempts,
       });
-      message.retry();
+      if (prepareRetryDelaySeconds === undefined) message.retry();
+      else message.retry({ delaySeconds: prepareRetryDelaySeconds });
       return;
     }
 

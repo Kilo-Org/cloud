@@ -8,6 +8,7 @@ import {
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
   audienceOfResource,
+  resourceOriginOf,
   ticketMappingOfAudience,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -82,9 +83,9 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
     return oauthError('invalid_request', 400, 'resource_id is malformed');
   }
   // An audience the ticket mapping names (a Cloud Agent stream, say) is no scope audience. Only a
-  // client its `grant` entry lists mints one, the purpose must be the mapping's, the grant must
-  // hold the entry's registered scope, and `org` names the organization the ticket opens. Any
-  // other audience takes no `org`.
+  // client its `grant` entry lists mints one, the purpose must be the mapping's, the mapping's
+  // service must run in this environment, the grant must hold the entry's registered scope, and
+  // `org` names the organization the ticket opens. Any other audience takes no `org`.
   const mapping = ticketMappingOfAudience(audience);
   if (mapping !== null && !mapping.grant?.clients.includes(client.clientId)) {
     return grantError('invalid_target');
@@ -92,6 +93,11 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
   const grantScope = mapping?.grant?.scope ?? null;
   if (mapping !== null && mapping.purpose !== purpose.data) {
     return oauthError('invalid_request', 400, 'purpose is not the audience ticket purpose');
+  }
+  // A missing service is this environment's state, not the grant's: the answer is not one a client
+  // reads as an ended grant (`invalid_grant`, `invalid_target`).
+  if (mapping !== null && resourceOriginOf(deps.config.environment, mapping.service) === null) {
+    return oauthError('invalid_request', 400, "the ticket's service is not in this environment");
   }
   const orgParam = params.one('org');
   if (orgParam.status === 'repeated') return oauthError('invalid_request', 400, 'org repeats');

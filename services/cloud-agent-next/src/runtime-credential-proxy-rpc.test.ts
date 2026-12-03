@@ -123,7 +123,7 @@ async function issue(input: {
   currentFence?: Fence | null;
   token?: string | null;
 }) {
-  return issuePersistedRuntimeProxyGrant({
+  const result = await issuePersistedRuntimeProxyGrant({
     env,
     storage: input.store,
     metadata: input.currentMetadata === undefined ? metadata() : input.currentMetadata,
@@ -133,6 +133,8 @@ async function issue(input: {
     token: input.token === undefined ? signedToken(Date.now() + 2 * 60 * 60_000) : input.token,
     mode: 'contained',
   });
+  if (result !== null && typeof result !== 'string') throw new Error('Unexpected legacy denial');
+  return result;
 }
 
 it('recovers a lost first issue on the next connection at the original deadline', async () => {
@@ -181,7 +183,7 @@ it('recovers a lost first issue on the next connection at the original deadline'
       now: issueAt + 5_000,
     });
     const first = RuntimeHandleBindingSchema.parse(committed);
-    expect(recovered === null ? null : jwt.decode(recovered)).toMatchObject({
+    expect(typeof recovered === 'string' ? jwt.decode(recovered) : null).toMatchObject({
       grantId: first.grantId,
       exp: first.exp,
     });

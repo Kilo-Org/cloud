@@ -1302,15 +1302,49 @@ describe('one-time tickets', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('refuse a caller it does not list, including every caller in staging', async () => {
-    expect(TICKET_REDEEMERS.staging).toEqual({});
+  it('list cloud-agent-next in production and staging and Session Sync in production, for their own audiences', async () => {
+    const audiences = ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'];
+    expect(TICKET_REDEEMERS.production).toEqual({
+      'cloud-agent-next': audiences,
+      'session-sync': ['session-sync-live'],
+    });
+    expect(TICKET_REDEEMERS.staging).toEqual({ 'cloud-agent-next': audiences });
     for (const environment of ['production', 'staging'] as const) {
-      const store = fakeTickets();
-      const deps = { ...store.deps, config: { ...config, environment } };
+      const refused = fakeTickets();
+      const deps = { ...refused.deps, config: { ...config, environment } };
+      for (const [caller, audience] of [
+        ['uts-ticket-test', 'kilo-chat'],
+        ['cloud-agent-next', 'kilo-chat'],
+        ['uts-ticket-test', 'cloud-agent-stream'],
+      ] as const) {
+        expect(
+          await redeemTicket(deps, caller, randomCredential(), audience, 'stream', null)
+        ).toEqual({ status: 'refused' });
+      }
+      expect(refused.calls).toEqual([]);
+
+      const listed = fakeTickets({
+        redeem: async () => ({
+          outcome: 'redeemed',
+          accountId: 'oauth/runtime-user',
+          purpose: 'stream',
+          resource: 'stream:session-1',
+          orgId: null,
+          grantId,
+          clientId: 'kilo-web',
+        }),
+      });
       expect(
-        await redeemTicket(deps, 'uts-ticket-test', randomCredential(), 'kilo-chat', 'stream', null)
-      ).toEqual({ status: 'refused' });
-      expect(store.calls).toEqual([]);
+        await redeemTicket(
+          { ...listed.deps, config: { ...config, environment } },
+          'cloud-agent-next',
+          randomCredential(),
+          'cloud-agent-stream',
+          'stream',
+          'stream:session-1'
+        )
+      ).toMatchObject({ status: 'redeemed' });
+      expect(listed.calls).toHaveLength(1);
     }
   });
 

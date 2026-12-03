@@ -95,23 +95,17 @@ export function currentDeliveryOwner(): DeliveryOwner | null {
 export async function retireOwnedActivityTokens(
   client: DeliveryRetirementClient,
   owner: DeliveryOwner,
-  tokens: readonly string[],
-  sessionId?: string
+  selection: { tokens: readonly string[]; sessionId?: string }
 ): Promise<Set<string>> {
+  const { tokens, sessionId } = selection;
   const rows = await readActivityRegistrations(client, tokens);
-  const selected =
-    sessionId === undefined ? rows : rows.filter(row => row.sessionId === sessionId);
+  const selected = sessionId === undefined ? rows : rows.filter(row => row.sessionId === sessionId);
   if (selected.length === 0) {
     return new Set();
   }
   owner.assertCurrent();
-  let left: ActivityRegistration[];
-  try {
-    left = await retireActivityRegistrations(client, selected);
-  } catch {
-    // A retried version that already landed answers success.
-    left = selected;
-  }
+  // A retried version that already landed answers success, so a failed call owes every row.
+  const left = await retireActivityRegistrations(client, selected).catch(() => selected);
   if (left.length === 0) {
     return new Set();
   }

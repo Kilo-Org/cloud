@@ -320,7 +320,9 @@ async function reconcileActivityUnregister(
     return false;
   }
   try {
-    const owed = await retireOwnedActivityTokens(trpcClient.user, owner, record.activityTokens);
+    const owed = await retireOwnedActivityTokens(trpcClient.user, owner, {
+      tokens: record.activityTokens,
+    });
     return owed.size === 0;
   } catch {
     // Retryable failure keeps the part.

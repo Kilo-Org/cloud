@@ -38,12 +38,13 @@ export async function deleteActivityTokens(
   if (owner === null) {
     return [...tokens];
   }
-  let owed: ReadonlySet<string>;
-  try {
-    owed = await retireOwnedActivityTokens(trpcClient.user, owner, tokens, sessionId);
-  } catch {
-    // A refused credential is renewed by the managed link on the next
-    // attempt; every token stays recorded.
+  // A refused credential is renewed by the managed link on the next attempt;
+  // every token stays recorded.
+  const owed = await retireOwnedActivityTokens(trpcClient.user, owner, {
+    tokens,
+    sessionId,
+  }).catch(() => null);
+  if (owed === null) {
     return [...tokens];
   }
   for (const token of tokens) {

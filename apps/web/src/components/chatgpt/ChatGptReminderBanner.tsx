@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -8,7 +8,6 @@ import { useFeatureFlagEnabled } from 'posthog-js/react';
 import { Info, X } from 'lucide-react';
 import { CHATGPT_ACCESS_FLAG } from '@kilocode/app-shared/feature-flags';
 import { useTRPC } from '@/lib/trpc/utils';
-import { useLocalStorage } from '@/hooks/useLocalStorage';
 import { Banner } from '@/components/shared/Banner';
 import { Button } from '@/components/ui/button';
 import { startOpenAiChatGptConnect } from '@/lib/auth/openai/connect';
@@ -27,6 +26,19 @@ import {
 const DISMISSED_KEY = 'chatgpt-reminder-dismissed';
 const CONNECTING_LABEL = 'Redirecting to ChatGPT...';
 const CONNECT_ERROR_MESSAGE = "We couldn't connect ChatGPT. Try again.";
+
+function readDismissed(): ChatGptReminderCase[] {
+  try {
+    const parsed: unknown = JSON.parse(window.sessionStorage.getItem(DISMISSED_KEY) ?? '[]');
+    return Array.isArray(parsed)
+      ? parsed.filter((value): value is ChatGptReminderCase =>
+          Object.hasOwn(CHATGPT_REMINDER_COPY, value)
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 export function ChatGptReminderBannerView({
   reminder,
@@ -73,9 +85,17 @@ export function ChatGptReminderBanner() {
   const enabled = useFeatureFlagEnabled(CHATGPT_ACCESS_FLAG) === true;
   const active = enabled && isChatGptReminderPath(pathname);
   const trpc = useTRPC();
-  const [dismissed, setDismissed] = useLocalStorage<ChatGptReminderCase[]>(DISMISSED_KEY, [], {
-    initializeWithValue: false,
-  });
+  const [dismissed, setDismissed] = useState<ChatGptReminderCase[]>([]);
+
+  useEffect(() => {
+    setDismissed(readDismissed());
+  }, []);
+
+  const dismiss = (reminder: ChatGptReminderCase) => {
+    const next = [...dismissed, reminder];
+    window.sessionStorage.setItem(DISMISSED_KEY, JSON.stringify(next));
+    setDismissed(next);
+  };
 
   const { data: status } = useQuery({
     ...trpc.openAiChatGpt.status.queryOptions({}),
@@ -122,7 +142,7 @@ export function ChatGptReminderBanner() {
     <>
       <ChatGptReminderBannerView
         reminder={reminder}
-        onDismiss={() => setDismissed([...dismissed, reminder])}
+        onDismiss={() => dismiss(reminder)}
         onConnect={startsConnect ? () => setIsCodeDialogOpen(true) : undefined}
         isConnecting={isConnecting}
       />

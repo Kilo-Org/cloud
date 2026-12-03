@@ -15,6 +15,7 @@ vi.mock('cloudflare:workers', () => ({
 import { logger } from '../../logger.js';
 import {
   createSessionChainTiming,
+  SESSION_CHAIN_EMIT_FAILED_MESSAGE,
   SESSION_CHAIN_SLOW_MESSAGE,
   type SessionChainTimingReport,
 } from './chain-timing.js';
@@ -29,6 +30,7 @@ type ChainUnit = {
   armAlarm: () => Promise<void>;
   enqueue: <T>(operation: string, task: () => Promise<T>) => Promise<T>;
   emitChainTiming: (report: SessionChainTimingReport) => void;
+  emitChainTimingFailure: (error: unknown) => void;
 };
 
 /**
@@ -135,6 +137,74 @@ describe('Session DO chain timing', () => {
     expect(operationTotals(report, 'alarm')).toBeUndefined();
   });
 
+  it('flushes a throttled victim on the next fast call without repeating counts', async () => {
+    const reports: SessionChainTimingReport[] = [];
+    const session = chainUnit(reports);
+    const startedAt = Date.now();
+
+    let release!: () => void;
+    const held = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const holder = session.enqueue('alarm', async () => {
+      await held;
+    });
+    await Promise.resolve();
+    const victim = session.enqueue('onEvents', async () => undefined);
+    vi.setSystemTime(startedAt + 1_500);
+    release();
+    await holder;
+    await victim;
+    expect(reports).toHaveLength(1);
+
+    // Fast work after the cap flushes the victim: no later slow call is needed.
+    vi.setSystemTime(startedAt + 12_000);
+    await session.enqueue('send', async () => undefined);
+
+    expect(reports).toHaveLength(2);
+    expect(reports[1]).toMatchObject({ operation: 'onEvents', queueWaitMs: 1_500, taskMs: 0 });
+    expect(operationTotals(reports[1]!, 'onEvents')).toMatchObject({
+      count: 1,
+      slowWaits: 1,
+      maxQueueWaitMs: 1_500,
+    });
+    expect(operationTotals(reports[1]!, 'send')).toMatchObject({ count: 1, slowWaits: 0 });
+
+    // The line cleared the counts, so later fast work repeats nothing.
+    vi.setSystemTime(startedAt + 30_000);
+    await session.enqueue('send', async () => undefined);
+    expect(reports).toHaveLength(2);
+  });
+
+  it('reports an emit failure once and never throws into the operation', () => {
+    const failures: unknown[] = [];
+    const failure = new Error('log sink unavailable');
+    const timing = createSessionChainTiming({
+      emit: () => {
+        throw failure;
+      },
+      emitFailure: error => {
+        failures.push(error);
+      },
+    });
+
+    expect(() => timing.record('alarm', 0, 2_000)).not.toThrow();
+    expect(failures).toEqual([failure]);
+  });
+
+  it('keeps a failing failure report from throwing', () => {
+    const timing = createSessionChainTiming({
+      emit: () => {
+        throw new Error('log sink unavailable');
+      },
+      emitFailure: () => {
+        throw new Error('fallback unavailable');
+      },
+    });
+
+    expect(() => timing.record('alarm', 0, 2_000)).not.toThrow();
+  });
+
   it('counts alarm finalization in the hold time', async () => {
     const reports: SessionChainTimingReport[] = [];
     const session = chainUnit(reports, async () => {
@@ -197,5 +267,22 @@ describe('Session DO chain timing', () => {
       })
     );
     expect(warn).toHaveBeenCalledWith(SESSION_CHAIN_SLOW_MESSAGE);
+  });
+
+  it('reports a failed emit with a stable event name', () => {
+    const session = chainUnit([]);
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+
+    session.emitChainTimingFailure(new Error('log sink unavailable'));
+
+    expect(withFields).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        logTag: 'session_chain_slow_emit_failed',
+        error: 'log sink unavailable',
+      })
+    );
+    expect(warn).toHaveBeenCalledWith(SESSION_CHAIN_EMIT_FAILED_MESSAGE);
   });
 });

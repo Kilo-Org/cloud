@@ -49,6 +49,7 @@ import { getWorkspaceStub } from '../workspace/workspace-stub.js';
 import { sessionCallbackContext } from './callback-context.js';
 import {
   createSessionChainTiming,
+  SESSION_CHAIN_EMIT_FAILED_MESSAGE,
   SESSION_CHAIN_SLOW_MESSAGE,
   type SessionChainTiming,
   type SessionChainTimingReport,
@@ -937,6 +938,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /** One capped diagnostic line per session per interval (see `chain-timing.ts`). */
   private readonly chainTiming: SessionChainTiming = createSessionChainTiming({
     emit: report => this.emitChainTiming(report),
+    emitFailure: error => this.emitChainTimingFailure(error),
   });
   private registration: ControlPlaneSessionRegistration | null = null;
   private metadata: SessionMetadata | null = null;
@@ -6567,5 +6569,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ...report,
       })
       .warn(SESSION_CHAIN_SLOW_MESSAGE);
+  }
+
+  private emitChainTimingFailure(error: unknown): void {
+    logger
+      .withFields({
+        sessionId: this.sessionId,
+        logTag: 'session_chain_slow_emit_failed',
+        error: errorMessage(error),
+      })
+      .warn(SESSION_CHAIN_EMIT_FAILED_MESSAGE);
   }
 }

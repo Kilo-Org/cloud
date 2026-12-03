@@ -53,9 +53,13 @@ async function mainMigrationsMatch(
   const dir = await mkdtemp(join(tmpdir(), 'uts-main-'));
   try {
     await git('git', ['init', '--bare', '--quiet', dir], { timeout });
-    await git('git', ['--git-dir', dir, 'fetch', '--quiet', '--no-tags', '--depth=1', url, 'main'], {
-      timeout,
-    });
+    await git(
+      'git',
+      ['--git-dir', dir, 'fetch', '--quiet', '--no-tags', '--depth=1', url, 'main'],
+      {
+        timeout,
+      }
+    );
     const tip = (
       await git('git', ['--git-dir', dir, 'rev-parse', 'FETCH_HEAD'], { timeout })
     ).stdout.trim();
@@ -259,7 +263,9 @@ try {
             () => false
           );
           if (!fresh) {
-            return refuse('main has changed the migrations since this commit; nothing was applied.');
+            return refuse(
+              'main has changed the migrations since this commit; nothing was applied.'
+            );
           }
         }
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');

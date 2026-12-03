@@ -23,6 +23,8 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { MOVE_ACCOUNT_PATH } from './guided-migration-config';
+import { PENDING_LINK_COOKIE } from './pending-link';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
@@ -37,6 +39,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: () => ({ appOrigin: 'https://app.example.test', environment: 'staging' }),
+}));
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
+  readNextAuthSecret: async () => 'synthetic-cohort-secret',
 }));
 
 const app = 'https://app.example.test';
@@ -64,6 +70,13 @@ let stored: Map<string, BrowserContinuation>;
 beforeEach(() => {
   jest.resetAllMocks();
   stored = new Map();
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-secret';
+  delete process.env.UTS_BROWSER_SESSION_COHORT;
+  delete process.env.UTS_GUIDED_ACCOUNT_MIGRATION;
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
   jest
     .mocked(storeBrowserContinuation)
@@ -562,3 +575,86 @@ test.each([true, false])(
     expect(recoverBrowserAuthority).toHaveBeenCalledTimes(1);
   }
 );
+
+const assignmentCookie = (response: Response) =>
+  response.headers.getSetCookie().find(value => value.startsWith('__Host-kilo-web-cohort='));
+const assignedId = (cookie: string | undefined) =>
+  cookie?.split(';')[0]?.split('=')[1]?.split('.')[0] ?? '';
+
+test('an ordinary sign-in keeps its provider flow and gets the signed assignment', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  const started = await start('google', 'assign-synthetic-state');
+  expect(started.status).toBe(200);
+  const assigned = assignmentCookie(started);
+  expect(assigned).toBeDefined();
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.objectContaining({
+      provider: 'google',
+      cohortId: assignedId(assigned),
+    }),
+  ]);
+});
+
+test('a browser keeps its bucket across attempts instead of re-rolling', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'canary';
+  const first = await start('github', 'first-synthetic-state');
+  const cookie = assignmentCookie(first)?.split(';')[0] ?? '';
+  expect(cookie).toMatch(/^__Host-kilo-web-cohort=/);
+  const second = await start(
+    'github',
+    'second-synthetic-state',
+    '/users/after-sign-in',
+    'issue',
+    cookie
+  );
+  expect(assignmentCookie(second)).toBeUndefined();
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.objectContaining({ cohortId: assignedId(cookie) }),
+    expect.objectContaining({ cohortId: assignedId(cookie) }),
+  ]);
+});
+
+test('SSO sign-in stays legacy and establishes no assignment of its own', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  const started = await start('workos', 'sso-synthetic-state');
+  expect(started.status).toBe(200);
+  expect(assignmentCookie(started)).toBeUndefined();
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.not.objectContaining({ cohortId: expect.anything() }),
+  ]);
+});
+
+test('a signup, device request, pending link or guided return stays as it was', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+  const signup = await start(
+    'google',
+    'signup-synthetic-state',
+    '/users/after-sign-in?signup=true'
+  );
+  expect(signup.status).toBe(200);
+  expect(assignmentCookie(signup)).toBeUndefined();
+  const deviceReturn = `/users/after-sign-in?${new URLSearchParams({ callbackPath: '/device-auth?code=ABCD' })}`;
+  const device = await start('google', 'device-synthetic-state', deviceReturn);
+  expect(assignmentCookie(device)).toBeUndefined();
+  const pending = await start(
+    'google',
+    'pending-synthetic-state',
+    '/users/after-sign-in',
+    'issue',
+    `${PENDING_LINK_COOKIE}=fixture`
+  );
+  expect(assignmentCookie(pending)).toBeUndefined();
+  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'on';
+  const guided = await start(
+    'google',
+    'guided-synthetic-state',
+    `/users/after-sign-in?${new URLSearchParams({ callbackPath: MOVE_ACCOUNT_PATH })}`
+  );
+  expect(guided.status).toBe(200);
+  expect([...stored.values()].map(row => row.facts)).toEqual([
+    expect.not.objectContaining({ cohortId: expect.anything() }),
+    expect.not.objectContaining({ cohortId: expect.anything() }),
+    expect.not.objectContaining({ cohortId: expect.anything() }),
+    expect.not.objectContaining({ cohortId: expect.anything() }),
+  ]);
+});

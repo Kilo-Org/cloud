@@ -11,6 +11,7 @@ import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/mayb
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
   kiloApiBearerAcceptance,
   type KiloApiBearerAcceptance,
@@ -29,9 +30,10 @@ type RefusedAuth = {
 export type GatewayBearer =
   | { kind: 'legacy' }
   | { kind: 'legacy-in-dual' }
-  | { kind: 'uts'; subject: string }
+  | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
   | { kind: 'uts-watch'; subject: string; organizationId: string }
+  | { kind: 'uts-benchmark'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
@@ -81,7 +83,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'responses'
+  route?: 'ci-chat' | 'responses' | 'other-chat'
 ): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
@@ -107,7 +109,11 @@ export function resolveGatewayBearer(
     acceptance,
     route === undefined
       ? undefined
-      : { ci: route === 'ci-chat', requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
+      : {
+          ci: route === 'ci-chat',
+          watch: route !== 'other-chat',
+          requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
+        }
   );
 }
 
@@ -115,11 +121,9 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
-  chat?: { ci: boolean; requestedOrganizationId: string | null }
+  chat?: { ci: boolean; watch: boolean; requestedOrganizationId: string | null }
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
-  const { kiloApiBearerFamily } =
-    await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   if (kiloApiBearerFamily(token) === 'legacy') {
     if (!acceptance.legacy) return invalidToken('family_not_accepted');
     if (!acceptance.singleLegacyAudience) return LEGACY;
@@ -148,7 +152,7 @@ async function getGatewayUtsAccount(
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
     if (requireBot && !user.is_bot) {
-      return refuse({ status: 403, error: 'access_denied', reason: 'watch_account' });
+      return refuse({ status: 403, error: 'access_denied', reason: 'bot_account' });
     }
     if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({
@@ -208,8 +212,16 @@ async function authorizePresentedBearer(
   if (bearer.kind === 'uts-watch') {
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId, true);
   }
+  if (bearer.kind === 'uts-benchmark') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, true);
+  }
   if (bearer.kind === 'uts') {
-    return getGatewayUtsAccount(bearer.subject, headers.get(ORGANIZATION_ID_HEADER) ?? undefined);
+    const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+    const bound = bearer.boundOrganizationId?.toLowerCase();
+    if (bound !== undefined && requested?.toLowerCase() !== bound) {
+      return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
+    }
+    return getGatewayUtsAccount(bearer.subject, bound ?? requested);
   }
   const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
   if (!auth.user) {

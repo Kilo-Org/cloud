@@ -7,10 +7,12 @@ import {
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
 import { z } from 'zod';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
+const GATEWAY_INFERENCE_ACTORS: readonly string[] = ['cloud-agent-next'];
 const ciPayer = z
   .strictObject({
     organizationId: z.uuid(),
@@ -53,7 +55,7 @@ export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  chat?: { payer: string | undefined; requestedOrganizationId: string | null }
+  chat?: { payer: string | undefined; watch: boolean; requestedOrganizationId: string | null }
 ) {
   const result = await verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, context);
   if (!result.ok) {
@@ -71,9 +73,13 @@ export async function verifyGatewayUtsAccess(
   }
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
-  if (actor !== null || claims.req !== undefined || 'bot_user' in claims) {
+  if (
+    (actor !== null && !GATEWAY_INFERENCE_ACTORS.includes(actor.sub)) ||
+    claims.req !== undefined ||
+    'bot_user' in claims
+  ) {
     if (
-      chat &&
+      chat?.watch &&
       claims.bot_user === true &&
       subject === BOUNCER_WATCH_BOT.userId &&
       org === BOUNCER_WATCH_BOT.organizationId &&
@@ -99,9 +105,21 @@ export async function verifyGatewayUtsAccess(
       }
       return { kind: 'uts-watch', subject, organizationId: org } as const;
     }
+    if (chat && isBenchmarkBotGrant(claims)) {
+      const requested = chat.requestedOrganizationId;
+      if (requested !== null && canonicalUuid(requested) !== claims.org) {
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'benchmark_org',
+        } as const;
+      }
+      return { kind: 'uts-benchmark', subject, organizationId: claims.org } as const;
+    }
     return insufficientScope('non_user_grant');
   }
-  if (isGatewayCiClientId(clientId)) {
+  if (actor === null && isGatewayCiClientId(clientId)) {
     const payer = parseCiPayer(chat?.payer);
     const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
     if (!chat || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
@@ -122,11 +140,12 @@ export async function verifyGatewayUtsAccess(
     }
     return { kind: 'uts-ci', subject, organizationId: payerOrganizationId } as const;
   }
-  if (!scopeEntry?.allowedClients.includes(clientId))
+  if (!scopeEntry || (actor === null && !scopeEntry.allowedClients.includes(clientId))) {
     return insufficientScope('client_not_allowed');
+  }
   if (claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) return insufficientScope('lifetime');
-  if (org !== null) {
+  if (actor === null && org !== null) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
   }
-  return { kind: 'uts', subject } as const;
+  return { kind: 'uts', subject, ...(org === null ? {} : { boundOrganizationId: org }) } as const;
 }

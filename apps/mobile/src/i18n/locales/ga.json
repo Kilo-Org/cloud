@@ -2148,7 +2148,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Suiteáil aip GitHub Kilo chun foláirimh Dependabot a shioncronú go huathoibríoch agus torthaí slándála a bhainistiú ar fud do stórtha.",
-      "connectOwnerOnly": "Iarr ar úinéir nó riarthóir eagraíochta {{platform}} a cheangal.",
       "connectTitle": "Ceangail GitHub chun tosú",
       "couldNotLoad": "Níorbh fhéidir an Gníomhaire slándála a lódáil.",
       "installApp": "Suiteáil an aip GitHub",

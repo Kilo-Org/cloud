@@ -173,7 +173,7 @@ export async function handleLlmProxyRequest(
             ? 'ci-chat'
             : path === '/responses'
               ? 'responses'
-              : undefined
+              : 'other-chat'
           : undefined
       );
   if (!benchmark) {
@@ -386,7 +386,7 @@ export async function handleLlmProxyRequest(
   // neither are ids a BYOK key's owner pays for.
   const isPubliclyFreeModel =
     !isPrivateCustomLlm &&
-    isFreeModel(servedModelLowerCased) &&
+    (await isFreeModel(servedModelLowerCased)) &&
     !(await isOwnerByokModelId(effectiveModelIdLowerCased));
 
   // Bouncer takes a bare IP literal. Normalize once here and reuse the value for

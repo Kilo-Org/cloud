@@ -34,6 +34,11 @@ import { readSecurityAutoAnalysisSecret } from './secrets';
 import { interruptAnalysisCloudAgentSession } from './session-interrupt.js';
 import { generateControlToken } from './token.js';
 import {
+  RetryableGitHubRepositoryError,
+  resolveFindingRepository,
+  type FindingRepositoryResolution,
+} from './repository-identity.js';
+import {
   resolveSecurityAgentModels,
   SECURITY_ANALYSIS_OWNER_CAP,
   type QueueOwner,
@@ -118,6 +123,50 @@ function findingMatchesOwner(
   return owner.type === 'org'
     ? finding.owned_by_organization_id === owner.id
     : finding.owned_by_user_id === owner.id;
+}
+
+type ManualAnalysisRepository = { token: string; githubRepo: string };
+
+/**
+ * A finding with an immutable repository ID is resolved by that ID; only older rows without
+ * one keep the name-based token lookup.
+ */
+async function resolveManualAnalysisRepository(
+  env: CloudflareEnv,
+  finding: SecurityFindingRecord,
+  actorUserId: string,
+  owner: QueueOwner
+): Promise<ManualAnalysisRepository | null> {
+  const orgId = owner.type === 'org' ? owner.id : undefined;
+  if (finding.provider_repository_id) {
+    let resolved: FindingRepositoryResolution;
+    try {
+      resolved = await resolveFindingRepository({
+        env,
+        providerRepositoryId: finding.provider_repository_id,
+        userId: actorUserId,
+        orgId,
+        expectedIntegrationId: finding.platform_integration_id,
+      });
+    } catch (error) {
+      if (error instanceof RetryableGitHubRepositoryError) {
+        throw new RetryableManualAnalysisStartError(error.message);
+      }
+      throw error;
+    }
+    return resolved.status === 'ok'
+      ? { token: resolved.token, githubRepo: resolved.fullName }
+      : null;
+  }
+  const lookup = await env.GIT_TOKEN_SERVICE.getTokenForRepo({
+    githubRepo: finding.repo_full_name,
+    userId: actorUserId,
+    orgId,
+    ...(finding.platform_integration_id
+      ? { expectedIntegrationId: finding.platform_integration_id }
+      : {}),
+  });
+  return lookup.success ? { token: lookup.token, githubRepo: finding.repo_full_name } : null;
 }
 
 export async function processManualAnalysisStart(params: {
@@ -255,29 +304,22 @@ export async function processManualAnalysisStart(params: {
   }
 
   let claimToken: string;
-  let tokenResult: GitTokenForRepoResult;
+  let repository: ManualAnalysisRepository | null;
   let config: Awaited<ReturnType<typeof getSecurityAgentConfigForOwner>>;
   let nextAuthSecret: string;
   let internalApiSecret: string;
   let callbackTokenSecret: string;
 
   if (isActiveRestart) {
-    [tokenResult, config, nextAuthSecret, internalApiSecret, callbackTokenSecret] =
+    [repository, config, nextAuthSecret, internalApiSecret, callbackTokenSecret] =
       await Promise.all([
-        params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
-          githubRepo: finding.repo_full_name,
-          userId: actor.id,
-          orgId: owner.type === 'org' ? owner.id : undefined,
-          ...(finding.platform_integration_id
-            ? { expectedIntegrationId: finding.platform_integration_id }
-            : {}),
-        }),
+        resolveManualAnalysisRepository(params.env, finding, actor.id, owner),
         getSecurityAgentConfigForOwner(params.db, owner),
         readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
         readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
         readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
       ]);
-    if (!tokenResult.success) return { status: 'token-missing' };
+    if (!repository) return { status: 'token-missing' };
 
     const authToken = await generateControlToken(
       actor,
@@ -313,15 +355,8 @@ export async function processManualAnalysisStart(params: {
       return { status: 'duplicate' };
     }
 
-    tokenResult = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
-      githubRepo: finding.repo_full_name,
-      userId: actor.id,
-      orgId: owner.type === 'org' ? owner.id : undefined,
-      ...(finding.platform_integration_id
-        ? { expectedIntegrationId: finding.platform_integration_id }
-        : {}),
-    });
-    if (!tokenResult.success) {
+    repository = await resolveManualAnalysisRepository(params.env, finding, actor.id, owner);
+    if (!repository) {
       await transitionManualAnalysisQueueFromStart(params.db, {
         findingId: finding.id,
         claimToken,
@@ -357,7 +392,8 @@ export async function processManualAnalysisStart(params: {
       env: params.env,
       findingId: finding.id,
       actorUser: actor,
-      githubToken: tokenResult.token,
+      githubToken: repository.token,
+      githubRepo: repository.githubRepo,
       triageModel,
       analysisModel,
       analysisMode: config.analysis_mode,

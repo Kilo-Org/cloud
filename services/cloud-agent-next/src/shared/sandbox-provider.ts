@@ -56,6 +56,7 @@ export type ProviderDescriptor = {
   /** The provider keeps stopped names, so each allocation pins a unique physical name. */
   uniqueAllocationName: boolean;
   credentialTransport: CredentialTransport;
+  addsRuntimeProxyOriginProof: boolean;
   /** The runtime is retired and starts no new compute. */
   retired: boolean;
 };
@@ -68,6 +69,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: true,
     uniqueAllocationName: true,
     credentialTransport: 'explicit-proxy',
+    addsRuntimeProxyOriginProof: false,
     retired: false,
   },
   cloudflare: {
@@ -79,6 +81,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: false,
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
+    addsRuntimeProxyOriginProof: false,
     retired: true,
   },
   vercel: {
@@ -94,6 +97,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: true,
     uniqueAllocationName: true,
     credentialTransport: 'network-policy',
+    addsRuntimeProxyOriginProof: true,
     retired: false,
   },
   'cloudflare-containers': {
@@ -105,6 +109,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: false,
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
+    addsRuntimeProxyOriginProof: true,
     retired: false,
   },
 } as const satisfies Readonly<Record<AgentSandboxProvider, ProviderDescriptor>>;

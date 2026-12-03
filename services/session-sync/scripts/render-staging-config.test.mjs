@@ -41,8 +41,6 @@ for (const [cachingDisabled, utsFeedIsolated, error] of [
         const source = parse(readFileSync(sourcePath, 'utf8'));
         source.vars = {
           ...source.vars,
-          SECRETS_SOURCE: 'sts',
-          SECRETS_COMPARE_ENABLED: 'true',
           USER_BEARER_ACCEPT: 'legacy-and-uts',
         };
         source.services.push({
@@ -115,8 +113,8 @@ for (const [cachingDisabled, utsFeedIsolated, error] of [
           tag: 'v4',
           new_sqlite_classes: ['SessionNotificationsDO'],
         });
-        // The rendered staging Worker reads its own Secrets Store items and binds no STS.
-        assert.equal(config.vars.SECRETS_SOURCE, 'secrets-store');
+        // The source selector no longer exists; the staging Worker binds no STS.
+        assert.equal(config.vars.SECRETS_SOURCE, undefined);
         assert.equal(config.vars.SECRETS_COMPARE_ENABLED, undefined);
         assert.deepEqual(
           config.services,

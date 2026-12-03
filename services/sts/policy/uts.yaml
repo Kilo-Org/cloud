@@ -1,10 +1,7 @@
 # The UTS mint Worker (services/uts/wrangler.jsonc: `uts`, and `uts-staging` in env.staging, each
 # binding STS as caller `uts`). Its sign-in, device grant, mail and attestation readers take these
-# names from /workloads/uts (services/uts/src/secrets.ts), but only under SECRETS_SOURCE=sts; each
-# environment ships `worker` until its own flip. The uts-local config (wrangler.dev.jsonc) binds no
-# STS, so staging and production are the only environments. UTS_HYPERDRIVE_SWITCH_TOKEN is added
-# only in the change that turns the login rotation on, because every request isolate holds the whole
-# bundle.
+# names only from /workloads/uts (services/uts/src/secrets.ts). The login rotation job has its own
+# policy; its credentials are never part of this bundle. The local config binds no deployed STS.
 workload: uts
 environments:
   - staging
@@ -27,3 +24,7 @@ secrets:
   - UTS_MAILGUN_SENDING_KEY
   - UTS_TURNSTILE_SECRET_KEY
   - ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
+environmentGrants:
+  production:
+    secrets:
+      - UTS_RUNTIME_DELEGATION_PEPPER

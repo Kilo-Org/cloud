@@ -22,6 +22,7 @@ vi.mock('@kilocode/db/client', async importOriginal => {
 
 import { createDrizzleClient, getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  PERSONAL_SESSION_TENANT_CONFLICT,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
@@ -70,6 +71,13 @@ beforeAll(async () => {
       created_on_platform text NOT NULL DEFAULT 'agent-manager',
       created_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (session_id, kilo_user_id)
+    );
+    CREATE TEMP TABLE cli_session_retirements (
+      kilo_user_id text NOT NULL,
+      session_id text NOT NULL,
+      erase_root_session_id text NOT NULL,
+      erase_after timestamptz,
+      PRIMARY KEY (kilo_user_id, session_id)
     )
   `);
 });
@@ -80,7 +88,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await client.db.execute(sql`
-    TRUNCATE pg_temp.cli_sessions_v2, pg_temp.cloud_agent_worktrees
+    TRUNCATE pg_temp.cli_sessions_v2, pg_temp.cloud_agent_worktrees, pg_temp.cli_session_retirements
   `);
   await client.db.execute(sql`
     INSERT INTO pg_temp.cloud_agent_worktrees (worktree_id, kilo_user_id, organization_id)
@@ -104,6 +112,54 @@ async function readSessionIds(): Promise<string[]> {
 }
 
 describe('deleteHostedWorkspaceSessionRows', () => {
+  const personalRequest = {
+    kiloUserId: userId,
+    workspaceId,
+    sessionId: siblingKiloSessionId,
+    cloudAgentSessionId: siblingCloudSessionId,
+    requirePersonalSubtree: true,
+  } as const;
+
+  it('refuses a mixed tenant subtree without retiring or deleting any row', async () => {
+    await client.db.execute(sql`
+      UPDATE pg_temp.cli_sessions_v2 SET organization_id = gen_random_uuid()
+      WHERE session_id = ${childKiloSessionId}
+    `);
+    await expect(
+      deleteHostedWorkspaceSessionRows(client.db, personalRequest)
+    ).rejects.toMatchObject({
+      code: PERSONAL_SESSION_TENANT_CONFLICT,
+    });
+    expect(await readSessionIds()).toEqual([
+      rootKiloSessionId,
+      siblingKiloSessionId,
+      childKiloSessionId,
+    ]);
+    expect(
+      (await client.db.execute(sql`SELECT * FROM pg_temp.cli_session_retirements`)).rows
+    ).toEqual([]);
+  });
+
+  it('retires the exact personal subtree and replays without touching a reused Cloud ID', async () => {
+    const result = await deleteHostedWorkspaceSessionRows(client.db, personalRequest);
+    expect(result.deletedSessionIds).toEqual([childKiloSessionId, siblingKiloSessionId]);
+    const retired = await client.db.execute(sql`
+      SELECT session_id, erase_root_session_id FROM pg_temp.cli_session_retirements ORDER BY session_id
+    `);
+    expect(retired.rows).toEqual([
+      { session_id: siblingKiloSessionId, erase_root_session_id: siblingKiloSessionId },
+      { session_id: childKiloSessionId, erase_root_session_id: siblingKiloSessionId },
+    ]);
+    const replacement = 'ses_44444444444444444444444444';
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.cli_sessions_v2 (session_id, kilo_user_id, cloud_agent_session_id, cloud_agent_worktree_id)
+      VALUES (${replacement}, ${userId}, ${siblingCloudSessionId}, ${workspaceId})
+    `);
+    await expect(
+      deleteHostedWorkspaceSessionRows(client.db, personalRequest)
+    ).resolves.toMatchObject({ deleted: false });
+    expect(await readSessionIds()).toEqual([rootKiloSessionId, replacement]);
+  });
   it('deletes one middle root and its descendants while preserving the workspace and siblings', async () => {
     const outcome = await deleteHostedWorkspaceSessionRows(client.db as unknown as WorkerDb, {
       kiloUserId: userId,

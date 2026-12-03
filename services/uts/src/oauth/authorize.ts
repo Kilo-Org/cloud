@@ -22,6 +22,7 @@ import type { UtsConfig } from '../env';
 import type { GrantsAccess, IssueCodeInput } from '../grants/store';
 import {
   type ScopeRegistry,
+  accountOnlyRefusal,
   clientScopeRefusal,
   needsStepUp,
   orgScopeRefusal,
@@ -390,6 +391,10 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   // Without an organization no organization scope can pass, so no code is stored for it.
   if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
     return fail('invalid_scope', 'a requested scope needs an organization');
+  }
+  // An account-only scope acts for the account alone, so no code is stored for an organization.
+  if (accountOnlyRefusal(scopes, approval.orgId, deps.scopes) !== null) {
+    return fail('invalid_scope', 'an account-only scope cannot be bound to an organization');
   }
 
   let codeClient: IssueCodeInput['client'];

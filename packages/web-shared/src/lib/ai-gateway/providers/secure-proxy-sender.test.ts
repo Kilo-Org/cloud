@@ -2,10 +2,7 @@
 // with the global `jest`.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  // Read at each call, so a test sets both through `mockConfig`.
-  get SECURE_PROXY_SENDER_AUTH() {
-    return mockConfig.auth;
-  },
+  // Read at each call, so tests can override the expected origin.
   get SECURE_PROXY_EXPECTED_ORIGIN() {
     return mockConfig.expectedOrigin;
   },
@@ -24,11 +21,10 @@ import { ServiceTokenError } from '@kilocode/service-token-client';
 import { STS_SECURE_PROXY_FORWARD } from '@kilocode/sts-contracts';
 import { waitUntil } from '@vercel/functions';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { secureProxyCredential, secureProxySenderAuth } from './secure-proxy-sender';
+import { secureProxyCredential } from './secure-proxy-sender';
 import { SECURE_PROXY_COLD_TOKEN_WAIT_MS } from './secure-proxy-sts';
 
-const mockConfig: { auth: string | undefined; expectedOrigin: string | undefined } = {
-  auth: undefined,
+const mockConfig: { expectedOrigin: string | undefined } = {
   expectedOrigin: undefined,
 };
 const mintedToken = jest.mocked(stsServiceToken);
@@ -37,13 +33,7 @@ const PROXY_URL = 'https://secure-proxy.example.com/api/proxy';
 const PROXY_ORIGIN = 'https://secure-proxy.example.com';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const;
 
-/** The proxy secret getter; `sts` must never call it. */
-function proxySecret() {
-  return jest.fn(() => 'proxy-secret');
-}
-
 beforeEach(() => {
-  mockConfig.auth = undefined;
   mockConfig.expectedOrigin = PROXY_ORIGIN;
   mintedToken.mockReset();
   keptAlive.mockReset();
@@ -57,59 +47,19 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('secureProxySenderAuth', () => {
-  it.each([
-    [undefined, 'legacy'],
-    ['', 'legacy'],
-    ['legacy', 'legacy'],
-    ['sts', 'sts'],
-    ['STS', null],
-    ['dual', null],
-    [' sts', null],
-  ])('reads %p as %p', (value, mode) => {
-    expect(secureProxySenderAuth(value)).toBe(mode);
-  });
-});
-
 describe('secureProxyCredential', () => {
-  it('sends the stored proxy secret while the switch is unset, without asking STS', async () => {
-    const legacySecret = proxySecret();
-    mockConfig.expectedOrigin = undefined;
-    await expect(secureProxyCredential({ legacySecret, proxyUrl: PROXY_URL })).resolves.toEqual({
-      kind: 'ready',
-      mode: 'legacy',
-      authorization: 'Bearer proxy-secret',
-    });
-    expect(mintedToken).not.toHaveBeenCalled();
-  });
-
-  it.each([undefined, '', 'legacy'])('keeps the legacy secret for %p', async auth => {
-    const legacySecret = proxySecret();
-    await expect(
-      secureProxyCredential({ legacySecret, proxyUrl: PROXY_URL, auth })
-    ).resolves.toMatchObject({
-      mode: 'legacy',
-      authorization: 'Bearer proxy-secret',
-    });
-    expect(mintedToken).not.toHaveBeenCalled();
-  });
-
   it('sends only a held STS token from the deployment STS environment', async () => {
-    const legacySecret = proxySecret();
     mintedToken.mockResolvedValue('sts-token');
     await expect(
-      secureProxyCredential({ legacySecret, proxyUrl: PROXY_URL, auth: 'sts', runtime: PRODUCTION })
-    ).resolves.toEqual({ kind: 'ready', mode: 'sts', authorization: 'Bearer sts-token' });
+      secureProxyCredential({ proxyUrl: PROXY_URL, runtime: PRODUCTION })
+    ).resolves.toEqual({ kind: 'ready', authorization: 'Bearer sts-token' });
     expect(mintedToken).toHaveBeenCalledWith('production', STS_SECURE_PROXY_FORWARD);
-    expect(legacySecret).not.toHaveBeenCalled();
   });
 
   it('mints from the staging STS for the staging custom environment', async () => {
     mintedToken.mockResolvedValue('sts-token');
     await secureProxyCredential({
-      legacySecret: proxySecret(),
       proxyUrl: PROXY_URL,
-      auth: 'sts',
       runtime: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
     });
     expect(mintedToken).toHaveBeenCalledWith('staging', STS_SECURE_PROXY_FORWARD);
@@ -123,16 +73,13 @@ describe('secureProxyCredential', () => {
     });
     jest.useFakeTimers();
     const pending = secureProxyCredential({
-      legacySecret: proxySecret(),
       proxyUrl: PROXY_URL,
-      auth: 'sts',
       runtime: PRODUCTION,
     });
     await jest.advanceTimersByTimeAsync(0);
     await jest.advanceTimersByTimeAsync(100);
     await expect(pending).resolves.toEqual({
       kind: 'ready',
-      mode: 'sts',
       authorization: 'Bearer sts-token',
     });
   });
@@ -141,12 +88,9 @@ describe('secureProxyCredential', () => {
     expect(SECURE_PROXY_COLD_TOKEN_WAIT_MS).toBe(2000);
     const never = Promise.withResolvers<string>();
     mintedToken.mockReturnValue(never.promise);
-    const legacySecret = proxySecret();
     jest.useFakeTimers();
     const pending = secureProxyCredential({
-      legacySecret,
       proxyUrl: PROXY_URL,
-      auth: 'sts',
       runtime: PRODUCTION,
     });
     let settled = false;
@@ -160,7 +104,6 @@ describe('secureProxyCredential', () => {
     await jest.advanceTimersByTimeAsync(1);
     await expect(pending).resolves.toEqual({ kind: 'unavailable', reason: 'credential_not_held' });
     expect(mintedToken).toHaveBeenCalledTimes(1);
-    expect(legacySecret).not.toHaveBeenCalled();
   });
 
   it('keeps the in-flight mint alive when the cold wait times out', async () => {
@@ -168,9 +111,7 @@ describe('secureProxyCredential', () => {
     mintedToken.mockReturnValue(mint.promise);
     jest.useFakeTimers();
     const pending = secureProxyCredential({
-      legacySecret: proxySecret(),
       proxyUrl: PROXY_URL,
-      auth: 'sts',
       runtime: PRODUCTION,
     });
 
@@ -193,9 +134,7 @@ describe('secureProxyCredential', () => {
     const controller = new AbortController();
     jest.useFakeTimers();
     const pending = secureProxyCredential({
-      legacySecret: proxySecret(),
       proxyUrl: PROXY_URL,
-      auth: 'sts',
       runtime: PRODUCTION,
       signal: controller.signal,
     });
@@ -217,15 +156,11 @@ describe('secureProxyCredential', () => {
     mintedToken.mockReturnValue(mint.promise);
     jest.useFakeTimers();
     const first = secureProxyCredential({
-      legacySecret: proxySecret(),
       proxyUrl: PROXY_URL,
-      auth: 'sts',
       runtime: PRODUCTION,
     });
     const second = secureProxyCredential({
-      legacySecret: proxySecret(),
       proxyUrl: PROXY_URL,
-      auth: 'sts',
       runtime: PRODUCTION,
     });
 
@@ -249,46 +184,34 @@ describe('secureProxyCredential', () => {
     ['unset', undefined],
     ['invalid', 'https://secure-proxy.example.com/api/proxy'],
     ['foreign', 'https://other-proxy.example.com'],
-  ])(
-    'refuses an %s expected origin without minting or reading the secret',
-    async (_name, origin) => {
-      jest.spyOn(console, 'warn').mockImplementation(() => {});
-      mockConfig.expectedOrigin = origin;
-      const legacySecret = proxySecret();
-      await expect(
-        secureProxyCredential({
-          legacySecret,
-          proxyUrl: PROXY_URL,
-          auth: 'sts',
-          runtime: PRODUCTION,
-        })
-      ).resolves.toEqual({ kind: 'unavailable', reason: 'proxy_origin_mismatch' });
-      expect(mintedToken).not.toHaveBeenCalled();
-      expect(legacySecret).not.toHaveBeenCalled();
-    }
-  );
-
-  it('refuses a proxy URL of another origin than the expected one', async () => {
+  ])('refuses an %s expected origin without minting', async (_name, origin) => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockConfig.expectedOrigin = origin;
     await expect(
       secureProxyCredential({
-        legacySecret: proxySecret(),
-        proxyUrl: 'https://attacker.example.com/api/proxy',
-        auth: 'sts',
+        proxyUrl: PROXY_URL,
         runtime: PRODUCTION,
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'proxy_origin_mismatch' });
     expect(mintedToken).not.toHaveBeenCalled();
   });
 
-  it('sends nothing under sts outside the ai-gateway build', async () => {
+  it('refuses a proxy URL of another origin than the expected one', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(
+      secureProxyCredential({
+        proxyUrl: 'https://attacker.example.com/api/proxy',
+        runtime: PRODUCTION,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'proxy_origin_mismatch' });
+    expect(mintedToken).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing outside the ai-gateway build', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    const legacySecret = proxySecret();
     delete process.env.KILO_STS_WORKLOAD;
     const options = {
-      legacySecret,
       proxyUrl: PROXY_URL,
-      auth: 'sts',
       runtime: PRODUCTION,
     } as const;
     await expect(secureProxyCredential(options)).resolves.toEqual({
@@ -300,7 +223,6 @@ describe('secureProxyCredential', () => {
       reason: 'not_ai_gateway',
     });
     expect(mintedToken).not.toHaveBeenCalled();
-    expect(legacySecret).not.toHaveBeenCalled();
     // One line per reason and process, never one per request.
     expect(warn.mock.calls).toEqual([
       [
@@ -310,13 +232,11 @@ describe('secureProxyCredential', () => {
     ]);
   });
 
-  it('sends nothing under sts on a deployment without an STS environment', async () => {
+  it('sends nothing on a deployment without an STS environment', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
       secureProxyCredential({
-        legacySecret: proxySecret(),
         proxyUrl: PROXY_URL,
-        auth: 'sts',
         runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'staging' },
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'no_sts_environment' });
@@ -335,9 +255,7 @@ describe('secureProxyCredential', () => {
     );
     await expect(
       secureProxyCredential({
-        legacySecret: proxySecret(),
         proxyUrl: PROXY_URL,
-        auth: 'sts',
         runtime: PRODUCTION,
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'token_denied' });
@@ -366,24 +284,9 @@ describe('secureProxyCredential', () => {
     );
     await expect(
       secureProxyCredential({
-        legacySecret: proxySecret(),
         proxyUrl: PROXY_URL,
-        auth: 'sts',
         runtime: PRODUCTION,
       })
     ).resolves.toEqual({ kind: 'unavailable', reason: 'token_unavailable' });
-  });
-
-  it('never reads the old secret for a value outside the closed set', async () => {
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
-    const legacySecret = proxySecret();
-    await expect(
-      secureProxyCredential({ legacySecret, proxyUrl: PROXY_URL, auth: 'dual' })
-    ).resolves.toEqual({
-      kind: 'unavailable',
-      reason: 'auth_misconfigured',
-    });
-    expect(legacySecret).not.toHaveBeenCalled();
-    expect(mintedToken).not.toHaveBeenCalled();
   });
 });

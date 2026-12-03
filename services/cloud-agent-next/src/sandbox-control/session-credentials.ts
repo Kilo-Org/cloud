@@ -46,6 +46,7 @@ import {
   hostedGitHubRepositoryIdentitySchema,
   type ControlPlaneCredentialRepository,
   type ControlPlaneCredentialSource,
+  type ControlPlaneReviewPublicationTarget,
 } from '../shared/control-plane-protocol.js';
 import type { SessionAttachPayload } from '../shared/sandbox-control-protocol.js';
 import { gitAuthorSchema } from '../shared/sandbox-control-protocol.js';
@@ -151,6 +152,8 @@ const repositorySchema = z.discriminatedUnion('type', [
       authentication: z.enum(['managed', 'explicit']),
       expectedIntegrationId: z.string().uuid().optional(),
       hostedRepositoryId: hostedGitHubRepositoryIdentitySchema.shape.id.optional(),
+      /** Immutable repository ID from the Security Agent; every credential is minted for it. */
+      githubRepositoryId: z.number().int().positive().safe().optional(),
       accessPurpose: z.enum(['workflow', 'agent']).optional(),
       allowUserAuthorization: z.boolean(),
     })
@@ -556,6 +559,7 @@ type CredentialEnv = Pick<Env, 'SANDBOX_CONTAINERS'> &
 type PreparedSessionAttachPayload = SessionAttachPayload & {
   kilo: NonNullable<SessionAttachPayload['kilo']>;
   githubReviewTarget?: GitHubReviewTarget;
+  reviewPublicationTarget?: ControlPlaneReviewPublicationTarget;
 };
 
 function invalidCredentials(): never {
@@ -739,6 +743,9 @@ function repositoryFromSource(
       ...(repository.githubIntegrationId
         ? { expectedIntegrationId: repository.githubIntegrationId }
         : {}),
+      ...(repository.githubRepositoryId === undefined
+        ? {}
+        : { githubRepositoryId: repository.githubRepositoryId }),
       ...(repository.hostedRepositoryId === undefined
         ? {}
         : { hostedRepositoryId: repository.hostedRepositoryId }),
@@ -895,7 +902,9 @@ async function refreshScmCapability(
   if (
     repository.type === 'github' &&
     repository.expectedIntegrationId &&
-    repository.hostedRepositoryId === undefined
+    repository.hostedRepositoryId === undefined &&
+    // A repository-ID session is authorized by that ID when the capability is issued and redeemed.
+    repository.githubRepositoryId === undefined
   ) {
     // Cached capabilities still require current association authorization; older brokers fail closed.
     const authorized = await authorizeCloudAgentGitHubRepo(env, {
@@ -932,6 +941,11 @@ async function refreshScmCapability(
       allowUserAuthorization: repository.allowUserAuthorization,
       ...(repository.expectedIntegrationId
         ? { expectedIntegrationId: repository.expectedIntegrationId }
+        : {}),
+      // A Security Agent session is bound to its repository ID on every re-issue, so a rename or
+      // a reused name during the session can never redirect the credential to another repository.
+      ...(repository.githubRepositoryId !== undefined
+        ? { repositoryId: repository.githubRepositoryId }
         : {}),
     });
     if (
@@ -1077,6 +1091,7 @@ function preparedPayload(input: {
   const kiloToken = grant.kilo.alias ?? invalidCredentials();
   const scmToken = grant.scm?.alias;
   let githubReviewTarget: GitHubReviewTarget | undefined;
+  let reviewPublicationTarget: ControlPlaneReviewPublicationTarget | undefined;
   const reviewRepository = input.source.repository;
   if (
     input.source.createdOnPlatform === 'code-review' &&
@@ -1092,6 +1107,23 @@ function preparedPayload(input: {
         appType: grant.scm.githubAppType,
         botUserId: bot.userId,
       };
+  }
+  // The GitLab summary is posted directly by the review agent, so the trusted
+  // target comes from the scoped launch identity and the issued grant, never from
+  // the prompt. A missing grant project path leaves no target: the wrapper then
+  // skips recovery rather than guessing.
+  const gitlabProjectPath = grant.scm?.gitlab?.projectPath;
+  if (
+    input.source.createdOnPlatform === 'code-review' &&
+    reviewRepository?.type === 'gitlab' &&
+    reviewRepository.mergeRequestIid !== undefined &&
+    gitlabProjectPath
+  ) {
+    reviewPublicationTarget = {
+      platform: 'gitlab',
+      projectPath: gitlabProjectPath,
+      mergeRequestIid: reviewRepository.mergeRequestIid,
+    };
   }
   const replacements: Array<[string, string]> = [[grant.kilo.token, kiloToken]];
   replacements.push([input.nativeKiloToken, kiloToken]);
@@ -1158,6 +1190,7 @@ function preparedPayload(input: {
   return {
     ...payloadWithoutGit,
     ...(githubReviewTarget ? { githubReviewTarget } : {}),
+    ...(reviewPublicationTarget ? { reviewPublicationTarget } : {}),
     directory: grant.directory,
     env,
     ...(grant.scm
@@ -1561,6 +1594,9 @@ function credentialRepositoryFromMetadata(
         ...(repository.githubIntegrationId
           ? { githubIntegrationId: repository.githubIntegrationId }
           : {}),
+        ...(repository.githubRepositoryId !== undefined
+          ? { githubRepositoryId: repository.githubRepositoryId }
+          : {}),
         ...(repository.githubAccessPurpose
           ? { githubAccessPurpose: repository.githubAccessPurpose }
           : {}),
@@ -1574,6 +1610,9 @@ function credentialRepositoryFromMetadata(
         url: repository.url,
         ...(repository.token ? { token: repository.token } : {}),
         ...(repository.gitlabTokenManaged ? { gitlabTokenManaged: true } : {}),
+        ...(repository.mergeRequestIid === undefined
+          ? {}
+          : { mergeRequestIid: repository.mergeRequestIid }),
       };
     case 'bitbucket':
       return {

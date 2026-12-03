@@ -665,6 +665,7 @@ export const uts_web_authority_versions = web_uts_authority_schema.table(
     source_version: bigint({ mode: 'number' }).notNull(),
     workos_organization_id: text(),
     deleted: boolean().notNull().default(false),
+    hold_required: boolean().notNull().default(false),
   },
   table => [primaryKey({ columns: [table.stream, table.subject] })]
 );
@@ -692,6 +693,51 @@ export const uts_web_authority_outbox = web_uts_authority_schema.table(
     index('uts_web_authority_outbox_due_idx')
       .on(table.due_at, table.operation_id)
       .where(sql`${table.dead_reason} IS NULL`),
+  ]
+);
+
+export const uts_web_authority_intents = web_uts_authority_schema.table(
+  'uts_web_authority_intents',
+  {
+    subject: text().primaryKey(),
+    intent_id: uuid().notNull().unique(),
+    phase: text({ enum: ['reserved', 'prepared', 'committed', 'aborted'] }).notNull(),
+    request: jsonb().$type<Record<string, unknown>>().notNull(),
+    batch_digest: text(),
+    lease_id: uuid().notNull(),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    recovery_required: boolean().notNull().default(false),
+  },
+  table => [
+    index('uts_web_authority_intents_due_idx').on(table.due_at, table.subject),
+    check(
+      'uts_web_authority_intents_phase_check',
+      sql`${table.phase} IN ('reserved', 'prepared', 'committed', 'aborted')`
+    ),
+    check(
+      'uts_web_authority_intents_digest_check',
+      sql`${table.phase} NOT IN ('prepared', 'committed') OR ${table.batch_digest} IS NOT NULL`
+    ),
+  ]
+);
+
+export const uts_web_organization_authority_intents = web_uts_authority_schema.table(
+  'uts_web_organization_authority_intents',
+  {
+    organization_id: uuid().primaryKey(),
+    intent_id: uuid().notNull().unique(),
+    phase: text({
+      enum: ['reserved', 'prepared', 'external_pending', 'committed', 'aborted'],
+    }).notNull(),
+    request: jsonb().$type<Record<string, unknown>>().notNull(),
+    batch_digest: text(),
+    lease_id: uuid().notNull(),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('uts_web_org_authority_intents_due_idx')
+      .on(table.due_at, table.organization_id)
+      .where(sql`${table.phase} <> 'external_pending'`),
   ]
 );
 
@@ -1141,10 +1187,13 @@ export const user_deletion_provider_credentials = pgTable(
   {
     provider_scope: text().$type<UserDeletionProviderScope>().primaryKey().notNull(),
     encrypted_material: text().notNull(),
+    /** Bumped by any write, including an automatic session-cookie refresh. */
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
       .notNull()
       .$onUpdateFn(() => sql`now()`),
+    /** Set only when a user replaces the credential; automatic refreshes leave it unchanged. */
+    saved_at: timestamp({ withTimezone: true, mode: 'string' }),
     updated_by_kilo_user_id: text().references(() => kilocode_users.id, { onDelete: 'set null' }),
   },
   table => [
@@ -4498,6 +4547,7 @@ export const organization_named_policies = pgTable(
     name: text().notNull(),
     schema_version: integer().notNull(),
     document: jsonb().notNull(),
+    restrict_to_organization: boolean().default(false).notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -6577,6 +6627,8 @@ export const ai_gateway_config = pgTable(
     vercel_model_id_overrides: jsonb().$type<VercelModelIdOverridesConfig>(),
     latest_alias_targets: jsonb().$type<LatestAliasTargetsConfig>(),
     preferred_provider_order: jsonb().$type<PreferredProviderOrderConfig>(),
+    /** Per-model custom pricing configured in the admin UI was removed in
+     * https://github.com/Kilo-Org/cloud/pull/13568; revert that PR to restore it. */
     custom_pricing: jsonb().$type<CustomPricingConfig>(),
   },
   table => [check('ai_gateway_config_singleton', sql`${table.id} = 1`)]
@@ -6729,6 +6781,13 @@ export const cloud_agent_code_reviews = pgTable(
 
     // Platform-specific project ID (e.g., GitLab numeric project ID)
     platform_project_id: integer(),
+    gitlab_instance_url: text(),
+
+    // Immutable provider repository identity: GitHub numeric repository ID,
+    // instance-qualified GitLab project ID, or Bitbucket repository UUID.
+    // Null on legacy rows and on rows whose ingress could not
+    // establish it; such rows are ineligible for name-independent grants.
+    provider_repository_id: text(),
 
     // Cloud agent session
     session_id: text(), // Cloud agent session ID (agent_xxx)
@@ -6774,14 +6833,24 @@ export const cloud_agent_code_reviews = pgTable(
       .$onUpdateFn(() => sql`now()`),
   },
   table => [
-    uniqueIndex('UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha')
-      .on(table.platform_integration_id, table.repo_full_name, table.pr_number, table.head_sha)
+    uniqueIndex('UQ_code_reviews_webhook_integration_repo_pr_sha_identity')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        table.head_sha,
+        sql`(CASE WHEN ${table.platform} = 'gitlab' THEN COALESCE(${table.provider_repository_id}, '') ELSE '' END)`
+      )
+      .concurrently()
       .where(sql`${table.manual_config} IS NULL`),
-    uniqueIndex('UQ_cloud_agent_code_reviews_active_provider_publisher').on(
-      table.platform_integration_id,
-      table.repo_full_name,
-      table.pr_number
-    ).where(sql`${table.platform_integration_id} IS NOT NULL
+    uniqueIndex('UQ_code_reviews_active_publisher_instance')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        sql`COALESCE(${table.gitlab_instance_url}, '')`
+      )
+      .concurrently().where(sql`${table.platform_integration_id} IS NOT NULL
         AND ${table.status} IN ('pending', 'queued', 'running')
         AND (${table.manual_config} IS NULL OR ${table.manual_config}->>'outputMode' = 'provider')`),
     // Manual-start retry identity, one index per owner branch for the same
@@ -7382,6 +7451,26 @@ export const cli_sessions_v2 = pgTable(
     live_summary: jsonb().$type<SessionLiveSummary>(),
     briefing_excerpt: jsonb().$type<{ messageId: string; completedAt: string; text: string }>(),
     briefing_excerpt_scope_changed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Writer-owned live-roster fence. The row's authoritative writer re-mints it
+    // (trigger `cli_sessions_v2_live_roster_fence`) whenever the owner, tenant or
+    // lineage changes, so a claim recorded against an older fence is never live
+    // ownership evidence: A -> B -> A re-mints twice and cannot revive the first
+    // claim. A recreated row gets a fresh default. Never derived from a timestamp,
+    // `xmin` or whole-row equality.
+    //
+    // Nullable: a volatile default cannot be added to a large table without a
+    // rewrite, so the migration adds the column with no default and then sets
+    // it (metadata-only). A legacy row keeps NULL until its first verified claim
+    // initializes it under that claim's own row lock. NULL is never a live
+    // credential: the reader requires both the fence and the claim fence.
+    live_roster_fence: uuid().default(sql`pg_catalog.gen_random_uuid()`),
+    // Server-issued incarnation of the socket that most recently claimed the
+    // session. A client-supplied connection id is never used for fencing.
+    live_roster_claim_incarnation: text(),
+    // The fence observed when the claim was written. The row is live ownership
+    // evidence only while this still equals `live_roster_fence`.
+    live_roster_claim_fence: uuid(),
+    live_roster_lease_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -7450,6 +7539,45 @@ export const cli_sessions_v2 = pgTable(
 
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
+
+export const cli_session_retirements = pgTable(
+  'cli_session_retirements',
+  {
+    kilo_user_id: text().notNull(),
+    session_id: text().notNull(),
+    retired_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    erase_root_session_id: text().notNull(),
+    erase_after: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    primaryKey({ columns: [table.kilo_user_id, table.session_id] }),
+    index('cli_session_retirements_pending_tree')
+      .on(table.kilo_user_id, table.erase_root_session_id, table.session_id)
+      .where(sql`${table.erase_after} IS NOT NULL`),
+    index('cli_session_retirements_pending_due')
+      .on(table.erase_after, table.kilo_user_id, table.session_id)
+      .where(sql`${table.erase_after} IS NOT NULL`),
+  ]
+);
+
+export const cli_session_ingest_publications = pgTable(
+  'cli_session_ingest_publications',
+  {
+    session_id: text().notNull(),
+    kilo_user_id: text().notNull(),
+    publication_id: uuid().notNull(),
+    organization_id: uuid(),
+    manifest_sha256: text().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.session_id, table.kilo_user_id] }),
+    foreignKey({
+      columns: [table.session_id, table.kilo_user_id],
+      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+      name: 'cli_session_ingest_publications_session_fk',
+    }).onDelete('cascade'),
+  ]
+);
 
 export const cloud_agent_pr_watches = pgTable(
   'cloud_agent_pr_watches',
@@ -8036,6 +8164,15 @@ export const github_branch_pull_requests = pgTable(
 export type GithubBranchPullRequest = typeof github_branch_pull_requests.$inferSelect;
 export type NewGithubBranchPullRequest = typeof github_branch_pull_requests.$inferInsert;
 
+export const legacy_device_auth_issuance = pgTable(
+  'legacy_device_auth_issuance',
+  {
+    id: integer().primaryKey(),
+    retired: boolean().notNull(),
+  },
+  table => [check('legacy_device_auth_issuance_singleton', sql`${table.id} = 1`)]
+);
+
 export const device_auth_requests = pgTable(
   'device_auth_requests',
   {
@@ -8555,6 +8692,8 @@ export const security_findings = pgTable(
 
     // Repository
     repo_full_name: text().notNull(),
+    // Immutable GitHub repository ID the finding was fetched through; null for older rows.
+    provider_repository_id: text(),
 
     // Source identification
     source: text().notNull(), // 'dependabot' | 'pnpm_audit' | 'github_issue'
@@ -8627,6 +8766,24 @@ export const security_findings = pgTable(
     uniqueIndex('uq_security_findings_org_source')
       .on(table.owned_by_organization_id, table.repo_full_name, table.source, table.source_id)
       .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    // Immutable repository identity: one row per owner, repository ID and alert, whatever the name.
+    uniqueIndex('uq_security_findings_user_repository_source')
+      .on(table.owned_by_user_id, table.provider_repository_id, table.source, table.source_id)
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.provider_repository_id} IS NOT NULL`
+      )
+      .concurrently(),
+    uniqueIndex('uq_security_findings_org_repository_source')
+      .on(
+        table.owned_by_organization_id,
+        table.provider_repository_id,
+        table.source,
+        table.source_id
+      )
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.provider_repository_id} IS NOT NULL`
+      )
+      .concurrently(),
     // Indexes
     index('idx_security_findings_org_id').on(table.owned_by_organization_id),
     index('idx_security_findings_user_id').on(table.owned_by_user_id),
@@ -11599,6 +11756,10 @@ export const user_push_tokens = pgTable(
     app_version: text(),
     // Locale tag (e.g. "es") captured at token registration. Null means English.
     locale: text('locale'),
+    // The `sid` (UTS refresh grant id) of the verified `kilo-mobile` delivery grant that wrote
+    // this row. Null for a legacy-bearer row, which delivers as before. A stamped row is sent to
+    // only while UTS answers its (user_id, uts_sid) pair live.
+    uts_sid: text(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -11608,6 +11769,10 @@ export const user_push_tokens = pgTable(
   table => [
     uniqueIndex('UQ_user_push_tokens_token').on(table.token),
     index('IDX_user_push_tokens_user_id').on(table.user_id),
+    index('IDX_user_push_tokens_uts_sid')
+      .on(table.uts_sid)
+      .concurrently()
+      .where(sql`${table.uts_sid} IS NOT NULL`),
   ]
 );
 
@@ -11652,6 +11817,28 @@ export const user_activity_tokens = pgTable(
     // `android_session_ongoing` notification; null for every other kind.
     // Server-only lookup key; never sent in an aggregate payload.
     session_id: text(),
+    // The UTS grant (session id) that registered this row, for widget rows that
+    // hold a scoped grant. Null on rows registered through the legacy widget
+    // credential. A registration by a newer grant replaces the installation's
+    // rows bound to any other grant.
+    grant_id: text(),
+    // The verified grant's `grant_exp` and `grant_rev` claims. `grant_revision` is the
+    // installation's ownership order (the grant's immutable creation time);
+    // `grant_expires_at` bounds delivery. Both are null for legacy rows.
+    grant_revision: bigint({ mode: 'number' }),
+    grant_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Set when a registration was removed. The row is a tombstone that keeps the ownership order
+    // and the sequence of the operation that retired it, so a delayed older operation cannot
+    // re-enable the binding.
+    retired_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // The client's per-installation operation counter: it orders a re-add after a retirement and
+    // keeps a delayed enable from undoing one.
+    operation_sequence: bigint({ mode: 'number' }).notNull().default(0),
+    // The `sid` (UTS refresh grant id) of the verified `kilo-mobile` delivery grant that wrote
+    // this row; not the followed session above. Null for legacy-bearer and WidgetKit rows, which
+    // deliver as before. A stamped row is sent to only while UTS answers its (user_id, uts_sid)
+    // pair live.
+    uts_sid: text(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -11685,6 +11872,10 @@ export const user_activity_tokens = pgTable(
       .where(
         sql`${table.kind} IN ('ios_session_activity', 'android_session_ongoing') AND ${table.superseded_at} IS NULL`
       ),
+    index('IDX_user_activity_tokens_uts_sid')
+      .on(table.uts_sid)
+      .concurrently()
+      .where(sql`${table.uts_sid} IS NOT NULL`),
   ]
 );
 
@@ -13718,4 +13909,17 @@ export const uts_mailbox_proof_corrections = web_uts_import_schema.table(
       foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
     }).onDelete('cascade'),
   ]
+);
+
+export const uts_guided_subject_reservations = pgTable(
+  'uts_guided_subject_reservations',
+  {
+    subject_digest: text().primaryKey(),
+    kilo_user_id: text(),
+    attempt_id: uuid(),
+    dispatch_replayed: boolean().notNull().default(false),
+    confirmed_at: timestamp({ withTimezone: true, mode: 'string' }),
+    quarantined_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [index('idx_uts_guided_subject_reservations_user').on(table.kilo_user_id)]
 );

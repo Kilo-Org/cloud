@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
 import { mintGitForgeToken } from '../git-forge-grants';
-import { GITHUB_USER_TOKEN_SCOPE, boundGitHubForgeGrant, githubUserTokenIssuer } from './forge-grant';
+import {
+  GITHUB_USER_TOKEN_SCOPE,
+  boundGitHubForgeGrant,
+  githubUserTokenIssuer,
+} from './forge-grant';
 
 export const GitHubUserAccessTokenOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('fetch') }).strict(),

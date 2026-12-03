@@ -199,6 +199,15 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
    * the same statement as the authorization, so a reconnect or disconnect between them cannot
    * pair one connection's grant with another's credential.
    */
+  getUserAccessToken(
+    kiloUserId: string,
+    op: GitHubUserAccessTokenOp
+  ): Promise<GitHubUserAccessTokenResult>;
+  getUserAccessToken(
+    kiloUserId: string,
+    op: GitHubUserAccessTokenOp,
+    binding: { grantId: string | null }
+  ): Promise<GitHubUserAccessTokenResult | 'grant_not_bound'>;
   async getUserAccessToken(
     kiloUserId: string,
     op: GitHubUserAccessTokenOp,
@@ -231,7 +240,9 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       )
       .limit(1);
     if (!authorization) {
-      return grantId === undefined ? { connected: false, reason: 'not_connected' } : 'grant_not_bound';
+      return grantId === undefined
+        ? { connected: false, reason: 'not_connected' }
+        : 'grant_not_bound';
     }
     if (
       authorization.revoked_at ||

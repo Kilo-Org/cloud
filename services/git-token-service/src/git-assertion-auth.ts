@@ -217,9 +217,7 @@ export async function admitGitAssertion(
     if (
       utsRoute.workflow
         ? // The gate admitted one hop from a listed workload; it must be the caller STS verified.
-          claims.workflow_grant !== true ||
-          claims.act?.sub !== workload ||
-          claims.req !== workload
+          claims.workflow_grant !== true || claims.act?.sub !== workload || claims.req !== workload
         : claims.workflow_grant !== undefined ||
           claims.act !== undefined ||
           claims.req !== undefined

@@ -195,6 +195,7 @@ export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.rea
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
   UTS_BOT_KEYS_MANAGE_SCOPE,
+  'git-token-service:github-user-authorizations.disconnect',
 ];
 
 /**

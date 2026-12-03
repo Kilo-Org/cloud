@@ -17,6 +17,7 @@ import {
   REFRESH_TOKEN_KEY,
 } from '@/lib/storage-keys';
 import { type AuthSignOutCause } from './sign-out-telemetry';
+import { MOBILE_SESSION_SCOPE } from './uts-config';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 
 const uts = vi.hoisted(() => ({ authorize: vi.fn(), renew: vi.fn(), revoke: vi.fn() }));
@@ -3800,14 +3801,14 @@ it('reconciles a provider remount while the second UTS sign-in write completes',
     issued_tokens: [
       {
         audience: 'kilo-api',
-        scope: 'kilo-api:profile.read',
+        scope: MOBILE_SESSION_SCOPE,
         expires_in: 600,
         access_token: makeToken({
           iss: 'http://localhost:8800',
           sub: subject.userId,
           sid: subject.grantId,
           aud: 'kilo-api',
-          scope: 'kilo-api:profile.read',
+          scope: MOBILE_SESSION_SCOPE,
           env: 'development',
           client_id: 'kilo-mobile',
           jti: '00000000-0000-4000-8000-000000000002',

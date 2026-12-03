@@ -7,10 +7,8 @@ import {
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import { mobileRouter } from '../../../../../packages/trpc/src/mobile';
-import {
-  kiloApiUtsProcedurePolicy,
-  KILO_API_UTS_MIXED_SCOPES,
-} from './kilo-api-uts-procedures';
+import { KILO_API_UTS_MIXED_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { kiloApiUtsProcedurePolicy } from './kilo-api-uts-procedures';
 
 /** The mobile session scope is checked against the router the mobile client is typed by. */
 type RouterInternals = { _def: { procedures: Record<string, unknown> } };

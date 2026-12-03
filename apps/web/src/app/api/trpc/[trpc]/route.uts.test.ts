@@ -512,6 +512,23 @@ describe('/api/trpc with a UTS token', () => {
     expect(JSON.stringify(item?.result?.data)).toContain(user.id);
   });
 
+  test('a mobile session token answers a mobile procedure and is refused on a deny-listed one', async () => {
+    const user = await insertTestUser();
+    const token = await fixture.token({
+      sub: user.id,
+      client_id: 'kilo-mobile',
+      scope: KILO_API_UTS_SCOPES.mobileSession,
+      sid: crypto.randomUUID(),
+    });
+
+    const accepted = await trpcBatch(['organizations.list'], token);
+    expect(accepted.status).toBe(200);
+
+    const refused = await trpcBatch(['byok.list'], token);
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get('www-authenticate')).toBeNull();
+  });
+
   test('a batch of mobile procedures refuses a procedure-specific token', async () => {
     const user = await insertTestUser();
     const token = await fixture.token({ sub: user.id });

@@ -443,6 +443,14 @@ export type AssertHostedWorkspaceSessionDeletableResult = {
   workspaceId: CloudAgentWorktreeId | null;
 };
 
+/**
+ * The tenant a hosted CLI caller is bound to: an organization, or `null` for the caller's
+ * personal sessions only. The tenant-scoped RPC methods take it as their first argument, so a
+ * receiver without them fails the call instead of ignoring the tenant.
+ */
+export const hostedTenantOrganizationIdSchema = z.uuid().nullable();
+export type HostedTenantOrganizationId = z.input<typeof hostedTenantOrganizationIdSchema>;
+
 export const resolveCloudAgentRootSessionSchema = z.object({
   kiloUserId: z.string().min(1),
   kiloSessionId: sessionIdSchema,
@@ -1644,6 +1652,22 @@ export type SessionIngestRpcMethods = {
     params: ListCloudAgentWorkspacesParams
   ) => Promise<CloudAgentWorkspacesPage>;
   getCloudAgentWorkspace: (
+    params: GetCloudAgentWorkspaceParams
+  ) => Promise<GetCloudAgentWorkspaceResult>;
+  resolveTenantCloudAgentRootSession: (
+    organizationId: HostedTenantOrganizationId,
+    params: ResolveCloudAgentRootSessionForKiloSessionParams
+  ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
+  listTenantCloudAgentRootSessions: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentRootSessionsParams
+  ) => Promise<CloudAgentRootSessionsPage>;
+  listTenantCloudAgentWorkspaces: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentWorkspacesParams
+  ) => Promise<CloudAgentWorkspacesPage>;
+  getTenantCloudAgentWorkspace: (
+    organizationId: HostedTenantOrganizationId,
     params: GetCloudAgentWorkspaceParams
   ) => Promise<GetCloudAgentWorkspaceResult>;
   getCloudAgentWorkspaceStatus: (

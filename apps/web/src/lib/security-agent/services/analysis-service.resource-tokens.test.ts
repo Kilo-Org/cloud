@@ -72,6 +72,7 @@ it.each([
       source: 'dependabot',
       source_id: '42',
       repo_full_name: 'acme/repo',
+      provider_repository_id: null,
       package_name: 'lodash',
       package_ecosystem: 'npm',
       severity: 'high',

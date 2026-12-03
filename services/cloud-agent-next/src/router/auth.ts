@@ -21,6 +21,7 @@ import {
   verifyServiceToken,
 } from '../internal-service-auth.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import { validatePersonalRuntimeControl } from '../personal-runtime-control.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -57,7 +58,16 @@ function utsIdentityFor(path: string, customerPath?: string): boolean {
 }
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
-  return t.procedure.use(({ ctx, next, path }) => {
+  return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
+    if (ctx.personalRuntimeControl) {
+      const validatedSessionAccess = await validatePersonalRuntimeControl(
+        ctx.env,
+        ctx.personalRuntimeControl,
+        path,
+        await getRawInput()
+      );
+      return next({ ctx: { ...ctx, validatedSessionAccess } });
+    }
     if (ctx.cloudAgentAuthority) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -103,8 +113,19 @@ export const cloudAgentPreviewOptionsReadProcedure = customerProcedure('getPrevi
  * current canonical parent authorization, and the target child's lineage before
  * the handler runs.
  */
-function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult') {
+function managedProcedure(
+  utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult' | 'getSessionMessagesPage'
+) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
+    if (ctx.personalRuntimeControl) {
+      const validatedSessionAccess = await validatePersonalRuntimeControl(
+        ctx.env,
+        ctx.personalRuntimeControl,
+        path,
+        await getRawInput()
+      );
+      return next({ ctx: { ...ctx, validatedSessionAccess } });
+    }
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
         env: ctx.env,
@@ -132,6 +153,7 @@ export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
 export const cloudAgentMessageResultReadProcedure = managedProcedure('getMessageResult');
 export const cloudAgentPendingInteractionsReadProcedure =
   managedProcedure('getPendingInteractions');
+export const cloudAgentSessionHistoryHydrateProcedure = managedProcedure('getSessionMessagesPage');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {

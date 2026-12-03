@@ -13,19 +13,25 @@ export type SessionExportResult =
  *
  * Verifies that the session belongs to the user and that organization access
  * is current before reading the DO. A personal bearer can read only a personal
- * session. With `upToMessageId`, the export holds only the transcript up to and
+ * session; `expectedOrganizationId` limits the read to that tenant (null:
+ * personal). With `upToMessageId`, the export holds only the transcript up to and
  * including that message and an empty `sessionDiff`; a missing cut yields `clone_cut_not_found`.
  */
 export async function getSessionExport(
   env: Env,
   sessionId: string,
   kiloUserId: string,
-  { upToMessageId, personalOnly = false }: { upToMessageId?: string; personalOnly?: boolean } = {}
+  {
+    upToMessageId,
+    personalOnly = false,
+    expectedOrganizationId,
+  }: { upToMessageId?: string; personalOnly?: boolean; expectedOrganizationId?: string | null } = {}
 ): Promise<SessionExportResult> {
   const accessibleSession = await resolveAccessibleKiloSession(env, {
     kiloUserId,
     kiloSessionId: sessionId,
     ...(personalOnly && { personalOnly }),
+    ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
   });
   if (!accessibleSession) {
     return { status: 'session_not_found' };

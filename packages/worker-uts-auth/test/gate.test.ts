@@ -365,6 +365,98 @@ describe('a UTS user token', () => {
   });
 });
 
+describe('a runtime-lease route', () => {
+  const RUNTIME = `${AUDIENCE}:runtime.write`;
+  const WORKLOAD = 'cloud-agent-next';
+  const ROOT = 'ses_0123456789abcdefghijklmnop';
+
+  async function runtimeSetup(runtimeLease = true) {
+    const fixture = await createUtsFixture();
+    const gate = createUtsUserGate({
+      audience: AUDIENCE,
+      resourceOriginOf: () => 'https://example.kiloapps.io',
+      routes: {
+        runtime: { scope: RUNTIME, requiresSession: true, org: 'optional', runtimeActor: WORKLOAD },
+        write: { scope: WRITE, requiresSession: true, org: 'forbidden' },
+      },
+      scopeRegistry: fixtureScopeRegistry({
+        [RUNTIME]: { allowedClients: [], runtimeLease },
+        [WRITE]: { allowedClients: [FIXTURE_CLIENT] },
+      }),
+    });
+    const env: UserBearerEnv = {
+      mode: 'legacy-and-uts',
+      environment: 'development',
+      feed: fixture.feed,
+    };
+    const decide = (token: string, route: 'runtime' | 'write' = 'runtime') =>
+      gate.decide(token, env, route, () => {});
+    const now = Math.floor(Date.now() / 1000);
+    const mint = (claims: Partial<FixtureClaims> = {}) =>
+      fixture.mint({
+        aud: AUDIENCE,
+        scope: RUNTIME,
+        sub: 'owner-1',
+        client_id: WORKLOAD,
+        req: WORKLOAD,
+        act: { sub: WORKLOAD },
+        root_session_id: ROOT,
+        iat: now,
+        exp: now + 300,
+        ...claims,
+      });
+    return { gate, env, decide, mint };
+  }
+
+  it('admits a token its one workload holds for the owner, with the root session claim', async () => {
+    const { decide, mint } = await runtimeSetup();
+    const decision = await decide(await mint({ org: 'org-1' }));
+    if (decision.kind !== 'uts') throw new Error(`expected uts, got ${decision.kind}`);
+    expect(decision.caller).toMatchObject({ userId: 'owner-1', clientId: WORKLOAD, org: 'org-1' });
+    expect(decision.claims.root_session_id).toBe(ROOT);
+    expect((await decide(await mint())).kind).toBe('uts');
+  });
+
+  it.each([
+    ['no actor', { act: undefined }],
+    ['another workload as actor', { act: { sub: 'kilo-mcp' } }],
+    ['another requesting workload', { req: 'kilo-mcp' }],
+    ['another client', { client_id: FIXTURE_CLIENT }],
+  ] as const)('refuses a token with %s', async (_name, claims) => {
+    const { decide, mint } = await runtimeSetup();
+    const refused = await refusal(decide(await mint(claims)));
+    expect([refused.status, refused.reason]).toEqual([403, 'runtime_actor']);
+  });
+
+  it('refuses a token that outlives the five-minute runtime lifetime', async () => {
+    const { decide, mint } = await runtimeSetup();
+    const now = Math.floor(Date.now() / 1000);
+    const refused = await refusal(decide(await mint({ iat: now, exp: now + 301 })));
+    expect([refused.status, refused.reason]).toEqual([401, 'lifetime']);
+  });
+
+  it('refuses a workload token for a scope the registry does not mint from a runtime lease', async () => {
+    const { decide, mint } = await runtimeSetup(false);
+    const refused = await refusal(decide(await mint()));
+    expect([refused.status, refused.reason]).toEqual([403, 'runtime_actor']);
+  });
+
+  it('refuses a runtime token at its expiry, with no clock-skew grace', async () => {
+    const { decide, mint } = await runtimeSetup();
+    const now = Math.floor(Date.now() / 1000);
+    const refused = await refusal(decide(await mint({ iat: now - 60, exp: now - 1 })));
+    expect([refused.status, refused.reason]).toEqual([401, 'expired']);
+  });
+
+  it('keeps every other route closed to the runtime workload, and its scope out of metadata', async () => {
+    const { gate, env, decide, mint } = await runtimeSetup();
+    const refused = await refusal(decide(await mint({ scope: WRITE }), 'write'));
+    expect([refused.status, refused.reason]).toEqual([403, 'delegation']);
+    const metadata = (await gate.metadata(env).json()) as { scopes_supported: string[] };
+    expect(metadata.scopes_supported).toEqual([WRITE]);
+  });
+});
+
 describe('dependencies and configuration fail closed', () => {
   it('answers 503 with Retry-After while a cold instance cannot reach the feed', async () => {
     const { fixture, decide } = await setup();

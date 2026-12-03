@@ -7,6 +7,8 @@ import {
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_LIVE_COMMAND_SCOPE,
+  SESSION_INGEST_RUNTIME_ACTOR,
+  SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from '@kilocode/uts-contracts';
 import type {
   BrowserSessionCheckContext,
@@ -23,6 +25,9 @@ import type { Env } from './env';
  * `connect` is the account-wide live relay ticket mint. It is personal by construction: the
  * account-wide roster is explicit and revocable through the same `sid`, and no organization token
  * can act for it.
+ *
+ * `runtime` is a runtime writer's one root session (`src/runtime-ingest.ts`): a token the Cloud
+ * Agent workload holds for the session's owner, minted from a live runtime lease.
  */
 export type SessionIngestUserRoute =
   | 'read'
@@ -33,6 +38,7 @@ export type SessionIngestUserRoute =
   | 'instances'
   | 'ingest'
   | 'title'
+  | 'runtime'
   | 'active-sessions'
   | 'live-register'
   | 'live-command';
@@ -73,6 +79,12 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
       scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
       requiresSession: true,
       org: 'forbidden',
+    },
+    runtime: {
+      scope: SESSION_INGEST_RUNTIME_WRITE_SCOPE,
+      requiresSession: true,
+      org: 'optional',
+      runtimeActor: SESSION_INGEST_RUNTIME_ACTOR,
     },
   },
 };

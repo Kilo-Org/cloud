@@ -25,6 +25,11 @@ import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import {
+  admitPersonalRuntimeControl,
+  personalRuntimeControlRoutes,
+} from '../personal-runtime-control.js';
+import { hostedCliAuth } from './hosted-cli-auth.js';
 
 /** The organization a request names, the same header the Web API reads. */
 const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
@@ -132,6 +137,13 @@ const personalMessageResultRead = {
   org: 'forbidden',
 } as const;
 
+/** Effectful: a first page imports the session's stored history before it is read. */
+const personalSessionHistoryHydrate = {
+  scope: 'cloud-agent-next:session-history.hydrate',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 const soleWorktreeDelete = {
   scope: 'cloud-agent-next:worktrees.delete-sole-session',
   requiresSession: true,
@@ -224,7 +236,10 @@ const allocationOffersReaderGate = createUtsUserGate({
 
 const personalMessageResultReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
-  routes: { getMessageResult: personalMessageResultRead },
+  routes: {
+    getMessageResult: personalMessageResultRead,
+    getSessionMessagesPage: personalSessionHistoryHydrate,
+  },
 });
 
 const soleWorktreeDeleteReaderGate = createUtsUserGate({
@@ -262,8 +277,14 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   if (env.UTS_MESSAGE_RESULT_READ_ACCEPT === 'true') {
     routes.personalMessageResult = personalMessageResultRead;
   }
+  if (env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true') {
+    routes.getSessionMessagesPage = personalSessionHistoryHydrate;
+  }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
+  }
+  if (env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true') {
+    Object.assign(routes, personalRuntimeControlRoutes);
   }
   for (const route of ['deleteSession', 'deleteHostedWorkspaceSession'] as const) {
     if (personalDeleteRouteEnabled(env, route)) routes[route] = personalDeleteRoutes[route];
@@ -310,6 +331,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
       (procedureName !== null && isCloudAgentManagementPath(procedureName));
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
     try {
+      const hosted = await hostedCliAuth(c, url);
+      if (hosted instanceof Response)
+        return sessionReaderRefusal(hosted, procedureName ?? undefined);
+      if (hosted) {
+        c.set('userId', hosted.userId);
+        c.set('authToken', hosted.token);
+        c.set('hostedTenant', hosted.tenant);
+        return next();
+      }
       const mode = c.env.USER_BEARER_ACCEPT;
       const acceptance = userBearerAcceptance(mode);
       const utsEnabled = acceptance !== null && acceptance.uts;
@@ -326,6 +356,20 @@ export const authMiddleware = createMiddleware<HonoContext>(
         rawRequestOrg === undefined ? undefined : canonicalOrganizationId(rawRequestOrg);
       if (utsEnabled && rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
+      }
+      if (
+        c.env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true' &&
+        family === 'uts' &&
+        token !== null &&
+        readRoutingClaims(token)?.audience === 'cloud-agent-next'
+      ) {
+        const admission = await admitPersonalRuntimeControl(c, token, url, executionCtx);
+        if (admission instanceof Response) return admission;
+        if (admission !== null) {
+          c.set('userId', admission.userId);
+          c.set('personalRuntimeControl', admission);
+          return next();
+        }
       }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
       const pendingInteractionsReadRoute =
@@ -351,6 +395,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
         messageResultReadRoute &&
         (!personalMessageResultReadRoute || messageResultTokenOrg !== undefined);
       const personalMessageResultRead = personalMessageResultReadRoute && !messageResultRead;
+      const personalHistoryHydrate =
+        pathname === '/trpc/getSessionMessagesPage' &&
+        c.env.UTS_SESSION_HISTORY_HYDRATE_ACCEPT === 'true';
+      // Each personal route decides under its own scope only.
+      const personalRoute = personalMessageResultRead
+        ? 'getMessageResult'
+        : personalHistoryHydrate
+          ? 'getSessionMessagesPage'
+          : null;
       const environmentBuildRead =
         c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
           ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
@@ -423,7 +476,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
               previewOptionsReadRoute ||
               offersRead ||
               messageResultRead ||
-              personalMessageResultRead ||
+              personalRoute !== null ||
               environmentBuildRead !== undefined)))
       ) {
         const env = sessionReaderEnv(c.env);
@@ -448,11 +501,11 @@ export const authMiddleware = createMiddleware<HonoContext>(
                       'getMessageResult',
                       waitUntil
                     )
-                  : personalMessageResultRead
+                  : personalRoute !== null
                     ? await personalMessageResultReaderGate.decide(
                         token,
                         env,
-                        'getMessageResult',
+                        personalRoute,
                         waitUntil
                       )
                     : offersRead
@@ -525,7 +578,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsHostedWorkspaceDeleteUserId', userId);
           } else if (environmentBuildRead !== undefined) {
             c.set('utsEnvironmentBuildReadUserId', userId);
-          } else if (personalMessageResultRead) {
+          } else if (personalRoute !== null) {
             // A personal read names no organization; a request that names one is refused.
             if (org !== null || requestOrg !== undefined) {
               return buildTrpcErrorResponse(
@@ -594,6 +647,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
 
     c.set('userId', result.userId);
     c.set('authToken', result.token);
+    if (result.organizationId !== undefined) {
+      c.set('legacyTokenOrganizationId', result.organizationId);
+    }
     if (result.cloudAgentAuthority) c.set('cloudAgentAuthority', result.cloudAgentAuthority);
     if (result.botId) {
       c.set('botId', result.botId);

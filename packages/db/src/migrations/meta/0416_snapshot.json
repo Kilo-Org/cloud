@@ -1,5 +1,5 @@
 {
-  "id": "3ca000d2-95cf-48e5-aefd-361b4c1e59fa",
+  "id": "10ee335c-3ab8-41e0-86c0-3b6e3cd93dd9",
   "prevId": "7373cc54-2d70-4473-85a8-13566f125117",
   "version": "7",
   "dialect": "postgresql",
@@ -5712,31 +5712,6 @@
         },
         "briefing_excerpt_scope_changed_at": {
           "name": "briefing_excerpt_scope_changed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "live_roster_fence": {
-          "name": "live_roster_fence",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false,
-          "default": "pg_catalog.gen_random_uuid()"
-        },
-        "live_roster_claim_incarnation": {
-          "name": "live_roster_claim_incarnation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "live_roster_claim_fence": {
-          "name": "live_roster_claim_fence",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "live_roster_lease_expires_at": {
-          "name": "live_roster_lease_expires_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -35037,6 +35012,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "provider_repository_id": {
+          "name": "provider_repository_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "source": {
           "name": "source",
           "type": "text",
@@ -35307,6 +35288,74 @@
           "isUnique": true,
           "where": "\"security_findings\".\"owned_by_organization_id\" IS NOT NULL",
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "uq_security_findings_user_repository_source": {
+          "name": "uq_security_findings_user_repository_source",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_repository_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "source_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"security_findings\".\"owned_by_user_id\" IS NOT NULL AND \"security_findings\".\"provider_repository_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "uq_security_findings_org_repository_source": {
+          "name": "uq_security_findings_org_repository_source",
+          "columns": [
+            {
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_repository_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "source_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"security_findings\".\"owned_by_organization_id\" IS NOT NULL AND \"security_findings\".\"provider_repository_id\" IS NOT NULL",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },

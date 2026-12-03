@@ -7,14 +7,18 @@ import {
   UTS_GRANTS_LIVE_SCOPE,
   UTS_INTERNAL_AUDIENCE,
   type GrantPair,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
 /**
  * Which of the exact (user, sid) pairs name a live `kilo-mobile` grant, from UTS
  * (`POST /internal/grants/live`, scope `uts:grants.live.read`). `null` means UTS gave no complete,
  * trustworthy answer: an outage, a refusal, a malformed body, an answer naming a pair it was not
- * asked about, or more pairs than one call may ask. `signal` is the caller's deadline; an abort is
+ * asked about, more pairs than one call may ask, or a deployment that is not production (only
+ * production is granted the scope, and its tokens are verified against the production UTS; any
+ * other deployment mints nothing and asks nowhere). `signal` is the caller's deadline; an abort is
  * also `null`. Nothing is cached.
  */
 export type GrantLiveness = (
@@ -27,10 +31,13 @@ export function grantPairKey(pair: GrantPair): string {
 }
 
 export function createUtsGrantLiveness({
+  environment,
   issuer,
   mint,
   fetchImpl = fetch,
 }: {
+  /** This deployment's UTS environment, read on every call. */
+  environment: () => UtsEnvironment | null;
   issuer: string;
   mint: (request: {
     audience: typeof UTS_INTERNAL_AUDIENCE;
@@ -41,6 +48,7 @@ export function createUtsGrantLiveness({
   return async (pairs, signal) => {
     if (pairs.length === 0) return new Set();
     if (pairs.length > UTS_GRANTS_LIVE_MAX_PAIRS) return null;
+    if (environment() !== 'production') return null;
     try {
       const token = await mint({ audience: UTS_INTERNAL_AUDIENCE, scope: UTS_GRANTS_LIVE_SCOPE });
       const response = await fetchImpl(new URL(UTS_GRANTS_LIVE_PATH, issuer), {
@@ -68,6 +76,7 @@ export function createUtsGrantLiveness({
 }
 
 export const utsGrantLiveness = createUtsGrantLiveness({
+  environment: () => utsDeploymentEnvironment(),
   issuer: UTS_ENDPOINTS.production.issuer,
   mint: request => stsServiceToken('production', request),
 });

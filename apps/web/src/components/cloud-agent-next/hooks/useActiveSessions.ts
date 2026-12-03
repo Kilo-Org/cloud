@@ -26,6 +26,7 @@ export type ActiveSession = ActiveSessionWithConnectionData & {
   updatedAt?: string;
   lastActivityAt?: string;
   statusUpdatedAt?: string;
+  scopedRosterWorktreeId?: string | null;
 };
 
 type CliConnectionPayload = {
@@ -182,27 +183,29 @@ type ActiveSessionsQueryData = {
   sessions: ActiveSession[];
 };
 
-export function useActiveSessions(): {
+export function useActiveSessions(organizationId: string | null | undefined, paused: boolean): {
   activeSessions: ActiveSession[];
   isLoading: boolean;
 } {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const sharedConnection = useUserWebConnection();
-  const activeSessionsQueryOptions = trpc.activeSessions.list.queryOptions();
+  const scoped = organizationId !== undefined;
+  const queryOptions = trpc.activeSessions.list.queryOptions(scoped ? { organizationId } : undefined);
   const activeSessionsQueryKey = useMemo(() => trpc.activeSessions.list.queryKey(), [trpc]);
   const { data, isLoading, refetch } = useQuery({
-    ...activeSessionsQueryOptions,
+    ...queryOptions,
+    enabled: !paused,
     refetchInterval: 10_000,
     staleTime: 5_000,
   });
   const activeSessions = useMemo(
-    () => (data?.sessions ?? []).filter(isRootSession),
-    [data?.sessions]
+    () => (paused ? [] : (data?.sessions ?? []).filter(isRootSession)),
+    [data?.sessions, paused]
   );
 
   useEffect(() => {
-    if (!sharedConnection) return;
+    if (!sharedConnection || scoped || paused) return;
     let pendingLiveUpdate = Promise.resolve();
     const updateCachedSessions = (
       update: (sessions: ActiveSession[]) => ActiveSession[],
@@ -248,7 +251,7 @@ export function useActiveSessions(): {
         refreshActiveSessions();
       }
     });
-  }, [activeSessionsQueryKey, queryClient, refetch, sharedConnection]);
+  }, [activeSessionsQueryKey, queryClient, refetch, sharedConnection, scoped, paused]);
 
   return {
     activeSessions,

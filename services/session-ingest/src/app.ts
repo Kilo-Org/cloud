@@ -20,6 +20,8 @@ import {
 import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
+import { tenantRosterApi } from './routes/tenant-roster';
+import { tenantInterruptApi } from './routes/tenant-interrupt';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
@@ -146,6 +148,8 @@ app.get(webRouteCredentialMetadataPath, async (c, next) => {
   return webRouteCredentialMetadata(c.env) ?? (await next());
 });
 
+app.route('/', tenantRosterApi);
+
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
 app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
@@ -170,6 +174,11 @@ app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET')
 // The tenant-scoped roster is a UTS user read and has no service-credential or
 // account-wide fallback: it never reaches the legacy `/api/sessions/active` arm.
 app.on('GET', '/api/sessions/active/scoped', selectUtsActiveSessionsRoute());
+app.on(
+  'POST',
+  ['/api/sessions/active/scoped/interrupt-ticket', '/api/sessions/active/scoped/interrupt'],
+  selectUtsUserRoute('live-command')
+);
 app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',
@@ -177,6 +186,7 @@ app.on(
   requireWebRouteCredential('rename', 'POST')
 );
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
+app.route('/api', tenantInterruptApi);
 app.route('/api', api);
 app.route('/', accountErasureApi);
 

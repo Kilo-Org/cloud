@@ -2,6 +2,7 @@ import type { O11YBinding } from './o11y-binding.js';
 import type { NotificationsBinding } from './notifications-binding.js';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type { TenantConnectionDO } from './dos/TenantConnectionDO';
 
 export type Env = Omit<
   Cloudflare.Env,
@@ -12,6 +13,7 @@ export type Env = Omit<
   | 'SESSION_SHARE_TOKEN_MIN_IAT'
   | 'STS'
 > & {
+  TENANT_CONNECTION_DO: DurableObjectNamespace<TenantConnectionDO>;
   STS?: BundleBinding;
   O11Y: O11YBinding;
   NOTIFICATIONS: NotificationsBinding;

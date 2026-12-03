@@ -196,6 +196,7 @@ export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.rea
  * web BFF mints it from the caller's live browser session (`sid`).
  */
 export const SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE = 'session-ingest:active-sessions.read';
+export const SESSION_INGEST_LIVE_COMMAND_SCOPE = 'session-ingest:live.command';
 
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
@@ -381,6 +382,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     accountOnly: true,
   }),
   'session-ingest:live.register': firstPartyScope('session-ingest', [CLI], {
+    requiresSession: true,
+  }),
+  [SESSION_INGEST_LIVE_COMMAND_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
   }),
   // The other half of the live picker: the account-wide roster, not one session. Only the web

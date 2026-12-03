@@ -2,6 +2,7 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import type { InterruptTarget } from '../types/tenant-roster';
 import type { Env } from '../env';
 
 /**
@@ -76,9 +77,15 @@ export async function claimLiveRoster(
       params.kiloUserId
     );
     const claimable = or(
-      isNull(cli_sessions_v2.live_roster_lease_expires_at),
-      lte(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`),
-      eq(cli_sessions_v2.live_roster_claim_incarnation, params.incarnation)
+      isNull(cli_sessions_v2.live_roster_claim_incarnation),
+      and(
+        eq(cli_sessions_v2.live_roster_claim_incarnation, params.incarnation),
+        eq(cli_sessions_v2.live_roster_claim_fence, cli_sessions_v2.live_roster_fence)
+      ),
+      and(
+        sql`${cli_sessions_v2.live_roster_claim_incarnation} <> ${params.incarnation}`,
+        lte(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`)
+      )
     );
     const owned = and(
       eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
@@ -113,6 +120,7 @@ export async function claimLiveRoster(
         and(
           owned,
           sql`${cli_sessions_v2.live_roster_fence} is not null`,
+          params.leaseUntil && sql`${params.leaseUntil} > now()`,
           claimable
         )
       )
@@ -145,6 +153,7 @@ export async function releaseLiveRoster(
   const released = await db
     .update(cli_sessions_v2)
     .set({
+      live_roster_fence: sql`pg_catalog.gen_random_uuid()`,
       live_roster_claim_incarnation: null,
       live_roster_claim_fence: null,
       live_roster_lease_expires_at: null,
@@ -153,7 +162,9 @@ export async function releaseLiveRoster(
       and(
         eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
         inArray(cli_sessions_v2.session_id, sessionIds),
-        eq(cli_sessions_v2.live_roster_claim_incarnation, params.incarnation)
+        eq(cli_sessions_v2.live_roster_claim_incarnation, params.incarnation),
+        eq(cli_sessions_v2.live_roster_claim_fence, cli_sessions_v2.live_roster_fence),
+        exactTenant(params.organizationId)
       )
     )
     .returning({ session_id: cli_sessions_v2.session_id });
@@ -173,9 +184,8 @@ export async function clearLiveRosterOrganizationClaims(
   const cleared = await db
     .update(cli_sessions_v2)
     .set({
-      live_roster_claim_incarnation: null,
-      live_roster_claim_fence: null,
-      live_roster_lease_expires_at: null,
+      live_roster_fence: sql`pg_catalog.gen_random_uuid()`,
+      live_roster_lease_expires_at: sql`now()`,
     })
     .where(
       and(
@@ -198,7 +208,55 @@ export type LiveRosterRow = {
   title: string | null;
   connectionId: string;
   leaseExpiresAt: string;
+  worktreeId: string | null;
+  status: string | null;
+  lastActivityAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  parentSessionId: string | null;
+  createdOnPlatform: string | null;
 };
+
+function exactTenant(organizationId: string | null) {
+  return organizationId === null
+    ? isNull(cli_sessions_v2.organization_id)
+    : eq(cli_sessions_v2.organization_id, organizationId);
+}
+
+function liveClaim(params: ReadLiveRosterParams) {
+  return and(
+    eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
+    exactTenant(params.organizationId),
+    sql`${cli_sessions_v2.live_roster_claim_incarnation} is not null`,
+    gt(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`),
+    eq(cli_sessions_v2.live_roster_claim_fence, cli_sessions_v2.live_roster_fence),
+    activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.kiloUserId)
+  );
+}
+
+export async function readInterruptFence(
+  db: WorkerDb,
+  kiloUserId: string,
+  target: Pick<InterruptTarget, 'organizationId' | 'worktreeId' | 'sessionId' | 'connectionId'>
+) {
+  const [row] = await db.select({
+    fence: cli_sessions_v2.live_roster_fence,
+    leaseExpiresAt: cli_sessions_v2.live_roster_lease_expires_at,
+  })
+    .from(cli_sessions_v2)
+    .where(and(
+      liveClaim({ kiloUserId, organizationId: target.organizationId }),
+      eq(cli_sessions_v2.session_id, target.sessionId),
+      eq(cli_sessions_v2.live_roster_claim_incarnation, target.connectionId),
+      target.worktreeId === null
+        ? isNull(cli_sessions_v2.cloud_agent_worktree_id)
+        : eq(cli_sessions_v2.cloud_agent_worktree_id, target.worktreeId)
+    ))
+    .limit(1);
+  return row?.fence && row.leaseExpiresAt
+    ? { fence: row.fence, leaseExpiresAt: Date.parse(row.leaseExpiresAt) }
+    : null;
+}
 
 /**
  * Read one exact tenant's live roster for one owner. A row is live evidence only
@@ -216,26 +274,20 @@ export async function readLiveRoster(
       session_id: cli_sessions_v2.session_id,
       organization_id: cli_sessions_v2.organization_id,
       title: cli_sessions_v2.title,
+      worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+      status: cli_sessions_v2.status,
+      last_activity_at: cli_sessions_v2.last_activity_at,
+      created_at: cli_sessions_v2.created_at,
+      updated_at: cli_sessions_v2.updated_at,
+      parent_session_id: cli_sessions_v2.parent_session_id,
+      created_on_platform: cli_sessions_v2.created_on_platform,
       // The WHERE clause guarantees both; the SQL casts keep the result typed
       // without widening the column types elsewhere.
       incarnation: sql<string>`${cli_sessions_v2.live_roster_claim_incarnation}`,
       lease_expires_at: sql<string>`${cli_sessions_v2.live_roster_lease_expires_at}::text`,
     })
     .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
-        params.organizationId === null
-          ? isNull(cli_sessions_v2.organization_id)
-          : eq(cli_sessions_v2.organization_id, params.organizationId),
-        sql`${cli_sessions_v2.live_roster_claim_incarnation} is not null`,
-        // A legacy row's NULL fence is not a live credential, in either column.
-        sql`${cli_sessions_v2.live_roster_fence} is not null`,
-        gt(cli_sessions_v2.live_roster_lease_expires_at, sql`now()`),
-        eq(cli_sessions_v2.live_roster_claim_fence, cli_sessions_v2.live_roster_fence),
-        activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.kiloUserId)
-      )
-    );
+    .where(liveClaim(params));
 
   return rows.map(row => ({
     sessionId: row.session_id,
@@ -243,5 +295,12 @@ export async function readLiveRoster(
     title: row.title,
     connectionId: row.incarnation,
     leaseExpiresAt: row.lease_expires_at,
+    worktreeId: row.worktree_id,
+    status: row.status,
+    lastActivityAt: row.last_activity_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    parentSessionId: row.parent_session_id,
+    createdOnPlatform: row.created_on_platform,
   }));
 }

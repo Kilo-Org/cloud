@@ -5,6 +5,7 @@ import {
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
+  SESSION_INGEST_LIVE_COMMAND_SCOPE,
 } from '@kilocode/uts-contracts';
 import type {
   BrowserSessionCheckContext,
@@ -30,7 +31,8 @@ export type SessionIngestUserRoute =
   | 'instances'
   | 'ingest'
   | 'active-sessions'
-  | 'live-register';
+  | 'live-register'
+  | 'live-command';
 export type SessionIngestUtsRoute = SessionIngestUserRoute | 'dev-cli';
 
 const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
@@ -47,6 +49,11 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
     },
     'live-register': {
       scope: 'session-ingest:live.register',
+      requiresSession: true,
+      org: 'optional',
+    },
+    'live-command': {
+      scope: SESSION_INGEST_LIVE_COMMAND_SCOPE,
       requiresSession: true,
       org: 'optional',
     },

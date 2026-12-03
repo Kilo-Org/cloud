@@ -127,6 +127,8 @@ type ChatSidebarProps = {
   isDeletionInProgress?: boolean;
   isInSheet?: boolean;
   activeSessions?: ActiveSession[];
+  onInterruptSession?: (sessionId: string) => void;
+  isInterruptingSession?: boolean;
   foregroundSession?: SidebarForegroundSessionStatus | null;
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
@@ -186,6 +188,8 @@ const SessionRow = memo(function SessionRow({
   isActive,
   isLive,
   onDeleteSession,
+  onInterruptSession,
+  isInterruptingSession,
   isDeleting,
   isDeletionInProgress,
   onStartRename,
@@ -204,6 +208,8 @@ const SessionRow = memo(function SessionRow({
   isActive: boolean;
   isLive: boolean;
   onDeleteSession?: (sessionId: string) => void;
+  onInterruptSession?: (sessionId: string) => void;
+  isInterruptingSession?: boolean;
   isDeleting: boolean;
   isDeletionInProgress: boolean;
   onStartRename?: (session: StoredSession) => void;
@@ -316,7 +322,7 @@ const SessionRow = memo(function SessionRow({
                   <TimeAgo timestamp={session.updatedAt} compact />
                 </span>
               )}
-              {!isDeleting && (onDeleteSession || onStartRename) && (
+              {!isDeleting && (onDeleteSession || onStartRename || onInterruptSession) && (
                 <span
                   className={cn(
                     'absolute inset-0 flex items-center justify-center opacity-0 transition-opacity focus-within:opacity-100 [@media(any-pointer:coarse)]:opacity-100 [@media(hover:none)]:opacity-100',
@@ -335,6 +341,17 @@ const SessionRow = memo(function SessionRow({
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      {onInterruptSession && (
+                        <DropdownMenuItem
+                          disabled={isInterruptingSession}
+                          onClick={event => {
+                            event.stopPropagation();
+                            onInterruptSession(session.sessionId);
+                          }}
+                        >
+                          Interrupt session
+                        </DropdownMenuItem>
+                      )}
                       {onStartRename && isV2 && (
                         <DropdownMenuItem
                           onClick={e => {
@@ -1000,6 +1017,8 @@ export function ChatSidebar({
   isDeletionInProgress = false,
   isInSheet = false,
   activeSessions = [],
+  onInterruptSession,
+  isInterruptingSession,
   foregroundSession,
   searchQuery = '',
   onSearchChange,
@@ -1637,6 +1656,8 @@ export function ChatSidebar({
           session={session}
           isActive={session.sessionId === currentSessionId}
           isLive={activeSessionIds.has(session.sessionId)}
+          onInterruptSession={activeSessionIds.has(session.sessionId) ? onInterruptSession : undefined}
+          isInterruptingSession={isInterruptingSession}
           onDeleteSession={onDeleteSession}
           onStartRename={onRenameSession ? onStartRenameSession : undefined}
           isDeleting={isDeleting}
@@ -1674,6 +1695,8 @@ export function ChatSidebar({
       handleSaveRename,
       handleSessionClick,
       isDeletionInProgress,
+      isInterruptingSession,
+      onInterruptSession,
       onDeleteSession,
       onRenameSession,
       onStartRenameSession,
@@ -1971,6 +1994,19 @@ export function ChatSidebar({
                       >
                         {activeS.title}
                       </span>
+                      {onInterruptSession && (
+                        <button
+                          type="button"
+                          className="text-muted-foreground hover:text-foreground shrink-0"
+                          disabled={isInterruptingSession}
+                          onClick={event => {
+                            event.stopPropagation();
+                            onInterruptSession(activeS.id);
+                          }}
+                        >
+                          Interrupt
+                        </button>
+                      )}
                       <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                         {activityIndicatorKind ? (
                           <SessionStatusIndicator status={activeS.status} statusUpdatedAt={null} />

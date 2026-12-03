@@ -55,7 +55,7 @@ import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
-import { readLiveRoster } from '../services/live-roster';
+import { liveRosterEnabled, readLiveRoster } from '../services/live-roster';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { resolveAccessibleKiloSession } from '../services/session-access';
@@ -1562,6 +1562,7 @@ api.get('/sessions/active', async c => {
  * is selected, so a scoped selection cannot silently widen to the account.
  */
 api.get('/sessions/active/scoped', async c => {
+  if (!liveRosterEnabled(c.env)) return c.notFound();
   if (c.get('userBearer') !== 'uts') {
     return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
       'cache-control': 'no-store',
@@ -1605,12 +1606,6 @@ api.get('/user/cli', async c => {
   // The DO can't recover the user from its idFromName-derived id; it needs the
   // authenticated user for the session-ready push.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
-  // A client parameter can never name the socket's tenant. The verified
-  // `session-ingest:live.connect` admission is the only writer of this value;
-  // while it is not on this branch the socket stays an account-wide legacy
-  // socket and registers no live-roster claim.
-  wsUrl.searchParams.delete('liveRosterOrg');
-
   return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
 });
 

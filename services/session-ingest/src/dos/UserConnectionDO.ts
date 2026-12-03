@@ -12,12 +12,6 @@ import {
   type AccessibleKiloSession,
 } from '../services/session-access';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
-import {
-  claimLiveRoster,
-  liveRosterEnabled,
-  releaseLiveRoster,
-  type LiveRosterTenant,
-} from '../services/live-roster';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import {
   CLIOutboundMessageSchema,
@@ -104,16 +98,6 @@ type WSAttachment =
       // Set from the authenticated /user/cli route; undefined on sockets
       // accepted before this field existed. Needed for the session-ready push.
       kiloUserId?: string;
-      // Server-issued incarnation of this socket. Every live-roster claim,
-      // renewal and release is fenced by it, so a stale close can only retire
-      // its own claim. Minted at accept; absent only on attachments written
-      // before the field existed.
-      incarnation?: string;
-      // The exact tenant a verified `session-ingest:live.connect` admission
-      // bound this socket to. The legacy account-wide socket leaves it unset,
-      // and an unset tenant never registers a claim: an account heartbeat is
-      // not tenant authority.
-      liveRosterTenant?: LiveRosterTenant;
       // Identity of the spawning CLI process (`kilo remote`). Undefined on
       // legacy CLIs (no spawner). Persisted in the attachment so the live
       // socket scan in `getConnectedInstances()` can read it without any
@@ -144,21 +128,6 @@ type WSAttachment =
 
 type CliAttachment = Extract<WSAttachment, { role: 'cli' }>;
 type WebAttachment = Extract<WSAttachment, { role: 'web' }>;
-
-/**
- * The tenant an admission bound the socket to. `personal` is the caller's own
- * tenant; any other value must be an organization id the admission verified.
- * The value the API layer forwards, never a raw client parameter.
- */
-function liveRosterTenantFromApi(
-  value: string | null
-): { liveRosterTenant: LiveRosterTenant } | undefined {
-  if (value === 'personal') return { liveRosterTenant: { organizationId: null } };
-  if (value !== null && z.uuid().safeParse(value).success) {
-    return { liveRosterTenant: { organizationId: value } };
-  }
-  return undefined;
-}
 
 // Type re-export so test files and other internal callers can reference the
 // connection-row shape from a single place.
@@ -644,12 +613,6 @@ export class UserConnectionDO extends DurableObject<Env> {
         sessions: [],
         heartbeatAt: now,
         kiloUserId,
-        // Server-issued socket identity; never the client's `connectionId`.
-        incarnation: crypto.randomUUID(),
-        // Only the API layer sets this, and only after a verified
-        // `session-ingest:live.connect` admission. Client input is stripped
-        // before the upgrade is forwarded to the DO.
-        ...(liveRosterTenantFromApi(url.searchParams.get('liveRosterOrg')) ?? {}),
       };
       this.ctx.acceptWebSocket(server, ['cli']);
       server.serializeAttachment(attachment);
@@ -981,9 +944,6 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
     }
 
-    // A hibernated attachment written before the incarnation existed gets one
-    // now, persisted with this heartbeat, so a later claim and release agree.
-    const incarnation = attachment.incarnation ?? crypto.randomUUID();
     const updatedAttachment: CliAttachment = {
       role: 'cli',
       connectionId,
@@ -992,47 +952,9 @@ export class UserConnectionDO extends DurableObject<Env> {
       protocolVersion,
       capabilities,
       kiloUserId: attachment.kiloUserId,
-      incarnation,
-      ...(attachment.liveRosterTenant ? { liveRosterTenant: attachment.liveRosterTenant } : {}),
       ...(instance ? { instance } : {}),
     };
     this.persistCliAttachment(ws, updatedAttachment, true);
-
-    // A verified tenant socket claims/renews its sessions on the existing
-    // authoritative session row. Default-off and never gates the heartbeat: a
-    // refusal (unknown, foreign, another live socket) leaves the legacy wire
-    // serving whatever the writer answered. The legacy account-wide socket has
-    // no tenant and never registers.
-    if (
-      liveRosterEnabled(this.env) &&
-      attachment.liveRosterTenant &&
-      attachment.kiloUserId &&
-      sessions.length > 0
-    ) {
-      const tenant = attachment.liveRosterTenant;
-      this.ctx.waitUntil(
-        claimLiveRoster(getWorkerDb(this.env.HYPERDRIVE.connectionString), {
-          kiloUserId: attachment.kiloUserId,
-          organizationId: tenant.organizationId,
-          incarnation,
-          sessionIds: sessions.map(session => session.id),
-        })
-          .then(result => {
-            if (result.refused.length > 0) {
-              console.warn('Live roster refused sessions (non-fatal)', {
-                connectionId,
-                refused: result.refused.length,
-              });
-            }
-          })
-          .catch((error: unknown) => {
-            console.error('Failed to claim live roster (non-fatal)', {
-              connectionId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          })
-      );
-    }
 
     if (attachment.kiloUserId) {
       const changedSessionIds = new Set<string>();
@@ -2312,32 +2234,6 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.connectionCapabilities.delete(connectionId);
     this.lastHeartbeatAt.delete(connectionId);
     this.trimReport.delete(connectionId);
-
-    // Release only the claims this socket incarnation still holds. A stale
-    // close cannot retire the replacement's claim; a deleted and recreated row
-    // carries a different incarnation (or none) and is a no-op. Default-off
-    // registration leaves this a no-op.
-    if (
-      liveRosterEnabled(this.env) &&
-      attachment.liveRosterTenant &&
-      attachment.kiloUserId &&
-      attachment.incarnation &&
-      ownedSessions.size > 0
-    ) {
-      try {
-        await releaseLiveRoster(getWorkerDb(this.env.HYPERDRIVE.connectionString), {
-          kiloUserId: attachment.kiloUserId,
-          organizationId: attachment.liveRosterTenant.organizationId,
-          incarnation: attachment.incarnation,
-          sessionIds: [...ownedSessions],
-        });
-      } catch (error) {
-        console.error('Failed to release live roster (non-fatal)', {
-          connectionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
 
     console.log('CLI socket disconnected', {
       connectionId,

@@ -278,7 +278,9 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         });
       }
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
-      if (route === 'active-sessions') c.set('utsOrganizationId', decision.caller.org);
+      if (route === 'active-sessions' || route === 'live-command') {
+        c.set('utsOrganizationId', decision.caller.org);
+      }
       return next();
     }
   }

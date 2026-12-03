@@ -19,6 +19,7 @@ import {
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
   SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+  SESSION_INGEST_LIVE_COMMAND_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
@@ -148,7 +149,12 @@ type AccountTokenTarget =
    * One tenant's live session roster, on the Session Ingest origin: personal
    * when `org` is absent, exactly that organization when it is named.
    */
-  | { scope: typeof SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE; org?: string };
+  | {
+      scope:
+        | typeof SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE
+        | typeof SESSION_INGEST_LIVE_COMMAND_SCOPE;
+      org?: string;
+    };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -441,6 +447,7 @@ export function createKiloWebClient(config: {
           break;
         case SESSION_INGEST_INSTANCES_READ_SCOPE:
         case SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE:
+        case SESSION_INGEST_LIVE_COMMAND_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
       }

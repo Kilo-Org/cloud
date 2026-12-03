@@ -165,10 +165,16 @@ describe('live roster invalidation', () => {
     // The original personal claim recorded the first fence, so it is not live
     // even though its lease has not expired.
     expect(await read(null)).toEqual([]);
+    expect((await claim([personalSession], null, 'conn-personal')).refused).toEqual([
+      personalSession,
+    ]);
 
     // Once the old lease ends, a fresh claim records the current fence and is
     // live again.
     await expireLease(personalSession);
+    expect((await claim([personalSession], null, 'conn-personal')).refused).toEqual([
+      personalSession,
+    ]);
     expect((await claim([personalSession], null, 'conn-personal-2')).claimed).toEqual([
       personalSession,
     ]);

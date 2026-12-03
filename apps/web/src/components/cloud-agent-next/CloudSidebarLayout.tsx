@@ -17,6 +17,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { skipToken, useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { toast } from 'sonner';
+import { useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
 import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
@@ -212,6 +213,7 @@ export function useWorktreeChatTabs(): WorktreeChatTabs {
 
 type CloudSidebarLayoutProps = {
   currentUserId: string;
+  tenantRosterEnabled?: boolean;
   organizationId?: string;
   /** Computed on the server, so the sidebar list matches its server prefetch. */
   sidebarUpdatedSince?: string;
@@ -275,6 +277,7 @@ export function CloudSidebarLayout(props: CloudSidebarLayoutProps) {
 function CloudSidebarLayoutContent({
   currentUserId,
   organizationId,
+  tenantRosterEnabled = false,
   sidebarUpdatedSince,
   sidebarPreferences,
   children,
@@ -485,7 +488,26 @@ function CloudSidebarLayoutContent({
         : session
     );
   }, [currentSessionId, foregroundSessionStatus, sessions]);
-  const { activeSessions } = useActiveSessions();
+  const browser = useUtsBrowserStatus();
+  const rosterTenant = tenantRosterEnabled && browser?.family === 'uts' ? (organizationId ?? null) : undefined;
+  const { activeSessions } = useActiveSessions(rosterTenant, tenantRosterEnabled && browser?.status === 'loading');
+  const { mutate: interruptRosterSession, isPending: interruptingRosterSession } = useMutation(
+    useTRPC().activeSessions.interruptScopedSession.mutationOptions({
+      onSuccess: () => toast.success('Interrupted session'),
+      onError: error => toast.error(error.message),
+    })
+  );
+  const handleRosterInterrupt = useCallback((sessionId: string) => {
+    if (rosterTenant === undefined) return;
+    const row = activeSessions.find(session => session.id === sessionId);
+    if (row?.scopedRosterWorktreeId === undefined || row.organizationId !== rosterTenant) return;
+    interruptRosterSession({
+      organizationId: rosterTenant,
+      sessionId: row.id,
+      connectionId: row.connectionId,
+      worktreeId: row.scopedRosterWorktreeId,
+    });
+  }, [activeSessions, interruptRosterSession, rosterTenant]);
 
   // Session deletion (lightweight - no stream cleanup, container handles that on unmount)
   const trpc = useTRPC();
@@ -1161,6 +1183,8 @@ function CloudSidebarLayoutContent({
               onCreateWorktreeChat={handleCreateWorktreeChat}
               isInSheet
               activeSessions={activeSessions}
+              onInterruptSession={rosterTenant === undefined ? undefined : handleRosterInterrupt}
+              isInterruptingSession={interruptingRosterSession}
               foregroundSession={foregroundSession}
               deletingSessionIds={deletingSessionIds}
               isDeletionInProgress={isSessionDeleting}
@@ -1203,6 +1227,8 @@ function CloudSidebarLayoutContent({
             deletingWorktreeIds={deletingWorktreeIdList}
             onCreateWorktreeChat={handleCreateWorktreeChat}
             activeSessions={activeSessions}
+            onInterruptSession={rosterTenant === undefined ? undefined : handleRosterInterrupt}
+            isInterruptingSession={interruptingRosterSession}
             foregroundSession={foregroundSession}
             deletingSessionIds={deletingSessionIds}
             isDeletionInProgress={isSessionDeleting}

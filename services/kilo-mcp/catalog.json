@@ -41620,32 +41620,12 @@
     "path": "user.getNotificationPreferences",
     "kind": "query",
     "summary": "Get the current user's notification preferences for push notifications, chat messages, balance alerts, security findings, and more.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "reconnectDelivery": {
-          "type": "object",
-          "properties": {
-            "activityTokens": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "required": [
-            "activityTokens"
-          ]
-        }
-      }
-    },
+    "inputSchema": {},
     "tags": [
       "user",
-      "getnotificationpreferences",
-      "reconnectdelivery"
+      "getnotificationpreferences"
     ],
-    "searchBlob": "user.getNotificationPreferences Get the current user's notification preferences for push notifications, chat messages, balance alerts, security findings, and more. user getnotificationpreferences reconnectdelivery reconnectDelivery"
+    "searchBlob": "user.getNotificationPreferences Get the current user's notification preferences for push notifications, chat messages, balance alerts, security findings, and more. user getnotificationpreferences"
   },
   "user.getPaidCreditPolicy": {
     "path": "user.getPaidCreditPolicy",

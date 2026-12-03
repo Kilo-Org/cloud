@@ -1,6 +1,7 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { JtiUse } from '../bff/client-auth';
 
 /**
@@ -57,6 +58,17 @@ export type MintWorkflowTokenResult =
 export type WorkflowGrantStore = {
   create(input: WorkflowGrantInput): Promise<CreateWorkflowGrantResult>;
   mint(input: MintWorkflowTokenInput): Promise<MintWorkflowTokenResult>;
+  /** Ends the organization's Bitbucket workspace access-token grant; see the migration. */
+  revokeBitbucketWorkspaceAccessToken(input: {
+    environment: UtsEnvironment;
+    grantId: string;
+    organizationId: string;
+  }): Promise<FeedEntry[]>;
+  revokeBitbucketCodeReview(input: {
+    environment: UtsEnvironment;
+    grantId: string;
+    organizationId: string;
+  }): Promise<FeedEntry[]>;
 };
 
 /** Runs `work` with the workflow-grant store of one identity-store connection. */
@@ -157,6 +169,24 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
         purpose: row.purpose,
         grantId: row.grant_id,
       };
+    },
+
+    async revokeBitbucketWorkspaceAccessToken(input) {
+      const row = await one(
+        'SELECT uts.revoke_bitbucket_workspace_access_token_grant($1, $2, $3) AS feed_entries',
+        [input.environment, input.grantId, input.organizationId],
+        z.object({ feed_entries: StatementFeedEntriesSchema })
+      );
+      return row.feed_entries;
+    },
+
+    async revokeBitbucketCodeReview(input) {
+      const row = await one(
+        'SELECT uts.revoke_bitbucket_code_review_grant($1, $2, $3) AS feed_entries',
+        [input.environment, input.grantId, input.organizationId],
+        z.object({ feed_entries: StatementFeedEntriesSchema })
+      );
+      return row.feed_entries;
     },
   };
 }

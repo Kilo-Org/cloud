@@ -1,5 +1,9 @@
 import { GitHubIdentityConflictError } from '@kilocode/db/github-identity';
-import { STS_GIT_TOKEN_SERVICE_ROUTES, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_GIT_TOKEN_SERVICE_ROUTES,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import type { GitTokenRoute } from '@kilocode/worker-utils/git-token-assertion';
 import {
   GIT_TOKEN_USER_ASSERTION_HEADER,
@@ -49,6 +53,21 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   isBrowserSessionBindingCurrent: (binding: string, current: string) => binding === current,
+  utsBrowserSessionServingEnvironment: () => mockServingEnvironment,
+}));
+let mockServingEnvironment: string | null = null;
+const mockDeployment = jest.fn();
+const mockStsFrom = jest.fn();
+const mockBoundGrant = jest.fn();
+jest.mock('./internal-api-auth', () => ({
+  webStsDeployment: (...args: unknown[]) => mockDeployment(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceTokenFrom: (...args: unknown[]) => mockStsFrom(...args),
+}));
+jest.mock('./integrations/platforms/github/forge-grant', () => ({
+  ...jest.requireActual('./integrations/platforms/github/forge-grant'),
+  boundGitHubForgeGrant: (...args: unknown[]) => mockBoundGrant(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockBrowserAuthority(...args),
@@ -129,6 +148,7 @@ type FixtureEnv = {
   STS_RESOURCE_ORIGIN?: string;
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
   USER_BEARER_ACCEPT?: string;
+  GITHUB_USER_TOKEN_BEARER_ACCEPT?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFixture['feed'];
 };
@@ -164,6 +184,9 @@ const expected = { authorizationId: '55555555-5555-4555-8555-555555555555', cred
 const issuer = STS_ISSUERS.staging;
 const disconnect = '/internal/github-user-authorizations/disconnect';
 const ghToken = '/internal/github-user-authorizations/token';
+// The service's UTS gate keeps the first verifier it builds per environment, so every test of
+// this file signs with the one fixture that verifier trusts.
+const sharedUts = createUtsFixture();
 const gitlab = '/internal/gitlab/credentials';
 const bbList = '/internal/bitbucket/repositories';
 const bbToken = '/internal/bitbucket/workspace-access-token';
@@ -256,7 +279,9 @@ beforeEach(() => {
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
   delete process.env.GITHUB_DISCONNECT_TOKEN_ISSUER;
+  delete process.env.GITHUB_USER_TOKEN_ISSUER;
   delete process.env.GIT_FORGE_TOKEN_ISSUER;
+  mockServingEnvironment = null;
 });
 afterEach(async () => {
   jest.restoreAllMocks();
@@ -897,4 +922,140 @@ it('does not turn an STS transport refusal into a GitHub reconnect prompt', asyn
     status: 'disconnected',
     reason: 'not_connected',
   });
+});
+
+it('releases the GitHub credential to a git-forge workflow token and never falls back', async () => {
+  process.env[senderFlag] = 'sts';
+  process.env.GITHUB_USER_TOKEN_ISSUER = 'uts';
+  const { env, sent, nextAuthGet } = await fixture('legacy-and-sts');
+  const uts = await sharedUts;
+  const scope = 'git-token-service:github-user-authorizations.read';
+  const grant = crypto.randomUUID();
+  const mintCredential = 'fixture-workflow-mint-sts-token';
+  mockDestination = 'http://localhost:8802';
+  env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
+  env.WORKER_ENV = uts.environment;
+  env.UTS_FEED = uts.feed;
+  mockServingEnvironment = uts.environment;
+  mockDeployment.mockResolvedValue({
+    environment: 'staging',
+    issuer: LOCAL_STS_ISSUER,
+    origin: 'http://localhost:3000',
+  });
+  mockStsFrom.mockResolvedValue(mintCredential);
+  mockBoundGrant.mockResolvedValue(grant);
+  const workflowToken = (claims: object = {}) =>
+    uts.mint({
+      aud: 'git-token-service',
+      scope,
+      sub: userId,
+      sid: grant,
+      client_id: 'kilo-web',
+      act: { sub: 'web' },
+      req: 'web',
+      workflow_grant: true,
+      exp: Math.floor(Date.now() / 1000) + 300,
+      ...claims,
+    });
+  let minted = '';
+  const answer = async (claims: object = {}) => {
+    minted = await workflowToken(claims);
+    return Response.json({
+      access_token: minted,
+      token_type: 'Bearer',
+      expires_in: 300,
+      audience: 'git-token-service',
+      scope,
+    });
+  };
+  let mintAnswer = () => answer();
+  const mints: { authorization: string | null; body: unknown }[] = [];
+  const fixtureFetch = jest.mocked(globalThis.fetch).getMockImplementation();
+  if (!fixtureFetch) throw new Error('fixture fetch missing');
+  jest.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.href !== `${uts.issuer}/internal/workflow-tokens`) return fixtureFetch(input, init);
+    const request = new Request(url, init);
+    mints.push({ authorization: request.headers.get('authorization'), body: await request.json() });
+    return mintAnswer();
+  });
+  const fetchCredential = (user = userId) => getGitHubUserAccessToken(user, { op: 'fetch' });
+  const credential = {
+    connected: true,
+    token: 'fixture-github-credential',
+    expiresAtEpochMs: Date.now() + 3_600_000,
+    githubLogin: 'fixture-login',
+    authorizationId: expected.authorizationId,
+    credentialVersion: expected.credentialVersion,
+  };
+  mockGitHub.mockResolvedValue(credential);
+
+  await expect(fetchCredential()).resolves.toEqual({ status: 'connected', credential });
+  expect(mockGitHub).toHaveBeenCalledWith(userId, { op: 'fetch' }, { grantId: grant });
+  expect(mockStsFrom).toHaveBeenCalledWith(LOCAL_STS_ISSUER, {
+    audience: 'uts',
+    scope: 'uts:workflow-token.mint',
+  });
+  expect(mints).toEqual([
+    { authorization: `Bearer ${mintCredential}`, body: { grant_id: grant, scope } },
+  ]);
+  const captured = sent[0]?.headers;
+  if (!captured) throw new Error('Missing credential request');
+  expect(captured.get(GIT_TOKEN_USER_ASSERTION_HEADER) === minted).toBe(true);
+  expect(captured.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(true);
+  expect(sent[0]?.noStore).toBe('no-store');
+  // No web-signed assertion and no HS256 user token in the UTS arm.
+  expect(mockReadSecret).not.toHaveBeenCalled();
+  expect(nextAuthGet).not.toHaveBeenCalled();
+
+  // The service no longer finds the grant bound to the connection.
+  mockGitHub.mockResolvedValueOnce('grant_not_bound');
+  await expect(fetchCredential()).resolves.toEqual({ status: 'disconnected', reason: 'revoked' });
+  expect(sent.at(-1)?.status).toBe(403);
+
+  // Refusals before the service: each is the answer, never a legacy send.
+  const before = sent.length;
+  mintAnswer = async () => Response.json({ error: 'access_denied' }, { status: 403 });
+  await expect(fetchCredential()).resolves.toEqual({ status: 'disconnected', reason: 'revoked' });
+  mintAnswer = async () => Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+  await expect(fetchCredential()).resolves.toEqual({ status: 'temporarily_unavailable' });
+  mintAnswer = () => answer({ sub: 'other-user' });
+  await expect(fetchCredential()).resolves.toEqual({ status: 'temporarily_unavailable' });
+  mockBoundGrant.mockResolvedValueOnce(null);
+  await expect(fetchCredential()).resolves.toEqual({
+    status: 'disconnected',
+    reason: 'not_connected',
+  });
+  mockDestination = origin;
+  await expect(fetchCredential()).resolves.toEqual({ status: 'temporarily_unavailable' });
+  expect(sent).toHaveLength(before);
+  expect(mockReadSecret).not.toHaveBeenCalled();
+  expect(nextAuthGet).not.toHaveBeenCalled();
+
+  // A grant whose subject the feed revoked is refused by the service gate.
+  mockDestination = 'http://localhost:8802';
+  mintAnswer = () => answer({ sub: FIXTURE_REVOKED_SUBJECT });
+  await expect(fetchCredential(FIXTURE_REVOKED_SUBJECT)).resolves.toEqual({
+    status: 'disconnected',
+    reason: 'revoked',
+  });
+  expect(sent.at(-1)?.status).toBe(401);
+  expect(mockGitHub).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the GitHub credential request off grants while the selector is unset', async () => {
+  process.env[senderFlag] = 'sts';
+  const { env, sent } = await fixture('legacy-and-sts');
+  env.GITHUB_USER_TOKEN_BEARER_ACCEPT = 'legacy-and-uts';
+  mockGitHub.mockResolvedValue({ connected: false, reason: 'not_connected' });
+  await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
+    status: 'disconnected',
+    reason: 'not_connected',
+  });
+  expect(mockGitHub).toHaveBeenCalledWith(userId, { op: 'fetch' });
+  expect(mockBoundGrant).not.toHaveBeenCalled();
+  expect(mockStsFrom).not.toHaveBeenCalled();
+  expect(mockDeployment).not.toHaveBeenCalled();
+  expect(mockReadSecret).toHaveBeenCalled();
+  expect(sent.map(({ path }) => path)).toEqual([ghToken]);
 });

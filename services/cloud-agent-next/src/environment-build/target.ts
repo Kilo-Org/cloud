@@ -212,7 +212,7 @@ export async function resolveEnvironmentBuildTarget(args: {
   });
 
   if (allocation === 'aws-ec2-8g') {
-    return resolveAwsEc2EnvironmentBuildTarget(env, reference);
+    return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
   }
 
   if (allocation !== undefined && getSandboxAllocationProvider(allocation) === 'vercel') {

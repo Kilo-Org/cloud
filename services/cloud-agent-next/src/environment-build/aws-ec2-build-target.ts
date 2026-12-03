@@ -8,6 +8,7 @@ import {
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
 import { enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
 import type { Env } from '../types.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { BuilderTargetMismatchError } from './builder-errors.js';
 
 export const awsEc2BuildTargetSchema = z
@@ -42,7 +43,8 @@ export function awsBuildOwner(owner: EnvironmentReference['owner']): ByocOwner {
 
 export async function resolveAwsEc2EnvironmentBuildTarget(
   env: Env,
-  reference: EnvironmentReference
+  reference: EnvironmentReference,
+  ctx?: SecretsExecutionContext
 ) {
   const provider = 'aws-ec2' as const;
   const owner = enrolledByocOwner(
@@ -54,12 +56,16 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
   const unavailable = { ok: false as const, provider, reason: 'AWS compute setup is not ready' };
   if (!owner) return unavailable;
   try {
-    const connection = await fetchAwsByocConnection(env, owner);
+    const connection = await fetchAwsByocConnection(env, owner, undefined, ctx);
     if (connection.setupStatus !== 'ready') return unavailable;
-    const configuration = await resolveAwsEc2ByocConfiguration(env, {
-      ...owner,
-      credentialId: connection.credentialId,
-    });
+    const configuration = await resolveAwsEc2ByocConfiguration(
+      env,
+      {
+        ...owner,
+        credentialId: connection.credentialId,
+      },
+      ctx
+    );
     return {
       ok: true as const,
       target: awsEc2BuildTargetSchema.parse({

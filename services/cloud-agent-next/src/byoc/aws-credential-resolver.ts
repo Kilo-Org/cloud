@@ -8,7 +8,7 @@ import {
 import { awsEc2ConfigurationEnvelope } from '@kilocode/worker-utils/aws-onboarding';
 import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import { z } from 'zod';
-import { byocOwnerSchema, type ByocOwner, type ByocSource } from './owner.js';
+import { byocOwnerKey, byocOwnerSchema, type ByocOwner, type ByocSource } from './owner.js';
 import type { Env } from '../types.js';
 import { readCloudAgentNextSecret, readCloudAgentNextStoreSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';

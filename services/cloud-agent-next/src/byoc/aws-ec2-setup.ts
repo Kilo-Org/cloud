@@ -14,6 +14,8 @@ import {
 } from '@kilocode/worker-utils/aws-ec2';
 import { createAwsEc2Client } from '@kilocode/worker-utils/aws-ec2-client';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readCloudAgentNextSecret } from '../secrets.js';
 import type { Env } from '../types.js';
 import { generateSandboxCredential } from '../sandbox-control/credential.js';
 import { isApprovedAwsEc2Image, validateAwsEc2Stack } from './aws-ec2-stack.js';
@@ -36,7 +38,11 @@ function release(env: Env) {
   return selected;
 }
 
-export function awsEc2SetupEnrollment(env: Env, owner: AwsSetupOwner) {
+export async function awsEc2SetupEnrollment(
+  env: Env,
+  owner: AwsSetupOwner,
+  ctx?: SecretsExecutionContext
+) {
   try {
     requireAwsSetupEnrollment(env, owner);
   } catch {
@@ -47,7 +53,9 @@ export function awsEc2SetupEnrollment(env: Env, owner: AwsSetupOwner) {
     return {
       enrolled: true,
       available: Boolean(
-        env.AWS_BYOC_CREDENTIALS && env.AWS_BYOC_KILO_ROLE_ARN && env.AGENT_ENV_VARS_PRIVATE_KEY
+        env.AWS_BYOC_CREDENTIALS &&
+        env.AWS_BYOC_KILO_ROLE_ARN &&
+        (await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx))
       ),
     };
   } catch {
@@ -126,25 +134,33 @@ export function awsEc2ResourcesFromSetupStack(
   return result.data;
 }
 
-export function createAwsEc2SetupService(env: Env) {
+export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext) {
   const transport = createAwsSetupService(env);
-  function read(envelope: unknown, purpose: ReturnType<typeof awsEc2SetupEnvelope>): unknown {
-    if (!env.AGENT_ENV_VARS_PRIVATE_KEY) throw new AwsSetupError('byoc_aws_setup_unavailable');
+  async function read(
+    envelope: unknown,
+    purpose: ReturnType<typeof awsEc2SetupEnvelope>
+  ): Promise<unknown> {
+    const key = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).catch(
+      () => undefined
+    );
+    if (!key) throw new AwsSetupError('byoc_aws_setup_unavailable');
     return JSON.parse(
       decryptKeyedEnvelope(
         JSON.stringify(envelope),
         purpose.scheme,
         {
-          active: { keyId: purpose.keyId, privateKeyPem: env.AGENT_ENV_VARS_PRIVATE_KEY },
+          active: { keyId: purpose.keyId, privateKeyPem: key },
         },
         purpose.aad
       )
     );
   }
-  function draft(binding: AwsSetupBinding, envelope: unknown): AwsEc2SetupIntent {
+  async function draft(binding: AwsSetupBinding, envelope: unknown): Promise<AwsEc2SetupIntent> {
     requireAwsSetupEnrollment(env, binding.owner);
     try {
-      const intent = awsEc2SetupIntentSchema.parse(read(envelope, awsEc2SetupEnvelope(binding)));
+      const intent = awsEc2SetupIntentSchema.parse(
+        await read(envelope, awsEc2SetupEnvelope(binding))
+      );
       if (
         intent.stackName === setupStackName(binding) &&
         intent.installation === binding.generation &&
@@ -178,7 +194,7 @@ export function createAwsEc2SetupService(env: Env) {
   }
   return {
     async instructions(binding: AwsSetupBinding, envelope: unknown) {
-      const intent = draft(binding, envelope);
+      const intent = await draft(binding, envelope);
       const { url, expiresAt } = await transport.signedTemplate(
         intent.release.template,
         AbortSignal.timeout(30_000)
@@ -195,7 +211,7 @@ export function createAwsEc2SetupService(env: Env) {
       };
     },
     async validate(binding: AwsSetupBinding, envelope: unknown, roleArn: string) {
-      const intent = draft(binding, envelope);
+      const intent = await draft(binding, envelope);
       if (roleArn.split(':')[4] !== intent.accountId)
         throw new AwsSetupError('byoc_aws_stack_mismatch');
       const signal = AbortSignal.timeout(45_000);
@@ -208,7 +224,7 @@ export function createAwsEc2SetupService(env: Env) {
     async revalidate(binding: AwsSetupBinding, envelope: unknown, roleArn: string) {
       requireAwsSetupEnrollment(env, binding.owner);
       const config = awsEc2ByocConfigurationSchema.parse(
-        read(envelope, awsEc2ConfigurationEnvelope(binding.owner, binding.credentialId))
+        await read(envelope, awsEc2ConfigurationEnvelope(binding.owner, binding.credentialId))
       );
       if (roleArn !== config.roleArn) throw new AwsSetupError('byoc_aws_stack_mismatch');
       const signal = AbortSignal.timeout(45_000);

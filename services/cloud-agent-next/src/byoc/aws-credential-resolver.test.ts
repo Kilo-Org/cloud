@@ -166,7 +166,7 @@ describe('AWS BYOC connection authority', () => {
     }
 
     it('reads the connection with only a BYOC read token', async () => {
-      stubConnection();
+      connection();
       const STS = mintBinding();
       const internal = vi.fn(async () => 'internal-secret');
       const stsEnv = {
@@ -177,8 +177,8 @@ describe('AWS BYOC connection authority', () => {
         STS,
       } as Env;
 
-      await expect(resolveAwsByocConfiguration(stsEnv, source)).resolves.toEqual(
-        AWS_TEST_CONFIGURATION
+      await expect(resolveAwsEc2ByocConfiguration(stsEnv, source)).resolves.toEqual(
+        EC2_TEST_CONFIG
       );
       expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_BYOC_CREDENTIALS_READ] });
       expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual({
@@ -188,7 +188,7 @@ describe('AWS BYOC connection authority', () => {
     });
 
     it('never sends a token to a backend outside the web production origins', async () => {
-      stubConnection();
+      connection();
       const STS = mintBinding();
       await expect(
         fetchAwsByocConnection({ ...env, BYOC_LOOKUP_SENDER_AUTH: 'sts', STS } as Env, source)

@@ -11,7 +11,9 @@ const binding = {
   generation: crypto.randomUUID(),
 };
 const setupRequest = { provider: 'aws-ec2', ...binding };
+const internalKey = 'test-internal-api-key';
 const env = {
+  INTERNAL_API_SECRET: internalKey,
   BYOC_AWS_IDS: binding.owner.userId,
   WORKER_URL: 'https://worker.example.com',
   AWS_BYOC_KILO_ROLE_ARN: 'arn:aws:iam::123456789012:role/kilo',
@@ -26,10 +28,14 @@ const env = {
 } as Env;
 function request(body: unknown, authorized = true) {
   const app = new Hono<HonoContext>();
-  registerAwsSetupRoutes(app, c => (authorized ? null : c.text('Unauthorized', 401)));
+  registerAwsSetupRoutes(app);
   return app.request(
     '/internal/byoc/aws/setup',
-    { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) },
+    {
+      method: 'POST',
+      headers: authorized ? { 'x-internal-api-key': internalKey } : {},
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    },
     env
   );
 }

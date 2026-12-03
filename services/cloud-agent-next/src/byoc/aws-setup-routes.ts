@@ -22,11 +22,8 @@ export function registerAwsSetupRoutes(app: Hono<HonoContext>) {
     const acceptance = credentialAcceptance(c.env.INTERNAL_ROUTES_CREDENTIAL_ACCEPT);
     if (acceptance === null) return c.json({ error: 'server_misconfigured' }, 500);
     if (!acceptance.legacy) return c.text('Invalid or missing internal API key', 401);
-    const key = await checkInternalApiKey(
-      c.req.header(INTERNAL_API_KEY_HEADER),
-      c.env,
-      requestContext(c)
-    );
+    const ctx = requestContext(c);
+    const key = await checkInternalApiKey(c.req.header(INTERNAL_API_KEY_HEADER), c.env, ctx);
     if (key === 'unconfigured') return c.text('Internal API secret not configured', 500);
     if (key === 'mismatch') return c.text('Invalid or missing internal API key', 401);
     c.header('Cache-Control', 'no-store');
@@ -41,13 +38,14 @@ export function registerAwsSetupRoutes(app: Hono<HonoContext>) {
     if (!parsed.success) return c.json({ error: 'invalid_request' }, 400);
     const input = parsed.data;
     try {
-      if (input.action === 'enrollment') return c.json(awsEc2SetupEnrollment(c.env, input.owner));
+      if (input.action === 'enrollment')
+        return c.json(await awsEc2SetupEnrollment(c.env, input.owner, ctx));
       const binding = {
         owner: input.owner,
         credentialId: input.credentialId,
         generation: input.generation,
       };
-      const service = createAwsEc2SetupService(c.env);
+      const service = createAwsEc2SetupService(c.env, ctx);
       switch (input.action) {
         case 'prepare':
           return c.json(createAwsEc2SetupIntent(c.env, binding, input.accountId));

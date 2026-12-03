@@ -365,9 +365,10 @@ describe('authorization server switch', () => {
     });
 
     it.each([undefined, 'legacy'])(
-      'with the selector %s, a UTS invoke bearer reaches neither UTS, STS nor Web',
+      'with the selector %s, a UTS invoke bearer is only checked as a legacy session and is refused',
       async authorizationServer => {
-        const web = vi.fn<typeof fetch>();
+        // Web's legacy-only `/api/user` refuses every UTS token; no STS, UTS or procedure call follows.
+        const web = vi.fn<typeof fetch>(async () => Response.json({ error: 'no' }, { status: 401 }));
         vi.stubGlobal('fetch', web);
         const segment = (value: object) =>
           btoa(JSON.stringify(value)).replaceAll('=', '').replaceAll('+', '-').replaceAll('/', '_');
@@ -392,7 +393,7 @@ describe('authorization server switch', () => {
         );
         expect(response.status).toBe(401);
         expect(response.headers.get('www-authenticate')).not.toContain('kilo-mcp:catalog');
-        expect(web).not.toHaveBeenCalled();
+        expect(web.mock.calls.map(([url]) => String(url))).toEqual([`${webBaseUrl}/api/user`]);
       }
     );
   });

@@ -105,6 +105,7 @@ import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
+import { GET as userGet } from '@/app/api/user/route';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import {
@@ -144,7 +145,6 @@ import {
 import { organization_memberships, type User } from '@kilocode/db/schema';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import {
   directOrganizationMembershipCondition,
@@ -640,6 +640,19 @@ describe('/api/trpc with an MCP invoke token', () => {
 
     expect(response.status).toBe(403);
   });
+
+  // Legacy Kilo MCP validates every bearer it does not own at `/api/user`, which opts in to no UTS
+  // scope: whatever the Web bearer mode, a UTS token never resolves to a legacy MCP identity there.
+  test.each(['legacy-and-uts-additive', 'legacy-and-uts'])(
+    'the legacy MCP identity route refuses a call token in %s mode',
+    async mode => {
+      process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
+      const token = await invokeToken(await insertTestUser(), 'user.getMe');
+      mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}` }));
+
+      expect((await userGet()).status).toBe(401);
+    }
+  );
 
   test('a one-entry batch is refused even with a matching target', async () => {
     const response = await trpcBatch(

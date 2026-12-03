@@ -58,9 +58,13 @@ const DEV_SECRET = 'd'.repeat(40);
 const STATE = 'S'.repeat(43);
 const organizations = [{ id: 'org-1', name: 'Kilo', role: 'member' }];
 
-/** Provider rows as the route reads them; only `provider` and `email` matter. */
-const providerRows = (...rows: [provider: string, email: string][]) =>
-  rows.map(([provider, email]) => ({ provider, email })) as never;
+/** Provider rows as the route reads them; `provider`, `email`, and `hosted_domain` matter. */
+const providerRows = (...rows: [provider: string, email: string, hostedDomain?: string | null][]) =>
+  rows.map(([provider, email, hosted_domain = null]) => ({
+    provider,
+    email,
+    hosted_domain,
+  })) as never;
 
 /** `secret` is sent as a bearer credential; `authorization` replaces the whole header. */
 function exchange(body: unknown, secret: string | null = SECRET, authorization?: string) {
@@ -222,6 +226,14 @@ describe('POST /api/pages-auth/exchange', () => {
           'a verified row beside unverified ones',
           providerRows(['github', 'ada@kilo.test'], ['email', 'ada@kilo.test']),
         ],
+        [
+          'a domain-verified WorkOS SSO row',
+          providerRows(['workos', 'ada@kilo.test', 'kilo.test']),
+        ],
+        [
+          'a domain-verified WorkOS SSO row that differs only in case',
+          providerRows(['workos', 'Ada@Kilo.TEST', 'kilo.test']),
+        ],
       ])('carries the primary address that %s verified', async (_name, rows) => {
         mockedGetUserAuthProviders.mockResolvedValueOnce(rows);
 
@@ -238,11 +250,27 @@ describe('POST /api/pages-auth/exchange', () => {
       test.each([
         [
           'only providers that do not verify addresses',
-          providerRows(
-            ['github', 'ada@kilo.test'],
-            ['apple', 'ada@kilo.test'],
-            ['workos', 'ada@kilo.test']
-          ),
+          providerRows(['github', 'ada@kilo.test'], ['apple', 'ada@kilo.test']),
+        ],
+        [
+          'a SCIM-only WorkOS row with null hosted_domain',
+          providerRows(['workos', 'ada@kilo.test', null]),
+        ],
+        [
+          'a WorkOS row with @@sso_unknown@@ hosted_domain',
+          providerRows(['workos', 'ada@kilo.test', '@@sso_unknown@@']),
+        ],
+        [
+          'a WorkOS row with a mismatched hosted_domain',
+          providerRows(['workos', 'ada@kilo.test', 'other.test']),
+        ],
+        [
+          'a domain-verified WorkOS row for a + alias',
+          providerRows(['workos', 'ada+pages@kilo.test', 'kilo.test']),
+        ],
+        [
+          'a domain-verified WorkOS row for a different address',
+          providerRows(['workos', 'grace@kilo.test', 'kilo.test']),
         ],
         ['a verified row for a different address', providerRows(['google', 'grace@kilo.test'])],
         ['a verified row for a + alias', providerRows(['email', 'ada+pages@kilo.test'])],

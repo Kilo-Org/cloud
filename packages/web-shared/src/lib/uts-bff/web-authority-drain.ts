@@ -360,7 +360,10 @@ function authorityCandidates(subjects: SQL) {
 
 async function claim(leaseId: string, operationIds?: readonly string[]): Promise<ClaimedRow[]> {
   const targetIds = operationIds
-    ? sql.join(operationIds.map(id => sql`${id}::uuid`), sql`, `)
+    ? sql.join(
+        operationIds.map(id => sql`${id}::uuid`),
+        sql`, `
+      )
     : undefined;
   const targets = targetIds ? sql`AND candidate.operation_id IN (${targetIds})` : sql``;
   const subjects = targetIds
@@ -456,7 +459,10 @@ export async function drainWebAuthority({
 
 async function deliverAuthorityBatch(
   send: typeof sendProduction,
-  prepare: (row: ClaimedRow, leaseId: string) => ClaimedRow | Delivery | Promise<ClaimedRow | Delivery>,
+  prepare: (
+    row: ClaimedRow,
+    leaseId: string
+  ) => ClaimedRow | Delivery | Promise<ClaimedRow | Delivery>,
   operationIds?: readonly string[]
 ) {
   const leaseId = randomUUID();

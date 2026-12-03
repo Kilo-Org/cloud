@@ -243,8 +243,12 @@ export async function advanceUserAuthorityVersion(
   const legacy = legacyWebAuthorityEnabled();
   if (legacy) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
-  const updated = await tx.execute<{ subject: string; source_version: number; deleted: boolean;
-    copy_subject: boolean }>(sql`
+  const updated = await tx.execute<{
+    subject: string;
+    source_version: number;
+    deleted: boolean;
+    copy_subject: boolean;
+  }>(sql`
     WITH source AS (
       SELECT u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         floor(extract(epoch FROM u.updated_at) * 1000)::bigint) AS version,
@@ -266,21 +270,27 @@ export async function advanceUserAuthorityVersion(
     SELECT subject, source_version::float8 AS source_version, deleted, copy_subject
     FROM versions JOIN source ON source.id = versions.subject
   `);
-  if (updated.rowCount !== 1 && (legacy || await holdsWebAuthority(tx, subject))) {
+  if (updated.rowCount !== 1 && (legacy || (await holdsWebAuthority(tx, subject)))) {
     throw new Error('Enrolled authority mutation has no prepared hold');
   }
-  if (copy) await markUtsAccountCopy(tx, updated.rows.filter(row => row.copy_subject));
+  if (copy)
+    await markUtsAccountCopy(
+      tx,
+      updated.rows.filter(row => row.copy_subject)
+    );
 }
 
 async function holdsWebAuthority(tx: DrizzleTransaction, subject: string) {
   const [version] = await tx
     .select({ held: uts_web_authority_versions.hold_required })
     .from(uts_web_authority_versions)
-    .where(and(
-      eq(uts_web_authority_versions.stream, 'user'),
-      eq(uts_web_authority_versions.subject, subject),
-      eq(uts_web_authority_versions.deleted, false)
-    ));
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, subject),
+        eq(uts_web_authority_versions.deleted, false)
+      )
+    );
   return version?.held === true;
 }
 
@@ -398,11 +408,16 @@ async function enqueue(
     if (rows.some(row => row.kind === 'membership' && row.body.role === null)) {
       // An absent subject acknowledges a membership operation without applying it.
       // Supersede only never-sent additions; do not make a removal wait for the copy.
-      const membershipIds = copied.filter(row => row.kind === 'membership').map(row => row.operation_id);
+      const membershipIds = copied
+        .filter(row => row.kind === 'membership')
+        .map(row => row.operation_id);
       if (membershipIds.length > 0) {
         await tx.execute(sql`
           DELETE FROM ${uts_web_authority_outbox} earlier USING ${uts_web_authority_outbox} removed
-          WHERE removed.operation_id IN (${sql.join(membershipIds.map(id => sql`${id}::uuid`), sql`, `)})
+          WHERE removed.operation_id IN (${sql.join(
+            membershipIds.map(id => sql`${id}::uuid`),
+            sql`, `
+          )})
             AND removed.body @> '{"role":null}'::jsonb
             AND earlier.stream = 'user' AND earlier.subject = removed.subject AND earlier.kind = 'membership'
             AND earlier.source_version < removed.source_version AND earlier.attempts = 0
@@ -491,4 +506,3 @@ export async function readUserAuthorityVersion(tx: DrizzleTransaction, subject: 
     );
   return version;
 }
-

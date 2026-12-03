@@ -11,6 +11,7 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   enqueueSsoAuthority,
   enqueueUserAuthority,
@@ -777,6 +778,9 @@ async function applyDirectoryUserChanges(
   const effect = movedMailbox
     ? primaryEmailAuthorityEvent(input.email, 'system:scim-mailbox-move')
     : undefined;
+  const endSessions = effect && webAccountCopyEnabled()
+    ? { kind: 'end-browser-sessions', body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' } } as const
+    : undefined;
   const apply = async (tx: DrizzleTransaction, capture = true) => {
     const updated = await tx
       .update(kilocode_users)
@@ -793,7 +797,7 @@ async function applyDirectoryUserChanges(
             eq(user_auth_provider.provider, 'workos')
           )
         );
-      if (capture) await enqueueUserAuthority(tx, bound.id, effect);
+      if (capture) await enqueueUserAuthority(tx, bound.id, endSessions, effect);
     }
     return updated.rowCount === 1;
   };
@@ -809,6 +813,7 @@ async function applyDirectoryUserChanges(
     return;
   }
 
+  const effects = endSessions ? [endSessions, effect] : [effect];
   const result = await runHeldWebAuthorityMutation({
     subject: bound.id,
     async plan(tx) {
@@ -849,12 +854,12 @@ async function applyDirectoryUserChanges(
           input.email,
           displayName,
         ],
-        effects: [effect],
+        effects,
       };
     },
     async apply(tx) {
       const changed = await apply(tx, false);
-      return { value: changed, effects: changed ? [effect] : [] };
+      return { value: changed, effects: changed ? effects : [] };
     },
   });
   if (!result) throw new WebAuthorityHoldUnavailable();

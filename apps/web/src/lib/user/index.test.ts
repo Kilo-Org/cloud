@@ -1,5 +1,6 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
@@ -1004,6 +1005,7 @@ describe('User', () => {
         new Headers({ 'x-forwarded-for': '203.0.113.91' })
       );
       if (!created.success) throw new Error(created.error);
+      try {
       expect(created.isNew).toBe(true);
       const link = await db.query.user_auth_provider.findFirst({
         where: eq(user_auth_provider.kilo_user_id, created.user.id),
@@ -1014,6 +1016,9 @@ describe('User', () => {
       expect(link?.provider_account_id).toBe(email);
       expect(marker).toMatchObject({ status: 'pending', source_version: expect.any(Number) });
       expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        await clearUtsCopyFixtures([created.user.id]);
+      }
     });
 
     it('refuses a native signup without verified admission before creating a Stripe customer or user', async () => {
@@ -9482,25 +9487,33 @@ describe('User', () => {
     }
 
     test('captures linking and unlinking by the exact persisted provider subject', async () => {
-      const env = jest.replaceProperty(process, 'env', { ...process.env, UTS_WEB_ACCOUNT_COPY: 'on' });
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      const user = await seedUserWithOpenAiProvider();
       try {
-        const user = await seedUserWithOpenAiProvider();
         const subject = `github-${user.id}`;
-        await expect(linkAuthProviderToUser({
-          kilo_user_id: user.id,
-          provider: 'github',
-          provider_account_id: subject,
-          email: user.google_user_email,
-          avatar_url: '',
-          display_name: null,
-          hosted_domain: null,
-        })).resolves.toMatchObject({ success: true });
-        const marker = () => db.query.uts_account_import_outbox.findFirst({
-          where: eq(uts_account_import_outbox.user_id, user.id),
-        });
+        await expect(
+          linkAuthProviderToUser({
+            kilo_user_id: user.id,
+            provider: 'github',
+            provider_account_id: subject,
+            email: user.google_user_email,
+            avatar_url: '',
+            display_name: null,
+            hosted_domain: null,
+          })
+        ).resolves.toMatchObject({ success: true });
+        const marker = () =>
+          db.query.uts_account_import_outbox.findFirst({
+            where: eq(uts_account_import_outbox.user_id, user.id),
+          });
         const linked = await marker();
         expect(linked?.source_version).toBeGreaterThan(0);
-        await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({ success: true });
+        await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({
+          success: true,
+        });
         expect((await marker())?.source_version).toBeGreaterThan(linked?.source_version ?? 0);
         const queued = await db.query.uts_web_authority_outbox.findFirst({
           where: eq(uts_web_authority_outbox.subject, user.id),
@@ -9511,6 +9524,7 @@ describe('User', () => {
         });
       } finally {
         env.restore();
+        await clearUtsCopyFixtures([user.id]);
       }
     });
 

@@ -504,11 +504,13 @@ export async function runHeldWebAuthorityMutation<Result>(
       })
       .where(subjectVersion(mutation.subject));
     if (copy) {
-      await markUtsAccountCopy(tx, [{
-        subject: mutation.subject,
-        source_version: sourceVersion,
-        deleted,
-      }]);
+      await markUtsAccountCopy(tx, [
+        {
+          subject: mutation.subject,
+          source_version: sourceVersion,
+          deleted,
+        },
+      ]);
     }
     await tx
       .update(uts_web_authority_intents)

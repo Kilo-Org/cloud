@@ -1,4 +1,5 @@
 import { GIT_CREDENTIAL_HELPER } from './runtime-distribution';
+import { BITBUCKET_REVIEW_TARGET_ENV } from './bitbucket-review-target';
 
 export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';
@@ -95,6 +96,7 @@ export const SESSION_RESERVED_ENV_VARS = [
   'SESSION_ID',
   'SESSION_HOME',
   PNPM_STORE_ENV_VAR,
+  BITBUCKET_REVIEW_TARGET_ENV,
 ] as const;
 
 /**
@@ -163,3 +165,7 @@ export const CONTROL_HOME_ROOT = '/home';
  * their lifetime; the log uploader reads both roots while they exist.
  */
 export const LEGACY_CONTROL_HOME_DIR_NAME = 'kilo-worktrees';
+
+/** Runtime-owned Git credentials never belong in prepared environment archives. */
+export const CONTROL_GIT_CREDENTIAL_RECORD_PATH = '.local/share/kilo/cloud-agent/git-credentials';
+export const HOME_CREDENTIAL_FILES = ['.git-credentials', '.config/git/credentials'] as const;

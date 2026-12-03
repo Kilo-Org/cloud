@@ -43,7 +43,10 @@
   "kilo-chat-local": { "secrets": [], "scopes": [] },
   "kilo-mcp": { "secrets": [], "scopes": ["uts:token-exchange"] },
   "kiloclaw-billing": { "secrets": [], "scopes": [] },
-  "security-auto-analysis": { "secrets": [], "scopes": ["web:security-notifications.lifecycle"] },
+  "security-auto-analysis": {
+    "secrets": [],
+    "scopes": ["web:security-notifications.lifecycle", "cloud-agent-next:session.prepare"]
+  },
   "cloudflare-security-sync": { "secrets": [], "scopes": ["web:security-notifications.dispatch"] },
   "cloudflare-webhook-agent-ingest": {
     "secrets": [],
@@ -59,6 +62,7 @@
       "web:byoc-credentials.write",
       "web:hosted-workspace-pull-requests.refresh",
       "web:bot-session.callback",
+      "web:cloud-agent-bot.authorize",
       "web:security-analysis.callback",
       "web:code-review.agent-callback",
       "webhook-agent-ingest:execution.callback",
@@ -84,6 +88,7 @@
       "uts-feed:revocation.read",
       "uts:accounts.import",
       "uts:accounts.read",
+      "uts:token-exchange",
       "user-data-export:internal.dispatch",
       "user-data-export:internal.download",
       "model-eval-ingest:internal.call",

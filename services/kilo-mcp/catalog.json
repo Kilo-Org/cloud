@@ -4028,6 +4028,28 @@
     ],
     "searchBlob": "appReportedMessages.createReport Report a problematic app or extension message for review, such as an unparsed or unstyled message from a CLI session. Submit the message content, mode, model, and report type to store it for investigation. appreportedmessages createreport message cli_session_id mode model report_type message cli_session_id mode model report_type"
   },
+  "awsCompute.getEnrollment": {
+    "path": "awsCompute.getEnrollment",
+    "kind": "query",
+    "summary": "Check whether the current user is enrolled or eligible for AWS BYOC compute, returning their enrollment details. Use to see if an AWS account must be connected first.",
+    "inputSchema": {},
+    "tags": [
+      "awscompute",
+      "getenrollment"
+    ],
+    "searchBlob": "awsCompute.getEnrollment Check whether the current user is enrolled or eligible for AWS BYOC compute, returning their enrollment details. Use to see if an AWS account must be connected first. awscompute getenrollment"
+  },
+  "awsCompute.getStatus": {
+    "path": "awsCompute.getStatus",
+    "kind": "query",
+    "summary": "Get the current AWS BYOC compute connection status for the user, such as pending setup or ready, with the linked account and last verification time. Returns null when no connection exists.",
+    "inputSchema": {},
+    "tags": [
+      "awscompute",
+      "getstatus"
+    ],
+    "searchBlob": "awsCompute.getStatus Get the current AWS BYOC compute connection status for the user, such as pending setup or ready, with the linked account and last verification time. Returns null when no connection exists. awscompute getstatus"
+  },
   "byok.create": {
     "path": "byok.create",
     "kind": "mutation",
@@ -8869,7 +8891,7 @@
                           "properties": {
                             "id": {
                               "type": "string",
-                              "const": "aws"
+                              "const": "aws-ec2"
                             },
                             "account": {
                               "type": "string",
@@ -8884,7 +8906,7 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "microvm-8g"
+                          "const": "m7i.large"
                         }
                       },
                       "required": [
@@ -8972,7 +8994,7 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-microvm-8g"
+                    "aws-ec2-8g"
                   ]
                 }
               ]
@@ -9658,7 +9680,7 @@
                           "properties": {
                             "id": {
                               "type": "string",
-                              "const": "aws"
+                              "const": "aws-ec2"
                             },
                             "account": {
                               "type": "string",
@@ -9673,7 +9695,7 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "microvm-8g"
+                          "const": "m7i.large"
                         }
                       },
                       "required": [
@@ -9761,7 +9783,7 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-microvm-8g"
+                    "aws-ec2-8g"
                   ]
                 }
               ]
@@ -11114,7 +11136,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {
@@ -11214,7 +11236,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {
@@ -11728,7 +11750,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {
@@ -12930,7 +12952,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {
@@ -14551,6 +14573,17 @@
       "upstream"
     ],
     "searchBlob": "dolthub.verifyUpstream Verify that a DoltHub upstream repository (owner/repo) exists and is accessible. dolthub verifyupstream organizationid upstream organizationId upstream"
+  },
+  "factory.uiAccess": {
+    "path": "factory.uiAccess",
+    "kind": "query",
+    "summary": "Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation.",
+    "inputSchema": {},
+    "tags": [
+      "factory",
+      "uiaccess"
+    ],
+    "searchBlob": "factory.uiAccess Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation. factory uiaccess"
   },
   "feedback.submit": {
     "path": "feedback.submit",
@@ -20461,6 +20494,58 @@
     ],
     "searchBlob": "organizations.autoTopUp.updateThreshold Set the balance threshold that triggers automatic top-up for an organization, so credit is refilled when it falls below the configured amount. Use to change when auto-recharge kicks in for a team or organization account. organizations autotopup updatethreshold organizationid thresholdcents organizationId thresholdCents"
   },
+  "organizations.awsCompute.getEnrollment": {
+    "path": "organizations.awsCompute.getEnrollment",
+    "kind": "query",
+    "summary": "Check whether the organization is enrolled and eligible for AWS compute onboarding (bring your own AWS account). Use it before starting AWS setup to see if the feature is available.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "awscompute",
+      "getenrollment",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.awsCompute.getEnrollment Check whether the organization is enrolled and eligible for AWS compute onboarding (bring your own AWS account). Use it before starting AWS setup to see if the feature is available. organizations awscompute getenrollment organizationid organizationId"
+  },
+  "organizations.awsCompute.getStatus": {
+    "path": "organizations.awsCompute.getStatus",
+    "kind": "query",
+    "summary": "Get the current AWS compute connection status: whether no setup exists, a setup draft is pending, or the AWS account role is ready, including account and verification details.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "awscompute",
+      "getstatus",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.awsCompute.getStatus Get the current AWS compute connection status: whether no setup exists, a setup draft is pending, or the AWS account role is ready, including account and verification details. organizations awscompute getstatus organizationid organizationId"
+  },
   "organizations.bitbucket.connect": {
     "path": "organizations.bitbucket.connect",
     "kind": "mutation",
@@ -22494,7 +22579,7 @@
                               "properties": {
                                 "id": {
                                   "type": "string",
-                                  "const": "aws"
+                                  "const": "aws-ec2"
                                 },
                                 "account": {
                                   "type": "string",
@@ -22509,7 +22594,7 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "microvm-8g"
+                              "const": "m7i.large"
                             }
                           },
                           "required": [
@@ -22597,7 +22682,7 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-microvm-8g"
+                        "aws-ec2-8g"
                       ]
                     }
                   ]
@@ -23289,7 +23374,7 @@
                               "properties": {
                                 "id": {
                                   "type": "string",
-                                  "const": "aws"
+                                  "const": "aws-ec2"
                                 },
                                 "account": {
                                   "type": "string",
@@ -23304,7 +23389,7 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "microvm-8g"
+                              "const": "m7i.large"
                             }
                           },
                           "required": [
@@ -23392,7 +23477,7 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-microvm-8g"
+                        "aws-ec2-8g"
                       ]
                     }
                   ]
@@ -41581,12 +41666,12 @@
             "anaconda",
             "email",
             "apple",
+            "openai",
             "google",
             "github",
             "gitlab",
             "linkedin",
             "discord",
-            "openai",
             "claude",
             "fake-login",
             "workos",
@@ -41873,12 +41958,12 @@
             "anaconda",
             "email",
             "apple",
+            "openai",
             "google",
             "github",
             "gitlab",
             "linkedin",
             "discord",
-            "openai",
             "claude",
             "fake-login",
             "workos",
@@ -42107,12 +42192,12 @@
             "anaconda",
             "email",
             "apple",
+            "openai",
             "google",
             "github",
             "gitlab",
             "linkedin",
             "discord",
-            "openai",
             "claude",
             "fake-login",
             "workos",
@@ -42659,7 +42744,7 @@
             "cloudflare-containers-standard-4",
             "vercel-small",
             "vercel-large",
-            "aws-microvm-8g"
+            "aws-ec2-8g"
           ]
         },
         "environmentId": {
@@ -43074,7 +43159,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {

@@ -19,6 +19,8 @@ export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
 export const KILO_API_AUDIENCE = 'kilo-api';
+export const KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE =
+  'kilo-api:runtime-organization-models.read';
 export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
@@ -194,6 +196,7 @@ export const AUTO_ROUTING_UTS_SCOPES = {
 
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
+export const KILO_API_WATCH_CATALOG_SCOPE = 'kilo-api:bouncer-watch-catalog.read';
 /** The web app's custom-router REST reads (`/api/auto-routing/custom-routers`). */
 export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
 
@@ -289,7 +292,7 @@ function firstPartyScope(
   };
 }
 
-function benchmarkCatalogScope(audience: string): UtsScopeEntry {
+function botCatalogScope(audience: string): UtsScopeEntry {
   return {
     ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
     issuance: 'bot_mint',
@@ -335,8 +338,9 @@ const personalRuntimeControlScope = firstPartyScope('cloud-agent-next', [BFF], {
 });
 
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
-  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_GATEWAY_AUDIENCE),
-  [KILO_API_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_API_AUDIENCE),
+  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_GATEWAY_AUDIENCE),
+  [KILO_API_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
+  [KILO_API_WATCH_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // The routes check that the caller is an owner or admin of the organization in the path.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
@@ -420,6 +424,25 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     accountOnly: true,
   }),
+  // A Cloud Agent runtime's read of its one organization's model catalog: minted only by the
+  // worktree runtime exchange for a stored org-bound runtime parent, never by a grant or a PAT, so
+  // it lists no OAuth client. The receiver binds the route's organization and live membership.
+  [KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE]: {
+    audience: KILO_API_AUDIENCE,
+    maxLifetimeSeconds: 120,
+    allowedClients: [],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: false,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: true,
+    requiresOrgClaim: false,
+    delegable: true,
+    issuance: 'runtime_lease',
+    delegatesTo: [],
+    consentText: null,
+  },
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
@@ -577,6 +600,16 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     [BFF],
     { requiresSession: true }
   ),
+  // Personal and organization workspaces both mint these. An `org` binding is optional, and the
+  // browser-session mint checks membership whenever one is requested.
+  'cloud-agent-next:worktrees.chat.create': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
+  'cloud-agent-next:workspaces.parent.register': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

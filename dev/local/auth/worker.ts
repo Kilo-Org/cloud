@@ -65,6 +65,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
       CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
+      CODE_REVIEW_STATUS_CALLBACK_AUTH: 'legacy',
     },
   },
   'webhook-agent-ingest': {

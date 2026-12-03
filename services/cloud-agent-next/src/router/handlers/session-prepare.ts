@@ -19,6 +19,7 @@ import {
   parseWorkspaceSessionCallbackTarget,
   WORKSPACE_SESSION_CALLBACK_PREFIX,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { SIDEBAR_PARENT_ADMISSION_HEADER } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as z from 'zod';
 import { logger, withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
@@ -194,6 +195,15 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
         workspaceUuid: input.bitbucketWorkspaceUuid,
         repositoryUuid: input.bitbucketRepositoryUuid,
         bitbucketIntegrationId: input.bitbucketIntegrationId,
+        ...(input.bitbucketPullRequestId !== undefined &&
+        input.bitbucketExpectedHeadSha !== undefined
+          ? {
+              reviewTarget: {
+                pullRequestId: input.bitbucketPullRequestId,
+                expectedHeadSha: input.bitbucketExpectedHeadSha,
+              },
+            }
+          : {}),
         branch: input.upstreamBranch,
       };
     } else {
@@ -311,6 +321,16 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
+      const utsPrepareBearer = ctx.utsPrepareBearer;
+      if (
+        utsPrepareBearer !== undefined &&
+        ctx.utsSessionReaderOrganizationId !== input.kilocodeOrganizationId
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
       if (
         ctx.botWorkGrant &&
         (input.autoInitiate === true ||
@@ -319,6 +339,18 @@ const prepareSessionHandler = internalApiProtectedProcedure
             input.createdOnPlatform !== ctx.botWorkGrant.platform))
       )
         throw botGrantDenied();
+      const sidebarAdmission = ctx.request.headers.get(SIDEBAR_PARENT_ADMISSION_HEADER);
+      if (
+        sidebarAdmission !== null &&
+        (ctx.env.UTS_WORKSPACE_SIDEBAR_ACCEPT !== 'true' ||
+          ctx.cloudAgentAuthority !== undefined ||
+          ctx.botId !== undefined ||
+          ctx.botWorkGrant !== undefined ||
+          sidebarAdmission.length === 0 ||
+          sidebarAdmission.length > 8192)
+      ) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
+      }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
       const request = prepareInputToSessionCreateRequest({
         ...input,
@@ -358,7 +390,9 @@ const prepareSessionHandler = internalApiProtectedProcedure
         authToken: ctx.authToken,
         botId: ctx.botId,
         cloudAgentAuthority: ctx.cloudAgentAuthority,
+        utsPrepareBearer,
         botWorkGrant: ctx.botWorkGrant,
+        ...(sidebarAdmission === null ? {} : { sidebarAdmission }),
       };
       const billingOrigin = {
         billingOrigin: ctx.cloudAgentAuthority
@@ -381,6 +415,13 @@ const prepareSessionHandler = internalApiProtectedProcedure
                 ...billingOrigin,
                 signal: ctx.request.signal,
               });
+      if (sidebarAdmission !== null && 'replayed' in result && result.replayed === true) {
+        await withDORetry(
+          () => getSandboxSessionStub(ctx.env, ctx.userId, result.cloudAgentSessionId),
+          stub => stub.assertRegisteredSidebarParent(sidebarAdmission),
+          'assertRegisteredSidebarParent'
+        );
+      }
 
       const response = {
         cloudAgentSessionId: result.cloudAgentSessionId,

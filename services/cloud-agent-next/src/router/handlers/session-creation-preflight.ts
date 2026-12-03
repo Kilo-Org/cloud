@@ -585,7 +585,7 @@ type SessionCreationContext = Pick<
   | 'codeReviewBindingAction'
   | 'hostedTenant'
 > &
-  Partial<Pick<TRPCContext, 'request'>>;
+  Partial<Pick<TRPCContext, 'request' | 'utsPrepareBearer'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;
 
 /**
@@ -848,6 +848,7 @@ export async function preflightSessionCreation(
   // `getEffectiveModelDecision`).
   if (
     resolvedRequest.initialTurn?.type === 'prompt' &&
+    !ctx.utsPrepareBearer &&
     !ctx.botWorkGrant &&
     !isPolicyBearingAuthToken(ctx.authToken)
   ) {

@@ -11,7 +11,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects } from '../../src/subjects/store';
-import { TestDatabase } from './harness';
+import { TestDatabase, renewWebReadiness } from './harness';
 
 const environment = 'development';
 const workload = 'web';
@@ -154,7 +154,7 @@ describe('guided primary proof', () => {
   it('first confirms an exact version-bound primary and never installs a mailbox sign-in method', async () => {
     const request = snapshot();
     expect(await ingest(request, mailbox, [])).toEqual({ outcome: 'not_ready' });
-    await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+    await renewWebReadiness(owner, environment);
     try {
       expect(await ingest(request, mailbox, [])).toEqual({ outcome: 'imported_mailbox' });
       expect(await proofCount(request.app_user_id)).toBe(1);
@@ -536,7 +536,7 @@ describe('guided primary proof', () => {
 
   it('rechecks bulk freshness after waiting for the account row lock before attesting', async () => {
     const request = snapshot();
-    await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+    await renewWebReadiness(owner, environment);
     const rowHolder = await db.connectAsOwner();
     const pending: Promise<unknown>[] = [];
     try {
@@ -571,7 +571,7 @@ describe('guided primary proof', () => {
       await expect(replay).resolves.toEqual({ outcome: 'not_ready' });
       expect(await proofCount(request.app_user_id)).toBe(1);
       // The same replay attests again once the authority is fresh.
-      await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+      await renewWebReadiness(owner, environment);
       expect(await ingest(request, mailbox, [])).toEqual({ outcome: 'replayed_mailbox' });
     } finally {
       await rowHolder.query('ROLLBACK').catch(() => {});

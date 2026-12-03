@@ -1,10 +1,16 @@
 import { inspectBearerScope, type Verifier, type VerifyContext } from '@kilocode/verify';
 import {
+  BOUNCER_WATCH_BOT,
   GATEWAY_CI_INFERENCE,
+  gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
+  isGatewayCiBotWorkload,
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  RELEASE_SMOKE_WORKLOAD,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
@@ -70,16 +76,20 @@ function insufficientScope(reason: string, scope: string = SCOPE) {
   } as const;
 }
 
+export type GatewayChatContext = {
+  requestedOrganizationId: string | null;
+  allowBot?: boolean;
+  allowBotRuntime?: boolean;
+  allowCi?: boolean;
+  allowReleaseSmokeMessages?: boolean;
+  watch?: boolean;
+};
+
 export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  ci?: {
-    payer: string | undefined;
-    requestedOrganizationId: string | null;
-    allowBot?: boolean;
-    allowBotRuntime?: boolean;
-  }
+  ci?: GatewayChatContext & { payer: string | undefined }
 ) {
   const inspection = ci?.allowBot ? inspectBearerScope(authorization) : null;
   const hint = inspection?.scopeHint;
@@ -105,6 +115,32 @@ export async function verifyGatewayUtsAccess(
   }
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
+  if ('bot_user' in claims && claims.bot_user === true && isGatewayCiBotWorkload(clientId)) {
+    const organizationId = org === null ? null : canonicalUuid(org);
+    if (
+      !ci ||
+      (!ci.allowCi && !(ci.allowReleaseSmokeMessages && clientId === RELEASE_SMOKE_WORKLOAD)) ||
+      organizationId === null ||
+      subject !== gatewayCiBotAccountId(organizationId) ||
+      claims.req !== clientId ||
+      actor !== null ||
+      claims.scope !== SCOPE ||
+      claims.sid !== undefined ||
+      claims.auth_time !== undefined ||
+      claims.amr !== undefined ||
+      claims.exp - claims.iat > gatewayCiBotMaxLifetimeSeconds(clientId)
+    ) {
+      return insufficientScope('ci_bot_grant');
+    }
+    if (claims.exp * 1000 <= Date.now()) {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+    }
+    const requested = ci.requestedOrganizationId;
+    if (requested !== null && canonicalUuid(requested) !== organizationId) {
+      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'ci_payer' } as const;
+    }
+    return { kind: 'uts-ci-bot', subject, organizationId } as const;
+  }
   if (scope !== SCOPE) {
     const target = installationTarget.safeParse(claims.target);
     if (
@@ -195,6 +231,33 @@ export async function verifyGatewayUtsAccess(
     claims.req !== undefined ||
     'bot_user' in claims
   ) {
+    if (
+      ci?.watch &&
+      claims.bot_user === true &&
+      subject === BOUNCER_WATCH_BOT.userId &&
+      org === BOUNCER_WATCH_BOT.organizationId &&
+      clientId === BOUNCER_WATCH_BOT.workload &&
+      claims.req === clientId &&
+      actor === null &&
+      claims.sid === undefined &&
+      claims.auth_time === undefined &&
+      claims.amr === undefined &&
+      claims.exp - claims.iat <= UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS
+    ) {
+      if (claims.exp * 1000 <= Date.now()) {
+        return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+      }
+      const requested = ci.requestedOrganizationId;
+      if (requested !== null && canonicalUuid(requested) !== org) {
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'watch_org',
+        } as const;
+      }
+      return { kind: 'uts-watch', subject, organizationId: org } as const;
+    }
     if (ci && isBenchmarkBotGrant(claims)) {
       const requested = ci.requestedOrganizationId;
       if (requested !== null && canonicalUuid(requested) !== claims.org) {
@@ -212,7 +275,12 @@ export async function verifyGatewayUtsAccess(
   if (actor === null && isGatewayCiClientId(clientId)) {
     const payer = parseCiPayer(ci?.payer);
     const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
-    if (!ci || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
+    if (
+      !ci?.allowCi ||
+      !payer ||
+      payerOrganizationId === null ||
+      payer.subjects[clientId] !== subject
+    ) {
       return insufficientScope('ci_not_allowed');
     }
     if (claims.sid !== undefined || claims.auth_time !== undefined || claims.amr !== undefined) {

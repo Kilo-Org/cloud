@@ -45,6 +45,7 @@ import {
 import { homeWidgetResponseSchema } from '@kilocode/app-shared/home-widget';
 import { buildHomeWidgetResponseForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { issueHomeWidgetCredential } from '@/lib/auth/home-widget-credential';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 // Re-exported for existing consumers and tests.
 export {
@@ -183,7 +184,15 @@ function sessionIngestWorkerUrl(): string {
  * is also SERVICE_UNAVAILABLE. Any other non-2xx or malformed mint response is
  * BAD_GATEWAY.
  */
-async function mintWebTicket(userId: string, browser?: SessionIngestBrowserContext) {
+async function mintWebTicket(
+  userId: string,
+  lane: {
+    browser?: SessionIngestBrowserContext;
+    subscriptionOnly?: boolean;
+    relayGrant?: { sid: string; issuedAt: number; expiresAt: number };
+  } = {}
+) {
+  const { browser, subscriptionOnly = false, relayGrant } = lane;
   const workerUrl = sessionIngestWorkerUrl();
   const budgetStart = Date.now();
   const signal = browser ? AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS) : undefined;
@@ -191,14 +200,24 @@ async function mintWebTicket(userId: string, browser?: SessionIngestBrowserConte
     browser && signal
       ? await mintSessionIngestBrowserToken(browser, SESSION_INGEST_LIVE_CONNECT_SCOPE, signal)
       : null;
+  // A ticket bound to a verified UTS grant names it, so Session Ingest rechecks its revocation
+  // at redemption and on the open socket, and the ticket never outlives the grant's token.
+  const binding = scoped
+    ? { sid: scoped.sid, exp: scoped.exp }
+    : relayGrant
+      ? { sid: relayGrant.sid, exp: relayGrant.expiresAt }
+      : null;
   const token =
     scoped === null
       ? await generateBoundedInternalServiceToken(userId, {
           audience: SESSION_INGEST_AUDIENCE,
-          expiresIn: 60 * 60,
+          expiresIn: relayGrant
+            ? Math.min(60 * 60, Math.max(1, relayGrant.expiresAt - Math.floor(Date.now() / 1000)))
+            : 60 * 60,
+          ...(relayGrant && { relayGrant }),
         })
       : scoped.token;
-  const url = `${workerUrl}/api/user/web-ticket`;
+  const url = `${workerUrl}/api/user/${subscriptionOnly ? 'web-subscription-ticket' : 'web-ticket'}`;
   const startedAt = scoped === null ? Date.now() : budgetStart;
   const remainingBudgetMs = () => CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt);
 
@@ -247,7 +266,7 @@ async function mintWebTicket(userId: string, browser?: SessionIngestBrowserConte
         message: 'Session ingest is unavailable',
       });
     }
-    if (scoped && (response.status === 401 || response.status === 403)) {
+    if (binding && (response.status === 401 || response.status === 403)) {
       throw new TRPCError({
         code: response.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
         message: 'Session ingest refused the browser relay grant',
@@ -279,11 +298,11 @@ async function mintWebTicket(userId: string, browser?: SessionIngestBrowserConte
     });
   }
   const { ticket, expiresAt, scope, sid } = parsed.data;
-  if (scoped !== null) {
+  if (binding !== null) {
     if (
       scope !== 'account' ||
-      sid !== scoped.sid ||
-      expiresAt > scoped.exp ||
+      sid !== binding.sid ||
+      expiresAt > binding.exp ||
       expiresAt <= Math.floor(Date.now() / 1000)
     ) {
       throw new TRPCError({
@@ -428,9 +447,26 @@ async function mintSessionIngestBrowserToken(
   return { token: mint.value.token, sid: claims.sid, exp: claims.exp };
 }
 
-function mintRelayTicket(ctx: SessionIngestBrowserContext & { interactiveUtsBrowser?: boolean }) {
+function mintRelayTicket(
+  ctx: SessionIngestBrowserContext & {
+    interactiveUtsBrowser?: boolean;
+    userBearerFamily?: 'uts';
+    utsVerifiedScope?: string;
+    utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
+  }
+) {
+  // A verified UTS user bearer's grant travels with the mint, for both ticket kinds. A UTS
+  // bearer without a grant is refused here: it never falls back to an unbound legacy ticket.
+  const relayGrant = ctx.utsGrant;
+  if (ctx.userBearerFamily === 'uts' && relayGrant === undefined) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'A relay ticket needs a revocable grant' });
+  }
+  // A read-only UTS caller gets a ticket whose socket may subscribe but never command.
+  if (ctx.utsVerifiedScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead) {
+    return mintWebTicket(ctx.user.id, { subscriptionOnly: true, relayGrant });
+  }
   const selected = process.env.LIVE_RELAY_TICKET_ISSUER === 'uts' && ctx.interactiveUtsBrowser;
-  return mintWebTicket(ctx.user.id, selected ? ctx : undefined);
+  return mintWebTicket(ctx.user.id, selected ? { browser: ctx } : { relayGrant });
 }
 
 const scopedRosterSessionSchema = z.object({

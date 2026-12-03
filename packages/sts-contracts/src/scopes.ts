@@ -930,6 +930,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_BYOC_CREDENTIALS_WRITE.scope,
       STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope,
       STS_WEB_BOT_SESSION_CALLBACK.scope,
+      'web:cloud-agent-bot.authorize',
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
       'web:security-analysis.principal.resolve',
       'web:work-grant-link.validate',
@@ -948,12 +949,15 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'uts-feed': { scopes: ['uts-feed:revocation.read'] },
   uts: {
     scopes: [
+      'uts:authority.sync',
       'uts:subjects.revoke',
       'uts:browser-sessions.end',
+      'uts:device-sessions.end',
       'uts:api-credentials.revoke',
       'uts:token-exchange',
       'uts:delegation-renew',
       'uts:bot-token.mint',
+      'uts:ci-bot-account.provision',
       'uts:workflow-token.mint',
       'uts:work-grant.revoke',
       'uts:work-grant.derive',

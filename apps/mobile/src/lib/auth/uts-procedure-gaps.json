@@ -320,6 +320,7 @@
   "securityAgent.getOrphanedRepositories",
   "securityAgent.getPermissionStatus",
   "securityAgent.getRepositories",
+  "securityAgent.getStats",
   "securityAgent.listActiveCommands",
   "securityAgent.listFindings",
   "securityAgent.retryRemediation",

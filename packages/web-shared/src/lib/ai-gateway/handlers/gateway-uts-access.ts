@@ -124,7 +124,7 @@ export async function verifyGatewayUtsAccess(
     context,
     inspection ?? undefined
   );
-  return decideGatewayUtsAccess(result, scope, ci);
+  return decideGatewayUtsAccess(result, scope, ci, automation);
 }
 
 /**
@@ -134,7 +134,11 @@ export async function verifyGatewayUtsAccess(
 export function decideGatewayUtsAccess(
   result: VerifyResult,
   scope: string,
-  ci?: GatewayChatContext & { payer: string | undefined }
+  ci?: GatewayChatContext & { payer: string | undefined },
+  automation?: {
+    requestedOrganizationId: string | null;
+    attest: (subject: string, delegationId: string, workspace: string) => Promise<boolean>;
+  }
 ) {
   if (!result.ok) {
     return {

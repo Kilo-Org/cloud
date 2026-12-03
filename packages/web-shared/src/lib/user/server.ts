@@ -1569,6 +1569,7 @@ async function resolveKiloApiBearer(
     actor.sub === uts.runtimeActor &&
     actor.act === undefined &&
     verified.caller.clientId === uts.runtimeActor &&
+    verified.credential === 'access_token' &&
     verified.claims.req === uts.runtimeActor &&
     verified.claims.workflow_grant === true &&
     verified.claims.workflow_root !== undefined;

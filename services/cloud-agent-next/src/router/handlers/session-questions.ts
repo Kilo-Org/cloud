@@ -32,7 +32,7 @@ import type { TRPCContext } from '../../types.js';
 async function answerControlPlane(
   env: Env,
   userId: string,
-  credential: Pick<TRPCContext, 'authToken' | 'utsWriteBearer'>,
+  credential: Pick<TRPCContext, 'authToken' | 'utsWriteBearer' | 'personalRuntimeControl'>,
   sessionId: SessionId,
   reply: ControlPlaneAnswerReply,
   /** The payer the mutation's own access gate already resolved. */
@@ -47,7 +47,9 @@ async function answerControlPlane(
     env,
     ctx,
     userId,
-    ...credential,
+    authToken: credential.authToken,
+    utsWriteBearer: credential.utsWriteBearer,
+    personalRuntimeControl: credential.personalRuntimeControl,
     cloudAgentSessionId: sessionId,
     resolvedPayer,
     reply,
@@ -119,13 +121,15 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              { authToken: ctx.authToken, utsWriteBearer: ctx.utsWriteBearer },
+              ctx,
               sessionId,
               {
                 action: 'answer',
@@ -170,13 +174,15 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              { authToken: ctx.authToken, utsWriteBearer: ctx.utsWriteBearer },
+              ctx,
               sessionId,
               {
                 action: 'reject',
@@ -221,13 +227,15 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              { authToken: ctx.authToken, utsWriteBearer: ctx.utsWriteBearer },
+              ctx,
               sessionId,
               {
                 action: 'permission',

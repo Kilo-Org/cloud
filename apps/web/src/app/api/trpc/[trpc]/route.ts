@@ -84,9 +84,19 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
+        // The adapter's `info` names the calls but not the raw HTTP method; the MCP invoke policy
+        // needs both, and the method override decides whether a call may take that scope.
+        const info =
+          opts.info === undefined
+            ? undefined
+            : {
+                ...opts.info,
+                method: req.method,
+                methodOverride: req.headers.get('x-http-method-override'),
+              };
         const uts =
-          orgPendingInteractionsUtsPolicy(req, opts.info) ??
-          (await kiloApiUtsRequestPolicy(opts.info, req.headers.get('authorization'), req.method));
+          orgPendingInteractionsUtsPolicy(req, info) ??
+          (await kiloApiUtsRequestPolicy(info, req.headers.get('authorization'), req.method));
         const ctx = await createTRPCContext({ ...opts, uts });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;

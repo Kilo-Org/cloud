@@ -222,14 +222,10 @@ export function kiloApiUtsProcedurePolicy(
     scope = next;
   }
   if (scope === undefined) {
-    // On an invoke-only target, verify a presented read grant against the required call scope
-    // so it still gets an insufficient-scope refusal, not a legacy bearer challenge.
+    // A presented read grant on a request with no listed procedure is verified against the read
+    // scope and then refused, so it gets an insufficient-scope answer, not a legacy challenge.
     return presentedScope === KILO_API_MCP_READ_SCOPE
-      ? (invokePolicy(info) ?? {
-          scope: KILO_API_MCP_READ_SCOPE,
-          requiresSession: true,
-          refuseVerified: true,
-        })
+      ? { scope: KILO_API_MCP_READ_SCOPE, requiresSession: true, refuseVerified: true }
       : undefined;
   }
   if (scope === KILO_API_MCP_READ_SCOPE) return { scope, requiresSession: true };

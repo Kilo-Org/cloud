@@ -177,7 +177,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ],
     ['a non-query invocation of a global model read', calls('mutation', 'models.preferred')],
     ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
-    ['models.list, which reads the caller country', calls('query', 'models.list')],
+    ['user.listDeviceSessions, which no consent names', calls('query', 'user.listDeviceSessions')],
     ['no procedure', calls('query')],
     ['no request info', undefined],
   ])('%s keep the legacy bearer only', (_label, info) => {

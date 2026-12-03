@@ -257,6 +257,13 @@ export const SsoAuthoritySchema = z.strictObject({
   role: OrgRoleSchema,
 });
 
+/**
+ * The most passkeys one account may hold. It is the largest count any surviving Web account had
+ * when the import was qualified (18 credentials on one account); the Web snapshot reads one more
+ * row and refuses rather than truncate, so a higher limit needs a new measured maximum.
+ */
+export const ACCOUNT_IMPORT_MAX_PASSKEYS = 18;
+
 /** `POST /internal/accounts/import`, scope `uts:accounts.import`; idempotent by `app_user_id`. */
 export const AccountImportRequestSchema = z
   .strictObject({
@@ -268,7 +275,7 @@ export const AccountImportRequestSchema = z
     status: z.enum(['active', 'blocked']),
     verified_identities: z.array(ImportedIdentitySchema).max(32),
     sso_authority: SsoAuthoritySchema.nullable(),
-    passkeys: z.array(ImportedPasskeySchema).max(16),
+    passkeys: z.array(ImportedPasskeySchema).max(ACCOUNT_IMPORT_MAX_PASSKEYS),
     source_version: SourceVersionSchema,
   })
   .refine(

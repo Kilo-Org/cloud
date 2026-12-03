@@ -15,6 +15,7 @@ import {
   isDeletionInProgressBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import {
+  ACCOUNT_IMPORT_MAX_PASSKEYS,
   AccountImportRequestSchema,
   ImportedPasskeySchema,
   OrgRoleSchema,
@@ -570,9 +571,10 @@ function readSnapshot(
         name: true,
         created_at: true,
       },
-      limit: 17,
+      limit: ACCOUNT_IMPORT_MAX_PASSKEYS + 1,
     });
-    if (credentials.length > 16) {
+    // Read one row past the cap so an over-limit account is refused, never truncated.
+    if (credentials.length > ACCOUNT_IMPORT_MAX_PASSKEYS) {
       return {
         outcome: guided === undefined ? 'unsupported_snapshot' : 'passkey_review',
         reason: 'too_many_passkeys',

@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
+  ACCOUNT_IMPORT_MAX_PASSKEYS,
   type AccountImportRequest,
   type ImportReplayMode,
   UTS_EXACT_IMPORT_REPLAY,
@@ -417,6 +418,104 @@ describe('guided primary proof', () => {
     expect(
       await ingest({ ...request, primary_email: `second@other.${domain}` }, UTS_EXACT_IMPORT_REPLAY)
     ).toEqual(stale);
+  });
+
+  it('imports the measured maximum of passkeys through both attested importers and refuses one more', async () => {
+    const domain = `${randomUUID()}.example.test`;
+    const attestedId = randomUUID();
+    const attested = snapshot({
+      app_user_id: attestedId,
+      primary_email: `cap-attested@${domain}`,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: randomUUID(),
+          legacy_provider_subject: randomUUID(),
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T00:00:00Z',
+        },
+      ],
+      passkeys: Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS }, () => key()),
+    });
+    await expect(ingest(attested, UTS_EXACT_IMPORT_REPLAY)).resolves.toEqual({
+      outcome: 'imported',
+    });
+    const count = async (id: string) =>
+      (
+        await owner.query<{ passkeys: number }>(
+          'SELECT count(*)::int AS passkeys FROM uts.passkey_credentials WHERE account_id = $1',
+          [id]
+        )
+      ).rows[0]?.passkeys;
+
+    expect(await count(attestedId)).toBe(ACCOUNT_IMPORT_MAX_PASSKEYS);
+
+    const attestedEmail = `cap-attested-over@${domain}`;
+    const attestedOver = snapshot({
+      primary_email: attestedEmail,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: randomUUID(),
+          legacy_provider_subject: randomUUID(),
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T00:00:00Z',
+        },
+      ],
+      passkeys: Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS + 1 }, () => key()),
+    });
+    await expect(ingest(attestedOver, UTS_EXACT_IMPORT_REPLAY)).rejects.toMatchObject({
+      sqlState: '22004',
+    });
+    expect(
+      (await owner.query('SELECT 1 FROM uts.accounts WHERE id = $1', [attestedOver.app_user_id]))
+        .rowCount
+    ).toBe(0);
+    expect(await count(attestedOver.app_user_id)).toBe(0);
+
+    const portableId = randomUUID();
+    const portable = snapshot({
+      app_user_id: portableId,
+      primary_email: `cap-portable@${domain}`,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: randomUUID(),
+          verified_email: `cap-portable@${domain}`,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T00:00:00Z',
+        },
+      ],
+      passkeys: Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS }, () => key()),
+    });
+    await expect(ingest(portable, UTS_EXACT_PORTABLE_REPLAY)).resolves.toEqual({
+      outcome: 'imported',
+    });
+    expect(await count(portableId)).toBe(ACCOUNT_IMPORT_MAX_PASSKEYS);
+
+    const portableOver = snapshot({
+      primary_email: `cap-portable-over@${domain}`,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: randomUUID(),
+          verified_email: `cap-portable-over@${domain}`,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T00:00:00Z',
+        },
+      ],
+      passkeys: Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS + 1 }, () => key()),
+    });
+    await expect(ingest(portableOver, UTS_EXACT_PORTABLE_REPLAY)).rejects.toMatchObject({
+      sqlState: '22004',
+    });
+    expect(
+      (await owner.query('SELECT 1 FROM uts.accounts WHERE id = $1', [portableOver.app_user_id]))
+        .rowCount
+    ).toBe(0);
+    expect(await count(portableOver.app_user_id)).toBe(0);
   });
 
   it('never takes a second domain lock for a cross-domain exact replay racing an SSO policy sync', async () => {

@@ -26,6 +26,7 @@ import {
 } from './jwks';
 import { AuthorizationServerMetadataSchema } from './metadata';
 import {
+  ACCOUNT_IMPORT_MAX_PASSKEYS,
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
@@ -784,6 +785,49 @@ describe('subject operation contracts', () => {
     ).toBe(false);
     expect(
       AccountImportRequestSchema.safeParse({ ...base, primary_email: 'User@example.com' }).success
+    ).toBe(false);
+  });
+
+  it('imports every passkey up to the proven cap and refuses one more', () => {
+    const passkey = {
+      credential_id: 'a'.repeat(22),
+      public_key: 'cHVibGljLWtleQ',
+      sign_count: 3,
+      transports: ['internal'],
+      backup_eligible: true,
+      backed_up: true,
+      aaguid: null,
+      name: 'Passkey',
+      user_handle: 'd'.repeat(22),
+      created_at: '2025-01-01T00:00:00Z',
+    };
+    const request = {
+      app_user_id: 'oauth/google:1',
+      primary_email: 'user@example.com',
+      status: 'active',
+      verified_identities: [],
+      sso_authority: null,
+      passkeys: [passkey],
+      source_version: 1,
+    };
+    const passkeys = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...passkey,
+        // Distinct base64url ids of the minimum length.
+        credential_id: index.toString(36).padStart(22, 'a'),
+      }));
+    expect(ACCOUNT_IMPORT_MAX_PASSKEYS).toBe(18);
+    expect(
+      AccountImportRequestSchema.safeParse({
+        ...request,
+        passkeys: passkeys(ACCOUNT_IMPORT_MAX_PASSKEYS),
+      }).success
+    ).toBe(true);
+    expect(
+      AccountImportRequestSchema.safeParse({
+        ...request,
+        passkeys: passkeys(ACCOUNT_IMPORT_MAX_PASSKEYS + 1),
+      }).success
     ).toBe(false);
   });
 

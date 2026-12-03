@@ -7,7 +7,7 @@ import {
   uts_auth_import_handoffs,
   uts_mailbox_proof_corrections,
 } from '@kilocode/db/schema';
-import { AccountImportRequestSchema } from '@kilocode/uts-contracts';
+import { ACCOUNT_IMPORT_MAX_PASSKEYS, AccountImportRequestSchema } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -718,3 +718,43 @@ it.each([
     }
   }
 );
+
+it('imports the measured maximum of passkeys whole and refuses one more', async () => {
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: 'passkey.cap.fixture@example.test',
+    normalized_email: 'passkey.cap.fixture@example.test',
+    hosted_domain: 'example.test',
+  });
+  const credential = (index: number) => ({
+    kilo_user_id: user.id,
+    credential_id: randomBytes(32).toString('base64url'),
+    public_key: randomBytes(64).toString('base64url'),
+    sign_count: index,
+    transports: ['internal'],
+    device_type: 'multiDevice' as const,
+    backed_up: true,
+  });
+  try {
+    await db
+      .insert(passkey_credentials)
+      .values(
+        Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS }, (_, index) => credential(index))
+      );
+    const source = await loadUtsAccountSnapshot(user.id);
+    expect(source.outcome).toBe('snapshot');
+    if (source.outcome !== 'snapshot') throw new Error('The fixture account was not read');
+    // Every credential travels: the import never truncates to the cap.
+    expect(source.snapshot.passkeys).toHaveLength(ACCOUNT_IMPORT_MAX_PASSKEYS);
+    expect(AccountImportRequestSchema.safeParse(source.snapshot).success).toBe(true);
+
+    await db.insert(passkey_credentials).values(credential(ACCOUNT_IMPORT_MAX_PASSKEYS));
+    expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({
+      outcome: 'unsupported_snapshot',
+      reason: 'too_many_passkeys',
+    });
+  } finally {
+    await db.delete(passkey_credentials).where(eq(passkey_credentials.kilo_user_id, user.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});

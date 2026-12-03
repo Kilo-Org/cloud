@@ -198,21 +198,21 @@ export function useActiveSessions(
   const sharedConnection = useUserWebConnection();
   const scoped = organizationId !== undefined;
   const queryOptions = trpc.activeSessions.list.queryOptions(
-    scoped ? { organizationId } : undefined
+    scoped ? { organizationId } : undefined,
+    {
+      enabled: !paused,
+      retry: scoped
+        ? (count, error) => count < 2 && error.data?.code === 'SERVICE_UNAVAILABLE'
+        : undefined,
+      refetchInterval: query =>
+        scoped && query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
+          ? false
+          : 10_000,
+      staleTime: 5_000,
+    }
   );
   const activeSessionsQueryKey = useMemo(() => trpc.activeSessions.list.queryKey(), [trpc]);
-  const { data, error, isLoading, refetch } = useQuery({
-    ...queryOptions,
-    enabled: !paused,
-    ...(scoped && {
-      retry: (count, error) => count < 2 && error.data?.code === 'SERVICE_UNAVAILABLE',
-    }),
-    refetchInterval: query =>
-      scoped && query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
-        ? false
-        : 10_000,
-    staleTime: 5_000,
-  });
+  const { data, error, isLoading, refetch } = useQuery(queryOptions);
   const rosterError =
     scoped && error
       ? error.data?.code === 'SERVICE_UNAVAILABLE'

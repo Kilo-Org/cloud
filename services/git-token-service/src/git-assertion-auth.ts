@@ -80,6 +80,10 @@ const utsGate = createUtsUserGate({
       scope: 'git-token-service:github-user-authorizations.read',
       requiresSession: true,
       org: 'forbidden',
+      // Refetch the feed so an issuer-side revocation of the workflow grant this bearer was
+      // minted from is seen while the GitHub connection stays live: a released credential must
+      // stop flowing within the 30 s revoke bound, not on the verifier's next liveness refresh.
+      feed: 'refresh',
       actorWorkloads: FORGE_WORKLOADS,
     },
     bitbucketWorkspaceToken: {

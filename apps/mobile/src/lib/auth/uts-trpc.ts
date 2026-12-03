@@ -76,22 +76,24 @@ function proceduresByGrantScope(): ReadonlyMap<string, ReadonlySet<string>> {
   const grantScopes = new Set<string>(MOBILE_SCOPES);
   const groups = new Map<string, Set<string>>();
   for (const [path, scope] of Object.entries(KILO_API_UTS_PROCEDURE_SCOPES)) {
-    if (!grantScopes.has(scope)) continue;
-    const paths = groups.get(scope) ?? new Set<string>();
-    paths.add(path);
-    groups.set(scope, paths);
+    if (grantScopes.has(scope)) {
+      const paths = groups.get(scope) ?? new Set<string>();
+      paths.add(path);
+      groups.set(scope, paths);
+    }
   }
   return groups;
 }
 
 export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
-  return [...proceduresByGrantScope()].reduceRight<TRPCLink<MobileRouter>>(
-    (rest, [scope, paths]) =>
-      splitLink({
-        condition: op => paths.has(op.path),
-        true: scopedBatch(scope),
-        false: rest,
-      }),
-    unavailableUtsLink
-  );
+  let rest: TRPCLink<MobileRouter> = unavailableUtsLink;
+  // Innermost first, so the first table group ends up the outermost split link.
+  for (const [scope, paths] of [...proceduresByGrantScope()].reverse()) {
+    rest = splitLink({
+      condition: op => paths.has(op.path),
+      true: scopedBatch(scope),
+      false: rest,
+    });
+  }
+  return rest;
 }

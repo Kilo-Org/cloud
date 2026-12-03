@@ -766,24 +766,57 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .query(async ({ ctx, input, signal }) => {
       const target = previewTargetFromInput(input);
       if (target === null) return { enabled: false };
-      const optionsRequest =
+      if (
         process.env.CLOUD_AGENT_PREVIEW_OPTIONS_TOKEN_ISSUER === 'uts' &&
         input.organizationId === undefined &&
         ctx.scopedUtsBrowserSession === true &&
         ctx.cloudAgentAuthority === undefined
-          ? queryScopedPreviewOptions(ctx, target, previewOptionsUnavailable, signal)
-          : createCloudAgentNextClient(
-              await createCloudAgentControlToken(ctx.user, ctx.headersList)
-            ).getPreviewOptions({
-              ...target,
-              organizationId: input.organizationId,
-            });
-      const options = await optionsRequest.catch((error: unknown) => {
-        console.warn('[cloud-agent-next.getPreviewOptions] Worker call failed:', {
-          error: error instanceof Error ? error.message : String(error),
+      ) {
+        try {
+          const options = await queryScopedPreviewOptions(
+            ctx,
+            target,
+            previewOptionsUnavailable,
+            signal
+          );
+          if (!options.enabled) return { enabled: false };
+          return { enabled: true, urlTemplate: buildPreviewUrlTemplate(options.hostTemplate) };
+        } catch (error) {
+          // The browser session is stale or the session is not this user's: that refusal is
+          // terminal for the target, and hiding preview is the same answer the legacy path gives.
+          // A transient UTS or Worker failure must surface so the query retries after recovery,
+          // and a scoped refusal never retries with the legacy control token.
+          if (
+            error instanceof TRPCError &&
+            (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')
+          ) {
+            return { enabled: false };
+          }
+          console.warn('[cloud-agent-next.getPreviewOptions] Scoped read failed:', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          throw error instanceof TRPCError
+            ? error
+            : new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message: 'Preview options are temporarily unavailable. Try again.',
+                cause: error,
+              });
+        }
+      }
+      const options = await createCloudAgentNextClient(
+        await createCloudAgentControlToken(ctx.user, ctx.headersList)
+      )
+        .getPreviewOptions({
+          ...target,
+          organizationId: input.organizationId,
+        })
+        .catch((error: unknown) => {
+          console.warn('[cloud-agent-next.getPreviewOptions] Worker call failed:', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return { enabled: false } as const;
         });
-        return { enabled: false } as const;
-      });
       if (!options.enabled) return { enabled: false };
       return { enabled: true, urlTemplate: buildPreviewUrlTemplate(options.hostTemplate) };
     }),

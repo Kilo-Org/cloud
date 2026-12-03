@@ -43,7 +43,10 @@ import {
   useWorkspaceChats,
   type ChatTabPages,
 } from './hooks/useWorkspaceChats';
-import { workspaceHasNavigationSession } from './hooks/sidebar-workspace-model';
+import {
+  workspaceHasNavigationSession,
+  workspaceRowRepresentativeSession,
+} from './hooks/sidebar-workspace-model';
 import {
   getDeletionErrorMessage,
   getWorktreeDeletionRedirect,
@@ -109,6 +112,7 @@ type WorktreeChatTabs = {
   currentSessionId: string | null;
   selectedWorktreeId: CloudAgentWorktreeId | null;
   worktreeChats: StoredSession[];
+  workspaceControlChats: StoredSession[];
   openWorktreeChats: StoredSession[];
   closedWorktreeChats: StoredSession[];
   openChatPages?: ChatTabPages;
@@ -166,6 +170,7 @@ const SidebarLayoutContext = createContext<SidebarLayoutContextValue>({
   currentSessionId: null,
   selectedWorktreeId: null,
   worktreeChats: [],
+  workspaceControlChats: [],
   openWorktreeChats: [],
   closedWorktreeChats: [],
   openSession: () => {},
@@ -610,6 +615,13 @@ function CloudSidebarLayoutContent({
         : session
     );
   }, [currentSessionId, foregroundSessionStatus, selectedWorkspaceChats]);
+  const workspaceControlChats = useMemo(() => {
+    if (!selectedWorkspace) return worktreeChats;
+    const representative = workspaceRowRepresentativeSession(selectedWorkspace);
+    return worktreeChats.some(chat => chat.sessionId === representative.sessionId)
+      ? worktreeChats
+      : [...worktreeChats, representative];
+  }, [selectedWorkspace, worktreeChats]);
   const openWorktreeChats = useMemo(() => {
     const sessionsById = new Map(worktreeChats.map(session => [session.sessionId, session]));
     const openSessionIds = getOpenWorktreeChatSessionIds(
@@ -872,7 +884,7 @@ function CloudSidebarLayoutContent({
         composer = null,
       }: { placement?: 'append' | 'replace'; composer?: LocalComposerSettings | null } = {}
     ) => {
-      const knownChats = [...worktreeChats, ...cachedSessions];
+      const knownChats = [...workspaceControlChats, ...cachedSessions];
       const source =
         knownChats.find(session => session.sessionId === sourceKiloSessionId) ??
         Object.values(sidebarWorktreeDetails).find(
@@ -948,7 +960,7 @@ function CloudSidebarLayoutContent({
       selectedWorktreeId,
       sessionConfig,
       sidebarWorktreeDetails,
-      worktreeChats,
+      workspaceControlChats,
     ]
   );
 
@@ -1173,6 +1185,7 @@ function CloudSidebarLayoutContent({
       currentSessionId: currentSessionId ?? null,
       selectedWorktreeId,
       worktreeChats,
+      workspaceControlChats,
       openWorktreeChats,
       closedWorktreeChats,
       openChatPages,
@@ -1192,6 +1205,7 @@ function CloudSidebarLayoutContent({
       currentSessionId,
       selectedWorktreeId,
       worktreeChats,
+      workspaceControlChats,
       openWorktreeChats,
       closedWorktreeChats,
       openChatPages,

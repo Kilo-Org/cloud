@@ -245,7 +245,6 @@ describe('server-backed workspace chat tabs', () => {
   });
 
   it('invalidates the selected workspace tab query and refreshes summary counts after a mutation', async () => {
-    const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
     const refreshed = workspaceSummaryFixture({
       chatCount: 2,
       openChatCount: 1,
@@ -257,14 +256,33 @@ describe('server-backed workspace chat tabs', () => {
     await render();
     await act(async () => probe?.closeChatTab('b'));
     await flush();
-    expect(invalidate).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ['workspaceChats'] }),
-      { throwOnError: true }
-    );
     expect(queryClient.getQueryState(TAB_KEY)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryData(SUMMARY_KEY)).toMatchObject({
       workspaces: [refreshed],
     });
+  });
+
+  it('rereads an initial tab request that started before a local close committed', async () => {
+    const initial = Promise.withResolvers<{ chats: { sessionId: string }[] }>();
+    const queryFn = jest
+      .fn()
+      .mockImplementationOnce(() => initial.promise)
+      .mockResolvedValueOnce({ chats: [] });
+    const observer = new QueryObserver(queryClient, { queryKey: TAB_KEY, queryFn });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await render();
+      await act(async () => probe?.closeChatTab('a'));
+      await flush();
+      expect(mockClose).toHaveBeenCalledTimes(1);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      await act(async () => initial.resolve({ chats: [{ sessionId: 'a' }] }));
+      await flush();
+      expect(queryFn).toHaveBeenCalledTimes(2);
+      expect(queryClient.getQueryData(TAB_KEY)).toEqual({ chats: [] });
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('keeps a pending close local until a summary confirms chat membership', async () => {

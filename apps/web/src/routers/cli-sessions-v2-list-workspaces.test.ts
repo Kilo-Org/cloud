@@ -1131,9 +1131,17 @@ describe('cliSessionsV2 workspace read model', () => {
     expect(initialClosed.nextCursor).not.toBeNull();
 
     await caller.closeWorkspaceTab({ ...scope, sessionId: b });
-    await expect(
-      caller.workspaceChats({ ...closed, cursor: initialClosed.nextCursor ?? undefined })
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(
+        caller.workspaceChats({ ...closed, cursor: initialClosed.nextCursor ?? undefined })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(warn.mock.calls).toContainEqual([
+        { event: 'workspace_tab_cursor_conflict', tabState: 'closed' },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
 
     const afterClose = await caller.workspaceChats(closed);
     expect(afterClose.chats.map(chat => chat.sessionId)).toEqual([b]);

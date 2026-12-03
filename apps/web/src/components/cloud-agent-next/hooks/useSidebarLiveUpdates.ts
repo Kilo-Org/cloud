@@ -23,6 +23,7 @@ import {
 } from './useWorkspaceSummaries';
 import {
   createWorkspaceRefreshCoordinator,
+  refreshWorkspaceTabQueries,
   WORKSPACE_REFRESH_TIMEOUT_MS,
 } from './workspace-refresh';
 import { sidebarQueryInput } from './sidebar-query-scope';
@@ -314,25 +315,29 @@ export function useSidebarLiveUpdates(options: Options): void {
         }));
     };
 
-    const tabRefresh = createWorkspaceRefreshCoordinator(
-      async ids => {
-        const worktreeIds = new Set(ids);
-        await queryClient.invalidateQueries(
-          {
-            ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
-            predicate: query => {
-              const input = sidebarQueryInput(query.queryKey);
-              return (
-                input?.organizationId === options.organizationId &&
-                typeof input?.worktreeId === 'string' &&
-                worktreeIds.has(input.worktreeId)
-              );
-            },
+    let disposed = false;
+    const reportTabRefreshFailure = (trigger: 'live_update' | 'reconnect') => {
+      if (!disposed) console.warn({ event: 'workspace_tab_refresh_failed', trigger });
+    };
+    const refreshTabQueries = (worktreeIds?: ReadonlySet<string>) =>
+      refreshWorkspaceTabQueries(
+        queryClient,
+        {
+          ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
+          predicate: query => {
+            const input = sidebarQueryInput(query.queryKey);
+            return (
+              input?.organizationId === options.organizationId &&
+              typeof input?.worktreeId === 'string' &&
+              (!worktreeIds || worktreeIds.has(input.worktreeId))
+            );
           },
-          { cancelRefetch: false }
-        );
-      },
-      () => undefined
+        },
+        () => !disposed
+      );
+    const tabRefresh = createWorkspaceRefreshCoordinator(
+      ids => refreshTabQueries(new Set(ids)),
+      () => reportTabRefreshFailure('live_update')
     );
     const refreshSessionWorkspace = (sessionId: string, worktreeId?: string | null) => {
       const scope = current.current;
@@ -483,7 +488,7 @@ export function useSidebarLiveUpdates(options: Options): void {
               )
                 refresh.current?.schedule(session.cloud_agent_worktree_id);
             })
-            .catch(() => undefined);
+            .catch(() => console.warn({ event: 'workspace_status_lookup_failed' }));
         }
         const incoming = {
           statusUpdatedAt: event.statusUpdatedAt,
@@ -541,18 +546,15 @@ export function useSidebarLiveUpdates(options: Options): void {
         void queryClient.invalidateQueries(trpc.cliSessionsV2.list.queryFilter(scope.listInput), {
           cancelRefetch: false,
         });
-        for (const filter of [
-          trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
-          trpc.cliSessionsV2.workspaceChats.pathFilter(),
-        ])
-          void queryClient.invalidateQueries(
-            {
-              ...filter,
-              predicate: query =>
-                sidebarQueryInput(query.queryKey)?.organizationId === scope.organizationId,
-            },
-            { cancelRefetch: false }
-          );
+        void queryClient.invalidateQueries(
+          {
+            ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+            predicate: query =>
+              sidebarQueryInput(query.queryKey)?.organizationId === scope.organizationId,
+          },
+          { cancelRefetch: false }
+        );
+        void refreshTabQueries().catch(() => reportTabRefreshFailure('reconnect'));
         if (scope.isSearchActive)
           void queryClient.invalidateQueries(
             trpc.cliSessionsV2.search.queryFilter(scope.searchInput),
@@ -561,6 +563,7 @@ export function useSidebarLiveUpdates(options: Options): void {
       }),
     ];
     return () => {
+      disposed = true;
       tabRefresh.dispose();
       unsubscribe.forEach(dispose => dispose());
     };

@@ -479,6 +479,7 @@ export async function readWorkspaceChatPage(
     .parse(rows);
   const version = parsedRows[0]?.tabOrderVersion;
   if (tabState && cursor && version && cursor.tabOrderVersion !== version) {
+    console.warn({ event: 'workspace_tab_cursor_conflict', tabState });
     throw new TRPCError({
       code: 'CONFLICT',
       message: 'Workspace tabs changed. Start paging again without a cursor.',

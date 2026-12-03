@@ -967,6 +967,90 @@ describe('useSidebarLiveUpdates', () => {
     expect(queryClient.getQueryState(inactiveKey)?.isInvalidated).toBe(true);
   });
 
+  it.each(['workspace update', 'reconnect'] as const)(
+    'reads fresh tabs after a deferred page during %s',
+    async trigger => {
+      const options = scope();
+      const queryKey = mockTrpc.cliSessionsV2.workspaceChats.infiniteQueryKey({
+        organizationId: ORGANIZATION,
+        worktreeId: WORKTREE_A,
+        tabState: 'open',
+      });
+      const firstPage = chatPages('next').pages[0];
+      const nextPage = { ...chatPages().pages[0], marker: 'next-page' };
+      const next = Promise.withResolvers<typeof firstPage>();
+      const queryFn = jest
+        .fn()
+        .mockImplementationOnce(() => next.promise)
+        .mockResolvedValueOnce({ ...firstPage, chats: [] })
+        .mockResolvedValueOnce(nextPage);
+      const observer = new InfiniteQueryObserver(queryClient, {
+        queryKey,
+        queryFn,
+        initialData: { pages: [firstPage], pageParams: [null] },
+        initialPageParam: null as string | null,
+        getNextPageParam: (page: typeof firstPage) => page.nextCursor,
+        staleTime: Infinity,
+      });
+      stopObservers.push(observer.subscribe(() => undefined));
+      const pagination = observer.fetchNextPage();
+      await render(options);
+      await act(async () => {
+        if (trigger === 'workspace update') emit('workspace.updated', { worktreeId: WORKTREE_A });
+        else for (const listener of mockReconnectListeners) listener();
+      });
+      await advance(300);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(observer.getCurrentResult().isFetchingNextPage).toBe(true);
+      next.resolve(nextPage);
+      await pagination;
+      await advance(0);
+
+      expect(queryFn.mock.calls.map(([context]) => context.pageParam)).toEqual([
+        'next',
+        null,
+        'next',
+      ]);
+      expect(queryClient.getQueryData(queryKey)).toMatchObject({
+        pages: [{ chats: [] }, nextPage],
+      });
+    }
+  );
+
+  it('reports tab refresh and status lookup failures without error contents', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const options = { ...scope(), workspaces: [workspace()] };
+      observe(
+        'workspaceChats',
+        { organizationId: ORGANIZATION, worktreeId: WORKTREE_A },
+        chatPages(),
+        true
+      );
+      mockNetwork.workspaceChats.mockRejectedValue(new Error('synthetic tab error details'));
+      mockNetwork.get.mockRejectedValue(new Error('synthetic lookup error details'));
+      await render(options);
+      await act(async () => {
+        emit('workspace.updated', { worktreeId: WORKTREE_A });
+        emit('session.status.updated', {
+          source: 'v2',
+          sessionId: 'ses_off_page',
+          previousStatus: 'idle',
+          status: 'busy',
+          statusUpdatedAt: NEWER,
+          changedAt: NEWER,
+        });
+      });
+      await advance(300);
+      expect(warn.mock.calls).toEqual([
+        [{ event: 'workspace_status_lookup_failed' }],
+        [{ event: 'workspace_tab_refresh_failed', trigger: 'live_update' }],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it.each(['background', 'offline'] as const)(
     'pauses polling while %s and resumes an overdue refresh when available',
     async pause => {

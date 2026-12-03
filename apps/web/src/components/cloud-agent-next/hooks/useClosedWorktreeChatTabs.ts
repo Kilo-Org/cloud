@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { WorkspaceSummary } from '@/lib/cloud-agent/workspace-read-model';
 import { sidebarQueryInput } from './sidebar-query-scope';
+import { refreshWorkspaceTabQueries } from './workspace-refresh';
 import {
   legacyWorkspaceTabImport,
   reduceWorktreeChatTabs,
@@ -110,18 +111,15 @@ export function useClosedWorktreeChatTabs(
   const refresh = useCallback(
     async (worktreeIds: readonly string[]) => {
       const ids = [...new Set(worktreeIds)].map(id => cloudAgentWorktreeIdSchema.parse(id));
-      await queryClient.invalidateQueries(
-        {
-          ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
-          predicate: query => {
-            const input = sidebarQueryInput(query.queryKey);
-            return (
-              input?.organizationId === organizationId && ids.some(id => id === input.worktreeId)
-            );
-          },
+      await refreshWorkspaceTabQueries(queryClient, {
+        ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
+        predicate: query => {
+          const input = sidebarQueryInput(query.queryKey);
+          return (
+            input?.organizationId === organizationId && ids.some(id => id === input.worktreeId)
+          );
         },
-        { throwOnError: true }
-      );
+      });
       for (let offset = 0; offset < ids.length; offset += 200) {
         const options = {
           ...trpc.cliSessionsV2.workspaceSummaries.queryOptions({
@@ -201,6 +199,7 @@ export function useClosedWorktreeChatTabs(
         try {
           await refresh([worktreeId]);
         } catch {
+          console.warn({ event: 'workspace_tab_refresh_failed', trigger: 'tab_action' });
           toast.error('Could not refresh chat tabs. Reload to see saved changes.');
           return;
         }
@@ -291,7 +290,10 @@ export function useClosedWorktreeChatTabs(
     const tabs = legacyWorkspaceTabImport(rawLegacy);
     const importing = importTabs({ organizationId, ...tabs })
       .then(async result => {
-        await refresh(result.worktreeIds);
+        await refresh(result.worktreeIds).catch((error: unknown) => {
+          console.warn({ event: 'workspace_tab_refresh_failed', trigger: 'legacy_import' });
+          throw error;
+        });
         try {
           if (storageKey !== null) window.localStorage.removeItem(storageKey);
         } catch {
@@ -313,6 +315,7 @@ export function useClosedWorktreeChatTabs(
       if (event.persisted)
         void refresh(current.current.workspaces.map(workspace => workspace.worktreeId)).catch(
           () => {
+            console.warn({ event: 'workspace_tab_refresh_failed', trigger: 'page_restore' });
             toast.error('Could not refresh chat tabs. Reload to see saved changes.');
           }
         );

@@ -12,6 +12,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { HonoContext } from './hono-context.js';
 import { authMiddleware } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
+import { createTrpcContext } from './trpc-context.js';
 import { CurrentSessionMetadataSchema } from './persistence/session-metadata.js';
 import { router } from './router/auth.js';
 import { createSessionManagementHandlers } from './router/handlers/session-management.js';
@@ -84,16 +85,10 @@ function fixture(worktreeId: string | null = target.worktreeId) {
     trpcServer({
       endpoint: '/trpc',
       router: router({ ...createSessionManagementHandlers(), ...createSessionQuestionHandlers() }),
-      createContext: (_, c) => {
-        const authToken = c.get('authToken');
-        legacyContext(authToken);
-        return {
-          env: c.env,
-          userId: c.get('userId'),
-          authToken,
-          personalRuntimeControl: c.get('personalRuntimeControl'),
-          request: c.req.raw,
-        };
+      createContext: (opts, c) => {
+        const ctx = createTrpcContext(opts, c);
+        legacyContext(ctx.authToken);
+        return ctx;
       },
     })
   );

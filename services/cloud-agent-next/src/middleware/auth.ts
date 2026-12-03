@@ -29,6 +29,7 @@ import {
   admitPersonalRuntimeControl,
   personalRuntimeControlRoutes,
 } from '../personal-runtime-control.js';
+import { hostedCliAuth } from './hosted-cli-auth.js';
 
 /** The organization a request names, the same header the Web API reads. */
 const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
@@ -317,6 +318,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
       (procedureName !== null && isCloudAgentManagementPath(procedureName));
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
     try {
+      const hosted = await hostedCliAuth(c, url);
+      if (hosted instanceof Response)
+        return sessionReaderRefusal(hosted, procedureName ?? undefined);
+      if (hosted) {
+        c.set('userId', hosted.userId);
+        c.set('authToken', hosted.token);
+        c.set('hostedTenant', hosted.tenant);
+        return next();
+      }
       const mode = c.env.USER_BEARER_ACCEPT;
       const acceptance = userBearerAcceptance(mode);
       const utsEnabled = acceptance !== null && acceptance.uts;

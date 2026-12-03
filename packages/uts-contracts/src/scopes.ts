@@ -361,6 +361,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
   }),
+  'kilo-api:cloud-agent.repositories.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+    requiresSession: true,
+    accountOnly: true,
+  }),
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
@@ -418,13 +422,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
-  'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
+  'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
   }),
   // One control scope per Cloud Agent operation. A request that names no organization mints a
   // personal token; one that names its organization mints an organization-bound token, which the
   // mint validates as a membership and the Worker route checks against the request.
-  'cloud-agent-next:sessions.write': firstPartyScope('cloud-agent-next', [BFF], {
+  'cloud-agent-next:sessions.write': firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.terminal': firstPartyScope('cloud-agent-next', [BFF], {
@@ -433,7 +437,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:sessions.preview': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
-  'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF], {
+  'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
   }),
   // The caller's own personal environment's build status and logs.

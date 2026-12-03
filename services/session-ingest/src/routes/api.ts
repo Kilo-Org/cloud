@@ -69,7 +69,10 @@ import {
   SessionDeleteRaceError,
 } from '../services/session-delete-serialization';
 import { lockSessionRetirement } from '../services/session-row';
-import { loadPersonalSessionTree } from '../services/personal-session-tree';
+import {
+  commitPersonalSessionErase,
+  type PersonalSessionEraseOutcome,
+} from '../services/personal-session-tree';
 import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
@@ -201,11 +204,6 @@ type SessionDeletedRow = Pick<
   | 'created_on_platform'
 >;
 
-type PersonalDeleteOutcome =
-  | { kind: 'not_found' }
-  | { kind: 'workspace_conflict' }
-  | { kind: 'deleted'; ids: string[]; rows: SessionDeletedRow[] };
-
 async function resumePersonalSessionEraseIfRetired(
   c: Context<ApiContext>,
   kiloUserId: string,
@@ -246,51 +244,12 @@ async function deletePersonalSessionTree(
   c: Context<ApiContext>,
   kiloUserId: string,
   sessionId: string,
-  expectedCloudSessionId?: string
+  expectedCloudSessionId?: z.input<typeof cloudAgentSessionIdSchema>
 ) {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-  let deleted: PersonalDeleteOutcome;
+  let deleted: PersonalSessionEraseOutcome;
   try {
-    deleted = await runSessionDeleteTransaction(db, async tx => {
-      const tree = await loadPersonalSessionTree(tx, kiloUserId, sessionId, expectedCloudSessionId);
-      if (tree.kind !== 'ok') return tree;
-      // The set delete fires the foreign-key and constraint checks first.
-      const rows = await tx
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-            sql`${cli_sessions_v2.session_id} = ANY(${sql.param(tree.ids)}::text[])`
-          )
-        )
-        .returning({
-          session_id: cli_sessions_v2.session_id,
-          parent_session_id: cli_sessions_v2.parent_session_id,
-          organization_id: cli_sessions_v2.organization_id,
-          git_url: cli_sessions_v2.git_url,
-          git_branch: cli_sessions_v2.git_branch,
-          created_on_platform: cli_sessions_v2.created_on_platform,
-        });
-      if (expectedCloudSessionId === undefined) {
-        await tx.execute(sql`
-          INSERT INTO ${cli_session_retirements}
-            (kilo_user_id, session_id, erase_root_session_id, erase_after)
-          SELECT ${kiloUserId}, id, ${sessionId}, now()
-          FROM unnest(${sql.param(tree.ids)}::text[]) AS sessions(id)
-        `);
-      } else {
-        const erase = await tx.execute<{ session_id: string }>(sql`
-          UPDATE ${cli_session_retirements} SET erase_after = now()
-          WHERE kilo_user_id = ${kiloUserId} AND erase_root_session_id = ${sessionId} AND erase_after IS NULL
-          RETURNING session_id
-        `);
-        const reservedIds = new Set(erase.rows.map(row => row.session_id));
-        if (reservedIds.size !== tree.ids.length || tree.ids.some(id => !reservedIds.has(id))) {
-          throw new SessionDeleteRaceError();
-        }
-      }
-      return { kind: 'deleted', ids: tree.ids, rows } as const;
-    });
+    deleted = await commitPersonalSessionErase(db, kiloUserId, sessionId, expectedCloudSessionId);
   } catch (error) {
     if (error instanceof SessionDeleteRaceError) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);

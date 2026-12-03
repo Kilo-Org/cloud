@@ -1,11 +1,13 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { cli_session_retirements, cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_session_retirements, cli_sessions_v2, operation_ledgers } from '@kilocode/db/schema';
 import {
   WORKSPACE_IDENTITY_CONFLICT,
   type AssertHostedWorkspaceSessionDeletableParams,
+  type ManagedPersonalSessionDeleteParams,
 } from '@kilocode/session-ingest-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
+  runSessionDeleteTransaction,
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
 } from './session-delete-serialization';
@@ -37,7 +39,7 @@ export async function loadPersonalSessionTree(
   kiloUserId: string,
   sessionId: string,
   expectedCloudSessionId?: string,
-  reserving = false
+  phase: 'reserve' | 'erase' = 'erase'
 ): Promise<{ kind: 'not_found' } | { kind: 'workspace_conflict' } | { kind: 'ok'; ids: string[] }> {
   const tree = await readPersonalSessionTree(tx, kiloUserId, sessionId);
   if (tree.rows.length === 0) return { kind: 'not_found' };
@@ -47,7 +49,11 @@ export async function loadPersonalSessionTree(
   }
   const ids = tree.rows.map(row => row.session_id);
   await lockSessionRetirement(tx, kiloUserId, ids);
-  if (!(await canCreateCliSessionForUser(tx, kiloUserId, 'share'))) return { kind: 'not_found' };
+  if (
+    (expectedCloudSessionId === undefined || phase === 'reserve') &&
+    !(await canCreateCliSessionForUser(tx, kiloUserId, 'share'))
+  )
+    return { kind: 'not_found' };
   const rows = await tx
     .select({
       session_id: cli_sessions_v2.session_id,
@@ -90,7 +96,7 @@ export async function loadPersonalSessionTree(
   }
   // A reservation does not delete the catalog rows, so it cannot rely on a
   // foreign-key failure at DELETE to detect a child committed during discovery.
-  if (reserving) {
+  if (phase === 'reserve') {
     const locked = await readPersonalSessionTree(tx, kiloUserId, sessionId);
     if (
       locked.rows.length !== ids.length ||
@@ -107,16 +113,26 @@ export async function loadPersonalSessionTree(
 
 export async function prepareManagedPersonalSessionDelete(
   db: WorkerDb,
-  { kiloUserId, sessionId, cloudAgentSessionId }: AssertHostedWorkspaceSessionDeletableParams
+  { kiloUserId, sessionId, cloudAgentSessionId, generation }: ManagedPersonalSessionDeleteParams
 ): Promise<void> {
   await db.transaction(
     async tx => {
+      const identity = { kiloUserId, sessionId, cloudAgentSessionId };
+      const recorded = await findManagedDelete(tx, identity);
+      if (recorded !== undefined) {
+        if (
+          recorded.canonical_result?.generation === generation &&
+          ['admitted', 'reconcile_pending', 'completed'].includes(recorded.status)
+        )
+          return;
+        throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+      }
       const tree = await loadPersonalSessionTree(
         tx,
         kiloUserId,
         sessionId,
         cloudAgentSessionId,
-        true
+        'reserve'
       );
       if (tree.kind !== 'ok') throw new Error(WORKSPACE_IDENTITY_CONFLICT);
 
@@ -134,7 +150,182 @@ export async function prepareManagedPersonalSessionDelete(
       RETURNING session_id
     `);
       if (booked.rows.length !== tree.ids.length) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+      await tx
+        .insert(operation_ledgers)
+        .values({
+          kilo_user_id: kiloUserId,
+          domain: 'session',
+          intent: 'delete_managed_personal_session',
+          operation_key: sessionId,
+          resource_key: cloudAgentSessionId,
+          taxonomy: 'safe-retry',
+          canonical_result: { kiloSessionId: sessionId, generation },
+          lease_expires_at: sql`now() + interval '2 minutes'`,
+          expires_at: sql`now() + interval '30 days'`,
+        })
+        .onConflictDoNothing();
+      const saved = await findManagedDelete(tx, identity);
+      if (
+        saved?.canonical_result?.generation !== generation ||
+        (saved.status !== 'admitted' && saved.status !== 'reconcile_pending')
+      ) {
+        throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+      }
     },
     { isolationLevel: 'read committed' }
   );
+}
+
+async function findManagedDelete(
+  tx: SessionDeleteTransaction,
+  identity: AssertHostedWorkspaceSessionDeletableParams
+) {
+  const ledger = operation_ledgers;
+  const [row] = await tx
+    .select({ id: ledger.id, status: ledger.status, canonical_result: ledger.canonical_result })
+    .from(ledger)
+    .where(
+      and(
+        eq(ledger.kilo_user_id, identity.kiloUserId),
+        eq(ledger.domain, 'session'),
+        eq(ledger.intent, 'delete_managed_personal_session'),
+        isNull(ledger.organization_id),
+        eq(ledger.operation_key, identity.sessionId),
+        eq(ledger.resource_key, identity.cloudAgentSessionId)
+      )
+    )
+    .limit(1);
+  return row;
+}
+
+export async function confirmManagedPersonalSessionTeardown(
+  db: WorkerDb,
+  identity: ManagedPersonalSessionDeleteParams
+): Promise<void> {
+  const ledger = operation_ledgers;
+  const acknowledged = await db
+    .update(ledger)
+    .set({
+      canonical_result: sql`${ledger.canonical_result} || '{"runtimeAcknowledged":true}'::jsonb`,
+    })
+    .where(
+      and(
+        eq(ledger.kilo_user_id, identity.kiloUserId),
+        eq(ledger.domain, 'session'),
+        eq(ledger.intent, 'delete_managed_personal_session'),
+        isNull(ledger.organization_id),
+        eq(ledger.operation_key, identity.sessionId),
+        eq(ledger.resource_key, identity.cloudAgentSessionId),
+        sql`${ledger.canonical_result}->'generation' = ${JSON.stringify(identity.generation)}::jsonb`,
+        inArray(ledger.status, ['admitted', 'reconcile_pending', 'completed'])
+      )
+    )
+    .returning({ id: ledger.id });
+  if (acknowledged.length === 0) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+}
+
+type DeletedSessionRow = Pick<
+  typeof cli_sessions_v2.$inferSelect,
+  | 'session_id'
+  | 'parent_session_id'
+  | 'organization_id'
+  | 'git_url'
+  | 'git_branch'
+  | 'created_on_platform'
+>;
+export type PersonalSessionEraseOutcome =
+  | { kind: 'not_found' }
+  | { kind: 'workspace_conflict' }
+  | { kind: 'deleted'; ids: string[]; rows: DeletedSessionRow[] };
+
+export function commitPersonalSessionErase(
+  db: WorkerDb,
+  kiloUserId: string,
+  sessionId: string,
+  expectedCloudSessionId?: AssertHostedWorkspaceSessionDeletableParams['cloudAgentSessionId']
+): Promise<PersonalSessionEraseOutcome> {
+  return runSessionDeleteTransaction(db, async tx => {
+    const tree = await loadPersonalSessionTree(tx, kiloUserId, sessionId, expectedCloudSessionId);
+    if (
+      tree.kind === 'workspace_conflict' ||
+      (tree.kind === 'not_found' && expectedCloudSessionId === undefined)
+    )
+      return tree;
+    if (expectedCloudSessionId !== undefined) {
+      const intent = await findManagedDelete(tx, {
+        kiloUserId,
+        sessionId,
+        cloudAgentSessionId: expectedCloudSessionId,
+      });
+      if (tree.kind === 'not_found' && (intent === undefined || intent.status === 'completed'))
+        return tree;
+      if (
+        intent?.canonical_result?.runtimeAcknowledged !== true ||
+        (intent.status !== 'admitted' && intent.status !== 'reconcile_pending')
+      ) {
+        return { kind: 'workspace_conflict' } as const;
+      }
+      const erase = await tx.execute<{ session_id: string }>(sql`
+        UPDATE ${cli_session_retirements} SET erase_after = now()
+        WHERE kilo_user_id = ${kiloUserId} AND erase_root_session_id = ${sessionId} AND erase_after IS NULL
+        RETURNING session_id
+      `);
+      const reservedIds = new Set(erase.rows.map(row => row.session_id));
+      if (tree.kind === 'ok') {
+        if (reservedIds.size !== tree.ids.length || tree.ids.some(id => !reservedIds.has(id))) {
+          throw new SessionDeleteRaceError();
+        }
+      } else {
+        if (!reservedIds.has(sessionId)) throw new SessionDeleteRaceError();
+        const [remaining] = await tx
+          .select({ id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+              inArray(cli_sessions_v2.session_id, [...reservedIds])
+            )
+          )
+          .limit(1);
+        if (remaining) throw new SessionDeleteRaceError();
+      }
+      const completed = await tx
+        .update(operation_ledgers)
+        .set({ status: 'completed', outcome_code: 'ok', settled_at: sql`now()` })
+        .where(
+          and(
+            eq(operation_ledgers.id, intent.id),
+            inArray(operation_ledgers.status, ['admitted', 'reconcile_pending'])
+          )
+        )
+        .returning({ id: operation_ledgers.id });
+      if (completed.length === 0) throw new SessionDeleteRaceError();
+    }
+    if (tree.kind === 'not_found') return { kind: 'deleted', ids: [], rows: [] };
+    const rows = await tx
+      .delete(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+          sql`${cli_sessions_v2.session_id} = ANY(${sql.param(tree.ids)}::text[])`
+        )
+      )
+      .returning({
+        session_id: cli_sessions_v2.session_id,
+        parent_session_id: cli_sessions_v2.parent_session_id,
+        organization_id: cli_sessions_v2.organization_id,
+        git_url: cli_sessions_v2.git_url,
+        git_branch: cli_sessions_v2.git_branch,
+        created_on_platform: cli_sessions_v2.created_on_platform,
+      });
+    if (expectedCloudSessionId === undefined) {
+      await tx.execute(sql`
+        INSERT INTO ${cli_session_retirements}
+          (kilo_user_id, session_id, erase_root_session_id, erase_after)
+        SELECT ${kiloUserId}, id, ${sessionId}, now()
+        FROM unnest(${sql.param(tree.ids)}::text[]) AS sessions(id)
+      `);
+    }
+    return { kind: 'deleted', ids: tree.ids, rows } as const;
+  });
 }

@@ -15,6 +15,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   clientKiloSessionIdSchema,
+  managedPersonalSessionDeleteSchema,
   cloudAgentWorktreeIdSchema,
   PERSONAL_SESSION_TENANT_CONFLICT,
   WORKSPACE_DELETING,
@@ -23,7 +24,7 @@ import {
   type CloudAgentWorktreeId,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
@@ -580,13 +581,15 @@ async function finishHostedWorkspaceDeletion(
   return settleHostedWorkspaceDeletion(input);
 }
 
-export async function reconcileHostedWorkspaceSessionDeletes(env: Env): Promise<void> {
-  if (env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT !== 'true') return;
+export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
+  const hosted = env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true';
+  const managed = env.UTS_SESSION_DELETE_ACCEPT === 'true';
+  if (!hosted && !managed) return;
   const db = getPgDb(env);
   const ledger = operation_ledgers;
   const retired = cli_session_retirements;
-  const candidates = await db
-    .select({ ledger })
+  const due = db
+    .select({ id: ledger.id })
     .from(ledger)
     .innerJoin(
       retired,
@@ -599,40 +602,79 @@ export async function reconcileHostedWorkspaceSessionDeletes(env: Env): Promise<
     .where(
       and(
         eq(ledger.domain, 'session'),
-        eq(ledger.intent, 'delete_workspace_session'),
         isNull(ledger.organization_id),
         inArray(ledger.status, ['admitted', 'reconcile_pending']),
         sql`${ledger.canonical_result} ? 'generation'`,
-        sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
+        sql`${ledger.lease_expires_at} < now()`,
+        or(
+          managed ? eq(ledger.intent, 'delete_managed_personal_session') : undefined,
+          hosted
+            ? and(
+                eq(ledger.intent, 'delete_workspace_session'),
+                sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
           WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
-            AND ${cli_sessions_v2.session_id} = ${retired.session_id})`,
-        sql`${ledger.lease_expires_at} < now()`
+            AND ${cli_sessions_v2.session_id} = ${retired.session_id})`
+              )
+            : undefined
+        )
       )
     )
     .orderBy(asc(ledger.lease_expires_at), asc(ledger.id))
-    .limit(8);
+    .limit(8)
+    .for('update', { of: ledger, skipLocked: true });
+  const claimed = await db
+    .update(ledger)
+    .set({
+      status: 'reconcile_pending',
+      lease_expires_at: sql`now() + make_interval(secs => ${DELETE_LEDGER_LEASE_SECONDS})`,
+    })
+    .where(inArray(ledger.id, due))
+    .returning();
 
   const outcomes = await Promise.allSettled(
-    candidates.map(async ({ ledger: row }) => {
+    claimed.map(async row => {
+      if (row.intent === 'delete_managed_personal_session') {
+        const parsed = managedPersonalSessionDeleteSchema.safeParse({
+          kiloUserId: row.kilo_user_id,
+          sessionId: row.operation_key,
+          cloudAgentSessionId: row.resource_key,
+          generation: row.canonical_result?.generation,
+        });
+        if (!parsed.success) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+        const { kiloUserId, sessionId, cloudAgentSessionId, generation } = parsed.data;
+        const acknowledged = await withDORetry(
+          () => getSandboxSessionStub(env, kiloUserId, cloudAgentSessionId),
+          stub =>
+            stub.deletePersonalSessionIfCurrent({
+              ownerId: kiloUserId,
+              cloudAgentSessionId,
+              kiloSessionId: sessionId,
+              generation,
+            }),
+          'deletePersonalSessionIfCurrent'
+        );
+        if (!acknowledged) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+        await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown(parsed.data);
+        await env.SESSION_INGEST.eraseManagedPersonalSession({
+          kiloUserId,
+          sessionId,
+          cloudAgentSessionId,
+        });
+        return;
+      }
       const recorded = readDeletionProgress(row);
       const workspace = cloudAgentWorktreeIdSchema.safeParse(row.resource_key);
-      if (recorded?.generation === undefined || !workspace.success) return;
-      const input = {
+      if (recorded?.generation === undefined || !workspace.success)
+        throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+      await finishHostedWorkspaceDeletion({
         db,
         env,
+        rowId: row.id,
         userId: row.kilo_user_id,
         workspaceId: workspace.data,
         sessionId: recorded.cloudAgentSessionId,
         kiloSessionId: recorded.kiloSessionId,
         generation: recorded.generation,
-      };
-      if (Date.parse(row.expires_at) < Date.now()) {
-        return finishHostedWorkspaceDeletion({ ...input, rowId: row.id });
-      }
-      return resumeMissingSessionDeletion({
-        ...input,
-        organizationId: null,
-        operationKey: row.operation_key,
       });
     })
   );

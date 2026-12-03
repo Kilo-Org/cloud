@@ -4,6 +4,7 @@ import {
   cli_sessions_v2,
   cloud_agent_worktrees,
   kilocode_users,
+  operation_ledgers,
   organizations,
 } from '@kilocode/db/schema';
 import {
@@ -28,7 +29,10 @@ import {
 } from '../../src/services/session-delete-serialization';
 import worker from '../../src/index';
 import { deleteHostedWorkspaceSessionRows } from '../../src/services/hosted-workspace-session';
-import { prepareManagedPersonalSessionDelete } from '../../src/services/personal-session-tree';
+import {
+  confirmManagedPersonalSessionTeardown,
+  prepareManagedPersonalSessionDelete,
+} from '../../src/services/personal-session-tree';
 import { applyMetadataChanges } from '../../src/ingest/metadata';
 
 vi.mock('cloudflare:workers', () => ({
@@ -191,6 +195,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!client) return;
   try {
+    await client.db.delete(operation_ledgers).where(eq(operation_ledgers.kilo_user_id, userId));
     await client.db
       .delete(cli_session_retirements)
       .where(inArray(cli_session_retirements.kilo_user_id, [userId, otherUserId]));
@@ -462,6 +467,7 @@ describe('Session Ingest personal browser deletion', () => {
         kiloUserId: userId,
         sessionId: mixed,
         cloudAgentSessionId: cloudId,
+        generation: null,
       })
     ).rejects.toThrow('workspace_identity_conflict');
     expect((await managedDelete(root, cloudId)).status).toBe(409);
@@ -470,9 +476,29 @@ describe('Session Ingest personal browser deletion', () => {
     for (const id of [mixed, orgChild, root, child]) expect(await publicIdOf(id)).toBeNull();
     expect(clear).not.toHaveBeenCalled();
     expect((await managedDelete(root, nextCloudId)).status).toBe(409);
-    const identity = { kiloUserId: userId, sessionId: root, cloudAgentSessionId: nextCloudId };
+    const identity = {
+      kiloUserId: userId,
+      sessionId: root,
+      cloudAgentSessionId: nextCloudId,
+      generation: crypto.randomUUID(),
+    };
     await prepareManagedPersonalSessionDelete(client.db, identity);
     await prepareManagedPersonalSessionDelete(client.db, identity);
+    expect(
+      await client.db
+        .select({ result: operation_ledgers.canonical_result })
+        .from(operation_ledgers)
+        .where(
+          and(eq(operation_ledgers.kilo_user_id, userId), eq(operation_ledgers.operation_key, root))
+        )
+    ).toEqual([{ result: { generation: identity.generation, kiloSessionId: root } }]);
+    expect((await managedDelete(root, nextCloudId)).status).toBe(409);
+    await expect(
+      confirmManagedPersonalSessionTeardown(client.db, {
+        ...identity,
+        generation: crypto.randomUUID(),
+      })
+    ).rejects.toThrow('workspace_identity_conflict');
     await applyMetadataChanges(
       makeEnv(),
       userId,
@@ -498,6 +524,7 @@ describe('Session Ingest personal browser deletion', () => {
       ])
     );
     expect(clear).not.toHaveBeenCalled();
+    await confirmManagedPersonalSessionTeardown(client.db, identity);
 
     expect((await managedDelete(root, nextCloudId)).status).toBe(200);
     expect((await managedDelete(root, nextCloudId)).status).toBe(200);
@@ -514,6 +541,43 @@ describe('Session Ingest personal browser deletion', () => {
         )
       );
     expect(new Set(retired.map(row => row.id))).toEqual(new Set([root, child]));
+    expect(
+      await client.db
+        .select({ status: operation_ledgers.status })
+        .from(operation_ledgers)
+        .where(
+          and(eq(operation_ledgers.kilo_user_id, userId), eq(operation_ledgers.operation_key, root))
+        )
+    ).toEqual([{ status: 'completed' }]);
+  });
+
+  it('finishes managed-personal erasure after acknowledged teardown even when legacy cleanup already removed the catalog row', async () => {
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}` as const;
+    const sessionId = await seedSession(null, { cloud_agent_session_id: cloudAgentSessionId });
+    const identity = { kiloUserId: userId, sessionId, cloudAgentSessionId, generation: null };
+    await prepareManagedPersonalSessionDelete(client.db, identity);
+    await client.db
+      .delete(cli_sessions_v2)
+      .where(
+        and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, sessionId))
+      );
+    const path = `/api/session/${sessionId}/managed-personal?cloudAgentSessionId=${cloudAgentSessionId}`;
+    expect((await request(path, managedBearer, deletion)).status).toBe(409);
+    expect(clear).not.toHaveBeenCalled();
+    await confirmManagedPersonalSessionTeardown(client.db, identity);
+    expect((await request(path, managedBearer, deletion)).status).toBe(200);
+    expect(clear).toHaveBeenCalledExactlyOnceWith(userId, sessionId);
+    expect(
+      await client.db
+        .select({ status: operation_ledgers.status })
+        .from(operation_ledgers)
+        .where(
+          and(
+            eq(operation_ledgers.kilo_user_id, userId),
+            eq(operation_ledgers.operation_key, sessionId)
+          )
+        )
+    ).toEqual([{ status: 'completed' }]);
   });
 
   it('retries a hosted delete after a child arrives between discovery and retirement locks', async () => {

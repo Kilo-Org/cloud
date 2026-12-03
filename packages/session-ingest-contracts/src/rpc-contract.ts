@@ -432,6 +432,12 @@ export type AssertHostedWorkspaceSessionDeletableParams = z.input<
   typeof assertHostedWorkspaceSessionDeletableSchema
 >;
 
+export const managedPersonalSessionDeleteSchema =
+  assertHostedWorkspaceSessionDeletableSchema.extend({
+    generation: z.uuid().nullable(),
+  });
+export type ManagedPersonalSessionDeleteParams = z.input<typeof managedPersonalSessionDeleteSchema>;
+
 export type AssertHostedWorkspaceSessionDeletableResult = {
   /** The workspace whose final-root invariant was checked, if any. */
   workspaceId: CloudAgentWorktreeId | null;
@@ -1617,6 +1623,12 @@ export type SessionIngestRpcMethods = {
     params: AssertHostedWorkspaceSessionDeletableParams
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
   prepareManagedPersonalSessionDelete: (
+    params: ManagedPersonalSessionDeleteParams
+  ) => Promise<void>;
+  confirmManagedPersonalSessionTeardown: (
+    params: ManagedPersonalSessionDeleteParams
+  ) => Promise<void>;
+  eraseManagedPersonalSession: (
     params: AssertHostedWorkspaceSessionDeletableParams
   ) => Promise<void>;
   resolveCloudAgentRootSessionForKiloSession: (

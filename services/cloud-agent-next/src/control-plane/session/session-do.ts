@@ -3703,7 +3703,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.initialized;
     return this.enqueue(async () => {
       const completed = this.completedPersonalDeletion(receipt);
-      if (completed !== undefined) return completed.generation === receipt.generation;
+      if (completed !== undefined) {
+        return receipt.generation === null || completed.generation === receipt.generation;
+      }
       if (receipt.generation === null) {
         if (
           this.registration?.spec.kiloSessionId === receipt.kiloSessionId ||
@@ -3712,6 +3714,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           if (!this.matchesPersonalDeletion(receipt)) return false;
           await this.deleteRegisteredSession({
             ...receipt,
+            generation: this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY) ?? null,
             workspaceId: this.metadata?.workspace?.worktreeId,
           });
         } else {

@@ -209,20 +209,23 @@ async function deletePersonalSession(
   );
   if (target === null)
     throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
-  if (target.kind === 'deleted') return { success: true };
-  await requireCurrentSessionAccess({
-    env,
+  const expectedRuntime = {
     kiloUserId: userId,
+    sessionId: kiloSessionId,
     cloudAgentSessionId: sessionId,
-    expectedKiloSessionId: kiloSessionId,
-    expectedOrganizationId: null,
-  });
-  try {
-    await env.SESSION_INGEST.prepareManagedPersonalSessionDelete({
+    generation: target.receipt.generation,
+  };
+  if (target.kind !== 'deleted') {
+    await requireCurrentSessionAccess({
+      env,
       kiloUserId: userId,
-      sessionId: kiloSessionId,
       cloudAgentSessionId: sessionId,
+      expectedKiloSessionId: kiloSessionId,
+      expectedOrganizationId: null,
     });
+  }
+  try {
+    await env.SESSION_INGEST.prepareManagedPersonalSessionDelete(expectedRuntime);
   } catch (error) {
     const code = deletionErrorCode(error);
     if (code.includes(WORKSPACE_IDENTITY_CONFLICT)) {
@@ -231,6 +234,7 @@ async function deletePersonalSession(
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_deletion_unavailable' });
   }
   if (
+    target.kind !== 'deleted' &&
     !(await withDORetry(
       getStub,
       stub => stub.deletePersonalSessionIfCurrent(target.receipt),
@@ -239,6 +243,7 @@ async function deletePersonalSession(
   ) {
     throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
   }
+  await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown(expectedRuntime);
   return { success: true };
 }
 

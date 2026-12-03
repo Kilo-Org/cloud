@@ -346,6 +346,34 @@ it('tears down a matching initial registration that wins the race with an absent
   expect(await stub.getMetadata()).toBeNull();
 });
 
+it('keeps the exact scoped receipt when legacy teardown wins after runtime preparation', async () => {
+  const sessionId = newSessionId();
+  const kiloId = kiloSessionId();
+  const identity = { ownerId: USER_ID, cloudAgentSessionId: sessionId, kiloSessionId: kiloId };
+  const stub = sessions.getByName(sessionId);
+  const peer = new FakeSandboxPeer();
+  const release = vi.spyOn(peer, 'release');
+  await installPeer(stub, peer);
+  await stub.registerSessionFromMetadata({
+    metadata: metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId: await generateSandboxId(sessionId),
+      personal: true,
+    }),
+    sandboxSelection: { provider: 'cloudflare-containers' },
+  });
+  const target = await stub.preparePersonalSessionDeletion(identity);
+  if (target?.kind !== 'live') throw new Error('Expected a live runtime');
+  await stub.deleteSession();
+  expect(await stub.preparePersonalSessionDeletion(identity)).toEqual({
+    kind: 'deleted',
+    receipt: target.receipt,
+  });
+  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  expect(release).toHaveBeenCalledOnce();
+});
+
 describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
   it('returns metadata and a small snapshot without serializing message history', async () => {
     const sessionId = newSessionId();

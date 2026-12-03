@@ -29,7 +29,7 @@ import {
 } from './telemetry/report-consumer.js';
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
-import { reconcileHostedWorkspaceSessionDeletes } from './router/handlers/hosted-workspace-mutations.js';
+import { reconcilePersonalSessionDeletes } from './router/handlers/hosted-workspace-mutations.js';
 import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
@@ -1180,7 +1180,7 @@ const worker = {
     }
     if (OUTCOME_AGGREGATE_CRONS.has(controller.cron)) {
       await Promise.all([
-        reconcileHostedWorkspaceSessionDeletes(env),
+        reconcilePersonalSessionDeletes(env),
         (async () => {
           try {
             await runCloudAgentOutcomeCollection(env, new Date(), controller.scheduledTime);

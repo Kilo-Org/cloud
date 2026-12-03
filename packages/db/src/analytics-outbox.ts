@@ -270,9 +270,9 @@ export async function purgeExpired(database: LedgerDatabase): Promise<PurgeExpir
       and(
         inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES),
         sql`${operation_ledgers.expires_at} < now()`,
-        // Scoped hosted deletion owns reconciliation after it records the fenced runtime.
+        // Runtime deletion is reconciled by Cloud Agent after it records the fenced identity.
         sql`NOT (${operation_ledgers.domain} = 'session'
-          AND ${operation_ledgers.intent} = 'delete_workspace_session'
+          AND ${operation_ledgers.intent} IN ('delete_workspace_session', 'delete_managed_personal_session')
           AND ${operation_ledgers.organization_id} IS NULL
           AND coalesce(${operation_ledgers.canonical_result} ? 'generation', false))`
       )

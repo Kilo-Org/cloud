@@ -21,7 +21,9 @@ let mockRelayEnabled: boolean;
 const mockRosterRefetch = jest.fn(async (_options?: { cancelRefetch?: boolean }) => ({
   data: undefined,
 }));
-const mockOnSystemEvent = jest.fn((_listener: (event: { event: string }) => void) => () => undefined);
+const mockOnSystemEvent = jest.fn(
+  (_listener: (event: { event: string }) => void) => () => undefined
+);
 const mockRelay = { onSystemEvent: mockOnSystemEvent };
 const mockRouterPush = jest.fn();
 const mockRouterReplace = jest.fn();
@@ -424,7 +426,10 @@ it.each([true, false])(
   'queries the exact organization roster for confirmed UTS (flag %s)',
   async tenantRosterEnabled => {
     mockBrowserStatus = { status: 'authenticated', family: 'uts' };
-    const mounted = await mountLayout({ currentUserId, organizationId, tenantRosterEnabled }, 'uts');
+    const mounted = await mountLayout(
+      { currentUserId, organizationId, tenantRosterEnabled },
+      'uts'
+    );
     try {
       const rosterRequests = mockUseQueryCalls.filter(
         call => call.__testKind === 'activeSessions.list'

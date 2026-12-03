@@ -70,15 +70,28 @@ describe('web session resolution', () => {
 
   it.each([
     {
+      scenario: 'unresolved organization',
       organizationId,
       tenant: undefined,
       transport: 'read-only',
       listed: false,
     },
-    { organizationId, tenant: organizationId, transport: 'remote', listed: true },
-    { organizationId: undefined, tenant: undefined, transport: 'remote', listed: true },
+    {
+      scenario: 'confirmed legacy organization',
+      organizationId,
+      tenant: organizationId,
+      transport: 'remote',
+      listed: true,
+    },
+    {
+      scenario: 'personal',
+      organizationId: undefined,
+      tenant: undefined,
+      transport: 'remote',
+      listed: true,
+    },
   ] as const)(
-    'resolves an uncached stored CLI session without widening its organization context ($transport)',
+    'resolves an uncached stored CLI session without widening its scope ($scenario)',
     async ({ organizationId, tenant, transport, listed }) => {
       const requests: { path: string; input: unknown }[] = [];
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -108,7 +121,12 @@ describe('web session resolution', () => {
         expect(requests).toEqual([
           { path: 'cliSessionsV2.get', input: { session_id: kiloSessionId } },
           ...(listed
-            ? [{ path: 'activeSessions.list', input: tenant ? { organizationId: tenant } : undefined }]
+            ? [
+                {
+                  path: 'activeSessions.list',
+                  input: tenant ? { organizationId: tenant } : undefined,
+                },
+              ]
             : []),
         ]);
       } finally {

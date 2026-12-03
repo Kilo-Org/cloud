@@ -291,7 +291,15 @@ export function useActiveSessions({
         refreshActiveSessions();
       }
     });
-  }, [activeSessionsQueryKey, organizationId, queryClient, refetch, sharedConnection, scoped, suspended]);
+  }, [
+    activeSessionsQueryKey,
+    organizationId,
+    queryClient,
+    refetch,
+    sharedConnection,
+    scoped,
+    suspended,
+  ]);
 
   return {
     activeSessions,

@@ -1,12 +1,15 @@
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { once } from 'node:events';
 import { get } from 'node:http';
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { connect as connectTls } from 'node:tls';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import type { AwsEgressPolicy } from '@kilocode/worker-utils/aws-egress';
-import { createScmAuthority, type ScmAuthority } from './certificates.js';
+import { createHostCertificates, type HostTlsMaterial } from './host-certificates.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 import { createTransparentHttpServer } from './transparent-http.js';
 import { createEc2TestAccess } from './ec2-test-access.js';
@@ -26,9 +29,21 @@ const token = [
   Buffer.from(JSON.stringify(claims)).toString('base64url'),
   'signature',
 ].join('.');
-let authority: ScmAuthority;
+let directory: string;
+let certificates: Awaited<ReturnType<typeof createHostCertificates>>;
+let authority: HostTlsMaterial & { caCertificate: string; expiresAt: number };
 beforeAll(async () => {
-  authority = await createScmAuthority();
+  directory = await mkdtemp(join(tmpdir(), 'ec2-host-egress-'));
+  certificates = await createHostCertificates(directory);
+  authority = {
+    ...(await certificates.certificate('github.com')),
+    caCertificate: certificates.authority,
+    expiresAt: Date.parse(new X509Certificate(certificates.authority).validTo),
+  };
+});
+afterAll(async () => {
+  await certificates?.close();
+  if (directory) await rm(directory, { recursive: true, force: true });
 });
 function fixture(overrides: Partial<AwsEgressPolicy> = {}) {
   const policy: AwsEgressPolicy = {
@@ -66,7 +81,7 @@ describe('transparent HTTP ingress', () => {
       token,
       resolve: async () => ['1.1.1.1'],
       forward,
-      expiresAt: Date.parse(authority.expiresAt),
+      expiresAt: authority.expiresAt,
     });
     proxy.server.listen(0, '127.0.0.1');
     await once(proxy.server, 'listening');
@@ -119,7 +134,7 @@ describe('transparent TLS ingress', () => {
     );
     const f = fixture();
     const requests: Array<{ path?: string; headers: Record<string, unknown> }> = [];
-    const material = { privateKey: authority.privateKey, certificate: authority.certificate };
+    const material = await certificates.certificate(hostname);
     const upstream = createHttpsServer(
       { key: material.privateKey, cert: material.certificate },
       (incoming, response) => {
@@ -154,7 +169,7 @@ describe('transparent TLS ingress', () => {
       testAccess,
       resolve: async () => ['1.1.1.1'],
       certificate: async () => material,
-      expiresAt: Date.parse(authority.expiresAt),
+      expiresAt: authority.expiresAt,
       send: options => {
         expect(options.hostname).toBe('1.1.1.1');
         expect(options.servername).toBe(hostname);
@@ -239,7 +254,7 @@ describe('transparent TLS ingress', () => {
       token,
       resolve: f.resolve,
       certificate,
-      expiresAt: Date.parse(authority.expiresAt),
+      expiresAt: authority.expiresAt,
     });
     proxy.server.listen(0, '127.0.0.1');
     await once(proxy.server, 'listening');
@@ -263,6 +278,7 @@ describe('transparent TLS ingress', () => {
       expect(f.control.forwardScm.mock.calls[0][1].url).toBe(
         'https://github.com/o/r.git/info/refs'
       );
+      expect(f.control.recordAudit.mock.calls.map(([, row]) => row.scope)).toEqual(['connection']);
       expect(f.resolve).not.toHaveBeenCalled();
       expect(certificate).toHaveBeenCalledWith('github.com');
     } finally {
@@ -296,7 +312,7 @@ describe('transparent TLS ingress', () => {
         certificate: authority.certificate,
         privateKey: authority.privateKey,
       }),
-      expiresAt: Date.parse(authority.expiresAt),
+      expiresAt: authority.expiresAt,
     });
     proxy.server.listen(0, '127.0.0.1');
     await once(proxy.server, 'listening');

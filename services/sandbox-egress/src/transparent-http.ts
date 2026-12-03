@@ -49,6 +49,11 @@ export function createTransparentHttpServer(input: {
     }
     const controller = new AbortController();
     const { signal } = controller;
+    const outbound = incomingRequest(request, url, signal);
+    if (!outbound) {
+      close(400);
+      return;
+    }
     let lease: PolicyLease | undefined;
     response.once('close', () => {
       controller.abort();
@@ -83,10 +88,7 @@ export function createTransparentHttpServer(input: {
         close(403);
         return;
       }
-      const upstream = await (input.forward ?? fetchHttpAtAddress)(
-        incomingRequest(request, url, signal),
-        decision.address
-      );
+      const upstream = await (input.forward ?? fetchHttpAtAddress)(outbound, decision.address);
       sendHttpResponse(upstream, response, signal);
     })().catch(() => {
       if (!response.headersSent && !response.destroyed) close(503);

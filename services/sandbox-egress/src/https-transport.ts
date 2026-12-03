@@ -43,6 +43,9 @@ function requestAtAddress(
   return new Promise((resolve, reject) => {
     const headers = Object.fromEntries(request.headers);
     headers.host = url.host;
+    delete headers['transfer-encoding'];
+    if (!request.body) delete headers['content-length'];
+    else if (headers['content-length'] === undefined) headers['transfer-encoding'] = 'chunked';
     let upstream: ClientRequest;
     try {
       upstream = createRequest({

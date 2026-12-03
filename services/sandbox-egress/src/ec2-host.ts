@@ -293,6 +293,7 @@ async function startHost() {
     }
   } catch {
     console.error('EC2 host failed during ' + stage);
+    process.exitCode = 1;
   } finally {
     try {
       await Promise.all([stopService(resolver, 5_000), stopService(docker, 30_000)]);

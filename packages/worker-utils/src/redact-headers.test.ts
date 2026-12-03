@@ -6,6 +6,10 @@ describe('redactSensitiveHeaders', () => {
     const input = {
       authorization: 'Bearer secret-jwt',
       'proxy-authorization': 'Basic cHJveHk6c2VjcmV0',
+      'x-aws-ec2-metadata-token': 'fixture',
+      'x-amz-security-token': 'fixture',
+      'cf-access-client-secret': 'fixture',
+      'cf-access-jwt-assertion': 'fixture',
       'x-api-key': 'provider-secret',
       cookie: 'session=abc123',
       'set-cookie': 'session=abc123; Path=/',
@@ -25,6 +29,10 @@ describe('redactSensitiveHeaders', () => {
     expect(result).toEqual({
       authorization: '[REDACTED]',
       'proxy-authorization': '[REDACTED]',
+      'x-aws-ec2-metadata-token': '[REDACTED]',
+      'x-amz-security-token': '[REDACTED]',
+      'cf-access-client-secret': '[REDACTED]',
+      'cf-access-jwt-assertion': '[REDACTED]',
       'x-api-key': '[REDACTED]',
       cookie: '[REDACTED]',
       'set-cookie': '[REDACTED]',

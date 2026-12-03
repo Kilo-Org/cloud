@@ -7,6 +7,10 @@ import {
 const SENSITIVE_HEADERS = new Set([
   'authorization',
   'proxy-authorization',
+  'x-aws-ec2-metadata-token',
+  'x-amz-security-token',
+  'cf-access-client-secret',
+  'cf-access-jwt-assertion',
   'x-kilo-egress-identity',
   'x-kilo-egress-credential',
   'cookie',

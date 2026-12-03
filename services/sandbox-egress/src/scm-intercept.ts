@@ -62,7 +62,7 @@ export function acceptAuthorizedTls(
       return null;
     const target = new URL(request.url, `https://${hostname}`);
     if (target.hostname !== hostname) return null;
-    if (policy.audit) {
+    if (policy.audit && !intercepted(policy, hostname)) {
       await input.control.recordAudit(
         token,
         buildEgressAuditRequest({
@@ -89,7 +89,12 @@ export function acceptAuthorizedTls(
           client.destroy();
           return;
         }
-        const upstream = await transport.forward(incomingRequest(request, target, signal));
+        const outbound = incomingRequest(request, target, signal);
+        if (!outbound) {
+          response.writeHead(400, { Connection: 'close' }).end();
+          return;
+        }
+        const upstream = await transport.forward(outbound);
         sendHttpResponse(upstream, response, signal);
       })().catch(() => {
         if (!response.headersSent) response.writeHead(503, { Connection: 'close' }).end();

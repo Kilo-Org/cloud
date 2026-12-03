@@ -32,15 +32,19 @@ export function sendHttpResponse(
 
 /** Forward origin-form requests without hop-by-hop headers. */
 export function incomingRequest(request: IncomingMessage, target: URL, signal: AbortSignal) {
+  const hasBody =
+    request.headers['transfer-encoding'] !== undefined ||
+    Number(request.headers['content-length']) > 0;
+  if (hasBody && (request.method === 'GET' || request.method === 'HEAD')) return null;
+  const headers = headersOf(request);
+  if (!hasBody) headers.delete('content-length');
   const options: RequestInit & { duplex: 'half' } = {
     method: request.method,
-    headers: headersOf(request),
+    headers,
     redirect: 'manual',
     signal,
     duplex: 'half',
-    ...(request.method === 'GET' || request.method === 'HEAD'
-      ? {}
-      : { body: Readable.toWeb(request) as ReadableStream<Uint8Array> }),
+    ...(hasBody ? { body: Readable.toWeb(request) as ReadableStream<Uint8Array> } : {}),
   };
   return new Request(target, options);
 }

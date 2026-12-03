@@ -22,7 +22,8 @@ mkdir -p "$mountpoint"
 
 filesystem=$(blkid -s TYPE -o value "$device" || true)
 if [ -z "$filesystem" ] && [ "$action" = initialize ]; then
-  [ -z "$(wipefs --noheadings --output TYPE "$device")" ]
+  signatures=$(wipefs --noheadings --output TYPE "$device")
+  [ -z "$signatures" ]
   mkfs.ext4 -q -L kilo-ec2-data "$device"
 else
   [ "$filesystem" = ext4 ]

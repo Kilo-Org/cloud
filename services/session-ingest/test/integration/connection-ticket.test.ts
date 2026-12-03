@@ -8,7 +8,10 @@ async function mintTicket(userId: string, subscriptionOnly = false) {
     env.CONNECTION_TICKET_DO,
     subscriptionOnly
   );
-  await getStub().mint({ tenant: 'account', userId, expiresAt: Date.now() + 60_000, secret });
+  await getStub().mint(
+    { tenant: 'account', userId, expiresAt: Date.now() + 60_000, secret },
+    { mintId: crypto.randomUUID(), attempt: 1 }
+  );
   return ticket;
 }
 

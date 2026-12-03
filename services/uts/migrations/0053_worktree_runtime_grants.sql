@@ -73,6 +73,10 @@ BEGIN
     ) THEN
       INSERT INTO uts.worktree_runtime_grant_revocations (id, binding) VALUES (grant_id, p_binding)
         ON CONFLICT DO NOTHING;
+      -- The grant id is every issued bearer's `sid`: receivers refuse it from the feed.
+      INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+      VALUES ('workflow_grant', grant_id::text, now() + interval '20 minutes')
+        ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING;
     END IF;
     RETURN;
   END IF;

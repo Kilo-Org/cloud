@@ -8,6 +8,7 @@ import {
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_ENDPOINTS,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  RevocationListWireSchema,
   RuntimeDelegationSlowDownSchema,
   UTS_RUNTIME_DELEGATION_LIMITS,
   UTS_RUNTIME_DELEGATION_PATHS,
@@ -33,7 +34,14 @@ import {
   SidebarGrantRequestSchema,
   WORKSPACE_PARENT_SCOPE,
 } from '@kilocode/worker-utils/workspace-sidebar-grant';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
+import {
+  SignJWT,
+  calculateJwkThumbprint,
+  decodeJwt,
+  exportJWK,
+  generateKeyPair,
+  jwtVerify,
+} from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -54,6 +62,9 @@ import { type ExchangeWindows, newExchangeWindows } from '../../src/exchange/lim
 import { grantsAccess } from '../../src/grants/binding';
 import { paramsOf } from '../../src/oauth/params';
 import { SignableClaimsSchema } from '../../src/keys/claims';
+import { IdentityStore } from '../../src/db/client';
+import { serializeList } from '../../src/revocation/entries';
+import { readFeedEntries } from '../../src/revocation/store';
 import type { SignerAccess } from '../../src/token/mint';
 import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
@@ -333,6 +344,18 @@ it('binds a signed worktree launch to one renewable allocation and refuses revok
   );
   expect((await call(renew)).status).toBe(403);
   expect((await call(issue)).status).toBe(403);
+  // Revoking the grant publishes its id, the issued bearer's `sid`, to the revocation feed, so
+  // every receiver refuses that bearer before it expires.
+  expect((await call({ action: 'revoke', binding })).status).toBe(204);
+  const reader = await db.connect('uts_app_a');
+  try {
+    const feed = await readFeedEntries(new IdentityStore(reader), { kind: 'all' });
+    if (feed.status !== 'read') throw new Error(feed.status);
+    const list = RevocationListWireSchema.parse(JSON.parse(serializeList(feed.entries).text));
+    expect(list.revoked_sids).toContain(payload.sid);
+  } finally {
+    await reader.end();
+  }
 });
 
 it('mints the organization catalog read only for a live organization worktree grant', async () => {
@@ -475,6 +498,18 @@ it('derives and verifies only the exact sidebar operation from a signed live wor
   const { token: proof } = SidebarGrantProofSchema.parse(await derived.json());
   const request = { action: 'verify', parent, operation, proof };
   expect((await call(request)).status).toBe(204);
+  // A proof that lapses while the identity store answers is refused: the first clock read is
+  // the handler's admission time, every later read is past the proof's expiry.
+  const { exp } = UtsAccessTokenClaimsSchema.parse(decodeJwt(proof));
+  const clock = vi
+    .spyOn(Date, 'now')
+    .mockReturnValueOnce((exp - 1) * 1000)
+    .mockReturnValue((exp + 1) * 1000);
+  try {
+    expect((await call(request)).status).toBe(403);
+  } finally {
+    clock.mockRestore();
+  }
   expect((await call({ ...request, operation: { type: 'list' } })).status).toBe(403);
   expect(
     (

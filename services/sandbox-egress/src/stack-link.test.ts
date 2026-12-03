@@ -1,0 +1,481 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { connect as connectTls } from 'node:tls';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AwsStackProxyGrant,
+  AwsStackProxyMessage,
+  AwsStackProxyWorkerMessage,
+} from '@kilocode/worker-utils/aws-stack-proxy';
+import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
+import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
+import { createStackLink, type LinkSocket } from './stack-link.js';
+import { createTransparentTlsServer } from './transparent-tls.js';
+
+const installationId = '00000000-0000-4000-8000-000000000000';
+const nonce = 'n'.repeat(43);
+const grant: AwsStackProxyGrant = {
+  address: '10.0.1.20',
+  instanceId: 'i-0123456789abcdef0',
+  sandboxId: 'sbx_test',
+  allocationId: '11111111-1111-4111-8111-111111111111',
+  allocationRef: 'allocation-1',
+  audit: true,
+  interceptedHosts: ['github.com'],
+};
+const proof = {
+  nonce,
+  date: '20260102T030405Z',
+  sessionToken: 'dG9rZW4=',
+  authorization: 'signed',
+};
+const row = () =>
+  buildEgressAuditRequest({
+    requestId: crypto.randomUUID(),
+    allocationRef: 'allocation-1',
+    timestamp: new Date().toISOString(),
+    method: 'GET',
+    url: new URL('https://example.com/'),
+    decision: 'allowed',
+  });
+
+class FakeSocket implements LinkSocket {
+  sent: AwsStackProxyMessage[] = [];
+  closed?: number;
+  private listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
+  constructor(readonly url: string) {}
+  send(data: string) {
+    if (this.closed !== undefined) throw new Error('closed');
+    this.sent.push(JSON.parse(data));
+  }
+  close(code = 1000) {
+    if (this.closed !== undefined) return;
+    this.closed = code;
+    for (const listener of this.listeners.get('close') ?? []) listener({ data: undefined });
+  }
+  addEventListener(type: string, listener: (event: { data: unknown }) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  receive(message: AwsStackProxyWorkerMessage | string) {
+    const data = typeof message === 'string' ? message : JSON.stringify(message);
+    for (const listener of this.listeners.get('message') ?? []) listener({ data });
+  }
+}
+
+function link(overrides: Partial<Parameters<typeof createStackLink>[0]> = {}) {
+  const sockets: FakeSocket[] = [];
+  const prove = vi.fn(async () => proof);
+  const upstream = vi.fn(async (_request: Request) => new Response('git-response'));
+  const stack = createStackLink({
+    origin: 'https://worker.example/',
+    installationId,
+    prove,
+    upstream,
+    readSecret: async () => {
+      throw new Error('No secret in this test');
+    },
+    connect: url => {
+      const socket = new FakeSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
+    reconnectDelayMs: () => 0,
+    ...overrides,
+  });
+  const controller = new AbortController();
+  const running = stack.run(controller.signal);
+  return {
+    stack,
+    sockets,
+    prove,
+    upstream,
+    async stop() {
+      controller.abort();
+      await running;
+      stack.grants.close();
+    },
+  };
+}
+
+async function handshake(socket: FakeSocket, grants: AwsStackProxyGrant[] = [grant]) {
+  socket.receive({ type: 'challenge', nonce });
+  await vi.waitFor(() =>
+    expect(socket.sent).toContainEqual(expect.objectContaining({ type: 'proof' }))
+  );
+  socket.receive({ type: 'snapshot', grants, freshForMs: 30_000 });
+}
+
+/** Answers each SCM request on the link with the given result. */
+function authorizeScm(
+  socket: FakeSocket,
+  result: Extract<AwsStackProxyWorkerMessage, { type: 'scm_result' }>['result']
+) {
+  const send = socket.send.bind(socket);
+  socket.send = data => {
+    send(data);
+    const message = JSON.parse(data) as AwsStackProxyMessage;
+    if (message.type === 'scm')
+      queueMicrotask(() => socket.receive({ type: 'scm_result', id: message.id, result }));
+    if (message.type === 'audit')
+      queueMicrotask(() =>
+        socket.receive({ type: 'audit_result', id: message.id, accepted: true })
+      );
+  };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe('stack proxy link', () => {
+  it('proves the challenge nonce, then mirrors grants and revokes', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    expect(socket.url).toBe(`wss://worker.example/aws-stack-proxy/${installationId}/link`);
+    await handshake(socket);
+    expect(f.prove).toHaveBeenCalledWith(nonce, expect.anything());
+    expect(socket.sent[0]).toEqual({ type: 'proof', protocolVersion: 1, proof });
+    expect(f.stack.grants.lookup('10.0.1.20')?.sandboxId).toBe('sbx_test');
+    socket.receive({ type: 'grant', grant: { ...grant, address: '10.0.1.21' } });
+    const order: string[] = [];
+    await f.stack.grants.acquire(
+      '10.0.1.20',
+      'example.com',
+      () => order.push('closed'),
+      new AbortController().signal
+    );
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      order.push(JSON.parse(data).type);
+      send(data);
+    };
+    socket.receive({ type: 'revoke', address: '10.0.1.20', allocationId: grant.allocationId });
+    socket.receive({ type: 'revoke', address: '10.0.1.30', allocationId: grant.allocationId });
+    expect(order).toEqual(['closed', 'revoked', 'revoked']);
+    expect(socket.sent.slice(-2)).toEqual([
+      { type: 'revoked', address: '10.0.1.20', allocationId: grant.allocationId },
+      { type: 'revoked', address: '10.0.1.30', allocationId: grant.allocationId },
+    ]);
+    expect(f.stack.grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(f.stack.grants.lookup('10.0.1.21')?.sandboxId).toBe('sbx_test');
+    expect(socket.closed).toBeUndefined();
+    await f.stop();
+  });
+
+  it('closes the link on a message out of order and applies nothing', async () => {
+    const f = link();
+    const [first] = f.sockets;
+    first.receive({ type: 'grant', grant });
+    expect(first.closed).toBe(4400);
+    expect(f.stack.grants.lookup('10.0.1.20')).toBeUndefined();
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    f.sockets[1].receive('{"type":"snapshot"');
+    expect(f.sockets[1].closed).toBe(4400);
+    await f.stop();
+  });
+
+  it('resolves an audit only on the Worker acknowledgement', async () => {
+    const f = link({ maxPendingRequests: 1 });
+    const [socket] = f.sockets;
+    await expect(
+      f.stack.grants.acquire('10.0.1.20', 'example.com', () => {}, new AbortController().signal)
+    ).rejects.toThrow();
+    await handshake(socket);
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'example.com',
+      () => {},
+      new AbortController().signal
+    );
+    const accepted = lease.audit(row(), new AbortController().signal);
+    await expect(lease.audit(row(), new AbortController().signal)).rejects.toThrow();
+    const sent = socket.sent.at(-1);
+    if (sent?.type !== 'audit') throw new Error('Missing audit message');
+    expect(sent).toMatchObject({ sandboxId: 'sbx_test', allocationId: grant.allocationId });
+    socket.receive({ type: 'audit_result', id: sent.id, accepted: true });
+    await accepted;
+
+    const refused = lease.audit(row(), new AbortController().signal);
+    const second = socket.sent.at(-1);
+    if (second?.type !== 'audit') throw new Error('Missing audit message');
+    socket.receive({ type: 'audit_result', id: second.id, accepted: false });
+    await expect(refused).rejects.toThrow();
+
+    const lost = lease.audit(row(), new AbortController().signal);
+    socket.close(1006);
+    await expect(lost).rejects.toThrow();
+    await expect(lease.audit(row(), new AbortController().signal)).rejects.toThrow();
+    lease.release();
+    await f.stop();
+  });
+
+  it('asks the Worker for SCM credentials per request and sends it from the proxy', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [['authorization', 'Basic real']] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const response = await lease.forwardScm(
+      new Request('https://github.com/o/r.git/info/refs?service=git-upload-pack', {
+        headers: {
+          authorization: 'Basic placeholder',
+          'private-token': 'placeholder',
+          'user-agent': 'git/2.47',
+          'x-kilo-egress-sandbox': 'sbx_other',
+        },
+      }),
+      new AbortController().signal
+    );
+    expect(await response.text()).toBe('git-response');
+    const scm = socket.sent.find(message => message.type === 'scm');
+    expect(scm).toMatchObject({
+      sandboxId: 'sbx_test',
+      allocationId: grant.allocationId,
+      method: 'GET',
+      url: 'https://github.com/o/r.git/info/refs?service=git-upload-pack',
+      headers: [
+        ['authorization', 'Basic placeholder'],
+        ['private-token', 'placeholder'],
+      ],
+    });
+    const [request] = f.upstream.mock.calls[0];
+    expect(request.url).toBe('https://github.com/o/r.git/info/refs?service=git-upload-pack');
+    expect(request.headers.get('authorization')).toBe('Basic real');
+    expect(request.headers.get('private-token')).toBeNull();
+    expect(request.headers.get('user-agent')).toBe('git/2.47');
+    expect(request.headers.get('x-kilo-egress-sandbox')).toBeNull();
+    await expect(
+      lease.forwardScm(new Request('https://example.com/'), new AbortController().signal)
+    ).rejects.toThrow();
+    lease.release();
+    await f.stop();
+  });
+
+  it('returns the Worker denial without sending the SCM request upstream', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'deny', status: 403 });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const response = await lease.forwardScm(
+      new Request('https://github.com/o/r.git/info/refs'),
+      new AbortController().signal
+    );
+    expect(response.status).toBe(403);
+    expect(f.upstream).not.toHaveBeenCalled();
+    lease.release();
+    await f.stop();
+  });
+
+  it('denies an SCM request the link cannot carry and keeps the link up', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const response = await lease.forwardScm(
+      new Request('https://github.com/o/r.git/info/refs?' + 'q'.repeat(9_000)),
+      new AbortController().signal
+    );
+    expect(response.status).toBe(400);
+    expect(socket.sent.some(message => message.type === 'scm')).toBe(false);
+    expect(socket.closed).toBeUndefined();
+    expect(f.upstream).not.toHaveBeenCalled();
+    lease.release();
+    await f.stop();
+  });
+
+  it('resolves a secret placeholder to a parameter version in this stack, never a value', async () => {
+    const readSecret = vi.fn(async () => 'invented-secret-value');
+    const f = link({ readSecret });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    const results: Array<Extract<AwsStackProxyWorkerMessage, { type: 'secret_result' }>['result']> =
+      [];
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      send(data);
+      const message = JSON.parse(data) as AwsStackProxyMessage;
+      const result = results.shift();
+      if (message.type === 'secret' && result)
+        queueMicrotask(() => socket.receive({ type: 'secret_result', id: message.id, result }));
+    };
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.example.com',
+      () => {},
+      new AbortController().signal
+    );
+    const alias = `kcp1.sbx_test.secret.${'b'.repeat(64)}`;
+    const request = new Request('https://api.example.com/v1', { method: 'POST' });
+    const resolve = () => lease.resolveSecret(alias, request, new AbortController().signal);
+    const policy = {
+      key: 'API_TOKEN',
+      allowedHosts: ['api.example.com'],
+      locations: ['header' as const],
+    };
+    const ref = (installation: string) => ({
+      installation,
+      parameter: `/kilo/${installation}/secrets/22222222-2222-4222-8222-222222222222`,
+      version: 3,
+    });
+
+    results.push({ kind: 'resolved', secret: { ...policy, aws: ref(installationId) } });
+    expect(await resolve()).toEqual({ type: 'network', ...policy, value: 'invented-secret-value' });
+    expect(readSecret).toHaveBeenCalledWith(ref(installationId), expect.anything());
+    expect(socket.sent.find(message => message.type === 'secret')).toMatchObject({
+      sandboxId: 'sbx_test',
+      allocationId: grant.allocationId,
+      credential: alias,
+      method: 'POST',
+      url: 'https://api.example.com/v1',
+    });
+
+    const other = '33333333-3333-4333-8333-333333333333';
+    results.push({ kind: 'resolved', secret: { ...policy, aws: ref(other) } });
+    await expect(resolve()).rejects.toMatchObject({ retryable: false });
+    expect(readSecret).toHaveBeenCalledTimes(1);
+
+    results.push({ kind: 'unavailable', retryable: true });
+    await expect(resolve()).rejects.toMatchObject({ retryable: true });
+    readSecret.mockRejectedValueOnce(Object.assign(new Error('throttled'), { retryable: true }));
+    results.push({ kind: 'resolved', secret: { ...policy, aws: ref(installationId) } });
+    await expect(resolve()).rejects.toMatchObject({ retryable: true });
+    results.push({ kind: 'unknown' });
+    expect(await resolve()).toBeNull();
+    results.push({ kind: 'denied', key: 'API_TOKEN', reason: 'host_mismatch' });
+    expect(await resolve()).toEqual({
+      type: 'network-denied',
+      key: 'API_TOKEN',
+      reason: 'host_mismatch',
+    });
+    lease.release();
+    await f.stop();
+  });
+
+  it('keeps reconnecting when opening a link throws', async () => {
+    let attempts = 0;
+    const f = link({
+      connect: url => {
+        attempts += 1;
+        if (attempts < 3) throw new Error('connect failed');
+        return new FakeSocket(url);
+      },
+    });
+    await vi.waitFor(() => expect(attempts).toBe(3));
+    await f.stop();
+  });
+
+  it('closes a link that stops renewing and reconnects', async () => {
+    vi.useFakeTimers();
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(socket.sent.at(-1)).toEqual({ type: 'heartbeat' });
+    socket.receive({ type: 'renew', freshForMs: 30_000 });
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(f.stack.grants.lookup('10.0.1.20')).toBeDefined();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(f.stack.grants.lookup('10.0.1.20')).toBeUndefined();
+    expect(socket.closed).toBe(4408);
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    await f.stop();
+  });
+});
+
+describe('stack proxy egress over real sockets', () => {
+  it('selects the grant from a dual-stack listener and closes a live stream on revoke', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ec2-stack-link-'));
+    const certificates = await createHostCertificates(
+      directory,
+      await createProxyAuthority(directory)
+    );
+    const cancelled = Promise.withResolvers<void>();
+    const f = link();
+    f.upstream.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('git-stream-started'));
+          },
+          cancel() {
+            cancelled.resolve();
+          },
+        })
+      )
+    );
+    const local = { ...grant, address: '127.0.0.1' };
+    const [worker] = f.sockets;
+    await handshake(worker, [local]);
+    authorizeScm(worker, { kind: 'forward', headers: [] });
+    const proxy = createTransparentTlsServer({
+      leases: f.stack.grants,
+      resolve: async () => ['127.0.0.1'],
+      certificate: host => certificates.certificate(host),
+    });
+    proxy.server.listen(0, '::');
+    await once(proxy.server, 'listening');
+    const address = proxy.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+    const connect = () =>
+      connectTls({
+        host: '127.0.0.1',
+        port: address.port,
+        servername: 'github.com',
+        ca: certificates.authority,
+      });
+    const active = connect();
+    try {
+      await once(active, 'secureConnect');
+      active.write('GET /o/r.git/info/refs HTTP/1.1\r\nHost: github.com\r\n\r\n');
+      const started = Promise.withResolvers<void>();
+      let received = '';
+      active.on('data', chunk => {
+        received += chunk.toString();
+        if (received.includes('git-stream-started')) started.resolve();
+      });
+      await started.promise;
+      expect(worker.sent.find(message => message.type === 'scm')).toMatchObject({
+        sandboxId: local.sandboxId,
+        allocationId: local.allocationId,
+      });
+
+      const closed = once(active, 'close');
+      worker.receive({
+        type: 'revoke',
+        address: local.address,
+        allocationId: local.allocationId,
+      });
+      await Promise.all([closed, cancelled.promise]);
+      const refused = connect();
+      try {
+        await expect(once(refused, 'secureConnect')).rejects.toThrow();
+      } finally {
+        refused.destroy();
+      }
+      expect(f.upstream).toHaveBeenCalledTimes(1);
+      expect(worker.sent.filter(message => message.type === 'audit')).toHaveLength(1);
+    } finally {
+      active.destroy();
+      proxy.close();
+      await f.stop();
+      await certificates.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

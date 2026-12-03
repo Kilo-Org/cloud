@@ -7,7 +7,7 @@ import type { SnapshotCaptureResult } from '../sandbox-control/snapshots.js';
 import type { BuilderLifecycleState } from './builder-state.js';
 import type { BuilderLaunch } from './builder-provider.js';
 import { awsBuildOwner, type AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
-import { awsEc2BuildIdentity, createAwsEc2BuilderLifecycle } from './aws-ec2-builder.js';
+import { createAwsEc2BuilderLifecycle } from './aws-ec2-builder.js';
 import { awsEc2Ref } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { readAwsBuildState } from './aws-build-state.js';
 import {
@@ -30,6 +30,13 @@ import { buildInputMembers } from './build-input.js';
 import { BuilderStateInvalidError } from './builder-errors.js';
 import type { BuilderProvider } from './builder-provider.js';
 
+/** The build's requested destinations, before the shared builder adds Kilo's own. */
+function buildAllowlist({ input }: AwsPinnedBuild): readonly string[] | undefined {
+  return input.egressPolicy?.egressMode === 'allowlist'
+    ? (input.egressPolicy.egressAllowlist ?? [])
+    : undefined;
+}
+
 /**
  * Egress authority for one build. A retired grant, or a build that left `preparing`, yields no SCM
  * grant or live member, and the identity binding changes on retirement to fence in-flight admissions.
@@ -39,7 +46,8 @@ export function awsBuildEgressContext(
   context: AwsPinnedBuild,
   available: boolean
 ): AwsBuildEgressContext {
-  const { allocation, build, input, state } = context;
+  const { allocation, build, state } = context;
+  const allowlist = buildAllowlist(context);
   const scm = state.scm === 'retired' ? undefined : state.scm;
   const scmActive = available && scm !== undefined;
   const ec2 = state.workspace ?? null;
@@ -55,7 +63,6 @@ export function awsBuildEgressContext(
     available,
     byoc: { ...awsBuildOwner(allocation.owner), credentialId: allocation.target.credentialId },
     ec2,
-    ec2Build: awsEc2BuildIdentity(allocation),
     allocation: { active: available, allocationId: allocation.allocationId, providerRef },
     outboundContainerId: awsBuildOutboundContainerId(allocation),
     grants: scmActive && scm ? [scm] : [],
@@ -68,13 +75,9 @@ export function awsBuildEgressContext(
       state.scm === 'retired' ? 'retired' : 'active',
     ]),
     allowlist:
-      input.egressPolicy?.egressMode === 'allowlist'
-        ? buildNativeEgressAllowlist({
-            env,
-            allowlist: input.egressPolicy.egressAllowlist ?? [],
-            providerRoutingTargets: [],
-          })
-        : undefined,
+      allowlist === undefined
+        ? undefined
+        : buildNativeEgressAllowlist({ env, allowlist, providerRoutingTargets: [] }),
     // Build input stores no audit setting, so build egress is not audited.
     audit: false,
   };
@@ -170,7 +173,12 @@ export function createAwsEnvironmentBuildServices(deps: AwsBuildContextDeps) {
     ) {
       const context = await contexts.active(allocation.buildId);
       contexts.assertAllocation(context, allocation);
-      return ec2.launch(allocation, launch, state, () => contexts.assertActive(context));
+      const allowlist = buildAllowlist(context);
+      // Build input stores no audit setting, so build egress is not audited.
+      return ec2.launch(allocation, launch, state, () => contexts.assertActive(context), {
+        ...(allowlist === undefined ? {} : { allowlist }),
+        audit: false,
+      });
     },
     async stop(allocation: AwsEc2BuilderAllocation, state: BuilderLifecycleState) {
       const context = contexts.pinned(allocation.buildId);
@@ -242,7 +250,6 @@ export function createAwsEnvironmentBuildServices(deps: AwsBuildContextDeps) {
       contexts.assertActive(context);
       if (context.state.scm !== 'retired') throw new AwsBuildInactiveError();
     },
-    policy: (buildId: string, proof: AwsEgressProof) => admission(buildId).policy(proof),
     audit: (buildId: string, proof: AwsEgressProof, value: unknown) =>
       admission(buildId).audit(proof, value),
     admitScm: (buildId: string, proof: AwsEgressProof, request: AwsScmAdmission) =>

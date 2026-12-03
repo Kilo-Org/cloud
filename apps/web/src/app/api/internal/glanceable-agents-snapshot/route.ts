@@ -65,10 +65,9 @@ function logOutcome(outcome: SnapshotOutcome): void {
 /**
  * Internal server-to-server snapshot builder for background glanceable
  * delivery. The notifications worker is the only caller; mobile never calls
- * this route. Requires the internal secret or, under
- * `GLANCEABLE_SNAPSHOT_RECEIVER_AUTH`, the notifications workload's STS token,
- * and — whichever authenticated — when `organizationId` is a string re-checks
- * that `userId` is a member of that organization with the same helper the
+ * this route. Production requires the notifications workload's STS token.
+ * When `organizationId` is a string, the route also re-checks that `userId`
+ * is a member of that organization with the same helper the
  * active-sessions router uses, so a compromised worker cannot read another
  * user's org snapshot.
  */

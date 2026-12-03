@@ -1,6 +1,5 @@
-import type { AwsEgressPolicy } from '@kilocode/worker-utils/aws-egress';
 import { EgressTransportError, isPublicAddress } from './destination.js';
-import { intercepted, permitted } from './policies.js';
+import { intercepted, permitted, type EgressPolicy } from './egress-lease.js';
 import type { PublicResolver } from './https-transport.js';
 
 export type ConnectDecision =
@@ -11,7 +10,7 @@ export type ConnectDecision =
 /** Policy and destination decision. DNS is the only I/O; the caller owns policy refresh and audit. */
 export async function admitConnect(input: {
   hostname: string;
-  policy: AwsEgressPolicy;
+  policy: EgressPolicy;
   resolve: PublicResolver;
   signal: AbortSignal;
 }): Promise<ConnectDecision> {

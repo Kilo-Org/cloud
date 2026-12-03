@@ -11,7 +11,10 @@ function poll(input: { assume?: () => Promise<string>; status?: string; read?: (
     read:
       input.read ??
       (async () => ({ status: input.status ?? 'CREATE_COMPLETE' }) as unknown as AwsStack),
-    complete: async () => configuration as unknown as AwsEc2ByocConfiguration,
+    complete: async () => ({
+      configuration: configuration as unknown as AwsEc2ByocConfiguration,
+      egressIp: '192.0.2.10',
+    }),
   });
 }
 const fail = (code: AwsSetupError['code']) => () => {
@@ -47,6 +50,7 @@ describe('awsEc2SetupValidation', () => {
     await expect(poll({ status: 'CREATE_COMPLETE' })).resolves.toEqual({
       state: 'connected',
       configuration,
+      egressIp: '192.0.2.10',
     });
   });
 

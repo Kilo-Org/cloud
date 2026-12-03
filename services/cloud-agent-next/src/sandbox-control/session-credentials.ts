@@ -1,4 +1,5 @@
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
+import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
 import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
@@ -359,7 +360,7 @@ function refinePersistedSessionCredentialGrant(
   if (
     grant.networkSecrets?.length &&
     (!contained ||
-      grant.provider !== 'cloudflare-containers' ||
+      networkSecretProviderError(grant.provider, grant.networkSecrets) !== null ||
       grant.networkSecrets.some(
         secret => parseControlPlaneCredential(secret.alias)?.sandboxId !== grant.sandboxId
       ) ||
@@ -1380,9 +1381,8 @@ export async function prepareCredentialGrant(
     throw new SessionCredentialUpgradeRequiredError();
   }
   const provider = input.provider;
-  if ((input.networkSecrets?.length ?? 0) > 0 && provider !== 'cloudflare-containers') {
-    throw new Error('Network secrets require a Cloudflare sandbox');
-  }
+  const secretError = networkSecretProviderError(provider, input.networkSecrets);
+  if (secretError) throw new Error(secretError);
   if (!input.containmentEnabled) throw new SessionCredentialUpgradeRequiredError();
   // Upstream requests run in the control plane. The runtime uses the separately
   // validated runtime-proxy facade, including for Vercel.

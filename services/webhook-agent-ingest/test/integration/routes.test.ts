@@ -1,10 +1,13 @@
-import { SELF, env, runInDurableObject } from 'cloudflare:test';
+import { SELF, createExecutionContext, env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { eq } from 'drizzle-orm';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { MAX_PAYLOAD_SIZE } from '../../src/util/constants';
 import { triggerConfig } from '../../src/db/sqlite-schema';
+import webhookWorker from '../../src/index';
+import { serviceClaims, signToken, testSigner } from '../unit/sts-token-fixture';
 
 const STREAM_CHUNK_BYTES = 16 * 1024;
 
@@ -416,34 +419,40 @@ describe('Hono Routes', () => {
       });
 
       const path = `/api/triggers/user/${encodeUserIdForPath(userId)}/${triggerId}/invoke`;
-      // The test Worker sets no ENVIRONMENT; only `development` reads this binding.
-      const originalEnvironment = env.ENVIRONMENT;
-      const originalSecret = env.INTERNAL_API_SECRET;
-      Object.defineProperty(env, 'ENVIRONMENT', { configurable: true, value: 'development' });
-      Object.defineProperty(env, 'INTERNAL_API_SECRET', {
-        configurable: true,
-        value: { get: async () => 'test-internal-secret' },
+      const issuer = STS_ISSUERS.production;
+      const signer = await testSigner();
+      const token = await signToken(
+        signer,
+        serviceClaims({ issuer, workload: 'web', ...STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL })
+      );
+      const receiverEnv = {
+        ...env,
+        STS_ENVIRONMENT: 'production',
+        STS_RESOURCE_ORIGIN: 'https://hooks.kilosessions.ai',
+      } satisfies Env;
+      vi.stubGlobal('fetch', async (input: string) => {
+        expect(input).toBe(`${issuer}/.well-known/jwks.json`);
+        return Response.json(signer.jwks);
       });
+      const invoke = (headers: HeadersInit) =>
+        webhookWorker.fetch(
+          new Request(`http://localhost${path}`, { method: 'POST', headers }),
+          receiverEnv,
+          createExecutionContext()
+        );
       try {
-        const unauthorized = await SELF.fetch(`http://localhost${path}`, { method: 'POST' });
+        const unauthorized = await invoke({ 'X-Internal-API-Key': 'retired-control-fixture' });
         expect(unauthorized.status).toBe(401);
+        expect(unauthorized.headers.get('www-authenticate')).toContain(
+          '/.well-known/oauth-protected-resource'
+        );
 
-        const response = await SELF.fetch(`http://localhost${path}`, {
-          method: 'POST',
-          headers: { 'X-Internal-API-Key': 'test-internal-secret' },
-        });
+        const response = await invoke({ authorization: `Bearer ${token}` });
         expect(response.status).toBe(202);
         const body = await response.json();
         expect(body).toMatchObject({ success: true, data: { requestId: expect.any(String) } });
       } finally {
-        Object.defineProperty(env, 'ENVIRONMENT', {
-          configurable: true,
-          value: originalEnvironment,
-        });
-        Object.defineProperty(env, 'INTERNAL_API_SECRET', {
-          configurable: true,
-          value: originalSecret,
-        });
+        vi.unstubAllGlobals();
       }
       await runInDurableObject(stub, async (_instance, state) => {
         expect(await state.storage.getAlarm()).not.toBeNull();

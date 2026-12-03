@@ -1,0 +1,9 @@
+# Cloud-init is off, so the image keeps one network file that matches any VM's interface.
+network:
+  version: 2
+  ethernets:
+    primary:
+      match:
+        name: 'en*'
+      dhcp4: true
+      dhcp6: false

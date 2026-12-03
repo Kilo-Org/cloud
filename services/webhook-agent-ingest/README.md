@@ -241,7 +241,7 @@ Captured requests go through the following status lifecycle:
 | Secret | Description |
 |---|---|
 | `INTERNAL_API_SECRET` | Internal API key for backend-to-backend authentication, and the key this Worker sends to Cloud Agent Next |
-| `CALLBACK_TOKEN_SECRET` | Retained for rollback of the legacy execution callback receiver; current dispatch and settlement do not read it |
+| `CALLBACK_TOKEN_SECRET` | Retained for rollback of the legacy execution callback receiver; no longer used to issue or verify a callback credential |
 | `NEXTAUTH_SECRET` | Signs the API tokens minted for webhook runs |
 
 ### Secrets source

@@ -407,6 +407,7 @@ it('settles a development target through the caller-bound service, not HTTP', as
   const payload = {
     sessionId: prepared.sessionId,
     cloudAgentSessionId: prepared.sessionId,
+    executionId: 'fixture-execution',
     status: 'failed' as const,
   };
   await countSettlementWrites(request.trigger);

@@ -143,7 +143,16 @@ it.each([
         ],
       };
     });
-    const legacyGet = jest.fn(async () => LEGACY_KEY);
+    const getBundle = jest.fn(async () => ({
+      status: 'ok' as const,
+      workload: 'auto-routing-benchmark',
+      environment: 'production' as const,
+      etag: '"auto-routing-benchmark-proof"',
+      stale: false,
+      fetchedAt: '2026-12-02T00:00:00.000Z',
+      secrets: { BOT_TOKEN_MINT_SECRET: { value: LEGACY_KEY, version: 1 } },
+      missing: [],
+    }));
     const fetchRoute: typeof fetch = async (input, init) => {
       expect(String(input)).toBe('https://app.kilo.ai/api/internal/bot-token');
       return POST(
@@ -156,11 +165,10 @@ it.each([
     const env = {
       KILO_CLI_API_URL: 'http://127.0.0.1:9',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
-      BOT_TOKEN_MINT_SECRET: { get: legacyGet },
-      STS: { mintTokens },
+      STS: { mintTokens, getBundle },
     };
     const legacy = await fetchBenchmarkUserToken(env, userId, organizationId, audience, fetchRoute);
-    expect(legacyGet).toHaveBeenCalledTimes(1);
+    expect(getBundle).toHaveBeenCalledTimes(1);
     expect(mintTokens).not.toHaveBeenCalled();
     const previous = globalThis.__kilocodeServerSecretRead;
     const read = jest.fn(async (_name: string, fallback: string) => fallback);
@@ -174,7 +182,7 @@ it.each([
         fetchRoute
       );
       expect(mintTokens).toHaveBeenCalledTimes(1);
-      expect(legacyGet).toHaveBeenCalledTimes(1);
+      expect(getBundle).toHaveBeenCalledTimes(1);
       expect(read.mock.calls.map(([name]) => name)).not.toContain('BOT_TOKEN_MINT_SECRET');
       expect(token === sts).toBe(false);
       for (const issued of [legacy, token]) {

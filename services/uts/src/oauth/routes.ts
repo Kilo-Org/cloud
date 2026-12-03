@@ -79,7 +79,10 @@ import {
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { type SignerAccess, signerAccess } from '../token/mint';
-import { securityPrincipalResolver, workGrantLinkValidator } from '../workflow-grants/security-principal';
+import {
+  securityPrincipalResolver,
+  workGrantLinkValidator,
+} from '../workflow-grants/security-principal';
 import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
@@ -312,16 +315,19 @@ export function oauthService(
                 if (env.UTS_WORK_SOURCES !== 'on') return undefined;
                 return {
                   store: workSources(binding.connectionString, ctx),
+                  securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };
               },
-              get runtime() {
-                return {
-                  store: runtimeDelegations(binding.connectionString, ctx),
-                  pepper: (id: string) => delegationPepper(secrets, id),
-                };
-              },
+              ...(env.UTS_RUNTIME_DELEGATION_MODE === 'on'
+                ? {
+                    runtime: {
+                      store: runtimeDelegations(binding.connectionString, ctx),
+                      pepper: (id: string) => delegationPepper(secrets, id),
+                    },
+                  }
+                : {}),
             },
       homeWidget: homeWidgetService(env),
       ci: ciExchange(env, config, scopes, binding.connectionString, ctx),

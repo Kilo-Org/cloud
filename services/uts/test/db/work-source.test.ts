@@ -2,6 +2,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { TestDatabase, insertAccount, insertBrowserSession, sqlStateOf } from './harness';
+import {
+  UTS_ENDPOINTS,
+  UTS_WORK_GRANT_REVOKE_PATH,
+  UTS_WORK_GRANT_REVOKE_SCOPE,
+} from '@kilocode/uts-contracts';
+import { handleWorkSourceRevoke } from '../../src/workflow-grants/work-source';
+import { workSources } from '../../src/workflow-grants/work-source-store';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -75,7 +82,12 @@ async function enrolled(hash: Buffer, source = review) {
   return row.grant_id;
 }
 
-async function exchange(grant: string, source = review, subject: string | null = null, validated = false) {
+async function exchange(
+  grant: string,
+  source = review,
+  subject: string | null = null,
+  validated = false
+) {
   const { rows } = await app.query(
     'SELECT * FROM uts.exchange_work_source($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
     [
@@ -110,7 +122,7 @@ it('enrolls only with live browser authority and single-use client assertion', a
   expect(await enroll(hash)).toEqual({ outcome: 'invalid_session', grant_id: null });
 });
 
-it('binds exchange to the exact source and prevents unbound mint and direct table writes', async () => {
+it('refuses exchange of parentless review sources and disallows direct table writes', async () => {
   const account = await insertAccount(owner);
   const { hash } = await browserAuthority(account);
   const grant = await enrolled(hash);
@@ -141,11 +153,7 @@ it('binds exchange to the exact source and prevents unbound mint and direct tabl
   ]) {
     expect(await sqlStateOf(() => app.query(statement, [grant]))).toBe('42501');
   }
-  expect(await exchange(grant)).toMatchObject({
-    outcome: 'issued',
-    subject_id: account,
-    org_id: null,
-  });
+  expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
 });
 
 it('derives the Webhook bot at the issuer from the enrolled organization', async () => {
@@ -209,8 +217,22 @@ it('requires Web resolution of a Security organization principal and rechecks me
     org,
   };
   await membership(authorizer, org, 'owner');
-  const grant = await enrolled(hash, source);
+  const root = await enrolled(hash, {
+    ...source,
+    kind: 'root',
+    target: `security-config:${randomUUID()}`,
+  });
+  const { rows } = await app.query<{ grant_id: string }>(
+    `SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id`,
+    [environment, root, source.actor, source.purpose, source.scope, source.kind, source.target]
+  );
+  const grant = rows[0]?.grant_id;
+  if (!grant) throw new Error('Missing derived grant');
   expect(await exchange(grant, source)).toMatchObject({
+    outcome: 'validate_link',
+    parent_grant_id: root,
+  });
+  expect(await exchange(grant, source, null, true)).toMatchObject({
     outcome: 'resolve_principal',
     token_id: null,
     subject_id: null,
@@ -218,12 +240,12 @@ it('requires Web resolution of a Security organization principal and rechecks me
   });
   const resolved = await insertAccount(owner);
   await membership(resolved, randomUUID(), 'owner');
-  expect(await exchange(grant, source, resolved)).toMatchObject({
+  expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
     token_id: null,
   });
   await membership(resolved, org, 'admin');
-  expect(await exchange(grant, source, resolved)).toMatchObject({
+  expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
     token_id: null,
   });
@@ -231,7 +253,7 @@ it('requires Web resolution of a Security organization principal and rechecks me
     "UPDATE uts.org_memberships SET role = 'member' WHERE org_id = $1 AND account_id = $2",
     [org, resolved]
   );
-  expect(await exchange(grant, source, resolved)).toMatchObject({
+  expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'issued',
     subject_id: resolved,
     org_id: org,
@@ -240,7 +262,7 @@ it('requires Web resolution of a Security organization principal and rechecks me
     "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1 AND account_id = $2",
     [org, resolved]
   );
-  expect(await exchange(grant, source, resolved)).toMatchObject({
+  expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
     token_id: null,
   });
@@ -263,7 +285,6 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
     outcome: 'not_found',
     feed_entries: [],
   });
-  expect(await exchange(grant)).toMatchObject({ outcome: 'issued' });
   const first = await revoke(review.actor, review.target);
   expect(first).toMatchObject({
     outcome: 'revoked',
@@ -275,7 +296,11 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
 
 it('derives an exact idempotent child from an active root, never from another child', async () => {
   const { hash } = await browserAuthority(await insertAccount(owner));
-  const installation = { ...review, kind: 'root', target: `review-installation:${randomUUID()}:123` };
+  const installation = {
+    ...review,
+    kind: 'root',
+    target: `review-installation:${randomUUID()}`,
+  };
   const run = { ...review, target: `review-attempt:${randomUUID()}` };
   const root = await enrolled(hash, installation);
   async function derive(grant: string, source = run, env = environment) {
@@ -287,30 +312,194 @@ it('derives an exact idempotent child from an active root, never from another ch
   }
 
   expect(await derive(root, { ...run, actor: 'web' })).toBeNull();
-  expect(await derive(root, { ...run, scope: 'cloud-agent-next:review-session.resume' })).toBeNull();
+  expect(
+    await derive(root, { ...run, scope: 'cloud-agent-next:review-session.resume' })
+  ).toBeNull();
   expect(await derive(root, run, 'production')).toBeNull();
   expect(await exchange(root, installation)).toMatchObject({ outcome: 'invalid_grant' });
   const child = await derive(root);
   if (!child) throw new Error('Expected a derived grant');
   expect(await derive(root)).toBe(child);
   expect(await derive(child)).toBeNull();
-  expect(await exchange(child, run)).toMatchObject({ outcome: 'validate_link', parent_grant_id: root });
-  expect(await exchange(child, run, null, true)).toMatchObject({ outcome: 'issued', parent_grant_id: root });
-  expect(await exchange(child, { ...run, target: `review-attempt:${randomUUID()}` }, null, true))
-    .toMatchObject({ outcome: 'invalid_grant' });
+  expect(await exchange(child, run)).toMatchObject({
+    outcome: 'validate_link',
+    parent_grant_id: root,
+  });
+  expect(await exchange(child, run, null, true)).toMatchObject({
+    outcome: 'issued',
+    parent_grant_id: root,
+  });
+  expect(
+    await exchange(child, { ...run, target: `review-attempt:${randomUUID()}` }, null, true)
+  ).toMatchObject({ outcome: 'invalid_grant' });
 
   const revokedChild = await app.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
-    environment, review.actor, child, run.target,
+    environment,
+    review.actor,
+    child,
+    run.target,
   ]);
-  expect(revokedChild.rows[0]).toMatchObject({ feed_entries: [{ kind: 'workflow_grant', id: child }] });
+  expect(revokedChild.rows[0]).toMatchObject({
+    feed_entries: [{ kind: 'workflow_grant', id: child }],
+  });
   expect(await derive(root)).toBeNull();
   const newerRun = { ...run, target: `review-attempt:${randomUUID()}` };
   const otherChild = await derive(root, newerRun);
   if (!otherChild) throw new Error('Expected an independent derived grant');
-  const revokedRoot = await app.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
-    environment, review.actor, root, installation.target,
-  ]);
-  expect(revokedRoot.rows[0]).toMatchObject({ feed_entries: [{ kind: 'workflow_grant', id: root }] });
+  const entries: string[] = [];
+  const revoke = (
+    payload: { grant_id: string; target: string },
+    credential = UTS_WORK_GRANT_REVOKE_SCOPE,
+    mode: 'valid' | 'not_found' | 'unavailable' = 'valid'
+  ) =>
+    handleWorkSourceRevoke(
+      new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+        method: 'POST',
+        headers: { authorization: credential },
+        body: JSON.stringify(payload),
+      }),
+      {
+        config: {
+          environment,
+          endpoints: UTS_ENDPOINTS.development,
+          jurisdiction: 'none',
+          relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
+          extensionReleaseClient: false,
+          managerBaseUrl: null,
+          loginRotation: { status: 'off' },
+        },
+        callers: async (header, scope) =>
+          header === scope && scope === UTS_WORK_GRANT_REVOKE_SCOPE
+            ? { status: 'verified', workload: 'web' }
+            : { status: 'insufficient_scope' },
+        store: workSources(db.url('uts_app_a'), { waitUntil: () => undefined }),
+        validateWebRevocation: async input =>
+          input.grant_id === root && input.target === installation.target ? mode : 'not_found',
+        publish: async results => {
+          entries.push(...results.map(entry => entry.id));
+          return 'published';
+        },
+      }
+    );
+  const payload = { grant_id: root, target: installation.target };
+  expect((await revoke({ grant_id: otherChild, target: newerRun.target })).status).toBe(404);
+  expect((await revoke({ ...payload, target: `review-installation:${randomUUID()}` })).status).toBe(
+    404
+  );
+  expect((await revoke(payload, 'uts:work-grant.derive')).status).toBe(403);
+  expect((await revoke(payload, UTS_WORK_GRANT_REVOKE_SCOPE, 'not_found')).status).toBe(404);
+  expect((await revoke(payload, UTS_WORK_GRANT_REVOKE_SCOPE, 'unavailable')).status).toBe(503);
+  expect(entries).toEqual([]);
+  expect(await derive(root, newerRun)).toBe(otherChild);
+  expect((await revoke(payload)).status).toBe(204);
+  expect((await revoke(payload)).status).toBe(204);
+  expect(entries).toEqual([root, root]);
   expect(await derive(root, newerRun)).toBeNull();
-  expect(await exchange(otherChild, newerRun, null, true)).toMatchObject({ outcome: 'invalid_grant' });
+  expect(await exchange(otherChild, newerRun, null, true)).toMatchObject({
+    outcome: 'invalid_grant',
+  });
+});
+
+it('binds bot exchange and revocation to each consenting member and the exact installation', async () => {
+  const ownerId = await insertAccount(owner);
+  const memberId = await insertAccount(owner);
+  const organizationId = randomUUID();
+  await membership(ownerId, organizationId, 'owner');
+  await membership(memberId, organizationId, 'member');
+  const installation = {
+    actor: 'web',
+    kind: 'installation',
+    audience: 'kilo-api',
+    purpose: 'slack-bot',
+    scope: 'kilo-gateway:slack.inference',
+    target: `installation:${randomUUID()}`,
+    principal: 'session',
+    org: organizationId,
+  };
+  const ownerGrant = await enrolled((await browserAuthority(ownerId)).hash, installation);
+  const memberGrant = await enrolled((await browserAuthority(memberId)).hash, installation);
+  expect(await exchange(ownerGrant, installation)).toMatchObject({
+    outcome: 'issued',
+    subject_id: ownerId,
+    org_id: organizationId,
+  });
+  expect(await exchange(memberGrant, installation)).toMatchObject({
+    outcome: 'issued',
+    subject_id: memberId,
+    org_id: organizationId,
+  });
+  const wrong = { ...installation, target: `installation:${randomUUID()}` };
+  expect(await exchange(ownerGrant, wrong)).toMatchObject({ outcome: 'invalid_grant' });
+  const revoke = (client: pg.Client, target: string) =>
+    client.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
+      environment,
+      'web',
+      ownerGrant,
+      target,
+    ]);
+  expect((await revoke(app, wrong.target)).rows).toMatchObject([{ outcome: 'not_found' }]);
+  const concurrent = await db.connect('uts_app_a');
+  for (const result of await Promise.all([
+    revoke(app, installation.target),
+    revoke(concurrent, installation.target),
+  ])) {
+    expect(result.rows).toMatchObject([
+      { outcome: 'revoked', feed_entries: [{ kind: 'workflow_grant', id: ownerGrant }] },
+    ]);
+  }
+  expect(await exchange(ownerGrant, installation)).toMatchObject({ outcome: 'invalid_grant' });
+  expect(await exchange(memberGrant, installation)).toMatchObject({
+    outcome: 'issued',
+    subject_id: memberId,
+  });
+});
+
+it('publishes a Web bot retirement only when its pending installation link is verified', async () => {
+  const account = await insertAccount(owner);
+  const installation = {
+    ...review,
+    actor: 'web',
+    audience: 'kilo-api',
+    purpose: 'slack-bot',
+    scope: 'kilo-gateway:slack.inference',
+    target: `installation:${randomUUID()}`,
+  };
+  const id = await enrolled((await browserAuthority(account)).hash, installation);
+  const published: string[] = [];
+  const revoke = (pending: boolean) =>
+    handleWorkSourceRevoke(
+      new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify({ grant_id: id, target: installation.target }),
+      }),
+      {
+        config: {
+          environment,
+          endpoints: UTS_ENDPOINTS.development,
+          jurisdiction: 'none',
+          relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
+          extensionReleaseClient: false,
+          managerBaseUrl: null,
+          loginRotation: { status: 'off' },
+        },
+        callers: async () => ({ status: 'verified', workload: 'web' }),
+        store: workSources(db.url('uts_app_a'), { waitUntil: () => undefined }),
+        validateWebRevocation: async input =>
+          pending && input.grant_id === id && input.target === installation.target
+            ? 'valid'
+            : 'not_found',
+        publish: async entries => {
+          published.push(...entries.map(entry => entry.id));
+          return 'published';
+        },
+      }
+    );
+
+  expect((await revoke(false)).status).toBe(404);
+  expect(published).toEqual([]);
+  expect(await exchange(id, installation)).toMatchObject({ outcome: 'issued' });
+  expect((await revoke(true)).status).toBe(204);
+  expect((await revoke(true)).status).toBe(204);
+  expect(published).toEqual([id, id]);
+  expect(await exchange(id, installation)).toMatchObject({ outcome: 'invalid_grant' });
 });

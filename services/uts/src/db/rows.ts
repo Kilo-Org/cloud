@@ -1,5 +1,9 @@
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import { UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import {
+  SESSION_INGEST_RUNTIME_PARENT_KINDS,
+  SessionIngestRootSessionIdSchema,
+  UtsEnvironmentSchema,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import * as enums from './enums';
 
@@ -219,6 +223,8 @@ export const RefreshGrantRowSchema = z.strictObject({
   parent_grant_id: uuid.nullable(),
   /** The environment a widget grant's audit rows name (migration 0024); null for any other grant. */
   audit_environment: z.enum(['development', 'staging', 'production']).nullable(),
+  /** The widget grant's issuer revision, allocated at insert (migration 0041). */
+  widget_revision: z.bigint().nullable(),
 });
 
 export const ThirdPartyClientRowSchema = z.strictObject({
@@ -363,10 +369,11 @@ export const TicketRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.CODE_STATUSES),
   consumed_at: timestamp.nullable(),
-  grant_id: uuid,
+  grant_id: uuid.nullable(),
   client_id: z.string(),
   org_id: uuid.nullable(),
   denied_audited_at: timestamp.nullable(),
+  web_session_id: uuid.nullable(),
 });
 
 export const WebauthnChallengeRowSchema = z.strictObject({
@@ -418,6 +425,9 @@ const GuidedProviderAttemptRowSchema = z.strictObject({
   completion_hash: sha256.nullable(),
   claimed_at: timestamp.nullable(),
   flow_id: uuid.nullable(),
+  import_account_id: z.string().nullable(),
+  import_web_flow_id: uuid.nullable(),
+  import_legacy_provider_subject: z.string().nullable(),
 });
 
 const GuidedSigninContinuationRowSchema = z.strictObject({
@@ -526,6 +536,20 @@ export const SandboxGrantRowSchema = z.strictObject({
   created_at: timestamp,
   expires_at: timestamp,
   status: z.enum(enums.SANDBOX_GRANT_STATUSES),
+  ended_at: timestamp.nullable(),
+  authorization_id: z.string(),
+  allocation_id: z.string(),
+});
+
+export const SessionIngestRuntimeParentRowSchema = z.strictObject({
+  id: uuid,
+  kind: z.enum(SESSION_INGEST_RUNTIME_PARENT_KINDS),
+  environment: UtsEnvironmentSchema,
+  account_id: z.string(),
+  org_id: uuid.nullable(),
+  root_session_id: SessionIngestRootSessionIdSchema,
+  created_at: timestamp,
+  expires_at: timestamp,
   ended_at: timestamp.nullable(),
 });
 
@@ -732,6 +756,23 @@ export const IDENTITY_STORE_TABLES = {
     generation: z.number().int().positive(),
   }),
   runtime_delegation_revoked_keys: z.strictObject({ kid: z.string() }),
+  bot_runtime_delegations: z.strictObject({
+    id: uuid,
+    environment: z.enum(['production', 'development']),
+    work_grant_id: uuid,
+    launch_scope: z.string(),
+    launch_issued_at: timestamp,
+    launch_kid: z.string(),
+    deadline: timestamp,
+    pepper_generation: z.number().int().positive(),
+    pepper_tag: sha256,
+    revoked_at: timestamp.nullable(),
+  }),
+  bot_runtime_stops: z.strictObject({
+    environment: z.enum(['production', 'development']),
+    id: uuid,
+    expires_at: timestamp,
+  }),
   runtime_delegations: z.strictObject({
     id: uuid,
     actor: z.literal('cloud-agent-next'),
@@ -759,6 +800,12 @@ export const IDENTITY_STORE_TABLES = {
   email_codes: EmailCodeRowSchema,
   email_code_limits: EmailCodeLimitRowSchema,
   tickets: TicketRowSchema,
+  preview_sessions: z.strictObject({
+    ticket_hash: sha256,
+    credential_hash: sha256,
+    binding: jsonObject,
+    expires_at: timestamp,
+  }),
   webauthn_challenges: WebauthnChallengeRowSchema,
   sign_in_flows: SignInFlowRowSchema,
   guided_provider_attempts: GuidedProviderAttemptRowSchema,
@@ -771,6 +818,19 @@ export const IDENTITY_STORE_TABLES = {
   org_bot_keys: OrgBotKeyRowSchema,
   ci_trust_policies: CiTrustPolicyRowSchema,
   sandbox_grants: SandboxGrantRowSchema,
+  retired_sandbox_sessions: z.strictObject({
+    sandbox_session_id: z.string(),
+    authorization_id: z.string(),
+    allocation_id: z.string(),
+    retired_at: timestamp,
+  }),
+  runtime_handles: z.strictObject({
+    sandbox_grant_id: uuid,
+    credential_hash: sha256,
+    binding: jsonObject,
+    expires_at: timestamp,
+  }),
+  session_ingest_runtime_parents: SessionIngestRuntimeParentRowSchema,
   workflow_grants: WorkflowGrantRowSchema,
   work_sources: z.strictObject({
     grant_id: uuid,

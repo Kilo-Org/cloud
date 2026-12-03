@@ -1,3 +1,4 @@
+/** Names the Web production target enrolls; every other target keeps its environment values. */
 export const WEB_PRODUCTION_SECRET_NAMES = [
   'AI_ATTRIBUTION_ADMIN_SECRET',
   'AI_GATEWAY_PROVIDER_API_KEY',
@@ -40,6 +41,8 @@ export const WEB_PRODUCTION_SECRET_NAMES = [
   'GITHUB_LITE_APP_PRIVATE_KEY',
   'GITHUB_LITE_APP_WEBHOOK_SECRET',
   'GITLAB_CLIENT_SECRET',
+  'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
+  'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
   'GOOGLE_CLIENT_SECRET',
   'GOOGLE_WEB_RISK_API_KEY',
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
@@ -95,10 +98,3 @@ export const WEB_PRODUCTION_SECRET_NAMES = [
   'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
   'WORKOS_API_KEY',
 ] as const;
-
-/**
- * Runtime names the Web app selects only in the staging custom environment
- * (`VERCEL_ENV=preview`, `VERCEL_TARGET_ENV=staging`), which reads staging STS. Production
- * selects the same names from `WEB_PRODUCTION_SECRET_NAMES`; every other target selects neither.
- */
-export const WEB_CUSTOM_STAGING_SECRET_NAMES = ['UTS_BROWSER_COHORT_KEY'] as const;

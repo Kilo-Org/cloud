@@ -59,6 +59,9 @@ export async function verifyGatewayUtsBearer(
     authorization,
     state,
     { waitUntil },
-    chat && { ...chat, payer: process.env.KILO_GATEWAY_CI_INFERENCE }
+    chat && {
+      ...chat,
+      payer: chat.allowCi ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
+    }
   );
 }

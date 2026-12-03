@@ -8,7 +8,10 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
   UtsPublicJwkSchema,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { createExecutionContext } from 'cloudflare:test';
+import { createVerifier } from '@kilocode/verify';
 import {
   SignJWT,
   calculateJwkThumbprint,
@@ -17,7 +20,7 @@ import {
   generateKeyPair,
   jwtVerify,
 } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AccessTokenKeys } from '../../src/account/bearer';
 import {
   type ExchangeService,
@@ -29,7 +32,7 @@ import type { DelegatedExchangeInput } from '../../src/grants/store';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import type { SignerAccess } from '../../src/token/mint';
 import { errorOf, fakeGrants, formRequest, oauthDeps, storeFailure } from './oauth-support';
-import { keySet } from './support';
+import { keySet, utsFeed } from './support';
 import { config } from './test-env';
 
 /**
@@ -138,20 +141,22 @@ async function call(
 describe('work source exchange', () => {
   const scope = 'cloud-agent-next:security-analysis.control';
   const actor = 'security-auto-analysis';
-  const grant = crypto.randomUUID();
-  const target = `finding:${crypto.randomUUID()}`;
+  const grant = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const finding = `finding:${crypto.randomUUID()}`;
+  const target = `${finding}:${'a'.repeat(64)}`;
   const parent = crypto.randomUUID();
   const root = `security-config:${crypto.randomUUID()}`;
   const org = crypto.randomUUID();
   const resolved = 'exchange/resolved-owner';
 
-  function workExchange(): ExchangeService {
+  function workExchange(securityEnabled: boolean): ExchangeService {
     return exchangeService({
       callers: async () => ({
         status: 'verified',
         caller: { workload: actor, scope: 'uts:token-exchange' },
       }),
       work: {
+        securityEnabled,
         store: {
           create: async () => ({ outcome: 'invalid_session' }),
           findRoot: async () => null,
@@ -175,18 +180,26 @@ describe('work source exchange', () => {
           revoke: async () => ({ outcome: 'not_found', feed_entries: [] }),
         },
         validateLink: async input =>
-          input.org === org && input.target === target && input.root === root && input.grant_id === parent && input.scope === scope
+          input.org === org &&
+          input.target === target &&
+          input.root === root &&
+          input.grant_id === parent &&
+          input.scope === scope
             ? 'valid'
             : 'not_found',
         resolvePrincipal: async input =>
-          input.org === org && input.target === target && input.grant_id === grant
+          input.org === org && input.target === finding && input.grant_id === grant
             ? { status: 'resolved', subject: resolved }
             : { status: 'not_found' },
       },
     });
   }
 
-  async function exchangeBound(subject: string, fields: Record<string, string> = {}) {
+  async function exchangeBound(
+    subject: string,
+    fields: Record<string, string> = {},
+    securityEnabled = true
+  ) {
     return call(
       await exchangeRequest(subject, {
         resource: 'http://localhost:8794',
@@ -196,12 +209,16 @@ describe('work source exchange', () => {
         ...fields,
       }),
       issuedStore(),
-      workExchange()
+      workExchange(securityEnabled)
     );
   }
 
+  it('refuses a valid Security Analysis exchange when that issuer is disabled', async () => {
+    expect(await errorOf(await exchangeBound(grant, {}, false))).toBe('invalid_grant');
+  });
+
   it('binds the selected principal, actor and grant target, and refuses exchanging the issued JWT', async () => {
-    const response = await exchangeBound(grant);
+    const response = await exchangeBound(grant.toUpperCase());
     expect(response.status).toBe(200);
     const body = TokenExchangeResponseSchema.parse(await response.json());
     const { payload } = await jwtVerify(body.access_token, createLocalJWKSet(await keySet()), {
@@ -226,8 +243,46 @@ describe('work source exchange', () => {
     ).toBe(400);
   });
 
+  it('rejects a child exchanged with a mixed-case grant ID after child-only revocation', async () => {
+    const response = await exchangeBound(grant.toUpperCase());
+    const { access_token } = TokenExchangeResponseSchema.parse(await response.json());
+    const feed = await utsFeed();
+    const keys = [...(await keySet()).keys, feed.key];
+    const verifier = createVerifier({
+      audience: 'cloud-agent-next',
+      environment: 'development',
+      resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
+      uts: {
+        issuer: config.endpoints.issuer,
+        jwks: async () => ({ body: { keys }, age: 0, oldestAge: 0 }),
+        scopeRegistry: (_audience, scope) => utsScopeEntry(scope),
+        revocation: feed.source,
+      },
+    });
+    const ctx = createExecutionContext();
+    const verify = () => verifier.verify(`Bearer ${access_token}`, { issuer: 'uts', scope }, ctx);
+    expect(await verify()).toMatchObject({ ok: true });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 31_000);
+      const now = Date.now();
+      feed.entries = [
+        {
+          kind: 'workflow_grant',
+          id: grant,
+          revokedBefore: null,
+          revokedAt: now,
+          expiresAt: now + 1_200_000,
+        },
+      ];
+      expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses a changed target and a destination for another actor', async () => {
-    const otherTarget = await exchangeBound(grant, { target: `finding:${crypto.randomUUID()}` });
+    const otherTarget = await exchangeBound(grant, { target: `${finding}:${'b'.repeat(64)}` });
     expect(await errorOf(otherTarget)).toBe('invalid_grant');
     const otherActor = await exchangeBound(grant, {
       scope: 'cloud-agent-next:webhook.org-bot.execute',

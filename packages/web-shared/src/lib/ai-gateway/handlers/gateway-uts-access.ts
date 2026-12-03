@@ -7,6 +7,7 @@ import {
   UTS_RUNTIME_DELEGATION_ACTOR,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
 import { z } from 'zod';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
@@ -195,6 +196,18 @@ export async function verifyGatewayUtsAccess(
     claims.req !== undefined ||
     'bot_user' in claims
   ) {
+    if (ci && isBenchmarkBotGrant(claims)) {
+      const requested = ci.requestedOrganizationId;
+      if (requested !== null && canonicalUuid(requested) !== claims.org) {
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'benchmark_org',
+        } as const;
+      }
+      return { kind: 'uts-benchmark', subject, organizationId: claims.org } as const;
+    }
     return insufficientScope('non_user_grant');
   }
   if (actor === null && isGatewayCiClientId(clientId)) {

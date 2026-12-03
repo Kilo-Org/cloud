@@ -12,7 +12,7 @@ const ESCAPED_SINGLE_QUOTE = String.raw`'\''`;
 /** @type {Record<string, number>} */
 const DEFAULT_PORTS = {
   'cloud-agent-next': 8794,
-  'cloudflare-session-ingest': 8800,
+  'cloudflare-session-ingest': 8821,
   nextjs: 3000,
 };
 

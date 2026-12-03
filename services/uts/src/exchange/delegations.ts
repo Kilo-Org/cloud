@@ -11,14 +11,18 @@ const CreatedSchema = z.discriminatedUnion('outcome', [
     token_id: z.null(),
   }),
 ]);
-const RenewedSchema = z.object({
-  token_id: z.uuid(),
-  account_id: z.string(),
-  client_id: z.string(),
-  grant_id: z.uuid(),
-  org_id: z.uuid().nullable(),
-  lifetime_seconds: z.number().int().positive(),
-});
+const RenewedSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('issued'),
+    token_id: z.uuid(),
+    account_id: z.string(),
+    client_id: z.string(),
+    grant_id: z.uuid(),
+    org_id: z.uuid().nullable(),
+    lifetime_seconds: z.number().int().positive(),
+  }),
+  z.object({ outcome: z.literal('pepper_unavailable') }),
+]);
 
 export type PepperProof = { generation: number; tag: Uint8Array };
 const PepperSchema = /^([1-9][0-9]{0,9}):([^\s]{32,})$/;
@@ -26,7 +30,13 @@ const PepperSchema = /^([1-9][0-9]{0,9}):([^\s]{32,})$/;
 type Delegation = { environment: UtsEnvironment; actor: string; id: string };
 export type RuntimeDelegations = {
   create(
-    input: DelegatedExchangeInput & { id: string; deadline: Date; pepper: PepperProof }
+    input: DelegatedExchangeInput & {
+      id: string;
+      deadline: Date;
+      pepper: PepperProof;
+      /** The `exp` the first token will carry; refused if past the stored deadline. */
+      tokenExpiresAt: Date;
+    }
   ): Promise<DelegatedExchangeResult | { outcome: 'pepper_unavailable' }>;
   renew(
     input: Delegation & { pepper: PepperProof; issuedAt: Date; maxLifetimeSeconds: number }
@@ -44,7 +54,7 @@ export function runtimeDelegations(
         store.maybeOne(
           {
             text: `SELECT * FROM uts.create_runtime_delegation(
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
             values: [
               input.environment,
               input.accountId,
@@ -62,6 +72,7 @@ export function runtimeDelegations(
               input.deadline,
               input.pepper.generation,
               input.pepper.tag,
+              input.tokenExpiresAt,
             ],
           },
           CreatedSchema

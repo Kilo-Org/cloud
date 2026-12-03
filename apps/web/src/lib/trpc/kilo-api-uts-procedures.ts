@@ -1,4 +1,5 @@
 import type { TRPCError } from '@trpc/server';
+import { KILO_CLI_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import {
   AuthContextError,
@@ -22,8 +23,54 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
   'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
   'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
+  'user.lookupDeliveryRegistrations': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.getMyPushTokens': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
+  'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+  'modelPreferences.get': KILO_API_UTS_SCOPES.modelPreferencesRead,
+  'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.clearLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.addFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.removeFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.setFavorites': KILO_API_UTS_SCOPES.modelPreferencesWrite,
 };
+
+/**
+ * The scopes whose tRPC receiver also admits only the registry's clients. The Chat procedures are
+ * the extension's own; every other listed procedure keeps its historical client behavior, and the
+ * shared verifier never enforces a registry client list.
+ */
+const KILO_API_UTS_CLIENT_ENFORCED_SCOPES: ReadonlySet<KiloApiUtsScope> = new Set([
+  KILO_API_UTS_SCOPES.modelPreferencesRead,
+  KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  KILO_API_UTS_SCOPES.deliveryManage,
+]);
+
+export function hostedRepositoryUtsPolicy(
+  method: string,
+  info: ControlPlaneRequestInfo
+): KiloApiUtsPolicy | undefined {
+  const call = info.calls?.[0];
+  if (
+    method === 'GET' &&
+    info.type === 'query' &&
+    info.calls?.length === 1 &&
+    (call?.path === 'cloudAgentNext.listGitHubRepositories' ||
+      call?.path === 'organizations.cloudAgentNext.listGitHubRepositories') &&
+    info.url?.pathname === `/api/trpc/${call.path}` &&
+    !info.url.searchParams.has('batch')
+  ) {
+    return {
+      scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      requiresSession: true,
+      allowedClients: [KILO_CLI_CLIENT_ID],
+    };
+  }
+  return undefined;
+}
 
 /**
  * The UTS policy of one `/api/trpc` request, from its parsed procedure paths. A request with no
@@ -47,7 +94,15 @@ export function kiloApiUtsProcedurePolicy(
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
     scope = next;
   }
-  return scope === undefined ? undefined : { scope };
+  if (scope === undefined) return undefined;
+  const allowedClients = KILO_API_UTS_CLIENT_ENFORCED_SCOPES.has(scope)
+    ? utsScopeEntry(scope)?.allowedClients
+    : undefined;
+  return {
+    scope,
+    ...(allowedClients !== undefined && { allowedClients }),
+    ...(scope === KILO_API_UTS_SCOPES.deliveryManage && { requiresSession: true }),
+  };
 }
 
 /**

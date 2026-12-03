@@ -4004,6 +4004,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it.each([
     { kind: 'chatgpt-connection-unreadable', subject: 'Your ChatGPT connection' },
     { kind: 'byok-key-unreadable', subject: 'Your BYOK API key' },
+    { kind: 'custom-llm-credential-unreadable', subject: "This model's credentials" },
   ] as const)(
     'returns a retryable 503 instead of serving another billing path for $kind',
     async ({ kind, subject }) => {

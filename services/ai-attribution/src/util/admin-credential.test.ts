@@ -12,6 +12,7 @@ import {
   testSigner,
   type TestSigner,
 } from '../test-support/sts-token-fixture';
+import { stsBinding } from '../test-support/sts';
 
 jest.mock('cloudflare:workers', () => ({ DurableObject: class {} }), { virtual: true });
 jest.mock('../../drizzle/migrations', () => ({
@@ -63,6 +64,7 @@ function env(vars: Record<string, string | undefined> = {}) {
   return {
     ENVIRONMENT: 'production',
     ADMIN_SECRET: { get: async () => LEGACY_SECRET },
+    STS: stsBinding({ AI_ATTRIBUTION_ADMIN_SECRET: LEGACY_SECRET }),
     ATTRIBUTION_TRACKER: { idFromName: (name: string) => name, get: () => tracker },
     ...vars,
   } as unknown as HonoContext['Bindings'];
@@ -131,14 +133,14 @@ describe('selector', () => {
   });
 
   it('does not read the shared secret for a refused STS token', async () => {
-    const secret = { get: jest.fn(async () => LEGACY_SECRET) };
+    const sts = { getBundle: jest.fn() };
     const response = await call(
-      { ...env(DUAL), ADMIN_SECRET: secret },
+      { ...env(DUAL), STS: sts as unknown as HonoContext['Bindings']['STS'] },
       '/admin/attribution-events',
       { authorization: 'Bearer not-a-jwt' }
     );
     expect(response.status).toBe(401);
-    expect(secret.get).not.toHaveBeenCalled();
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });
 

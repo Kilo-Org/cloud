@@ -8,6 +8,7 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { recordSessionIngestRuntimeParent } from '../../src/session-ingest-runtime-token.js';
 import {
   SandboxControlV2,
   type ControlPlaneSessionPeer,
@@ -810,6 +811,75 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     await waitFor(async () =>
       expect((await sandbox.getAllocationState()).kind).toBe('disconnected')
     );
+  });
+
+  it('denies the shared handle once a member refuses its runtime Session Ingest parent, asking no other member', async () => {
+    const { creator, siblingId, siblingRoot, sharedHandle, sandbox, wrapper } =
+      await prepareSharedProxy();
+    wrapper.send({ type: 'session.ready', sessionId: siblingId });
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId: siblingId })).view.state).toBe('ready')
+    );
+    // The creator (the first candidate: ready and the issuer) holds a runtime parent that UTS
+    // refuses; the sibling holds an ordinary backing token that must never stand in.
+    await runInDurableObject(creator, async (instance, state) => {
+      Object.assign(instance.env, {
+        ENVIRONMENT: 'development',
+        CLOUD_AGENT_SESSION_INGEST_RUNTIME_TOKEN: 'on',
+        STS: {
+          mintTokens: async (request: { tokens: { audience: string; scope: string }[] }) => ({
+            status: 'ok',
+            tokens: request.tokens.map(entry => ({
+              status: 'issued',
+              audience: entry.audience,
+              scope: entry.scope,
+              token: 'sts-stand-in',
+              jti: crypto.randomUUID(),
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            })),
+          }),
+        },
+      });
+      await recordSessionIngestRuntimeParent(state.storage, {
+        parentId: crypto.randomUUID(),
+        rootSessionId: `ses_${'a'.repeat(26)}`,
+        orgId: null,
+      });
+    });
+    const realFetch = globalThis.fetch;
+    const mint = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input, init) =>
+        new Request(input, init).url.endsWith('/internal/session-ingest/runtime-tokens')
+          ? Response.json({ error: 'invalid_grant' }, { status: 400 })
+          : realFetch(input, init)
+      );
+    let siblingAsked = 0;
+    await runInDurableObject(creator, instance => {
+      const original = instance.issueRuntimeProxyBackingToken;
+      vi.spyOn(Object.getPrototypeOf(instance), 'issueRuntimeProxyBackingToken').mockImplementation(
+        function (
+          this: SandboxSessionV2,
+          input: Parameters<SandboxSessionV2['issueRuntimeProxyBackingToken']>[0]
+        ) {
+          if (input.kiloSessionId === siblingRoot) siblingAsked += 1;
+          return original.call(this, input);
+        }
+      );
+    });
+    try {
+      expect(
+        await sandbox.resolveScopeHandle({ handle: sharedHandle, destination: 'session-ingest' })
+      ).toEqual({ type: 'denied' });
+      expect(mint).toHaveBeenCalled();
+      expect(siblingAsked).toBe(0);
+    } finally {
+      mint.mockRestore();
+      await runInDurableObject(creator, instance => {
+        const lookup = instance.issueRuntimeProxyBackingToken;
+        if (vi.isMockFunction(lookup)) lookup.mockRestore();
+      });
+    }
   });
 
   it.each([

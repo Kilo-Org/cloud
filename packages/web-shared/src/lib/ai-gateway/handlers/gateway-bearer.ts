@@ -11,6 +11,7 @@ import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/mayb
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
   kiloApiBearerAcceptance,
   type KiloApiBearerAcceptance,
@@ -46,6 +47,7 @@ export type GatewayBearer =
       target: string;
       purpose?: 'slack-bot' | 'github-bot' | 'discord-bot';
     }
+  | { kind: 'uts-benchmark'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
@@ -140,8 +142,6 @@ async function resolveDualBearer(
   }
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
-  const { kiloApiBearerFamily } =
-    await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   if (kiloApiBearerFamily(token) === 'legacy') {
     if (!acceptance.legacy) return invalidToken('family_not_accepted');
     if (!acceptance.singleLegacyAudience) return LEGACY;
@@ -161,10 +161,17 @@ async function resolveDualBearer(
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 
-async function getGatewayUtsAccount(subject: string, organizationId: string | undefined) {
+async function getGatewayUtsAccount(
+  subject: string,
+  organizationId: string | undefined,
+  requireBot = false
+) {
   try {
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
+    if (requireBot && !user.is_bot) {
+      return refuse({ status: 403, error: 'access_denied', reason: 'benchmark_account' });
+    }
     if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({
         status: 403,
@@ -278,6 +285,9 @@ async function authorizePresentedBearer(
           ...(bearer.purpose === 'discord-bot' ? { botId: 'discord-bot' } : {}),
         }
       : account;
+  }
+  if (bearer.kind === 'uts-benchmark') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, true);
   }
   if (bearer.kind === 'uts') {
     const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;

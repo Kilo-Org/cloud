@@ -46,31 +46,26 @@ describe('Magic Link Tokens', () => {
     await db.execute(sql`DELETE FROM magic_link_tokens WHERE email = ${testEmail}`);
   });
 
-  it.each([undefined, 'env'])(
-    'refuses both mint paths without an env signer (%s)',
-    async source => {
-      const env = jest.replaceProperty(process, 'env', { ...process.env });
-      const priorRead = globalThis.__kilocodeServerSecretRead;
-      delete process.env.NEXTAUTH_SECRET;
-      if (source === undefined) delete process.env.SECRETS_SOURCE;
-      else process.env.SECRETS_SOURCE = source;
-      globalThis.__kilocodeServerSecretRead = undefined;
-      try {
-        await expect(createMagicLinkToken(testEmail)).rejects.toThrow(
-          'The Web token signer is not configured'
-        );
-        await expect(createSignInCode(testEmail)).rejects.toThrow(
-          'The Web token signer is not configured'
-        );
-        expect(
-          await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
-        ).toEqual([]);
-      } finally {
-        globalThis.__kilocodeServerSecretRead = priorRead;
-        env.restore();
-      }
+  it('refuses both mint paths without a signer', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env });
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    delete process.env.NEXTAUTH_SECRET;
+    globalThis.__kilocodeServerSecretRead = undefined;
+    try {
+      await expect(createMagicLinkToken(testEmail)).rejects.toThrow(
+        'The Web token signer is not configured'
+      );
+      await expect(createSignInCode(testEmail)).rejects.toThrow(
+        'The Web token signer is not configured'
+      );
+      expect(
+        await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
+      ).toEqual([]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+      env.restore();
     }
-  );
+  });
 
   it('stores a sign-in code HMAC using the exact selected signer bytes', async () => {
     const priorRead = globalThis.__kilocodeServerSecretRead;

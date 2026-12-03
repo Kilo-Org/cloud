@@ -69,7 +69,7 @@ describe('readReplicaSlots', () => {
 
 describe('readReplicaInventoryFromSecrets', () => {
   const originalDisabled = process.env.POSTGRES_REPLICAS_DISABLED;
-  const originalSource = process.env.SECRETS_SOURCE;
+  const originalVercel = process.env.VERCEL;
   const originalRead = globalThis.__kilocodeServerSecretRead;
 
   afterEach(() => {
@@ -79,10 +79,10 @@ describe('readReplicaInventoryFromSecrets', () => {
     } else {
       process.env.POSTGRES_REPLICAS_DISABLED = originalDisabled;
     }
-    if (originalSource === undefined) {
-      delete process.env.SECRETS_SOURCE;
+    if (originalVercel === undefined) {
+      delete process.env.VERCEL;
     } else {
-      process.env.SECRETS_SOURCE = originalSource;
+      process.env.VERCEL = originalVercel;
     }
     globalThis.__kilocodeServerSecretRead = originalRead;
   });
@@ -90,7 +90,7 @@ describe('readReplicaInventoryFromSecrets', () => {
   it('reads enrolled replicas without touching env and omits an unset unenrolled replica', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
-      SECRETS_SOURCE: 'sts',
+      VERCEL: '1',
       POSTGRES_REPLICAS_DISABLED: '',
       get POSTGRES_REPLICA_US_URL(): never {
         throw new Error('legacy US replica credential was read');
@@ -145,9 +145,9 @@ describe('readReplicaInventoryFromSecrets', () => {
     await expect(readReplicaInventoryFromSecrets()).rejects.toBe(failure);
   });
 
-  it('fails closed when STS is selected but no secret read is installed', async () => {
+  it('fails closed when a deployed runtime has no secret read installed', async () => {
     delete process.env.POSTGRES_REPLICAS_DISABLED;
-    process.env.SECRETS_SOURCE = 'sts';
+    process.env.VERCEL = '1';
     globalThis.__kilocodeServerSecretRead = undefined;
 
     await expect(readReplicaInventoryFromSecrets()).rejects.toThrow(

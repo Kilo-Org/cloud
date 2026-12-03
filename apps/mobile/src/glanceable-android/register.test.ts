@@ -57,6 +57,8 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/lib/glanceable/widget-actions', () => ({ runWidgetApprove: mocks.runWidgetApprove }));
 vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
   HomeWidgetRefresh: mocks.refresh,
+}));
+vi.mock('@/lib/glanceable/home-widget-native-response', () => ({
   applyHomeWidgetResponse: mocks.applyResponse,
   restoreNativeHomeWidgetData: vi.fn().mockResolvedValue(undefined),
 }));

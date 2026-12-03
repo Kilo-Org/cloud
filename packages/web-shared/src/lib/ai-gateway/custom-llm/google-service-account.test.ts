@@ -59,7 +59,6 @@ describe('CustomLlmCredentialsSchema and CustomLlmDefinitionSchema', () => {
     expect(
       CustomLlmCredentialsSchema.safeParse({
         type: 'secure_proxy',
-        proxy_secret: 'proxy-secret',
         config: {
           url: 'https://llm.example.com/v1',
           extra_headers: { Authorization: 'Bearer partner-token' },
@@ -68,18 +67,10 @@ describe('CustomLlmCredentialsSchema and CustomLlmDefinitionSchema', () => {
     ).toBe(true);
   });
 
-  it('keeps secure proxy writes compatible with older Gateway readers', () => {
-    const config = { url: 'https://llm.example.com/v1' };
-    expect(CustomLlmCredentialsSchema.safeParse({ type: 'secure_proxy', config }).success).toBe(
-      false
-    );
-  });
-
   it('rejects secure proxy credentials with a non-HTTPS upstream', () => {
     expect(
       CustomLlmCredentialsSchema.safeParse({
         type: 'secure_proxy',
-        proxy_secret: 'proxy-secret',
         config: { url: 'http://llm.example.com/v1' },
       }).success
     ).toBe(false);

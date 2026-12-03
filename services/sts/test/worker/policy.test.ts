@@ -1741,6 +1741,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
       if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
+      if (workload === 'auto-routing-benchmark') own.unshift('uts:bot-token.mint');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });
@@ -1779,13 +1780,17 @@ describe('Bouncer Watch credentials', () => {
       dynamic: [],
     });
     expect(policyFor('staging', 'bouncer-watch')).toBeNull();
+    const productionHolders: Readonly<Record<string, readonly string[]>> = {
+      'uts:bot-token.mint': ['auto-routing-benchmark', 'bouncer-watch'],
+      'web:bot-token.watch.mint': ['bouncer-watch'],
+    };
     for (const environment of STS_ENVIRONMENTS) {
       for (const scope of mintScopes) {
         const holders = policyIndex
           .forEnvironment(environment)
           .filter(policy => policy.scopes.includes(scope))
           .map(policy => policy.workload);
-        expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+        expect(holders).toEqual(environment === 'production' ? productionHolders[scope] : []);
       }
     }
   });

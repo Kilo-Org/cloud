@@ -154,7 +154,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test('the personal hydrator keeps its own scope and its organization route stays unlisted', () => {
+  test('the personal hydrator keeps its own scope and the organization route takes the session scope', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
     ).toEqual({
@@ -165,7 +165,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
       kiloApiUtsProcedurePolicy(
         calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
       )
-    ).toBeUndefined();
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.mobileSession, allowedClients: ['kilo-mobile'] });
   });
 
   test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(

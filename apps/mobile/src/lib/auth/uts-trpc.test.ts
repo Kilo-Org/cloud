@@ -23,8 +23,8 @@ it('sends every admitted procedure under the one mobile session scope', async ()
   const epoch = currentAuthEpoch();
   const context = { mobileAuthEpoch: epoch };
   const settled = await Promise.allSettled([
-    client.user.getMe.query(undefined, { context }),
-    client.organizations.list.query(undefined, { context }),
+    client.models.list.query(undefined, { context }),
+    client.user.getNotificationPreferences.query(undefined, { context }),
   ]);
   expect(settled.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
   expect(deps.mobileAccessToken).toHaveBeenCalledWith(
@@ -34,7 +34,7 @@ it('sends every admitted procedure under the one mobile session scope', async ()
   );
   expect(deps.fetch).toHaveBeenCalledTimes(1);
   expect(deps.fetch).toHaveBeenCalledWith(
-    'http://localhost:3000/api/trpc/user.getMe,organizations.list?batch=1',
+    'http://localhost:3000/api/trpc/models.list,user.getNotificationPreferences?batch=1',
     expect.objectContaining({
       method: 'POST',
       credentials: 'omit',
@@ -51,7 +51,7 @@ it('sends every admitted procedure under the one mobile session scope', async ()
   deps.fetch.mockClear();
   deps.mobileAccessToken.mockResolvedValue('old-scope');
   bumpAuthEpoch();
-  await expect(client.user.getMe.query(undefined, { context })).rejects.toThrow();
+  await expect(client.models.list.query(undefined, { context })).rejects.toThrow();
   expect(deps.fetch).not.toHaveBeenCalled();
 });
 
@@ -88,7 +88,7 @@ it('ends a stalled hosted read at the control-plane deadline', async () => {
   const context = { mobileAuthEpoch: currentAuthEpoch() };
 
   const reached = stallUntilAborted();
-  const outcome = expect(client.user.getMe.query(undefined, { context })).rejects.toMatchObject({
+  const outcome = expect(client.models.list.query(undefined, { context })).rejects.toMatchObject({
     cause: expect.any(RequestDeadlineError),
   });
   // The client schedules the request on a timer; fire it without spending the
@@ -111,7 +111,7 @@ it('keeps the caller cancellation on a hosted read', async () => {
 
   const reached = stallUntilAborted();
   const outcome = expect(
-    client.user.getMe.query(undefined, { context, signal: controller.signal })
+    client.models.list.query(undefined, { context, signal: controller.signal })
   ).rejects.toThrow();
   const transportSignal = await reached;
   controller.abort(new Error('caller stopped waiting'));

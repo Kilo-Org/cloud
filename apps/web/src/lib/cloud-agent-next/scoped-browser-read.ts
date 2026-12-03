@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   baseGetMessageResultNextOutputSchema,
+  baseGetSessionMessagesPageNextOutputSchema,
   workerPreviewOptionsSchema,
 } from '@/routers/cloud-agent-next-schemas';
 import {
@@ -24,6 +25,7 @@ type BrowserReadProcedures = {
     | 'getEnvironmentBuildStatus'
     | 'getEnvironmentBuildLogs';
   'cloud-agent-next:message-result.read': 'getMessageResult';
+  'cloud-agent-next:session-history.hydrate': 'getSessionMessagesPage';
   'cloud-agent-next:preview-options.read': 'getPreviewOptions';
 };
 
@@ -154,6 +156,27 @@ export async function queryScopedMessageResult(
     throw error;
   }
   return baseGetMessageResultNextOutputSchema.nullable().parse(result);
+}
+
+/**
+ * One history page of the owner's personal session. The Worker may import the session's stored
+ * history on this read, so it runs under its own hydration scope, never a passive read grant.
+ */
+export async function queryScopedSessionMessagesPage(
+  ctx: BrowserReadContext,
+  input: object,
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    { scope: 'cloud-agent-next:session-history.hydrate' },
+    unavailable,
+    signal
+  );
+  return baseGetSessionMessagesPageNextOutputSchema.parse(
+    await query('getSessionMessagesPage', input)
+  );
 }
 
 /** Read the Worker's preview host template under one live browser-session permission. The

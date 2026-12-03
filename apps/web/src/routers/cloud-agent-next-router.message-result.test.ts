@@ -11,6 +11,10 @@ const mockGetMessageResult =
   jest.fn<CloudAgentClientModule.CloudAgentNextClient['getMessageResult']>();
 const mockQueryScopedMessageResult =
   jest.fn<typeof ScopedBrowserReadModule.queryScopedMessageResult>();
+const mockGetSessionMessagesPage =
+  jest.fn<CloudAgentClientModule.CloudAgentNextClient['getSessionMessagesPage']>();
+const mockQueryScopedSessionMessagesPage =
+  jest.fn<typeof ScopedBrowserReadModule.queryScopedSessionMessagesPage>();
 const mockVerifyUserOwnsSessionV2ByCloudAgentId =
   jest.fn<(...args: unknown[]) => Promise<{ kiloSessionId: string } | null>>();
 
@@ -24,7 +28,10 @@ jest.mock('@/lib/cloud-agent-next/request-control-token', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
-  createCloudAgentNextClient: jest.fn(() => ({ getMessageResult: mockGetMessageResult })),
+  createCloudAgentNextClient: jest.fn(() => ({
+    getMessageResult: mockGetMessageResult,
+    getSessionMessagesPage: mockGetSessionMessagesPage,
+  })),
   createCloudAgentNextClientForModel: jest.fn(),
   rethrowCloudAgentError: jest.fn((error: unknown) => {
     throw error;
@@ -35,6 +42,9 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
 jest.mock('@/lib/cloud-agent-next/scoped-browser-read', () => ({
   queryScopedMessageResult: (...args: Parameters<typeof mockQueryScopedMessageResult>) =>
     mockQueryScopedMessageResult(...args),
+  queryScopedSessionMessagesPage: (
+    ...args: Parameters<typeof mockQueryScopedSessionMessagesPage>
+  ) => mockQueryScopedSessionMessagesPage(...args),
 }));
 
 jest.mock('@/lib/cloud-agent/session-ownership', () => ({
@@ -96,6 +106,10 @@ let createCaller: (ctx: CallerContext) => {
     cloudAgentSessionId: string;
     expectedWorktreeId?: string;
     messageId: string;
+  }) => Promise<unknown>;
+  getSessionMessagesPage: (input: {
+    sessionId: string;
+    kiloSessionId?: string;
   }) => Promise<unknown>;
 };
 
@@ -200,5 +214,85 @@ describe('cloudAgentNextRouter.getMessageResult request controls', () => {
     });
     expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
     expect(mockGetMessageResult).not.toHaveBeenCalled();
+  });
+});
+
+describe('cloudAgentNextRouter.getSessionMessagesPage hydration controls', () => {
+  const HISTORY_FLAG = 'CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER';
+  const originalHistoryFlag = process.env[HISTORY_FLAG];
+  const page = null;
+  const input = { sessionId };
+
+  beforeEach(() => {
+    process.env[HISTORY_FLAG] = 'uts';
+    mockGetSessionMessagesPage.mockResolvedValue(page as never);
+    mockQueryScopedSessionMessagesPage.mockResolvedValue(page as never);
+  });
+  afterEach(() => {
+    if (originalHistoryFlag === undefined) delete process.env[HISTORY_FLAG];
+    else process.env[HISTORY_FLAG] = originalHistoryFlag;
+  });
+
+  it('keeps the legacy token when the selector is off', async () => {
+    delete process.env[HISTORY_FLAG];
+    await createCaller(scopedContext()).getSessionMessagesPage(input);
+    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
+    expect(mockGetSessionMessagesPage).toHaveBeenCalledTimes(1);
+    expect(mockQueryScopedSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('hydrates only through the scoped browser session and never mints a legacy token', async () => {
+    await createCaller(scopedContext()).getSessionMessagesPage(input);
+    expect(mockQueryScopedSessionMessagesPage).toHaveBeenCalledTimes(1);
+    expect(mockQueryScopedSessionMessagesPage.mock.calls[0]?.[1]).toMatchObject(input);
+    expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy token for a non-scoped caller even with the selector on', async () => {
+    await createCaller(legacyContext()).getSessionMessagesPage(input);
+    expect(mockQueryScopedSessionMessagesPage).not.toHaveBeenCalled();
+    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a child session through the existing child-history path, chosen up front', async () => {
+    const child = { ...input, kiloSessionId: 'ses_abcdefabcdefabcdefabcdefab' };
+    await createCaller(scopedContext()).getSessionMessagesPage(child);
+    expect(mockQueryScopedSessionMessagesPage).not.toHaveBeenCalled();
+    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
+    expect(mockGetSessionMessagesPage).toHaveBeenCalledWith(child);
+  });
+
+  it('keeps the scoped path when the requested session is the root', async () => {
+    await createCaller(scopedContext()).getSessionMessagesPage({
+      ...input,
+      kiloSessionId: 'ses_12345678901234567890123456',
+    });
+    expect(mockQueryScopedSessionMessagesPage).toHaveBeenCalledTimes(1);
+    expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses a foreign session before choosing any credential', async () => {
+    mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce(null);
+    await expect(createCaller(scopedContext()).getSessionMessagesPage(input)).rejects.toMatchObject(
+      {
+        code: 'FORBIDDEN',
+      }
+    );
+    expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
+    expect(mockQueryScopedSessionMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it('propagates a scoped refusal without a legacy retry', async () => {
+    mockQueryScopedSessionMessagesPage.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' })
+    );
+    await expect(createCaller(scopedContext()).getSessionMessagesPage(input)).rejects.toMatchObject(
+      {
+        code: 'FORBIDDEN',
+      }
+    );
+    expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
+    expect(mockGetSessionMessagesPage).not.toHaveBeenCalled();
   });
 });

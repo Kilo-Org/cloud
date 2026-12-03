@@ -21,6 +21,8 @@ export type HonoContext = {
     utsHostedWorkspaceDeleteUserId?: string;
     userId?: string;
     authToken?: string;
+    /** The organization a verified legacy Kilo bearer is bound to; absent for a personal one. */
+    legacyTokenOrganizationId?: string;
     botId?: string;
     /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
     hostedTenant?: HostedTenant;

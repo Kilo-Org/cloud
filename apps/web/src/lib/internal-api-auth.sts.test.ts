@@ -23,6 +23,7 @@ import { POST as recordEnkryptUsage } from '@/app/api/internal/enkrypt-usage/rec
 import { POST as recordExaUsage } from '@/app/api/internal/exa-usage/record/route';
 import { POST as securityNotification } from '@/app/api/internal/security-agent/notifications/route';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import type * as ServerSecret from '@kilocode/web-shared/lib/server-secret';
 import { POST as reviewStatus } from '@/app/api/internal/code-review-status/[reviewId]/route';
 import { GET as internalResourceMetadata } from '@/app/.well-known/oauth-protected-resource/api/internal/route';
 import { GET as utsResourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
@@ -88,10 +89,19 @@ jest.mock('next/server', () => ({
   after: (fn: () => unknown) => void fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/server-secret'),
-  readServerSecret: jest.fn(async () => 'review-callback-fixture'),
-}));
+jest.mock('@kilocode/web-shared/lib/server-secret', () => {
+  const actual = jest.requireActual<typeof ServerSecret>('@kilocode/web-shared/lib/server-secret');
+  return {
+    ...actual,
+    // Only the review-attempt proof uses this fixture; every other read stays real so the
+    // shared-secret legacy checks keep working.
+    readServerSecret: jest.fn((name: string, envValue?: string | (() => string)) =>
+      name === 'CALLBACK_TOKEN_SECRET'
+        ? Promise.resolve('review-callback-fixture')
+        : actual.readServerSecret(name, envValue)
+    ),
+  };
+});
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/code-reviews/db/code-reviews'),

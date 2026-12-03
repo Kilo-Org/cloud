@@ -42,6 +42,7 @@ import {
 } from '../../session/session-registration.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { preflightSessionCreation } from './session-creation-preflight.js';
+import { botGrantDenied } from '../../bot-work-grant.js';
 
 type SessionPrepareHandlers = {
   prepareSession: typeof prepareSessionHandler;
@@ -304,8 +305,20 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
+      if (
+        ctx.botWorkGrant &&
+        (input.autoInitiate === true ||
+          (input.kilocodeOrganizationId ?? null) !== ctx.botWorkGrant.binding.organizationId ||
+          (input.createdOnPlatform !== undefined &&
+            input.createdOnPlatform !== ctx.botWorkGrant.platform))
+      )
+        throw botGrantDenied();
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
-      const request = prepareInputToSessionCreateRequest({ ...input, callbackTarget });
+      const request = prepareInputToSessionCreateRequest({
+        ...input,
+        callbackTarget,
+        createdOnPlatform: ctx.botWorkGrant?.platform ?? input.createdOnPlatform,
+      });
       if (ctx.cloudAgentAuthority) {
         request.parentCloudAgentSessionId = ctx.cloudAgentAuthority.parentSessionId;
         if (request.options?.operationKey === undefined) {
@@ -338,6 +351,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
         authToken: ctx.authToken,
         botId: ctx.botId,
         cloudAgentAuthority: ctx.cloudAgentAuthority,
+        botWorkGrant: ctx.botWorkGrant,
       };
       const billingOrigin = {
         billingOrigin: ctx.cloudAgentAuthority

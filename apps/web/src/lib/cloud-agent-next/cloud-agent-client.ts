@@ -552,8 +552,7 @@ export class CloudAgentBillingError extends Error {
 }
 
 /**
- * The worker answers these six codes, and a 404, to a delete the caller may
- * report itself instead of swallowing.
+ * Delete failures the caller can act on instead of treating deletion as unconfirmed.
  */
 const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'NOT_FOUND',
@@ -562,6 +561,7 @@ const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'UNAUTHORIZED',
   'PRECONDITION_FAILED',
   'BAD_REQUEST',
+  'SERVICE_UNAVAILABLE',
 ]);
 
 function isDeleteSessionFailureVisible(error: unknown): boolean {

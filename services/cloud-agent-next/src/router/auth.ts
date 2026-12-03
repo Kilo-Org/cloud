@@ -19,6 +19,7 @@ import {
   logStsRefusal,
   verifyServiceToken,
 } from '../internal-service-auth.js';
+import { botGrantDenied } from '../bot-work-grant.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -44,6 +45,7 @@ type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' |
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
+    if (ctx.botWorkGrant && path === 'initiateFromKilocodeSessionV2') return next({ ctx });
     if (ctx.cloudAgentAuthority) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -83,6 +85,7 @@ export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
  */
 function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
+    if (ctx.botWorkGrant && path === 'sendMessageV2') return next({ ctx });
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
         env: ctx.env,
@@ -211,6 +214,13 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
 export const internalApiProtectedProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {
     const admission = await admitInternalCredential(ctx, path);
+    if (ctx.botWorkGrant) {
+      if (path !== 'prepareSession' || admission.method !== 'sts' || admission.workload !== 'web') {
+        throw botGrantDenied();
+      }
+      observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
+      return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
+    }
     if (!ctx.userId || !ctx.authToken) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',

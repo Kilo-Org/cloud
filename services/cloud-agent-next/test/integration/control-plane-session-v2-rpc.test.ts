@@ -8,6 +8,7 @@ import {
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { routes as sandboxRoutes } from '../../src/control-plane/sandbox/sqlite-schema.js';
@@ -21,6 +22,8 @@ import type {
   StopResult,
 } from '../../src/sandbox-control/provider.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
+import { BOT_SESSION_ID } from '../../src/bot-work-grant.js';
+import { sessionDoName } from '../../src/session-identity.js';
 import { shouldCaptureCloudAgentException } from '../../src/sentry.js';
 import {
   parseSessionMetadata,
@@ -39,6 +42,22 @@ import {
 } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { waitFor } from './wait-for.js';
+import { router } from '../../src/router/auth.js';
+import { createSessionManagementHandlers } from '../../src/router/handlers/session-management.js';
+
+const stopTestAccess = vi.hoisted(() => new Map<string, string>());
+vi.mock(import('../../src/session-access.js'), async importOriginal => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    requireCurrentSessionAccess: async request => {
+      const session = stopTestAccess.get(request.cloudAgentSessionId);
+      return request.kiloUserId === USER_ID && session
+        ? { kiloSessionId: session, organizationId: ORG_ID }
+        : actual.requireCurrentSessionAccess(request);
+    },
+  };
+});
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -1240,6 +1259,380 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       expect((await readRegistration(stub))?.sandboxSelection?.egressAudit).toBe(egressAudit);
     }
   );
+
+  it('does not republish a prepared bot session when a delayed registration follows deletion', async () => {
+    const sessionId = newSessionId();
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const registered = metadata({
+      sessionId,
+      kiloSessionId: kiloSessionId(),
+      sandboxId: await generateSandboxId(sessionId),
+      kiloToken: 'fixture-runtime-token',
+    });
+    const initialMessageId = messageId();
+    const input = {
+      metadata: {
+        ...registered,
+        auth: { ...registered.auth, botRuntime: true as const },
+        initialMessage: {
+          id: initialMessageId,
+          turn: { type: 'prompt' as const, prompt: 'Original' },
+        },
+      },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    const ownership = {
+      sessionId: registered.auth.kiloSessionId,
+      cloudAgentSessionId: sessionId,
+      kiloUserId: USER_ID,
+      organizationId: ORG_ID,
+      createdOnPlatform: 'slack',
+    };
+    await runInDurableObject(stub, async (instance, state) => {
+      const { SESSION_INGEST, UTS_BOT_WORK_GRANT_ACCEPT } = instance.env;
+      const rows = new Set<string>();
+      const publish = vi.fn(async () => {
+        rows.add(ownership.sessionId);
+        return {
+          status: 'ready' as const,
+          clone: { sessionId: ownership.sessionId, copiedItemCount: 0 },
+        };
+      });
+      Object.assign(instance.env, {
+        UTS_BOT_WORK_GRANT_ACCEPT: 'true',
+        SESSION_INGEST: { createSessionForCloudAgent: publish },
+      });
+      instance.sandboxPeerFor = () => null;
+      try {
+        const now = Math.floor(Date.now() / 1000);
+        const reservation = {
+          binding: {
+            grantId: crypto.randomUUID(),
+            subject: USER_ID,
+            target: `installation:${crypto.randomUUID()}` as const,
+            organizationId: ORG_ID,
+            purpose: 'slack-bot' as const,
+          },
+          sessionId: BOT_SESSION_ID.parse(sessionId),
+          deadline: now + 86_400,
+          kiloSessionId: registered.auth.kiloSessionId,
+          initialMessageId,
+          intentFingerprint: 'a'.repeat(64),
+        };
+        await state.storage.put('bot_runtime_reservation', reservation);
+        await state.storage.put('bot_runtime_lease', {
+          delegationId: crypto.randomUUID(),
+          token: registered.auth.kilocodeToken,
+          expiresAt: now + 300,
+          state: 'active',
+        });
+
+        const unavailableMcp = {
+          ...input,
+          metadata: {
+            ...input.metadata,
+            profile: {
+              mcpServers: {
+                local: {
+                  type: 'local' as const,
+                  command: ['true'],
+                  environment: {
+                    KEY: {
+                      algorithm: 'rsa-aes-256-gcm' as const,
+                      version: 1 as const,
+                      encryptedData: 'fixture-data',
+                      encryptedDEK: 'fixture-dek',
+                    },
+                  },
+                },
+              },
+            },
+          },
+        };
+        await expect(
+          instance.registerSessionFromMetadata(unavailableMcp, ownership)
+        ).resolves.toMatchObject({
+          success: false,
+          error: expect.stringMatching(/decrypt/i),
+        });
+        expect(rows.size).toBe(0);
+
+        const pause = Promise.withResolvers<void>();
+        const late = pause.promise.then(() =>
+          instance.registerSessionFromMetadata(input, ownership)
+        );
+        const first = instance.registerSessionFromMetadata(input, ownership);
+        const concurrent = instance.registerSessionFromMetadata(input, ownership);
+        await expect(first).resolves.toEqual({ success: true });
+        await expect(concurrent).resolves.toEqual({ success: true });
+        expect(rows.has(ownership.sessionId)).toBe(true);
+        expect(publish).toHaveBeenCalledTimes(1);
+        const changed = {
+          ...input,
+          metadata: {
+            ...input.metadata,
+            initialMessage: { ...input.metadata.initialMessage, id: messageId() },
+          },
+        };
+        await expect(
+          instance.registerSessionFromMetadata(changed, ownership)
+        ).resolves.toMatchObject({
+          success: false,
+          rejectionReason: 'intent_mismatch',
+        });
+        expect((await instance.getMetadata())?.initialMessage).toEqual(
+          input.metadata.initialMessage
+        );
+
+        await state.storage.put('bot_runtime_stop', 'revoked');
+        await instance.deleteSession();
+        rows.delete(ownership.sessionId);
+        pause.resolve();
+        await expect(late).resolves.toMatchObject({ success: false });
+        await expect(instance.reserveBotRuntime(reservation, 'fixture-launch')).resolves.toEqual({
+          kind: 'denied',
+        });
+        expect(await instance.getMetadata()).toBeNull();
+        expect(rows.size).toBe(0);
+        expect(publish).toHaveBeenCalledTimes(1);
+        expect(await state.storage.get('bot_launch_consumed')).toBe(true);
+        expect(await state.storage.get('bot_runtime_reservation')).toBeUndefined();
+        expect(await state.storage.get('bot_runtime_lease')).toBeUndefined();
+        expect(await state.storage.get('bot_runtime_stop')).toBeUndefined();
+      } finally {
+        Object.assign(instance.env, { SESSION_INGEST, UTS_BOT_WORK_GRANT_ACCEPT });
+      }
+    });
+  });
+
+  const botStopPhases = ['reserved', 'accepted', 'preparing'];
+  it.each(botStopPhases)('requires a durable bot Stop receipt (%s)', async phase => {
+    const issued = phase !== 'reserved';
+    const sessionId = newSessionId();
+    const delegationId = sessionId.slice('workspace_'.length);
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const registered = metadata({
+      sessionId,
+      kiloSessionId: kiloSessionId(),
+      sandboxId: await generateSandboxId(sessionId),
+      kiloToken: 'fixture-runtime-token',
+    });
+    const initialMessageId = messageId();
+    const input = {
+      metadata: {
+        ...registered,
+        auth: { ...registered.auth, botRuntime: true as const },
+        initialMessage: {
+          id: initialMessageId,
+          turn: { type: 'prompt' as const, prompt: 'Original' },
+        },
+      },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    const ownership = {
+      sessionId: registered.auth.kiloSessionId,
+      cloudAgentSessionId: sessionId,
+      kiloUserId: USER_ID,
+      organizationId: ORG_ID,
+      createdOnPlatform: 'slack',
+    };
+    const stopRequest = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      expect(url instanceof URL ? url.href : url).toBe(
+        `${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`
+      );
+      expect(init?.method).toBe('POST');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts');
+      expect(init?.body).toBe(JSON.stringify({ delegation_id: delegationId }));
+      return new Response(null, { status: 204 });
+    });
+    if (phase !== 'preparing')
+      stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await runInDurableObject(stub, async (instance, state) => {
+      const { STS, ENVIRONMENT, SESSION_INGEST } = instance.env;
+      const rows = new Set(issued ? [] : [ownership.sessionId]);
+      Object.assign(instance.env, {
+        SESSION_INGEST: {
+          async createSessionForCloudAgent() {
+            rows.add(ownership.sessionId);
+            return {
+              status: 'ready',
+              clone: { sessionId: ownership.sessionId, copiedItemCount: 0 },
+            };
+          },
+        },
+      });
+      instance.env.ENVIRONMENT = 'development';
+      instance.env.STS = {
+        async mintTokens() {
+          return {
+            status: 'ok',
+            tokens: [
+              {
+                status: 'issued',
+                audience: 'uts',
+                scope: 'uts:delegation-renew',
+                token: 'fixture-sts',
+                jti: 'fixture-sts-id',
+                expiresAt: Math.floor(Date.now() / 1000) + 600,
+              },
+            ],
+          };
+        },
+      };
+      instance.sandboxPeerFor = () => null;
+      try {
+        const now = Math.floor(Date.now() / 1000);
+        await state.storage.put('bot_runtime_reservation', {
+          binding: {
+            grantId: crypto.randomUUID(),
+            subject: USER_ID,
+            target: `installation:${crypto.randomUUID()}`,
+            organizationId: ORG_ID,
+            purpose: 'slack-bot',
+          },
+          sessionId,
+          deadline: now + 86_400,
+          kiloSessionId: registered.auth.kiloSessionId,
+          initialMessageId,
+          intentFingerprint: 'a'.repeat(64),
+        });
+        if (issued) {
+          await state.storage.put('bot_runtime_lease', {
+            delegationId,
+            token: registered.auth.kilocodeToken,
+            expiresAt: now + 300,
+            state: 'active',
+          });
+          await expect(instance.registerSessionFromMetadata(input, ownership)).resolves.toEqual({
+            success: true,
+          });
+        }
+        if (!issued) {
+          const resumeRegistration = Promise.withResolvers<void>();
+          const lateRegistration = resumeRegistration.promise.then(() =>
+            instance.registerSessionFromMetadata(input, ownership)
+          );
+          expect(await instance.getMetadata()).toBeNull();
+          expect(await instance.hasBotReservation()).toBe(true);
+          await expect(instance.deleteSession()).resolves.toBe('revocation-pending');
+          expect(await instance.hasBotReservation()).toBe(true);
+          expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
+          expect(rows.has(ownership.sessionId)).toBe(true);
+          await expect(instance.deleteSession()).resolves.toBe('deleted');
+          rows.delete(ownership.sessionId);
+          resumeRegistration.resolve();
+          await expect(lateRegistration).resolves.toMatchObject({ success: false });
+          expect(await instance.getMetadata()).toBeNull();
+          expect(rows.has(ownership.sessionId)).toBe(false);
+          expect(await instance.hasBotReservation()).toBe(false);
+          expect(await state.storage.get('bot_launch_consumed')).toBe(true);
+          await expect(instance.deleteSession()).resolves.toBe('deleted');
+          expect(stopRequest).toHaveBeenCalledTimes(2);
+          return;
+        }
+        const peer = new FakeSandboxPeer();
+        peer.prepareView = peer.view(phase === 'preparing' ? 'preparing' : 'ready');
+        instance.sandboxPeerFor = () => peer;
+        const live = promptPayload(messageId());
+        await expect(instance.send(live)).resolves.toEqual({ type: 'ok' });
+        if (phase === 'preparing') {
+          peer.cancelWorkspaceError = new Error('Sandbox cancellation unavailable');
+          stopTestAccess.set(sessionId, ownership.sessionId);
+          const caller = router(createSessionManagementHandlers()).createCaller({
+            env: instance.env,
+            userId: USER_ID,
+            authToken: 'fixture-control-token',
+            request: new Request('https://worker.test/trpc/interruptSession'),
+          });
+          await expect(caller.interruptSession({ sessionId })).rejects.toMatchObject({
+            code: 'CONFLICT',
+          });
+          expect(await instance.getSession()).toMatchObject({
+            messages: [{ messageId: live.messageId, state: 'cancelled' }],
+          });
+          expect(stopRequest).toHaveBeenCalledTimes(1);
+          const attempts = peer.cancelWorkspaceCalls.length;
+          expect(attempts).toBeGreaterThan(0);
+          peer.stopEpoch = 1;
+          peer.stopAt = Date.now();
+          peer.workspacePreparing = false;
+          peer.prepareView = { state: 'unknown' };
+          peer.cancelWorkspaceError = null;
+          await expect(caller.interruptSession({ sessionId })).resolves.toMatchObject({
+            success: true,
+          });
+          expect(peer.cancelWorkspaceCalls).toHaveLength(attempts + 1);
+          await expect(caller.interruptSession({ sessionId })).resolves.toMatchObject({
+            success: false,
+            message: 'No session work to interrupt',
+          });
+          expect(peer.cancelWorkspaceCalls).toHaveLength(attempts + 1);
+          expect(stopRequest).toHaveBeenCalledTimes(1);
+          return;
+        }
+        expect(await instance.getSession()).toMatchObject({
+          messages: [{ messageId: live.messageId, state: 'accepted' }],
+        });
+        const permissionId = 'pending-bot-permission';
+        await instance.onEvents({
+          events: [
+            {
+              type: 'permission.asked',
+              properties: { id: permissionId, sessionID: registered.auth.kiloSessionId },
+            },
+          ],
+        });
+        expect((await instance.getPendingInteractions()).permissions).toMatchObject([
+          { id: permissionId },
+        ]);
+        const lateMessage = promptPayload(messageId());
+        const releaseSend = Promise.withResolvers<void>();
+        const delayedSend = releaseSend.promise.then(() => instance.send(lateMessage));
+        await expect(instance.stop()).resolves.toEqual({ state: 'workspace-stop-retry' });
+        await expect(
+          instance.answer({
+            sessionId,
+            reply: { action: 'permission', permissionId, response: 'once' },
+          })
+        ).resolves.toBe('not_connected');
+        expect(peer.answerCalls).toEqual([]);
+        expect(peer.abortCalls).toEqual([sessionId]);
+        expect(await instance.getSession()).toMatchObject({
+          messages: [{ messageId: live.messageId, state: 'cancelled' }],
+        });
+        await instance.onRoute(peer.view('ready'));
+        await instance.alarm();
+        expect(peer.prepareCalls).toHaveLength(1);
+        expect(peer.deliverCalls).toHaveLength(1);
+        await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
+          state: 'revoked',
+        });
+        stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+        await expect(instance.deleteSession()).resolves.toBe('revocation-pending');
+        await expect(instance.send(lateMessage)).resolves.toEqual({ type: 'bot-runtime-stopped' });
+        expect((await instance.getMetadata())?.identity.sessionId).toBe(sessionId);
+        expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
+        expect(await state.storage.get('bot_launch_consumed')).toBeUndefined();
+        await expect(instance.stop()).resolves.toEqual({ interrupted: true });
+        await expect(instance.stop()).resolves.toEqual({ interrupted: false });
+        releaseSend.resolve();
+        await expect(delayedSend).resolves.toEqual({ type: 'bot-runtime-stopped' });
+        await expect(instance.getMessageResult(lateMessage.messageId)).resolves.toEqual({
+          type: 'message-not-found',
+        });
+        await expect(instance.registerSessionFromMetadata(input, ownership)).resolves.toMatchObject(
+          {
+            success: false,
+            rejectionReason: 'invalid_input',
+          }
+        );
+        expect(stopRequest).toHaveBeenCalledTimes(3);
+      } finally {
+        stopTestAccess.delete(sessionId);
+        Object.assign(instance.env, { STS, ENVIRONMENT, SESSION_INGEST });
+      }
+    });
+  });
 
   it.each([undefined, [], ['example.com']].map(egressAllowlist => ({ egressAllowlist })))(
     'retains registration policy after eviction and rejects changed replays %j',

@@ -23,12 +23,7 @@ export function parseWipeLocator(
   return { locator: parsed.data, expired: parsed.data.expiresAt <= now };
 }
 
-/**
- * The transactional core of the Session DO's wipe for an issuer that had an
- * accepted scope handle. Kept free of Durable Object imports so the rollback
- * contract can be tested directly: `transactionSync` must roll back every KV
- * and table write when the callback throws.
- */
+/** Keeps the retained keys and deletes application state in one SQLite transaction. */
 export type WipeTransactionStorage = {
   transactionSync<T>(callback: () => T): T;
   kv: {
@@ -40,28 +35,25 @@ export type WipeTransactionStorage = {
 
 export type TransactionalWipeInput = {
   storage: WipeTransactionStorage;
-  locatorKey: string;
   generationKey: string;
   generation: number;
-  locator: unknown;
+  retained: Readonly<Record<string, unknown>>;
   /** Deletes the application tables through Drizzle (synchronous `.run()`). */
   deleteApplicationTables: () => void;
 };
 
 /**
- * Writes the locator, deletes the application tables, deletes every other KV
- * key, and restores the generation — all in one synchronous transaction. The
- * locator and generation survive; the schema and `__drizzle_migrations`
- * bookkeeping are untouched because the tables are not dropped.
+ * Writes retained keys, deletes application tables and other KV keys, and
+ * restores the generation without dropping the schema or migration bookkeeping.
  */
 export function runTransactionalWipe(input: TransactionalWipeInput): void {
   input.storage.transactionSync(() => {
-    input.storage.kv.put(input.locatorKey, input.locator);
+    for (const [key, value] of Object.entries(input.retained)) input.storage.kv.put(key, value);
     input.deleteApplicationTables();
     const keys: string[] = [];
     for (const [key] of input.storage.kv.list()) keys.push(key);
     for (const key of keys) {
-      if (key === input.locatorKey || key === input.generationKey) continue;
+      if (Object.hasOwn(input.retained, key) || key === input.generationKey) continue;
       input.storage.kv.delete(key);
     }
     input.storage.kv.put(input.generationKey, input.generation);

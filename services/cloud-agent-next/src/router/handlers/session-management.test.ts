@@ -66,6 +66,8 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
   });
   const stub = {
     stop: vi.fn(),
+    deleteSession: vi.fn(),
+    hasBotReservation: vi.fn().mockResolvedValue(false),
     kiloRequest: vi.fn().mockResolvedValue({
       ok: true,
       result: {
@@ -121,6 +123,42 @@ beforeEach(() => {
   vi.clearAllMocks();
   access.mockResolvedValue({ kiloSessionId, organizationId: null });
   getPgDb.mockReturnValue(database().db);
+});
+
+it('returns a retryable deletion error while bot runtime revocation is pending', async () => {
+  const { caller, stub } = setup();
+  stub.deleteSession.mockResolvedValueOnce('revocation-pending').mockResolvedValueOnce('deleted');
+
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'bot_runtime_revocation_pending',
+  });
+  await expect(caller.deleteSession({ sessionId })).resolves.toEqual({ success: true });
+});
+
+it('authorizes deletion of an unregistered bot reservation before revoking it', async () => {
+  const { caller, stub } = setup();
+  stub.getMetadata.mockResolvedValue(null);
+  stub.hasBotReservation.mockResolvedValue(true);
+  stub.deleteSession.mockResolvedValueOnce('revocation-pending').mockResolvedValueOnce('deleted');
+
+  access.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(stub.deleteSession).not.toHaveBeenCalled();
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'bot_runtime_revocation_pending',
+  });
+  await expect(caller.deleteSession({ sessionId })).resolves.toEqual({ success: true });
+});
+
+it('does not require session access to delete a session that was never reserved', async () => {
+  const { caller, stub } = setup();
+  stub.getMetadata.mockResolvedValue(null);
+
+  await expect(caller.deleteSession({ sessionId })).resolves.toMatchObject({ success: true });
+  expect(access).not.toHaveBeenCalled();
+  expect(stub.deleteSession).not.toHaveBeenCalled();
 });
 
 describe('interruptSession', () => {

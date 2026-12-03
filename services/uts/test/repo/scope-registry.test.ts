@@ -359,7 +359,9 @@ describe('the UTS scope registry', () => {
         ...(scope === 'session-ingest:live.connect' ? { accountOnly: true } : {}),
         delegable: false,
         issuance: 'grant',
-        delegatesTo: [],
+        delegatesTo: scope.startsWith('kilo-api:cloud-agent.sessions.')
+          ? [KILO_GATEWAY_INFERENCE_SCOPE]
+          : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });

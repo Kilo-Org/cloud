@@ -1638,7 +1638,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
     'uts:delegation-renew': 'UTS Cloud Agent runtime renewal and revoke',
-    'uts:workflow-token.mint': 'UTS',
     'uts:work-grant.revoke': 'UTS',
     'uts:work-grant.derive': 'UTS',
     'uts:work-grant.runtime': 'UTS bot runtime delegation',

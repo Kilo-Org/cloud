@@ -122,6 +122,7 @@ import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resou
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
 import { GET as userGet } from '@/app/api/user/route';
+import { getUserFromRuntimeUtsBearer } from '@kilocode/web-shared/lib/user/server';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { GRANT_LIVENESS_DEADLINE_MS, lockPushToken } from '@/lib/delivery-registration-owners';
@@ -144,6 +145,7 @@ import {
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
@@ -201,6 +203,7 @@ beforeAll(async () => {
     ...Object.values(KILO_API_UTS_SCOPES),
     KILO_API_MCP_READ_SCOPE,
     KILO_API_MCP_CALL_SCOPE,
+    KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
   ];
   fixture = await createUtsFixture(scopes);
   policyFixture = await createUtsFixture(scopes, registeredPolicy);
@@ -930,6 +933,64 @@ describe('/api/trpc with an MCP invoke token', () => {
     expect(
       (await getSingle('user.getMe', await invokeToken(user, 'user.getMe', { org }))).status
     ).toBe(403);
+  });
+});
+
+// The no-target rule for tokens other than an MCP call must leave a runtime route's workflow
+// grant, which always carries its own signed target, admitted as that route defines it.
+describe('a runtime route with a signed work target', () => {
+  function runtimeToken(user: User, org: string, claims: Record<string, unknown> = {}) {
+    const iat = Math.floor(Date.now() / 1000);
+    return fixture.token({
+      sub: user.id,
+      client_id: 'cloud-agent-next',
+      scope: KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
+      act: { sub: 'cloud-agent-next' },
+      req: 'cloud-agent-next',
+      workflow_grant: true,
+      workflow_root: crypto.randomUUID(),
+      target: `${crypto.randomUUID()}:${crypto.randomUUID()}`,
+      org,
+      sid: crypto.randomUUID(),
+      iat,
+      exp: iat + 300,
+      ...claims,
+    });
+  }
+
+  function admit(token: string, organizationId: string) {
+    return getUserFromRuntimeUtsBearer(new Headers({ authorization: `Bearer ${token}` }), {
+      scope: KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
+      organizationId,
+      requiresSession: true,
+      runtimeActor: 'cloud-agent-next',
+    });
+  }
+
+  test('admits the runtime actor whose grant names its work target', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`runtime-${crypto.randomUUID()}`, user.id, 0);
+
+    expect((await admit(await runtimeToken(user, org), org)).user?.id).toBe(user.id);
+  });
+
+  test('still refuses an MCP read token that carries a target', async () => {
+    const user = await insertTestUser();
+    const iat = Math.floor(Date.now() / 1000);
+    const token = await fixture.token({
+      sub: user.id,
+      client_id: 'https://mcp-client.example.com/client.json',
+      scope: KILO_API_MCP_READ_SCOPE,
+      act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
+      req: UTS_TOKEN_EXCHANGE_ACTOR,
+      target: 'models.preferred',
+      sid: crypto.randomUUID(),
+      iat,
+      exp: iat + 300,
+    });
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+
+    expect((await trpcGet(new Request('http://localhost:3000/api/trpc/models.preferred', { headers }))).status).toBe(403);
   });
 });
 

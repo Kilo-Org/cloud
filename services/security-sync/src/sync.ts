@@ -788,6 +788,13 @@ function findingOwnerConflictTarget(owner: SecurityReviewOwner) {
     : sql`(${sql.identifier(security_findings.owned_by_user_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_user_id.name)} IS NOT NULL`;
 }
 
+function findingRepositoryConflictTarget(owner: SecurityReviewOwner) {
+  const ownerColumn = isOrgOwner(owner)
+    ? security_findings.owned_by_organization_id
+    : security_findings.owned_by_user_id;
+  return sql`(${sql.identifier(ownerColumn.name)}, ${sql.identifier(security_findings.provider_repository_id.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(ownerColumn.name)} IS NOT NULL AND ${sql.identifier(security_findings.provider_repository_id.name)} IS NOT NULL`;
+}
+
 function findingOwnerPartitionColumn(owner: SecurityReviewOwner) {
   return isOrgOwner(owner)
     ? security_findings.owned_by_organization_id
@@ -1247,24 +1254,21 @@ async function upsertSecurityFinding(
             AND (repository->>'id') = ${providerRepositoryId}
         )`;
 
-  // A renamed repository keeps its findings: move the row bound to this ID and alert to the new name.
-  await db.execute(sql`
-    UPDATE ${security_findings}
-    SET ${sql.identifier(security_findings.repo_full_name.name)} = ${repoFullName}
-    WHERE ${security_findings.provider_repository_id} = ${providerRepositoryId}
-      AND ${security_findings.source} = ${finding.source}
-      AND ${security_findings.source_id} = ${finding.source_id}
-      AND ${findingOwnerPredicate(owner)}
-      AND ${security_findings.repo_full_name} <> ${repoFullName}
-      AND EXISTS (${eligibleInput})
-      AND NOT EXISTS (
-        SELECT 1 FROM ${security_findings} AS taken
-        WHERE taken.repo_full_name = ${repoFullName}
-          AND taken.source = ${finding.source}
-          AND taken.source_id = ${finding.source_id}
-          AND ${isOrgOwner(owner) ? sql`taken.owned_by_organization_id = ${owner.organizationId}` : sql`taken.owned_by_user_id = ${owner.userId}`}
-      )
+  const proven = sql`${security_findings.provider_repository_id} = ${providerRepositoryId}`;
+  const legacy = sql`${security_findings.repo_full_name} = ${repoFullName} AND ${security_findings.provider_repository_id} IS NULL`;
+  const sameAlert = sql`${security_findings.source} = ${finding.source}
+        AND ${security_findings.source_id} = ${finding.source_id}
+        AND ${findingOwnerPredicate(owner)}`;
+  // An older row without an ID keeps receiving source updates as before, but never gains the
+  // ID, so it stays ineligible for automation. Otherwise the immutable ID is the row key.
+  const legacyCheck = await db.execute<Record<string, unknown>>(sql`
+    SELECT
+      EXISTS (SELECT 1 FROM ${security_findings} WHERE ${legacy} AND ${sameAlert})
+      AND NOT EXISTS (SELECT 1 FROM ${security_findings} WHERE ${proven} AND ${sameAlert})
+      AS "legacy"
   `);
+  const useLegacyRow = z.object({ legacy: z.boolean() }).parse(legacyCheck.rows[0]).legacy;
+  const rowKey = useLegacyRow ? legacy : proven;
 
   const result = await db.execute<Record<string, unknown>>(sql`
     WITH existing_match AS (
@@ -1272,10 +1276,8 @@ async function upsertSecurityFinding(
              ${security_findings.status} AS previous_status,
              ${security_findings.severity} AS previous_severity
       FROM ${security_findings}
-      WHERE ${security_findings.repo_full_name} = ${repoFullName}
-        AND ${security_findings.source} = ${finding.source}
-        AND ${security_findings.source_id} = ${finding.source_id}
-        AND ${findingOwnerPredicate(owner)}
+      WHERE ${rowKey}
+        AND ${sameAlert}
       FOR UPDATE
     ),
     eligible_input AS (${eligibleInput}),
@@ -1341,8 +1343,21 @@ async function upsertSecurityFinding(
         ${finding.dependency_scope}
       FROM eligible_input
       LEFT JOIN existing_match ON true
-      ON CONFLICT ${findingOwnerConflictTarget(owner)} DO UPDATE
+      ON CONFLICT ${useLegacyRow ? findingOwnerConflictTarget(owner) : findingRepositoryConflictTarget(owner)} DO UPDATE
       SET
+        -- Follow a rename unless an older row already holds the new name for this alert.
+        ${sql.identifier(security_findings.repo_full_name.name)} = CASE
+          WHEN EXISTS (
+            SELECT 1 FROM ${security_findings} AS holder
+            WHERE holder.repo_full_name = EXCLUDED.${sql.identifier(security_findings.repo_full_name.name)}
+              AND holder.source = EXCLUDED.${sql.identifier(security_findings.source.name)}
+              AND holder.source_id = EXCLUDED.${sql.identifier(security_findings.source_id.name)}
+              AND holder.owned_by_user_id IS NOT DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.owned_by_user_id.name)}
+              AND holder.owned_by_organization_id IS NOT DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.owned_by_organization_id.name)}
+              AND holder.id <> ${security_findings.id}
+          ) THEN ${security_findings.repo_full_name}
+          ELSE EXCLUDED.${sql.identifier(security_findings.repo_full_name.name)}
+        END,
         ${sql.identifier(security_findings.platform_integration_id.name)} = EXCLUDED.${sql.identifier(security_findings.platform_integration_id.name)},
         ${sql.identifier(security_findings.severity.name)} = EXCLUDED.${sql.identifier(security_findings.severity.name)},
         ${sql.identifier(security_findings.ghsa_id.name)} = EXCLUDED.${sql.identifier(security_findings.ghsa_id.name)},
@@ -1382,11 +1397,9 @@ async function upsertSecurityFinding(
         ${sql.identifier(security_findings.last_synced_at.name)} = now(),
         ${sql.identifier(security_findings.updated_at.name)} = now()
       WHERE EXISTS (SELECT 1 FROM existing_match)
-        AND ${materialChangePredicate}
-        -- A reused name never rebinds or overwrites a finding acquired from another repository.
         AND (
-          ${security_findings.provider_repository_id} IS NULL
-          OR ${security_findings.provider_repository_id} = EXCLUDED.${sql.identifier(security_findings.provider_repository_id.name)}
+          ${materialChangePredicate}
+          OR ${security_findings.repo_full_name} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.repo_full_name.name)}
         )
       RETURNING
         ${security_findings.id} AS id,
@@ -1492,14 +1505,8 @@ async function upsertSecurityFinding(
       ${security_findings.fixed_at} AS "fixedAt",
       ${security_findings.sla_due_at} AS "slaDueAt"
     FROM ${security_findings}
-    WHERE ${security_findings.repo_full_name} = ${repoFullName}
-      AND ${security_findings.source} = ${finding.source}
-      AND ${security_findings.source_id} = ${finding.source_id}
-      AND ${findingOwnerPredicate(owner)}
-      AND (
-        ${security_findings.provider_repository_id} IS NULL
-        OR ${security_findings.provider_repository_id} = ${providerRepositoryId}
-      )
+    WHERE ${rowKey}
+      AND ${sameAlert}
     LIMIT 1
   `);
   const recovered = fallback.rows[0];

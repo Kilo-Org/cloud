@@ -8714,6 +8714,22 @@ export const security_findings = pgTable(
     uniqueIndex('uq_security_findings_org_source')
       .on(table.owned_by_organization_id, table.repo_full_name, table.source, table.source_id)
       .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    // Immutable repository identity: one row per owner, repository ID and alert, whatever the name.
+    uniqueIndex('uq_security_findings_user_repository_source')
+      .on(table.owned_by_user_id, table.provider_repository_id, table.source, table.source_id)
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.provider_repository_id} IS NOT NULL`
+      ),
+    uniqueIndex('uq_security_findings_org_repository_source')
+      .on(
+        table.owned_by_organization_id,
+        table.provider_repository_id,
+        table.source,
+        table.source_id
+      )
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.provider_repository_id} IS NOT NULL`
+      ),
     // Indexes
     index('idx_security_findings_org_id').on(table.owned_by_organization_id),
     index('idx_security_findings_user_id').on(table.owned_by_user_id),

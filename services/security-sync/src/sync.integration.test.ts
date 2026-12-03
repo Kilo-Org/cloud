@@ -1037,6 +1037,83 @@ describe('security sync owner lease in PostgreSQL', () => {
       }
     });
 
+    it('allows only one row per repository ID and alert, whatever the name', async () => {
+      const nameA = `acme/provenance-race-a-${randomUUID()}`;
+      const nameB = `acme/provenance-race-b-${randomUUID()}`;
+      const row = (repo_full_name: string) => ({
+        owned_by_user_id: testUserId,
+        repo_full_name,
+        provider_repository_id: '1501',
+        source: 'dependabot',
+        source_id: '4242',
+        severity: 'high',
+        package_name: 'lodash',
+        package_ecosystem: 'npm',
+        title: 'Concurrent rename',
+        status: 'open',
+        first_detected_at: '2026-01-15T00:00:00Z',
+      });
+      const clientB = createDrizzleClient({ connectionString, ssl: false });
+      try {
+        const results = await Promise.allSettled([
+          client.db.insert(security_findings).values(row(nameA)),
+          clientB.db.insert(security_findings).values(row(nameB)),
+        ]);
+        expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+        expect([...(await findingsFor(nameA)), ...(await findingsFor(nameB))]).toHaveLength(1);
+      } finally {
+        await clientB.pool.end();
+        await cleanupRelink(nameA, []);
+        await cleanupRelink(nameB, []);
+      }
+    });
+
+    it('updates the proven row and leaves an older row at the new name untouched', async () => {
+      const oldName = `acme/provenance-from-${randomUUID()}`;
+      const newName = `acme/provenance-to-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(oldName);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 1601, full_name: oldName }]);
+        stubProvider({ grants: { [installationId]: [1601] }, alertsById: { 1601: [relinkAlert] } });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-to-1' });
+        const proven = await readRelinkFinding(oldName);
+        await client.db.insert(security_findings).values({
+          owned_by_user_id: testUserId,
+          repo_full_name: newName,
+          source: 'dependabot',
+          source_id: String(relinkAlert.number),
+          severity: 'low',
+          package_name: 'legacy',
+          package_ecosystem: 'npm',
+          title: 'Older row',
+          status: 'open',
+          first_detected_at: '2025-01-01T00:00:00Z',
+        });
+        const legacyBefore = await readRelinkFinding(newName);
+
+        await setInstallationRepos(integrationId, [{ id: 1601, full_name: newName }]);
+        stubProvider({
+          grants: { [installationId]: [1601] },
+          alertsById: {
+            1601: [{ ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' }],
+          },
+        });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-to-2' });
+
+        expect(result.errors).toBe(0);
+        expect(await readRelinkFinding(newName)).toEqual(legacyBefore);
+        expect(await readRelinkFinding(oldName)).toMatchObject({
+          id: proven.id,
+          provider_repository_id: '1601',
+          status: 'fixed',
+        });
+      } finally {
+        await cleanupRelink(oldName, [integrationId]);
+        await cleanupRelink(newName, []);
+      }
+    });
+
     it('does not let a reused name supersede the previous repository finding', async () => {
       const repo = `acme/provenance-supersede-${randomUUID()}`;
       const integrationId = await insertSyncIntegration(repo);

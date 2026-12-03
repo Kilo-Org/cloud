@@ -1,1 +1,3 @@
-ALTER TABLE "security_findings" ADD COLUMN "provider_repository_id" text;
+ALTER TABLE "security_findings" ADD COLUMN "provider_repository_id" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "uq_security_findings_user_repository_source" ON "security_findings" USING btree ("owned_by_user_id","provider_repository_id","source","source_id") WHERE "security_findings"."owned_by_user_id" IS NOT NULL AND "security_findings"."provider_repository_id" IS NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "uq_security_findings_org_repository_source" ON "security_findings" USING btree ("owned_by_organization_id","provider_repository_id","source","source_id") WHERE "security_findings"."owned_by_organization_id" IS NOT NULL AND "security_findings"."provider_repository_id" IS NOT NULL;

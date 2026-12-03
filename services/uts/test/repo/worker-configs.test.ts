@@ -950,7 +950,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('admit only the benchmark bot policy in production, and keep every bot-token policy list valid', () => {
+  it('admit only the benchmark and Watch bot policies in production, and keep every bot-token policy list valid', () => {
     const VarsSchema = z.object({ vars: z.record(z.string(), z.unknown()).optional() }).loose();
     const policiesOf = (block: unknown) => VarsSchema.parse(block).vars?.BOT_TOKEN_POLICIES;
     const mint = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
@@ -969,6 +969,13 @@ describe('the UTS configs themselves', () => {
             'kilo-api:benchmark-catalog.read',
             'kilo-api:auto-routing.read',
           ],
+          lifetimeSeconds: 600,
+        },
+        {
+          workload: 'bouncer-watch',
+          account: 'bot-internal-bouncer-watch',
+          org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+          scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
           lifetimeSeconds: 600,
         },
       ],

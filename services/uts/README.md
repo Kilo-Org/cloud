@@ -612,6 +612,91 @@ The local run is `scripts/clients-e2e.ts`. Start the mint Worker with
 and set `track_functions = 'all'` on the local server, so the run can count the exchange
 statements. The run serves the metadata document and the fake STS key set itself.
 
+## Cloud Agent runtime delegation
+
+Cloud Agent Next exchanges a signed UTS Cloud Agent session read or write token at `POST /token`
+using its `uts:token-exchange` STS credential. Use the Gateway resource origin for the environment,
+request `kilo-gateway:inference`, and include the session deadline as `session_deadline` in Unix
+seconds. The response adds `delegation_id`. The token preserves the subject's client and signed
+organization, if present, and carries `act.sub = cloud-agent-next`. Direct inference grants and
+the Kilo MCP exchange do not change.
+
+Call `POST /internal/delegations/renew` with JSON `{ "delegation_id": "<uuid>" }` and a
+Cloud Agent Next STS token for `uts` with scope `uts:delegation-renew`. Renewal returns the token
+exchange response without a new delegation ID and never extends past the session deadline. A
+missing, expired, ended or ineligible delegation returns `invalid_grant`. On session end, send
+the same body and STS credential to `POST /internal/delegations/revoke`; it returns `204` even
+when the delegation is already gone. Revoke stops further renewal, not tokens already issued.
+Each operation has a separate per-isolate budget by caller and by delegation. A `429` response
+includes `Retry-After` and identifies which budget was exceeded.
+
+Before enabling the production caller, deploy the migration, activate both production STS grants,
+provision `UTS_RUNTIME_DELEGATION_PEPPER` in the UTS STS bundle, and wait for Gateway acceptance
+of Cloud Agent delegated tokens to be live. The initial pepper value is `1:<high-entropy pepper>`.
+Without the active pepper, exchange and renewal fail closed. Local development can use synthetic
+STS credentials and the local UTS secret bundle.
+
+To rotate, publish the next generation and a new high-entropy value together as
+`<next generation>:<pepper>`. As `uts_owner`, call
+`uts.advance_runtime_delegation_pepper(environment, current_generation)` to activate it. This
+only increments the current generation and returns the new generation, or null if the expected
+generation is no longer current. The database refuses delegations from the old generation as soon
+as this change commits. If the delegation is still valid but the isolate has the wrong generation
+loaded, renewal returns `503` with `Retry-After`. Isolates with a mismatched generation cannot
+create delegations until they read the active bundle. Never replace the pepper without
+incrementing its generation.
+
+## Work-source exchange
+
+A run, installation or sandbox has a revocable UTS grant for an exact resource. The Web backend
+enrolls it through `POST /account/workflow-grants` using a live browser session and its signed
+client assertion, the `purpose`, the requested `scope` values, the exact `target`, and the `org`
+when the resource belongs to an organization. Save the returned grant ID on the authorized
+resource and revoke it when that authorization ends. A replacement or resumed resource gets a
+new grant ID.
+
+Unattended Security Analysis and Code Review enroll a root on configuration or installation
+enablement. Security targets are `security-config:<config UUID>` →
+`finding:<finding UUID>:<attempt digest>`, with a lowercase SHA-256 hex digest of the current
+random queue claim. A retry changes the attempt target; never send the claim itself.
+Review targets are `review-installation:<integration UUID>` → `review-attempt:<attempt UUID>`.
+Each review child resolves its immutable repository identity from the persisted attempt. The enrolled root cannot mint. The exact workload sends
+`{grant_id,target,scope}` to `POST /internal/work-grants/derive` with `uts:work-grant.derive`;
+UTS checks the current Web job link and returns one revocable child ID for that job and scope.
+The child cannot derive another grant, and a receiver checks revocation of both its `sid` and
+`workflow_root`.
+
+The declared actor sends an STS bearer for audience `uts` and scope `uts:token-exchange` to
+`POST /token` with the RFC 8693 exchange grant type, the grant ID as `subject_token`,
+`subject_token_type=urn:kilocode:params:oauth:token-type:work-grant`, the exact `target`, one
+`scope`, and its destination `resource` origin. The signed access token binds the grant ID (`sid`),
+`target`, subject, organization, and actor (`act.sub`). Receivers must verify these against the
+actual resource and current execution. Neither an account ID nor a token issued by exchange is
+an eligible work source.
+
+`POST /internal/work-grants/revoke` accepts `{grant_id,target}` from the same actor with STS
+`uts:work-grant.revoke`. A matching revoke returns `204` after publication to the revocation feed.
+Web can also revoke a Security Analysis or Code Review root or a bot installation grant when Web
+has durably marked that exact grant and target for retirement. Web cannot revoke a job child on
+this route.
+A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
+use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
+the deployed configuration; enable only after the migration, exact STS policies, and paired
+resource checks ship.
+Security Analysis grant issuance also requires `UTS_SECURITY_WORK_GRANTS=on`. Keep it off until
+the alert request itself supplies immutable repository origin evidence. A current installation
+lookup alone cannot identify the original repository of a historical finding.
+
+Bot launch grants are ingress credentials, not runtime tokens. Once Cloud Agent has durably
+reserved the workspace, it can issue a lease through `POST /internal/work-grants/runtime` with
+`uts:work-grant.runtime` and `{launch_token,session_id,session_deadline}`. The response follows
+the runtime delegation exchange contract and includes `delegation_id`. The only accepted workspace
+is `workspace_<launch jti>` with deadline `launch iat + 24 hours`. An exact reservation may retry;
+it cannot extend the deadline or mint for another workspace. The regular delegation renew/revoke
+routes apply. Renewal still checks the current Web installation link. Session stop remains effective
+when issuance is disabled, including if stop arrives before the first mint. Enable separately through
+`UTS_BOT_RUNTIME_DELEGATIONS=on` only after the paired Web and Cloud Agent/Gateway paths ship.
+
 ## CI token exchange
 
 A GitHub Actions job trades its GitHub OIDC token for one UTS access token at `POST /token`
@@ -1761,18 +1846,19 @@ string. Apply a new migration to both stores before the deploy that needs it.
 The deployed entry checks STS tokens with `@kilocode/verify` against the environment's STS issuer
 (`STS_ISSUERS`; a development deployment uses the staging issuer), audience `uts`
 (`src/sts-callers.ts`). `STS_CALLER_WORKLOADS` lists the workloads each environment admits on the
-broker exchange and the `/internal/` routes; production lists none. An unreadable STS key set
-answers 503, never an admission.
+broker exchange and the `/internal/` routes. Renewal and revoke additionally require the Cloud
+Agent Next identity and the dedicated STS scope. An unreadable STS key set answers 503, never an
+admission.
 
 ### Runtime secrets
 
-The 15 runtime secrets (`UTS_SECRET_NAMES` in `src/secrets.ts`: `DEVICE_USER_CODE_KEY`,
+The runtime secrets (`UTS_SECRET_NAMES` in `src/secrets.ts`: `DEVICE_USER_CODE_KEY`,
 `SIGNIN_EMAIL_HASH_KEY`, `SIGNIN_<PROVIDER>_CLIENT_SECRET` for Google, OpenAI, Anaconda, GitHub,
 GitLab, Discord and LinkedIn, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,
-`SIGNIN_WORKOS_API_KEY`, `UTS_MAILGUN_SENDING_KEY`, `UTS_TURNSTILE_SECRET_KEY` and
-`ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY`) come only from the UTS STS bundle, `/workloads/uts` of
-the environment, over the `STS` binding (`SecretsBroker`, caller `uts`, policy
-`services/sts/policy/uts.yaml`). `@kilocode/secrets-client` keeps one bundle per isolate,
+`SIGNIN_WORKOS_API_KEY`, `UTS_MAILGUN_SENDING_KEY`, `UTS_TURNSTILE_SECRET_KEY`,
+`ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` and `UTS_RUNTIME_DELEGATION_PEPPER`) come only from the
+UTS STS bundle, `/workloads/uts` of the environment, over the `STS` binding (`SecretsBroker`,
+caller `uts`, policy `services/sts/policy/uts.yaml`). `@kilocode/secrets-client` keeps one bundle per isolate,
 revalidates it in the background after 4 minutes, waits for STS only on a cold isolate or past the
 5-minute cache life, and serves the held copy for up to 24 hours while STS fails.
 

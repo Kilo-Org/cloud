@@ -1,9 +1,12 @@
 import {
+  KILO_WEB_CLIENT_ID,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
+  workflowScopeEligible,
   type FeedReaderBinding,
   type UtsEnvironment,
   type UtsScopeEntry as UtsRegistryEntry,
@@ -119,13 +122,20 @@ type UtsConfig = { environment: UtsEnvironment; resourceOrigin: string; feed: Ut
 /**
  * One user route's UTS contract, fixed in route code. `requiresSession` is explicit on the route,
  * whatever the registry says. `org` decides the organization claim: `forbidden` for a route that
- * acts for the user alone, `required` for a route that acts in the token's organization (and, when
- * the request names one, only in that organization).
+ * acts for the user alone, `required` for a route that only acts in an organization, or
+ * `optional` when the route supports both. A supplied request organization must match either way.
  */
 export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
-  org: 'forbidden' | 'required';
+  org: 'forbidden' | 'required' | 'optional';
+  /**
+   * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
+   * token for this route, from a fixed per-service list. A delegated token is accepted only when
+   * its one `act.sub` is on this list; every other route refuses a token that acts for a user on
+   * another party's behalf.
+   */
+  actorWorkloads?: readonly string[];
 };
 
 export type UtsUserCaller = {
@@ -160,8 +170,7 @@ export type UtsUserGate<Route extends string> = {
   /**
    * Decides how a request's bearer is checked. `token` is the bearer the Worker's own extractor
    * read (null when the request has none). `waitUntil` is the request's own. `requestOrg` is the
-   * organization the request names, for a route with `org: 'required'` that reads one; the
-   * token's organization must then equal it.
+   * organization the request names, if the route allows one; the token's organization must equal it.
    */
   decide(
     token: string | null,
@@ -305,8 +314,20 @@ export function createUtsUserGate<Route extends string>(
     }
     const caller = result.caller;
     if (caller.sessionId === null) return challenged('session_required', metadataUrl);
-    // No route of these Workers accepts a token that acts for a user on another party's behalf.
-    if (caller.actor !== null) return challenged('delegation', metadataUrl, route.scope);
+    // A delegated token acts for a user at another party's request. Only a route that names the
+    // workloads of its durable workflow grants admits one, and only a single hop.
+    if (caller.actor !== null) {
+      const actor = caller.actor;
+      if (
+        !result.claims.workflow_grant ||
+        result.claims.req !== actor.sub ||
+        route.actorWorkloads === undefined ||
+        actor.act !== undefined ||
+        !route.actorWorkloads.includes(actor.sub)
+      ) {
+        return challenged('delegation', metadataUrl, route.scope);
+      }
+    }
     if (route.org === 'forbidden' && caller.org !== null) {
       return refused(403, 'org_mismatch', 'org_forbidden');
     }
@@ -322,10 +343,19 @@ export function createUtsUserGate<Route extends string>(
     // The registry names the clients that may hold the scope and caps its token lifetime; UTS
     // enforces both at mint, and the route repeats them so a registry change reaches both sides.
     const entry = registry(route.scope);
-    if (entry === null || !entry.allowedClients.includes(caller.clientId)) {
+    if (
+      entry === null ||
+      (caller.actor === null
+        ? !entry.allowedClients.includes(caller.clientId)
+        : caller.clientId !== KILO_WEB_CLIENT_ID || !workflowScopeEligible(route.scope, entry))
+    ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }
-    if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
+    const lifetimeLimit =
+      caller.actor === null
+        ? entry.maxLifetimeSeconds
+        : Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
+    if (result.claims.exp - result.claims.iat > lifetimeLimit) {
       return challenged('lifetime', metadataUrl);
     }
     return {

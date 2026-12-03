@@ -40,6 +40,7 @@ type AccessibleKiloSessionQuery = {
   kiloUserId: string;
   kiloSessionId: string;
   expectedCloudAgentSessionScopeId?: string;
+  expectedOrganizationId?: string | null;
 };
 
 type AccessibleSessionQuery = AccessibleCloudAgentSessionQuery | AccessibleKiloSessionQuery;
@@ -53,8 +54,7 @@ async function queryAccessibleSession(
     organizationIdColumn: cli_sessions_v2.organization_id,
   });
   const organizationJoin = activeOrganizationJoinCondition(cli_sessions_v2.organization_id);
-  const expectedOrganizationId =
-    'expectedOrganizationId' in query ? query.expectedOrganizationId : undefined;
+  const { expectedOrganizationId } = query;
   const scopeCondition =
     expectedOrganizationId === null
       ? isNull(cli_sessions_v2.organization_id)

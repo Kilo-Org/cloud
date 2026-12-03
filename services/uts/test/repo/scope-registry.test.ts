@@ -158,6 +158,19 @@ describe('the UTS scope registry', () => {
     );
   });
 
+  it.each(['kilo-cli', 'kilo-mobile', 'kilo-extension'])(
+    'keeps direct inference grant issuance for %s',
+    clientId => {
+      expect(
+        clientScopeRefusal(
+          [KILO_GATEWAY_INFERENCE_SCOPE],
+          { kind: 'first_party', clientId },
+          utsScopeEntry
+        )
+      ).toBeNull();
+    }
+  );
+
   it.each([
     ['kilo-api:model-preferences.read', ['kilo-extension']],
     ['kilo-api:model-preferences.write', ['kilo-extension']],
@@ -180,7 +193,9 @@ describe('the UTS scope registry', () => {
         requiresOrgClaim: false,
         delegable: false,
         issuance: 'grant',
-        delegatesTo: [],
+        delegatesTo: scope.startsWith('kilo-api:cloud-agent.sessions.')
+          ? [KILO_GATEWAY_INFERENCE_SCOPE]
+          : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
@@ -315,7 +330,14 @@ describe('the UTS scope registry', () => {
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:environment-build.read', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.write', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.preview', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:sessions.delete', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:pending-interactions.read', ['kilo-web'], true, 600, false],
+    ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile'], true, 600, false],
+    ['kilo-api:cloud-agent.sessions.write', ['kilo-extension'], true, 600, false],
     ['cloud-agent-next:worktrees.delete-sole-session', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
@@ -348,6 +370,7 @@ describe('the UTS scope registry', () => {
     ['ai-attribution:identity.read', ['kilo-cli'], ['owner', 'member']],
     ['ai-attribution:attributions.write', ['kilo-cli'], ['owner', 'member']],
     ['session-sync:grants.exchange', ['kilo-cli', 'kilo-mobile'], null],
+    ['session-sync-live:connect', ['kilo-cli', 'kilo-mobile'], null],
     ['notifications:badges.read', ['kilo-mobile'], null],
     ['notifications:badges.write', ['kilo-mobile'], null],
     ['event-service:events.subscribe', ['kilo-web', 'kilo-mobile', 'kilo-cli'], null],
@@ -381,6 +404,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:organizations.read', false, false],
     ['kilo-api:auto-routing.read', false, false],
     ['kilo-api:organizations.write', true, true],
+    ['kilo-api:permission-policy.read', true, true],
     ['kilo-api:auto-routing.write', true, false],
     ['kilo-api:sessions.write', true, false],
     ['kilo-api:shell-security.analyze', true, false],
@@ -434,6 +458,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:notifications.read',
       'kilo-api:organizations.read',
       'kilo-api:organizations.write',
+      'kilo-api:permission-policy.read',
       'kilo-api:profile.read',
       'kilo-api:sessions.write',
       'kilo-api:shell-security.analyze',
@@ -463,6 +488,8 @@ describe('the UTS scope registry', () => {
         .filter(([, entry]) => entry.delegatesTo.length > 0)
         .map(([scope, entry]) => [scope, entry.delegatesTo])
     ).toEqual([
+      ['kilo-api:cloud-agent.sessions.read', ['kilo-gateway:inference']],
+      ['kilo-api:cloud-agent.sessions.write', ['kilo-gateway:inference']],
       [KILO_MCP_CATALOG_READ_SCOPE, [KILO_API_MCP_READ_SCOPE]],
       [KILO_MCP_CATALOG_INVOKE_SCOPE, [KILO_API_MCP_CALL_SCOPE]],
     ]);
@@ -632,8 +659,13 @@ describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
     'cloud-agent-next': [
       'cloud-agent-next:allocation-offers.read',
+      'cloud-agent-next:environment-build.read',
       'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:sessions.delete',
+      'cloud-agent-next:sessions.preview',
       'cloud-agent-next:sessions.read',
+      'cloud-agent-next:sessions.terminal',
+      'cloud-agent-next:sessions.write',
       'cloud-agent-next:worktrees.delete-sole-session',
     ],
     'event-service': ['event-service:events.subscribe'],
@@ -646,6 +678,7 @@ describe('Wave 1 resource and grant closure', () => {
       'session-ingest:sessions.write',
     ],
     'session-sync': ['session-sync:grants.exchange'],
+    'session-sync-live': ['session-sync-live:connect'],
   } as const;
 
   function grantScopesForAudience(

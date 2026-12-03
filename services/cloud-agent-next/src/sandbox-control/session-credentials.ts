@@ -46,6 +46,7 @@ import {
   hostedGitHubRepositoryIdentitySchema,
   type ControlPlaneCredentialRepository,
   type ControlPlaneCredentialSource,
+  type ControlPlaneReviewPublicationTarget,
 } from '../shared/control-plane-protocol.js';
 import type { SessionAttachPayload } from '../shared/sandbox-control-protocol.js';
 import { gitAuthorSchema } from '../shared/sandbox-control-protocol.js';
@@ -556,6 +557,7 @@ type CredentialEnv = Pick<Env, 'SANDBOX_CONTAINERS'> &
 type PreparedSessionAttachPayload = SessionAttachPayload & {
   kilo: NonNullable<SessionAttachPayload['kilo']>;
   githubReviewTarget?: GitHubReviewTarget;
+  reviewPublicationTarget?: ControlPlaneReviewPublicationTarget;
 };
 
 function invalidCredentials(): never {
@@ -1077,6 +1079,7 @@ function preparedPayload(input: {
   const kiloToken = grant.kilo.alias ?? invalidCredentials();
   const scmToken = grant.scm?.alias;
   let githubReviewTarget: GitHubReviewTarget | undefined;
+  let reviewPublicationTarget: ControlPlaneReviewPublicationTarget | undefined;
   const reviewRepository = input.source.repository;
   if (
     input.source.createdOnPlatform === 'code-review' &&
@@ -1092,6 +1095,23 @@ function preparedPayload(input: {
         appType: grant.scm.githubAppType,
         botUserId: bot.userId,
       };
+  }
+  // The GitLab summary is posted directly by the review agent, so the trusted
+  // target comes from the scoped launch identity and the issued grant, never from
+  // the prompt. A missing grant project path leaves no target: the wrapper then
+  // skips recovery rather than guessing.
+  const gitlabProjectPath = grant.scm?.gitlab?.projectPath;
+  if (
+    input.source.createdOnPlatform === 'code-review' &&
+    reviewRepository?.type === 'gitlab' &&
+    reviewRepository.mergeRequestIid !== undefined &&
+    gitlabProjectPath
+  ) {
+    reviewPublicationTarget = {
+      platform: 'gitlab',
+      projectPath: gitlabProjectPath,
+      mergeRequestIid: reviewRepository.mergeRequestIid,
+    };
   }
   const replacements: Array<[string, string]> = [[grant.kilo.token, kiloToken]];
   replacements.push([input.nativeKiloToken, kiloToken]);
@@ -1158,6 +1178,7 @@ function preparedPayload(input: {
   return {
     ...payloadWithoutGit,
     ...(githubReviewTarget ? { githubReviewTarget } : {}),
+    ...(reviewPublicationTarget ? { reviewPublicationTarget } : {}),
     directory: grant.directory,
     env,
     ...(grant.scm
@@ -1574,6 +1595,9 @@ function credentialRepositoryFromMetadata(
         url: repository.url,
         ...(repository.token ? { token: repository.token } : {}),
         ...(repository.gitlabTokenManaged ? { gitlabTokenManaged: true } : {}),
+        ...(repository.mergeRequestIid === undefined
+          ? {}
+          : { mergeRequestIid: repository.mergeRequestIid }),
       };
     case 'bitbucket':
       return {

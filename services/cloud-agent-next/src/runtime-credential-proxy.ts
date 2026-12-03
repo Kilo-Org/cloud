@@ -167,11 +167,13 @@ export async function issueRuntimeCredentialProxyHandle(
 export async function verifyRuntimeCredentialProxyHandle(
   env: CloudAgentNextSecretsEnv,
   value: string,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  onSecretReadStart?: () => void
 ): Promise<RuntimeProxyHandleClaims | null> {
-  return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () =>
-    readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
-  );
+  return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () => {
+    onSecretReadStart?.();
+    return readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
+  });
 }
 
 export async function verifyRuntimeCredentialProxyHandleWithSecretReader(

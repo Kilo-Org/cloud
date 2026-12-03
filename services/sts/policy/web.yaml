@@ -46,7 +46,7 @@ scopes:
 # (auto-routing-benchmark), its posts into a user's bot conversation at Kilo Chat
 # (kilo-chat:messages.post-as-user), and its Cloud Agent Next calls (cloud-agent-next) are
 # production grants. Only the Code Review Worker holds the session.update scope.
-# D151: production grants the uts audience exactly two scopes, the one explicitly approved admin
+# D151: production grants the uts audience the explicitly approved admin
 # account import (uts:accounts.import, POST /internal/accounts/import) and its existence read
 # (uts:accounts.read, POST /internal/accounts/check). They are a production grant only: preview and
 # the staging custom environment read staging, which lists no uts audience or scope. STS keeps the
@@ -92,6 +92,8 @@ environmentGrants:
       - POSTGRES_REPLICA_EU_URL_2
       - UTS_KILO_WEB_CLIENT_KEY
       - UTS_BROWSER_COHORT_KEY
+      - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
+      - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
   production:
     audiences:
       - byok-kms
@@ -151,6 +153,7 @@ environmentGrants:
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read
+      - uts:work-grant.revoke
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read
@@ -203,6 +206,8 @@ environmentGrants:
       - GITHUB_LITE_APP_PRIVATE_KEY
       - GITHUB_LITE_APP_WEBHOOK_SECRET
       - GITLAB_CLIENT_SECRET
+      - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
+      - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
       - GOOGLE_CLIENT_SECRET
       - GOOGLE_WEB_RISK_API_KEY
       - GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET

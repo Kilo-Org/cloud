@@ -78,6 +78,15 @@ export {
   SESSION_INGEST_USER_DELETION_AUDIENCE,
 } from './internal-service-token-audiences.js';
 export {
+  EXPORT_DISPATCH_TARGET_AUDIENCE,
+  EXPORT_DISPATCH_TARGET_HEADER,
+  EXPORT_DISPATCH_TARGET_TTL_SECONDS,
+  ExportDispatchTargetClaimsSchema,
+  mintExportDispatchTarget,
+  verifyExportDispatchTarget,
+} from './export-dispatch-target.js';
+export type { ExportDispatchTargetClaims } from './export-dispatch-target.js';
+export {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_VERSION,

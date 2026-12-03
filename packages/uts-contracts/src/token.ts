@@ -1,5 +1,10 @@
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
+import {
+  BotRuntimeClaimFields,
+  isValidBotRuntimeBinding,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
 
 /** Design 5.3: a UTS access token lives 10 minutes. */
 export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
@@ -65,8 +70,8 @@ const NumericDateSchema = z.number().int().positive();
  * The claims of a UTS access token, exactly (design 5.3, RFC 9068): `iss exp aud sub client_id iat
  * jti scope org act req target sid auth_time amr env bot_user`, one audience and one scope of that
  * audience. `org` names the one bound organization; `act` appears only on a delegated token (RFC
- * 8693) and `req` on a delegated token or a bot token; `target` appears only on a delegated
- * `kilo-api:mcp.call` token (the one exact procedure path); `sid`, `auth_time` and `amr` appear on
+ * 8693) and `req` on a delegated token or a bot token; `target` appears only on a short-lived
+ * work-grant token or a delegated `kilo-api:mcp.call` token (its one exact procedure path); `sid`, `auth_time` and `amr` appear on
  * every token minted from a grant; `bot_user` is `true` on a bot token (`bot-token.ts`) and
  * absent on every other token.
  *
@@ -87,16 +92,28 @@ export const UtsAccessTokenClaimsSchema = z
     org: z.uuid().optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
-    target: UtsProcedureTargetSchema.optional(),
     sid: z.uuid().optional(),
     auth_time: NumericDateSchema.optional(),
     amr: z.array(z.string().min(1)).min(1).max(8).optional(),
     env: UtsEnvironmentSchema,
     bot_user: z.literal(true).optional(),
+    workflow_grant: z.literal(true).optional(),
+    workflow_root: z.uuid().optional(),
+    target: UtsWorkGrantTargetSchema.optional(),
+    ...BotRuntimeClaimFields,
   })
   .refine(
     claims => audienceOfScope(claims.scope) === claims.aud,
     'scope must belong to the audience'
   )
+  .refine(
+    claims =>
+      claims.workflow_root === undefined ||
+      (claims.workflow_grant === true &&
+        claims.sid !== undefined &&
+        claims.sid !== claims.workflow_root),
+    'a workflow root must accompany a distinct child SID'
+  )
+  .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat');
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;

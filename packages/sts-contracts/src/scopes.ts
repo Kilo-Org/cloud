@@ -395,6 +395,11 @@ export const STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE = {
   scope: 'session-ingest:session-access.invalidate',
 } as const;
 
+export const STS_SESSION_INGEST_ACCOUNT_ERASURE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:account-erasure.delete-leaf',
+} as const;
+
 /** Web reads the active-session list; the user assertion is verified separately. */
 export const STS_SESSION_INGEST_ACTIVE_SESSIONS_READ = {
   audience: 'session-ingest',
@@ -405,6 +410,11 @@ export const STS_SESSION_INGEST_ACTIVE_SESSIONS_READ = {
 export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = {
   audience: 'session-ingest',
   scope: 'session-ingest:session-rename.notify',
+} as const;
+
+export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:security-analysis.result.read',
 } as const;
 
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
@@ -836,6 +846,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope,
       STS_WEB_BOT_SESSION_CALLBACK.scope,
       STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope,
+      'web:security-analysis.principal.resolve',
+      'web:work-grant-link.validate',
+      'web:bot-link.validate',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
@@ -854,7 +867,12 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:browser-sessions.end',
       'uts:api-credentials.revoke',
       'uts:token-exchange',
+      'uts:delegation-renew',
       'uts:bot-token.mint',
+      'uts:workflow-token.mint',
+      'uts:work-grant.revoke',
+      'uts:work-grant.derive',
+      'uts:work-grant.runtime',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
       STS_UTS_ACCOUNTS_GUIDED_START.scope,
@@ -921,8 +939,10 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'session-ingest': {
     scopes: [
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
       STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
     ],
   },
   'model-eval-ingest': {

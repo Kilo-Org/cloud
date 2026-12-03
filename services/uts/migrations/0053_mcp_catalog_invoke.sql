@@ -4,40 +4,57 @@
 -- broker exchange mints its target-bound `kilo-api:mcp.call` token. The two registry mirrors must
 -- know both scopes: `uts.delegated_scopes` (what a subject scope may be exchanged for) and
 -- `uts.token_lifetimes` (the 300-second exchange lifetime). The parity tests compare both against
--- `UTS_SCOPE_REGISTRY`, so this migration is additive and only redefines the two functions.
+-- `UTS_SCOPE_REGISTRY`. This migration is additive: it redefines only those two functions and keeps
+-- every mapping from the latest earlier definitions (0049 and 0051).
 
 SET LOCAL ROLE uts_owner;
 
--- Mirrors `UTS_SCOPE_REGISTRY`, as 0012 does. Invoke uses the target-bound call scope for every
+-- Mirrors `UTS_SCOPE_REGISTRY`, as 0049 does. Invoke uses the target-bound call scope for every
 -- procedure, including the two global model reads.
 CREATE OR REPLACE FUNCTION uts.delegated_scopes(p_scope text) RETURNS text[]
-LANGUAGE sql
-IMMUTABLE PARALLEL SAFE
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT CASE $1
     WHEN 'kilo-mcp:catalog.read' THEN ARRAY['kilo-api:mcp.read']
     WHEN 'kilo-mcp:catalog.invoke' THEN ARRAY['kilo-api:mcp.call']
+    WHEN 'kilo-api:cloud-agent.sessions.read' THEN ARRAY['kilo-gateway:inference']
+    WHEN 'kilo-api:cloud-agent.sessions.write' THEN ARRAY['kilo-gateway:inference']
     ELSE '{}'::text[]
   END
 $$;
 
--- As in 0012: the 5-minute exchange scope `kilo-api:mcp.call` is the only new short scope.
+-- As 0051, plus the 5-minute exchange scope `kilo-api:mcp.call`.
 CREATE OR REPLACE FUNCTION uts.token_lifetimes(p_scopes text[]) RETURNS jsonb
 LANGUAGE sql
 IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT to_jsonb(ARRAY(
-    SELECT CASE item.scope
-      WHEN 'user-data-export:exports.dispatch' THEN '300'
-      WHEN 'user-data-export:exports.download' THEN '300'
-      WHEN 'git-token-service:github-user-authorizations.disconnect' THEN '300'
-      WHEN 'pages-dev:tools.use' THEN '300'
-      WHEN 'kilo-api:mcp.read' THEN '300'
-      WHEN 'kilo-api:mcp.call' THEN '300'
-      ELSE '600'
-    END
+    SELECT CASE WHEN item.scope IN (
+      'user-data-export:exports.dispatch',
+      'user-data-export:exports.download',
+      'git-token-service:github-user-authorizations.disconnect',
+      'pages-dev:tools.use',
+      'kilo-api:mcp.read',
+      'kilo-api:mcp.call',
+      'cloud-agent-next:review-session.start',
+      'cloud-agent-next:review-session.resume',
+      'cloud-agent-next:security-analysis.control',
+      'kilo-gateway:security-analysis.inference',
+      'cloud-agent-next:webhook.creator.execute',
+      'cloud-agent-next:webhook.personal.execute',
+      'cloud-agent-next:webhook.org-bot.execute',
+      'kilo-gateway:slack.inference',
+      'kilo-gateway:github-bot.inference',
+      'cloud-agent-next:slack.session.launch',
+      'cloud-agent-next:slack.session.continue',
+      'cloud-agent-next:github-bot.session.launch',
+      'cloud-agent-next:github-bot.session.continue',
+      'cloud-agent-next:discord.session.launch',
+      'cloud-agent-next:discord.session.continue',
+      'kilo-gateway:kiloclaw.runtime.inference'
+    ) THEN '300' ELSE '600' END
     FROM unnest($1) WITH ORDINALITY AS item(scope, position)
     ORDER BY item.position
   ))

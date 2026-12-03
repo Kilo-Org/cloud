@@ -110,6 +110,18 @@ describe('the real wrangler.jsonc', () => {
     expect(readConfig(vars).ok).toBe(true);
   });
 
+  it('accepts scoped-member mode in production, with the same login rules', () => {
+    const scoped = withTopLevelVar('MIGRATION_DB_LOGIN_MODE', 'scoped-member');
+    const loaded = readConfig({ ...topLevelVars(scoped), ...SET_BY_E });
+    expect(loaded.ok && loaded.config.loginMode).toBe('scoped-member');
+    const postgres = {
+      ...topLevelVars(scoped),
+      ...SET_BY_E,
+      MIGRATION_DB_USER: 'postgres',
+    };
+    expect(readConfig(postgres).ok).toBe(false);
+  });
+
   it.each([
     ['label', { MIGRATION_SESSION_KEY: 'label' }],
     ['a sample', { MIGRATION_SESSION_SAMPLE_MINUTES: '60' }],

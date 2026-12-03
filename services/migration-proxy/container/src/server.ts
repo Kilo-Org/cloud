@@ -36,7 +36,7 @@ const LoginSchema = z.object({
   target: z.strictObject({ host: z.string().min(1), port: z.literal(5432), database: z.string() }),
   user: z.string().min(1),
   password: z.string(),
-  loginMode: z.enum(['member', 'direct']),
+  loginMode: z.enum(['member', 'scoped-member', 'direct']),
   sessionKey: z.enum(['label', 'pid']),
   recordedPairs: z.array(PairSchema),
 });

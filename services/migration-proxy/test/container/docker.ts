@@ -339,3 +339,5 @@ export function tempFile(name: string, content: string): string {
 }
 
 export const setupLoginSql = () => readFileSync(join(SERVICE, 'sql/setup-login.sql'), 'utf8');
+export const setupScopedLoginSql = () =>
+  readFileSync(join(SERVICE, 'sql/setup-scoped-login.sql'), 'utf8');

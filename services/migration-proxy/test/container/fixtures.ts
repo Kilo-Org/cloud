@@ -66,7 +66,7 @@ export function concurrentIndex(table: string, index: string, column: string): s
 export type Login = {
   user: string;
   password: string;
-  loginMode: 'member' | 'direct';
+  loginMode: 'member' | 'scoped-member' | 'direct';
   sessionKey: 'label' | 'pid';
 };
 

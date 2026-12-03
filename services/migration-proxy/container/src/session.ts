@@ -7,7 +7,7 @@ import pg from 'pg';
  * target, the user or the password.
  */
 
-export type LoginMode = 'member' | 'direct';
+export type LoginMode = 'member' | 'scoped-member' | 'direct';
 export type SessionKey = 'label' | 'pid';
 
 export type Target = { host: string; port: number; database: string };
@@ -66,7 +66,19 @@ export function baseUser(user: string): string {
 
 /** The role the probe and the cleanup require each session to log in as. */
 const MEMBER_LOGIN = 'kilo_migration_proxy';
-const OWNER_ROLE = 'postgres';
+const POSTGRES = 'postgres';
+/**
+ * The role each mode runs migrations as. Scoped-member mode acts as `kilo_migration_owner`, a
+ * NOLOGIN, non-superuser role that owns only the app's migration objects
+ * (sql/setup-scoped-login.sql); it never acts as `postgres`.
+ */
+const OWNER_ROLES: Readonly<Record<LoginMode, string>> = {
+  member: POSTGRES,
+  'scoped-member': 'kilo_migration_owner',
+  direct: POSTGRES,
+};
+
+const actsAsMember = (mode: LoginMode) => mode !== 'direct';
 
 const TLS_ERROR_CODES = new Set([
   'SELF_SIGNED_CERT_IN_CHAIN',
@@ -174,7 +186,8 @@ async function probeStatement<Row extends pg.QueryResultRow>(
 
 /**
  * §6 step 2: the first statements of the connection. Member mode requires the dedicated login
- * acting as `postgres`; direct mode requires `postgres` itself; neither may be a standby.
+ * acting as `postgres`; scoped-member mode the same login acting as `kilo_migration_owner`;
+ * direct mode requires `postgres` itself; none may be a standby.
  */
 export async function probe(client: pg.Client, loginMode: LoginMode): Promise<void> {
   const result = await probeStatement<{
@@ -184,11 +197,10 @@ export async function probe(client: pg.Client, loginMode: LoginMode): Promise<vo
   }>(client, 'SELECT current_user, session_user, pg_is_in_recovery() AS in_recovery');
   const row = result.rows[0];
   if (row === undefined) throw new ProbeError('wrong_role');
-  const roleOk =
-    loginMode === 'member'
-      ? row.session_user === MEMBER_LOGIN && row.current_user === OWNER_ROLE
-      : row.session_user === OWNER_ROLE && row.current_user === OWNER_ROLE;
-  if (!roleOk) throw new ProbeError('wrong_role');
+  const sessionUser = actsAsMember(loginMode) ? MEMBER_LOGIN : POSTGRES;
+  if (row.session_user !== sessionUser || row.current_user !== OWNER_ROLES[loginMode]) {
+    throw new ProbeError('wrong_role');
+  }
   if (row.in_recovery) throw new ProbeError('not_primary');
 }
 
@@ -199,11 +211,11 @@ async function currentUser(client: pg.Client): Promise<string> {
 
 /**
  * Makes the session act as the login itself, so it may signal its own role's backends and read
- * their rows in `pg_stat_activity` in full. Member mode: `SET ROLE NONE`, never `RESET ROLE`,
- * which would return to the role setting `postgres`. Direct mode: `postgres` already is the login.
+ * their rows in `pg_stat_activity` in full. Member modes: `SET ROLE NONE`, never `RESET ROLE`,
+ * which would return to the login's role setting. Direct mode: `postgres` already is the login.
  */
 export async function actAsLogin(client: pg.Client, login: Login): Promise<void> {
-  if (login.loginMode === 'member') {
+  if (actsAsMember(login.loginMode)) {
     await client.query('SET ROLE NONE');
     if ((await currentUser(client)) !== baseUser(login.user)) throw new ProbeError('wrong_role');
     return;
@@ -214,11 +226,12 @@ export async function actAsLogin(client: pg.Client, login: Login): Promise<void>
   if (result.rows[0]?.same !== true) throw new ProbeError('wrong_role');
 }
 
-/** Member mode: back to `postgres`, which owns every migration object (§6 step 3, last line). */
+/** Member modes: back to the mode's owner role, which owns every migration object (§6 step 3). */
 export async function actAsOwner(client: pg.Client, login: Login): Promise<void> {
-  if (login.loginMode !== 'member') return;
-  await client.query('SET ROLE postgres');
-  if ((await currentUser(client)) !== OWNER_ROLE) throw new ProbeError('wrong_role');
+  if (!actsAsMember(login.loginMode)) return;
+  const owner = OWNER_ROLES[login.loginMode];
+  await client.query(`SET ROLE ${owner}`);
+  if ((await currentUser(client)) !== owner) throw new ProbeError('wrong_role');
 }
 
 /**

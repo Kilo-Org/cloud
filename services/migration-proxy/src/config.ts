@@ -12,7 +12,7 @@ import { z } from 'zod';
  * run nor a sample.
  */
 
-export type LoginMode = 'member' | 'direct';
+export type LoginMode = 'member' | 'scoped-member' | 'direct';
 export type SessionKey = 'label' | 'pid';
 
 export type ProxyConfig = {
@@ -71,7 +71,7 @@ const VarsSchema = z.object({
   MIGRATION_PROXY_LOCAL: z.literal('1').optional(),
   MIGRATION_DB_TARGET: z.string(),
   MIGRATION_DB_USER: z.string().min(1),
-  MIGRATION_DB_LOGIN_MODE: z.enum(['member', 'direct']),
+  MIGRATION_DB_LOGIN_MODE: z.enum(['member', 'scoped-member', 'direct']),
   MIGRATION_SESSION_KEY: z.enum(['label', 'pid']),
   MIGRATION_SESSION_SAMPLE_MINUTES: z.string().regex(/^[0-9]{1,4}$/),
   MIGRATION_RUN_DEADLINE_SECONDS: z.string().regex(/^[0-9]{1,5}$/),
@@ -109,8 +109,8 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
 
   // Barrier 1 of the production refusal of direct mode (§3).
   if (environment === 'production') {
-    if (loginMode !== 'member') {
-      problems.push('MIGRATION_DB_LOGIN_MODE: production runs member mode only');
+    if (loginMode === 'direct') {
+      problems.push('MIGRATION_DB_LOGIN_MODE: production runs member or scoped-member mode only');
     }
     if (!MEMBER_LOGIN.test(v.MIGRATION_DB_USER)) {
       problems.push(

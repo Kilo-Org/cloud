@@ -803,8 +803,8 @@ describe('authorization endpoint', () => {
     expect(issued.codeChallenge).toBe(base.code_challenge);
   });
 
-  it('persists a multi-audience personal CLI grant containing more scopes than one mint', async () => {
-    const scopes = Object.entries(UTS_SCOPE_REGISTRY)
+  it('persists more than eight registered CLI scopes for a personal grant', async () => {
+    const cliScopes = Object.entries(UTS_SCOPE_REGISTRY)
       .filter(
         ([, entry]) =>
           entry.issuance === 'grant' &&
@@ -813,10 +813,14 @@ describe('authorization endpoint', () => {
       )
       .map(([scope]) => scope)
       .sort();
-    const audiences = [...new Set(scopes.map(audienceOfScope))];
-    const supportedAudiences = new Set(audiences.slice(0, UTS_MAX_TOKENS_PER_CALL));
-    const requested = scopes.filter(scope => supportedAudiences.has(audienceOfScope(scope)));
-    expect(requested.length).toBeGreaterThan(UTS_MAX_TOKENS_PER_CALL);
+    // The CLI's scopes span more audiences than one authorization may name; the audience limit
+    // has its own test below, so this one keeps the scopes of the first audiences that fit.
+    const audiences = [...new Set(cliScopes.map(scope => scope.split(':')[0]))].slice(
+      0,
+      UTS_MAX_TOKENS_PER_CALL
+    );
+    const scopes = cliScopes.filter(scope => audiences.includes(scope.split(':')[0]));
+    expect(scopes.length).toBeGreaterThan(8);
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const response = await call(
       authorizeUrl({ ...base, scope: requested.join(' ') }),

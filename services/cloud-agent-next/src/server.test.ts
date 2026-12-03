@@ -179,6 +179,7 @@ type MockEnv = {
   };
   INTERNAL_CREDENTIAL_ACCEPT?: Env['INTERNAL_CREDENTIAL_ACCEPT'];
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: Env['INTERNAL_ROUTES_CREDENTIAL_ACCEPT'];
+  USER_BEARER_ACCEPT?: Env['USER_BEARER_ACCEPT'];
   STS_ENVIRONMENT?: Env['STS_ENVIRONMENT'];
   STS_ISSUER?: Env['STS_ISSUER'];
 };
@@ -822,6 +823,31 @@ describe('server runtime credential proxy', () => {
     );
   }
 
+  it.each(['/api/runtime-credential-proxy/provider/models', '/api/organizations'])(
+    'pins the selected verifier to the configured origin on %s',
+    async path => {
+      const env = Object.assign(createEnv(), {
+        WORKER_URL: 'https://worker.test',
+        RUNTIME_HANDLE_ISSUER: 'uts',
+      });
+      const header = Buffer.from(
+        JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+      ).toString('base64url');
+      const headers = { Authorization: `Bearer ${header}.e30.fixture` };
+      for (const origin of ['https://alternate.test', 'https://worker.test:8443']) {
+        const refused = await fetchWorker(new Request(`${origin}${path}`, { headers }), env);
+        expect(refused.status).toBe(401);
+      }
+      const unavailable = await fetchWorker(
+        new Request(`https://worker.test${path}`, { headers }),
+        env
+      );
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.get('Retry-After')).toBe('1');
+      expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+    }
+  );
+
   it('denies invalid handles before resolving a session or fetching', async () => {
     const env = createEnv();
     const upstream = vi.fn();
@@ -855,6 +881,44 @@ describe('server runtime credential proxy', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+  it('restores only the bot lease root through the ingest binding without forwarding the bearer', async () => {
+    const root = 'ses_12345678901234567890123456';
+    const binding = vi
+      .fn<(request: Request) => Promise<Response>>()
+      .mockResolvedValue(new Response(null, { status: 404 }));
+    const env = Object.assign(createEnv(), { SESSION_INGEST: { fetch: binding } });
+    const lease = {
+      token: 'fixture-runtime-bearer',
+      botRuntime: true,
+      runtimeAuthorization: {
+        userId: 'usr_proxy',
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        resourceId: 'workspace_proxy',
+      },
+    };
+    env.SANDBOX_SESSION.get.mockReturnValue({
+      resolveRuntimeCredentialProxyGrant: async (
+        _handle: string,
+        _proof: string,
+        destination: string
+      ) => (destination === 'ingest-binding' ? lease : null),
+    });
+    const authorization = `Bearer ${await handle(root)}`;
+    const request = (id: string) =>
+      new Request(
+        `https://worker.test/api/runtime-credential-proxy/ingest/api/session/${id}/export`,
+        { headers: { Authorization: authorization, 'X-Kilo-User-Id': 'not-the-owner' } }
+      );
+    expect((await fetchWorker(request('ses_99999999999999999999999999'), env)).status).toBe(401);
+    expect((await fetchWorker(request(root), env)).status).toBe(404);
+    const requests = binding.mock.calls.map(([sent]) => ({
+      path: new URL(sent.url).pathname,
+      headers: Object.fromEntries(sent.headers),
+    }));
+    expect(requests).toEqual([
+      { path: `/internal/session/${root}/export`, headers: { 'x-kilo-user-id': 'usr_proxy' } },
+    ]);
   });
 
   it('routes verified facade requests and leaves non-handles to ordinary routing', async () => {
@@ -2182,6 +2246,29 @@ describe('server runtime credential proxy', () => {
 });
 
 describe('server /kilo facade route', () => {
+  it.each([
+    ['legacy-only', 200],
+    ['legacy-and-uts', 200],
+    ['uts-only', 401],
+    ['disabled', 401],
+  ] as const)(
+    'applies %s to a valid legacy bearer before facade dispatch',
+    async (mode, status) => {
+      const env = createEnv();
+      env.USER_BEARER_ACCEPT = mode;
+      const facadeFetch = vi.fn(async () => new Response('[]'));
+      env.USER_KILO_FACADE.get.mockReturnValue({ fetch: facadeFetch });
+      const response = await fetchWorker(
+        new Request('http://worker.test/kilo/session', {
+          headers: { Authorization: `Bearer ${signKiloToken('usr_facade')}` },
+        }),
+        env
+      );
+      expect(response.status).toBe(status);
+      expect(facadeFetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    }
+  );
+
   for (const path of ['/kilo', '/kilo/event', '/kilo/cloud-agent/event']) {
     it(`returns 401 before facade dispatch when auth is missing for ${path}`, async () => {
       const env = createEnv();

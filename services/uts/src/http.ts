@@ -1,4 +1,5 @@
 import {
+  SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
@@ -6,15 +7,22 @@ import {
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
+  UTS_PREVIEW_SESSION_PATH,
+  UTS_PREVIEW_SESSION_VERIFY_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_REVOKE_PATH,
+  UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
+  UTS_SANDBOX_GRANT_PATH,
+  UTS_SANDBOX_TOKEN_PATH,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
 import { handleAccountCheckRequest, replicaAccountCheck } from './account/check';
+import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
 import { type HandleWindows } from './bff/limits';
@@ -64,6 +72,10 @@ import { deployedStsCallers } from './sts-callers';
 import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
+import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
+import { sandboxGrantAccess } from './sandbox/store';
+import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
+import { runtimeTokenStore } from './session-ingest-runtime/store';
 import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
@@ -78,6 +90,8 @@ import {
   botRuntimeLinkValidator,
   workGrantLinkValidator,
 } from './workflow-grants/security-principal';
+import { handleRuntimeHandleRequest } from './local-credentials/runtime-handles';
+import { handlePreviewSessionRequest } from './local-credentials/preview-sessions';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -96,6 +110,10 @@ export type MintOptions = {
   scopes: ScopeRegistry;
   recordingMailer: SignInMailer | null;
   serviceTokens: ServiceTokenVerifier;
+  /**
+   * Admits any service workload: the bot-token policies and the runtime Session Ingest mint's one
+   * workload narrow it per route.
+   */
   botTokenCallers: ServiceTokenVerifier;
   runtimeDelegationCallers?: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
@@ -150,6 +168,58 @@ function botTokenDeps(
             store: binding.kind === 'ready' ? botTokenAccess(binding.connectionString, ctx) : null,
           }
         : policies,
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  };
+}
+
+/**
+ * The sandbox grant routes (src/sandbox/), off unless `UTS_SANDBOX_GRANT_ROUTES` is `on`. The
+ * caller allow-list is the STS admission of their two scopes, which admits only the Cloud Agent
+ * workload; production's internal list is empty until its activation.
+ */
+function sandboxRouteDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): SandboxRoutes {
+  if (env.UTS_SANDBOX_GRANT_ROUTES !== 'on') return { status: 'off' };
+  const binding = identityStoreBinding(env);
+  const deps: SandboxRouteDeps = {
+    config,
+    callers: mint.serviceTokens,
+    sign: mint.signer ?? signerAccess(env, config),
+    grants: binding.kind === 'ready' ? sandboxGrantAccess(binding.connectionString, ctx) : null,
+    publish: feedPublisher(env, config, ctx),
+    now: () => Date.now(),
+  };
+  return { status: 'on', deps };
+}
+
+/**
+ * The runtime Session Ingest mint (src/session-ingest-runtime/), off unless
+ * `UTS_SESSION_INGEST_RUNTIME_MINT` is `on`. Its store waits for the identity store's primary
+ * config; until then a call from the runtime workload answers 503.
+ */
+function runtimeTokenDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): RuntimeTokenDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    callers: mint.botTokenCallers,
+    sign: mint.signer ?? signerAccess(env, config),
+    mint:
+      env.UTS_SESSION_INGEST_RUNTIME_MINT === 'on'
+        ? {
+            status: 'on',
+            store:
+              binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
+          }
+        : { status: 'off' },
     nowSeconds: () => Math.floor(Date.now() / 1000),
   };
 }
@@ -273,7 +343,13 @@ export async function handleRequest(
   const { pathname } = new URL(request.url);
   const mint = options ?? {
     ...DEPLOYED,
-    ...deployedStsCallers(config, ctx, undefined, env.UTS_WEB_AUTHORITY_CALLERS === 'on'),
+    ...deployedStsCallers(
+      config,
+      ctx,
+      undefined,
+      env.UTS_WEB_AUTHORITY_CALLERS === 'on',
+      env.UTS_SANDBOX_GRANT_ROUTES === 'on'
+    ),
   };
   if (pathname === MANAGER_JWKS_PATH) {
     if (request.method !== 'GET') {
@@ -418,8 +494,47 @@ export async function handleRequest(
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
   });
   if (accountCheck !== null) return accountCheck;
+  const grantsLive = await handleGrantsLiveRequest(request, pathname, {
+    serviceTokens: mint.serviceTokens,
+    read:
+      env.IDENTITY_STORE === undefined
+        ? null
+        : identityStoreGrantsLive(env.IDENTITY_STORE.connectionString, ctx),
+  });
+  if (grantsLive !== null) return grantsLive;
   if (pathname === UTS_BOT_TOKEN_PATH) {
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
+  }
+  if (pathname === UTS_SANDBOX_GRANT_PATH || pathname === UTS_SANDBOX_TOKEN_PATH) {
+    const sandbox = await handleSandboxRequest(
+      request,
+      pathname,
+      sandboxRouteDeps(env, ctx, config, mint)
+    );
+    if (sandbox !== null) return sandbox;
+  }
+  if (pathname === UTS_RUNTIME_HANDLE_PATH || pathname === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+    if (env.UTS_SANDBOX_GRANT_ROUTES !== 'on') return jsonResponse({ error: 'not_found' }, 404);
+    const binding = identityStoreBinding(env);
+    return await handleRuntimeHandleRequest(request, {
+      config,
+      context: ctx,
+      callers: mint.serviceTokens,
+      connectionString: binding.kind === 'ready' ? binding.connectionString : null,
+    });
+  }
+  if (pathname === UTS_PREVIEW_SESSION_PATH || pathname === UTS_PREVIEW_SESSION_VERIFY_PATH) {
+    if (env.UTS_PREVIEW_SESSION_ROUTES !== 'on') return jsonResponse({ error: 'not_found' }, 404);
+    const binding = identityStoreBinding(env);
+    return await handlePreviewSessionRequest(request, {
+      config,
+      context: ctx,
+      callers: mint.serviceTokens,
+      connectionString: binding.kind === 'ready' ? binding.connectionString : null,
+    });
+  }
+  if (pathname === SESSION_INGEST_RUNTIME_TOKEN_PATH) {
+    return await handleRuntimeTokenRequest(request, runtimeTokenDeps(env, ctx, config, mint));
   }
   if (pathname === UTS_WORKFLOW_GRANTS_PATH) {
     return await handleWorkflowGrantRequest(

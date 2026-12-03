@@ -1,3 +1,4 @@
+import { stsBinding } from '../test-support/sts';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,7 +28,7 @@ import { bootstrapConversationForTest, unwrap } from './helpers';
 import { serviceClaims, signToken as signAccessToken, testSigner } from './sts-token-fixture';
 
 type MockEnv = {
-  NEXTAUTH_SECRET: { get: () => Promise<string> };
+  STS: Env['STS'];
   HYPERDRIVE: { connectionString: string };
   WORKER_ENV: string;
 };
@@ -58,7 +59,7 @@ vi.mock('@kilocode/db/client', () => ({
 }));
 
 const defaultEnv: MockEnv = {
-  NEXTAUTH_SECRET: { get: async () => TEST_JWT_SECRET },
+  STS: stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET }),
   HYPERDRIVE: { connectionString: 'postgres://test' },
   WORKER_ENV: 'production',
 };
@@ -310,7 +311,7 @@ describe('UTS bearer on the chat routes', () => {
     const ctx = createExecutionContext();
     const testEnv: Env = {
       ...workerEnv,
-      NEXTAUTH_SECRET: defaultEnv.NEXTAUTH_SECRET,
+      STS: defaultEnv.STS,
       WORKER_ENV: options.workerEnv ?? 'development',
       USER_BEARER_ACCEPT: options.mode,
       UTS_FEED: feed ?? undefined,
@@ -560,7 +561,7 @@ describe('UTS bearer on the chat routes', () => {
     const ctx = createExecutionContext();
     const worker = new KiloChatService(ctx, {
       ...workerEnv,
-      GATEWAY_TOKEN_SECRET: defaultEnv.NEXTAUTH_SECRET,
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_JWT_SECRET, GATEWAY_TOKEN_SECRET: TEST_JWT_SECRET }),
       WORKER_ENV: 'development',
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,

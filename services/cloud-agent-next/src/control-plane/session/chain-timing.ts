@@ -7,14 +7,15 @@
  * - a slow hold: the call occupied the chain and delayed everything behind it (a holder).
  *
  * Output is capped to one line per session per interval. Counts for the calls
- * that a cap suppresses move into the next emitted line, so throttling changes
- * when a count is reported, not whether it is reported. The emitted sample is
- * the worst call since the previous line (the latest on a tie), so it is always
- * a call over the threshold and never a fast call that only happened to be next.
+ * that a cap suppresses move into the next recorded call the cap permits, so
+ * throttling changes when a count is reported, not whether it is reported. A
+ * fast call flushes them: the line then reports the worst slow call since the
+ * previous line (the latest on a tie), never the fast call that flushed it.
  */
 export const SESSION_CHAIN_SLOW_MS = 1_000;
 export const SESSION_CHAIN_REPORT_INTERVAL_MS = 10_000;
 export const SESSION_CHAIN_SLOW_MESSAGE = 'Session DO chain slow operation';
+export const SESSION_CHAIN_EMIT_FAILED_MESSAGE = 'Session DO chain timing emit failed';
 
 export type SessionChainOperationTotals = {
   operation: string;
@@ -45,6 +46,8 @@ export type SessionChainTiming = {
 
 export function createSessionChainTiming(options: {
   emit: (report: SessionChainTimingReport) => void;
+  /** Best effort, isolated report that `emit` threw. */
+  emitFailure?: (error: unknown) => void;
   thresholdMs?: number;
   intervalMs?: number;
   now?: () => number;
@@ -70,17 +73,22 @@ export function createSessionChainTiming(options: {
     operationTotals.count += 1;
     operationTotals.maxQueueWaitMs = Math.max(operationTotals.maxQueueWaitMs, queueWaitMs);
     operationTotals.maxTaskMs = Math.max(operationTotals.maxTaskMs, taskMs);
-    if (queueWaitMs > thresholdMs) operationTotals.slowWaits += 1;
-    if (taskMs > thresholdMs) operationTotals.slowHolds += 1;
+    const slowWait = queueWaitMs > thresholdMs;
+    const slowHold = taskMs > thresholdMs;
+    if (slowWait) operationTotals.slowWaits += 1;
+    if (slowHold) operationTotals.slowHolds += 1;
     totals.set(operation, operationTotals);
 
-    if (queueWaitMs <= thresholdMs && taskMs <= thresholdMs) return;
+    // A pending slow call is reported by the next call the cap permits, slow or
+    // fast, so a throttled count is not lost when no later slow call occurs.
     if (
-      worst === undefined ||
-      Math.max(queueWaitMs, taskMs) >= Math.max(worst.queueWaitMs, worst.taskMs)
+      (slowWait || slowHold) &&
+      (worst === undefined ||
+        Math.max(queueWaitMs, taskMs) >= Math.max(worst.queueWaitMs, worst.taskMs))
     ) {
       worst = { operation, queueWaitMs, taskMs };
     }
+    if (worst === undefined) return;
     if (lastEmitAt !== undefined && at - lastEmitAt < intervalMs) return;
     const report: SessionChainTimingReport = {
       ...worst,
@@ -94,8 +102,12 @@ export function createSessionChainTiming(options: {
     windowStartedAt = at;
     try {
       options.emit(report);
-    } catch {
-      // A diagnostic must never change the operation's result.
+    } catch (error) {
+      try {
+        options.emitFailure?.(error);
+      } catch {
+        // The failure report is best effort too.
+      }
     }
   }
 

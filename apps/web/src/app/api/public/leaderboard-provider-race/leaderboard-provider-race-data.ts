@@ -11,15 +11,15 @@ export const providerRaceSchema = z.array(
 
 export type ProviderRace = z.infer<typeof providerRaceSchema>;
 
-/** The first week, a Monday, the route computes live from `usage_hourly`. */
-export const LIVE_PROVIDER_RACE_START = '2026-11-23';
+/** The first week, a Monday, the route computes live from `usage_daily`. */
+export const LIVE_PROVIDER_RACE_START = '2026-11-30';
 
-// Weekly token volume per model lab for the 73 weeks from 2025-06-30 (the
-// Monday of the week containing 2025-07-01) through 2026-11-16, 3079 rows. These
-// weeks no longer change, so they are stored rather than summed from
-// `usage_hourly` on every request. Generated from production `usage_hourly`
-// with the same sums and `resolveModelLab` mapping the route applies to the
-// weeks from LIVE_PROVIDER_RACE_START on, so the two join without a seam.
+// Weekly token volume per model lab for the 74 weeks from 2025-06-30 (the
+// Monday of the week containing 2025-07-01) through 2026-11-23, 3134 rows. These
+// weeks no longer change, so they are stored rather than summed on every
+// request. Generated from production `usage_hourly` with the same sums and
+// `resolveModelLab` mapping the route applies to the weeks from
+// LIVE_PROVIDER_RACE_START on, so the two join without a seam.
 export const HISTORICAL_PROVIDER_RACE: ProviderRace = [
   { weekStart: '2025-06-30', provider: 'Google', isOpenWeights: false, tokens: 36674045647 },
   { weekStart: '2025-06-30', provider: 'Anthropic', isOpenWeights: false, tokens: 29315788710 },
@@ -3325,4 +3325,59 @@ export const HISTORICAL_PROVIDER_RACE: ProviderRace = [
   { weekStart: '2026-11-16', provider: 'NousResearch', isOpenWeights: true, tokens: 227 },
   { weekStart: '2026-11-16', provider: 'Poolside', isOpenWeights: true, tokens: 61 },
   { weekStart: '2026-11-16', provider: 'Relace', isOpenWeights: false, tokens: 55 },
+  { weekStart: '2026-11-23', provider: 'NVIDIA', isOpenWeights: true, tokens: 4747590966179 },
+  { weekStart: '2026-11-23', provider: 'Baidu', isOpenWeights: true, tokens: 1667344040292 },
+  { weekStart: '2026-11-23', provider: 'DeepSeek', isOpenWeights: true, tokens: 677945384531 },
+  { weekStart: '2026-11-23', provider: 'Reflection', isOpenWeights: true, tokens: 636431812650 },
+  { weekStart: '2026-11-23', provider: 'OpenAI', isOpenWeights: false, tokens: 368521630017 },
+  { weekStart: '2026-11-23', provider: 'Particle', isOpenWeights: false, tokens: 284526388361 },
+  { weekStart: '2026-11-23', provider: 'Anthropic', isOpenWeights: false, tokens: 145718314022 },
+  { weekStart: '2026-11-23', provider: 'Xiaohongshu', isOpenWeights: true, tokens: 94732116007 },
+  { weekStart: '2026-11-23', provider: 'Stealth', isOpenWeights: false, tokens: 76637500833 },
+  { weekStart: '2026-11-23', provider: 'Recursive', isOpenWeights: true, tokens: 56287490794 },
+  { weekStart: '2026-11-23', provider: 'Z.ai', isOpenWeights: true, tokens: 46686352445 },
+  { weekStart: '2026-11-23', provider: 'Google', isOpenWeights: false, tokens: 42659888866 },
+  { weekStart: '2026-11-23', provider: 'MiniMax', isOpenWeights: true, tokens: 31721196059 },
+  { weekStart: '2026-11-23', provider: 'Liquid', isOpenWeights: true, tokens: 15721981162 },
+  { weekStart: '2026-11-23', provider: 'Meta', isOpenWeights: false, tokens: 14350379076 },
+  { weekStart: '2026-11-23', provider: 'Alibaba', isOpenWeights: false, tokens: 12373888947 },
+  { weekStart: '2026-11-23', provider: 'Xiaomi', isOpenWeights: true, tokens: 11930902370 },
+  { weekStart: '2026-11-23', provider: 'Z.ai', isOpenWeights: false, tokens: 11277881881 },
+  { weekStart: '2026-11-23', provider: 'InclusionAI', isOpenWeights: true, tokens: 10493117781 },
+  { weekStart: '2026-11-23', provider: 'MoonshotAI', isOpenWeights: true, tokens: 9235648611 },
+  { weekStart: '2026-11-23', provider: 'Alibaba', isOpenWeights: true, tokens: 7674517412 },
+  { weekStart: '2026-11-23', provider: 'Tencent', isOpenWeights: true, tokens: 7492394351 },
+  { weekStart: '2026-11-23', provider: 'Google', isOpenWeights: true, tokens: 2969792535 },
+  { weekStart: '2026-11-23', provider: 'Thinking Machines', isOpenWeights: true, tokens: 2315116741 },
+  { weekStart: '2026-11-23', provider: 'Inception', isOpenWeights: false, tokens: 1730749188 },
+  { weekStart: '2026-11-23', provider: 'xAI', isOpenWeights: false, tokens: 924614726 },
+  { weekStart: '2026-11-23', provider: 'Upstage', isOpenWeights: false, tokens: 553712903 },
+  { weekStart: '2026-11-23', provider: 'NexAGI', isOpenWeights: false, tokens: 491967420 },
+  { weekStart: '2026-11-23', provider: 'Meituan', isOpenWeights: true, tokens: 465028143 },
+  { weekStart: '2026-11-23', provider: 'other', isOpenWeights: false, tokens: 410623894 },
+  { weekStart: '2026-11-23', provider: 'Mistral', isOpenWeights: false, tokens: 371984952 },
+  { weekStart: '2026-11-23', provider: 'Typesafe', isOpenWeights: false, tokens: 333397531 },
+  { weekStart: '2026-11-23', provider: 'Mistral', isOpenWeights: true, tokens: 278910256 },
+  { weekStart: '2026-11-23', provider: 'StepFun', isOpenWeights: true, tokens: 270976309 },
+  { weekStart: '2026-11-23', provider: 'ByteDance', isOpenWeights: false, tokens: 256084262 },
+  { weekStart: '2026-11-23', provider: 'Meta', isOpenWeights: true, tokens: 248179601 },
+  { weekStart: '2026-11-23', provider: 'RadixArk', isOpenWeights: true, tokens: 202839992 },
+  { weekStart: '2026-11-23', provider: 'Baidu', isOpenWeights: false, tokens: 73575484 },
+  { weekStart: '2026-11-23', provider: 'OpenAI', isOpenWeights: true, tokens: 64643783 },
+  { weekStart: '2026-11-23', provider: 'Aion Labs', isOpenWeights: false, tokens: 28878492 },
+  { weekStart: '2026-11-23', provider: 'Morph', isOpenWeights: true, tokens: 9306496 },
+  { weekStart: '2026-11-23', provider: 'Amazon', isOpenWeights: false, tokens: 3183222 },
+  { weekStart: '2026-11-23', provider: 'Cohere', isOpenWeights: true, tokens: 3064510 },
+  { weekStart: '2026-11-23', provider: 'Perplexity', isOpenWeights: false, tokens: 1177023 },
+  { weekStart: '2026-11-23', provider: 'Microsoft', isOpenWeights: true, tokens: 460845 },
+  { weekStart: '2026-11-23', provider: 'BAAI', isOpenWeights: true, tokens: 281902 },
+  { weekStart: '2026-11-23', provider: 'sentence-transformers', isOpenWeights: true, tokens: 119639 },
+  { weekStart: '2026-11-23', provider: 'Cohere', isOpenWeights: false, tokens: 16974 },
+  { weekStart: '2026-11-23', provider: 'Reka', isOpenWeights: false, tokens: 16741 },
+  { weekStart: '2026-11-23', provider: 'NousResearch', isOpenWeights: true, tokens: 10202 },
+  { weekStart: '2026-11-23', provider: 'Sakana AI', isOpenWeights: false, tokens: 2085 },
+  { weekStart: '2026-11-23', provider: 'IBM', isOpenWeights: true, tokens: 426 },
+  { weekStart: '2026-11-23', provider: 'Writer', isOpenWeights: false, tokens: 257 },
+  { weekStart: '2026-11-23', provider: 'ByteDance', isOpenWeights: true, tokens: 59 },
+  { weekStart: '2026-11-23', provider: 'Relace', isOpenWeights: false, tokens: 25 },
 ];

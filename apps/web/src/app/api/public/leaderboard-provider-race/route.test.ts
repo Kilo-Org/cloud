@@ -1,12 +1,32 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
+import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
 import { GET, OPTIONS } from './route';
+import * as providerRaceData from './leaderboard-provider-race-data';
 import {
   HISTORICAL_PROVIDER_RACE,
   LIVE_PROVIDER_RACE_START,
   providerRaceSchema,
 } from './leaderboard-provider-race-data';
+
+// The route leaves the current week out, and its `now()` is the database's, so
+// the route tests start the live weeks one week before the real start: that week
+// is always over, and stored rows of it are moved out of the historical weeks.
+jest.mock('./leaderboard-provider-race-data', () => {
+  const testLiveStart = '2026-11-23';
+  const actual = jest.requireActual<typeof providerRaceData>('./leaderboard-provider-race-data');
+  return {
+    ...actual,
+    LIVE_PROVIDER_RACE_START: testLiveStart,
+    HISTORICAL_PROVIDER_RACE: actual.HISTORICAL_PROVIDER_RACE.filter(
+      row => row.weekStart < testLiveStart
+    ),
+    actualData: actual,
+  };
+});
+const actualData = (
+  providerRaceData as typeof providerRaceData & { actualData: typeof providerRaceData }
+).actualData;
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -26,17 +46,24 @@ jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
 const liveWeekStartMs = Date.parse(`${LIVE_PROVIDER_RACE_START}T00:00:00.000Z`);
-const liveWeekStart = new Date(liveWeekStartMs).toISOString();
-const liveWeekEnd = new Date(liveWeekStartMs + WEEK_MS).toISOString();
-const liveWeekLastHour = new Date(liveWeekStartMs + WEEK_MS - 3_600_000).toISOString();
+const currentWeekStartMs = (() => {
+  const now = new Date();
+  return (
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) -
+    ((now.getUTCDay() + 6) % 7) * DAY_MS
+  );
+})();
+const liveWeekStart = LIVE_PROVIDER_RACE_START;
+const liveWeekEnd = new Date(liveWeekStartMs + WEEK_MS).toISOString().slice(0, 10);
+const liveWeekLastDay = new Date(liveWeekStartMs + WEEK_MS - DAY_MS).toISOString().slice(0, 10);
 
 async function insertUsage(
-  hour: string,
+  day: string,
   model: string | null,
   requestedModel: string | null,
   tokens: number
 ) {
-  await insertUsageHourly({ hour, model, requestedModel, inputTokens: tokens, outputTokens: 1 });
+  await insertUsageDaily({ day, model, requestedModel, inputTokens: tokens, outputTokens: 1 });
 }
 
 async function readLiveRows() {
@@ -62,9 +89,9 @@ describe('GET /api/public/leaderboard-provider-race', () => {
   });
 
   test('sums complete live weeks by lab after the historical weeks', async () => {
-    await recordUsageHours(liveWeekStart, liveWeekEnd);
+    await recordUsageDays(liveWeekStart, liveWeekEnd);
     await insertUsage(liveWeekStart, 'nvidia/nemotron-3-ultra-550b-a55b:free', null, 99);
-    await insertUsage(liveWeekLastHour, 'nvidia/nemotron-3.5-super-vl:free', 'openrouter/free', 49);
+    await insertUsage(liveWeekLastDay, 'nvidia/nemotron-3.5-super-vl:free', 'openrouter/free', 49);
     await insertUsage(liveWeekStart, 'anthropic/claude-opus-5.5', null, 9);
     await insertUsage(liveWeekStart, null, 'deepseek/deepseek-v4.1-flash', 19);
     await insertUsage(liveWeekStart, 'acme/mystery', null, 4);
@@ -89,7 +116,7 @@ describe('GET /api/public/leaderboard-provider-race', () => {
   });
 
   test('splits a lab by open weights', async () => {
-    await recordUsageHours(liveWeekStart, liveWeekEnd);
+    await recordUsageDays(liveWeekStart, liveWeekEnd);
     await insertUsage(liveWeekStart, 'zai/glm-5.3-flash', null, 29);
     await insertUsage(liveWeekStart, 'zai/glm-5.3-flashx', null, 39);
 
@@ -99,28 +126,27 @@ describe('GET /api/public/leaderboard-provider-race', () => {
     ]);
   });
 
-  test('leaves out a week with an hour missing from the rollup', async () => {
-    await recordUsageHours(liveWeekStart, liveWeekLastHour);
+  test('leaves out a week with a day missing from the rollup', async () => {
+    await recordUsageDays(liveWeekStart, liveWeekLastDay);
     await insertUsage(liveWeekStart, 'anthropic/claude-opus-5.5', null, 9);
 
     expect(await readLiveRows()).toEqual([]);
   });
 
   test('leaves out usage before the first live week', async () => {
-    const before = new Date(liveWeekStartMs - WEEK_MS).toISOString();
-    await recordUsageHours(before, liveWeekEnd);
+    const before = new Date(liveWeekStartMs - WEEK_MS).toISOString().slice(0, 10);
+    await recordUsageDays(before, liveWeekEnd);
     await insertUsage(before, 'anthropic/claude-opus-5.5', null, 9);
 
     expect(await readLiveRows()).toEqual([]);
   });
 
   test('leaves out the current week', async () => {
-    const now = new Date();
-    const currentWeekStartMs =
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) -
-      ((now.getUTCDay() + 6) % 7) * DAY_MS;
-    const currentWeekStart = new Date(currentWeekStartMs).toISOString();
-    await recordUsageHours(currentWeekStart, new Date(currentWeekStartMs + WEEK_MS).toISOString());
+    const currentWeekStart = new Date(currentWeekStartMs).toISOString().slice(0, 10);
+    await recordUsageDays(
+      currentWeekStart,
+      new Date(currentWeekStartMs + WEEK_MS).toISOString().slice(0, 10)
+    );
     await insertUsage(currentWeekStart, 'anthropic/claude-opus-5.5', null, 9);
 
     expect(await readLiveRows()).toEqual([]);
@@ -128,14 +154,21 @@ describe('GET /api/public/leaderboard-provider-race', () => {
 });
 
 describe('HISTORICAL_PROVIDER_RACE', () => {
+  test('the route tests start the live weeks one week early', () => {
+    expect(Date.parse(`${LIVE_PROVIDER_RACE_START}T00:00:00Z`) + WEEK_MS).toBe(
+      Date.parse(`${actualData.LIVE_PROVIDER_RACE_START}T00:00:00Z`)
+    );
+  });
+
+
   test('matches the provider race schema', () => {
-    const rows = providerRaceSchema.parse(HISTORICAL_PROVIDER_RACE);
+    const rows = providerRaceSchema.parse(actualData.HISTORICAL_PROVIDER_RACE);
 
     expect(rows.every(row => row.tokens > 0)).toBe(true);
   });
 
   test('covers contiguous weeks from 2025-06-30 up to the first live week', () => {
-    const weeks = [...new Set(HISTORICAL_PROVIDER_RACE.map(row => row.weekStart))];
+    const weeks = [...new Set(actualData.HISTORICAL_PROVIDER_RACE.map(row => row.weekStart))];
 
     expect(weeks[0]).toBe('2025-06-30');
     weeks.forEach((week, index) => {
@@ -143,11 +176,11 @@ describe('HISTORICAL_PROVIDER_RACE', () => {
         new Date('2025-06-30T00:00:00Z').getTime() + index * WEEK_MS
       );
     });
-    expect(Date.parse(`${weeks.at(-1)}T00:00:00Z`) + WEEK_MS).toBe(liveWeekStartMs);
+    expect(Date.parse(`${weeks.at(-1)}T00:00:00Z`) + WEEK_MS).toBe(Date.parse(`${actualData.LIVE_PROVIDER_RACE_START}T00:00:00Z`));
   });
 
   test('has one row per week, provider and open-weights group', () => {
-    const keys = HISTORICAL_PROVIDER_RACE.map(
+    const keys = actualData.HISTORICAL_PROVIDER_RACE.map(
       row => `${row.weekStart}|${row.provider}|${row.isOpenWeights}`
     );
 

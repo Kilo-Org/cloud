@@ -101,6 +101,7 @@ const fenceSchema = z
     allocationId: z.string().min(1),
     providerInstanceId: z.string().min(1),
     connectionId: z.string().min(1),
+    connectionOrdinal: z.number().int().nonnegative().optional(),
     wrapperInstanceId: z.string().min(1),
   })
   .strict();
@@ -251,12 +252,23 @@ export function addAcceptedHandleSync(
   store: SyncAcceptedHandleStorage,
   scopeGrantId: string,
   entry: AcceptedRuntimeProxyHandle,
-  now = Date.now()
+  now = Date.now(),
+  exactConnection = false
 ): 'added' | 'present' | 'full' {
   const raw = store.get<unknown>(ACCEPTED_HANDLES_KEY);
   const parsed = raw === undefined ? undefined : storeSchema.safeParse(raw);
   const data: Record<string, AcceptedRuntimeProxyHandle[]> = parsed?.success ? parsed.data : {};
-  const current = pruneForAdd(data[scopeGrantId] ?? [], now);
+  const previous = data[scopeGrantId] ?? [];
+  const current = pruneForAdd(
+    exactConnection
+      ? previous.filter(
+          candidate =>
+            candidate.fence.connectionId === entry.fence.connectionId &&
+            sameRuntimeProxyControlBinding(candidate.fence, entry.fence)
+        )
+      : previous,
+    now
+  );
   const existingIndex = current.findIndex(candidate =>
     constantTimeEqual(candidate.handleDigest, entry.handleDigest)
   );

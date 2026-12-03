@@ -1020,15 +1020,21 @@ describe('browser-session API', () => {
       issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
     });
     const production = webDeps(sessions, { scopes: utsScopeEntry });
-    for (const [scope, purpose, audience] of [
-      ['cloud-agent-next:stream', 'stream', 'cloud-agent-stream'],
-      ['cloud-agent-next:terminal', 'terminal', 'cloud-agent-terminal'],
-      ['cloud-agent-next:preview', 'preview', 'cloud-agent-preview'],
+    const previewTarget = 'preview/workspace_6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e/3000';
+    for (const [scope, purpose, audience, extra] of [
+      ['cloud-agent-next:stream', 'stream', 'cloud-agent-stream', {}],
+      ['cloud-agent-next:terminal', 'terminal', 'cloud-agent-terminal', {}],
+      [
+        'cloud-agent-next:preview',
+        'preview',
+        'cloud-agent-preview',
+        { resource_id: previewTarget },
+      ],
     ] as const) {
       const ok = await call(
         formRequest(
           path('tickets'),
-          await fields('tickets', { scope, purpose, resource: audience })
+          await fields('tickets', { scope, purpose, resource: audience, ...extra })
         ),
         production
       );
@@ -1064,6 +1070,36 @@ describe('browser-session API', () => {
       'issueTicket',
       'issueTicket',
     ]);
+  });
+
+  it('mints a preview ticket only for one well-formed preview target and port', async () => {
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const production = webDeps(sessions, { scopes: utsScopeEntry });
+    const target = 'workspace_6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+    const extras: Record<string, string>[] = [
+      {},
+      { resource_id: `stream:${target}` },
+      { resource_id: `preview/${target}/80` },
+      { resource_id: `preview/${target}/03000` },
+    ];
+    for (const extra of extras) {
+      const refused = await call(
+        formRequest(
+          path('tickets'),
+          await fields('tickets', {
+            scope: 'cloud-agent-next:preview',
+            purpose: 'preview',
+            resource: 'cloud-agent-preview',
+            ...extra,
+          })
+        ),
+        production
+      );
+      expect(await errorOf(refused)).toBe('invalid_request');
+    }
+    expect(sessions.calls).toEqual([]);
   });
 
   it('passes the organization and maps a ticket statement’s refusals', async () => {

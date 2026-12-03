@@ -103,7 +103,11 @@ export function currentDeliveryOwner(): DeliveryOwner | null {
  */
 export async function backgroundDeliveryOwner(): Promise<DeliveryOwner | null> {
   const signedIn = currentDeliveryOwner();
-  if (signedIn !== null || getManagedAuthOwner().kind !== 'unresolved') {
+  if (
+    signedIn !== null ||
+    getManagedAuthOwner().kind !== 'unresolved' ||
+    isSignOutTeardownActive()
+  ) {
     return signedIn;
   }
   // A cold task loads the grant store only when it has a row to retire.

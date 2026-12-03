@@ -3,6 +3,8 @@ import {
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
+  WidgetGrantRevocationsSchema,
+  type WidgetGrantRevocations,
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
@@ -534,4 +536,22 @@ export function createUtsUserGate<Route extends string>(
       );
     },
   };
+}
+
+/**
+ * Which of these widget grants the identity store no longer holds as active. It reads the grant
+ * rows through the feed Worker's widget lookup, never the shared short-lived revocation feed.
+ */
+export async function readWidgetGrantRevocations(
+  feed: UtsFeedBinding | undefined,
+  sids: readonly string[]
+): Promise<WidgetGrantRevocations> {
+  if (feed?.widgetRevocations === undefined || sids.length === 0) {
+    return { status: 'unavailable', retryAfterSeconds: 5 };
+  }
+  try {
+    return WidgetGrantRevocationsSchema.parse(await feed.widgetRevocations(sids));
+  } catch {
+    return { status: 'unavailable', retryAfterSeconds: 5 };
+  }
 }

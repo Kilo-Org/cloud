@@ -18,9 +18,9 @@ import {
 } from '@/lib/glanceable/home-widget-data';
 import {
   applyHomeWidgetResponse,
-  HomeWidgetRefresh,
   restoreNativeHomeWidgetData,
-} from '@/lib/glanceable/home-widget-refresh';
+} from '@/lib/glanceable/home-widget-native-response';
+import { HomeWidgetRefresh } from '@/lib/glanceable/home-widget-refresh';
 import {
   getLiveActivityEnabled,
   subscribeLiveActivityEnabled,

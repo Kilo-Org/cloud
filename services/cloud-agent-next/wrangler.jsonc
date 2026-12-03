@@ -182,6 +182,15 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "cloud-agent-next" },
     },
+    // UTS redeems this Worker's one-use stream and terminal tickets through its `TicketRedeemer`
+    // entrypoint, which authorizes `props.caller` for this Worker's audiences only. Nothing
+    // redeems while UTS_ENTRY_TICKET_ACCEPT is unset.
+    {
+      "binding": "UTS_TICKET_REDEEMER",
+      "service": "uts",
+      "entrypoint": "TicketRedeemer",
+      "props": { "caller": "cloud-agent-next" },
+    },
   ],
   "secrets_store_secrets": [
     {
@@ -482,6 +491,12 @@
           "binding": "CONTAINER_USAGE_METER",
           "service": "container-usage-meter",
           "entrypoint": "ContainerUsageMeter",
+        },
+        {
+          "binding": "UTS_TICKET_REDEEMER",
+          "service": "uts-local",
+          "entrypoint": "TicketRedeemer",
+          "props": { "caller": "cloud-agent-next" },
         },
       ],
       "secrets_store_secrets": [

@@ -58,6 +58,27 @@ export const MINT_ENTRYPOINTS: readonly string[] = [
   UTS_FEED_READS_ENTRYPOINT,
 ];
 
+/** The one mint entrypoint a ticket-taking service binds; it answers `redeem` and nothing else. */
+export const TICKET_REDEEMER_ENTRYPOINT = 'TicketRedeemer';
+
+/**
+ * The configs that bind `TicketRedeemer`, with the mint deployment each Wrangler block binds and
+ * the caller it names; the caller is listed in `TICKET_REDEEMERS` (src/tickets/routes.ts) for the
+ * same environment. A block not listed here binds no redeemer.
+ */
+export const TICKET_REDEEMER_BINDINGS: ReadonlyMap<
+  string,
+  ReadonlyMap<string | null, { service: string; caller: string }>
+> = new Map([
+  [
+    'services/cloud-agent-next/wrangler.jsonc',
+    new Map([
+      [null, { service: UTS_MINT_DEPLOYMENTS.production, caller: 'cloud-agent-next' }],
+      ['dev', { service: UTS_MINT_DEPLOYMENTS.development, caller: 'cloud-agent-next' }],
+    ]),
+  ],
+]);
+
 const FEED_DEPLOYMENT_NAMES = new Set(Object.values(FEED_DEPLOYMENTS));
 
 /** The placement region of the identity store's primary (Frankfurt). */
@@ -364,11 +385,15 @@ function durableObjectProblems(path: string, block: Block): string[] {
  * The `SignerKeys` and `FeedReads` entrypoints answer one caller per environment: the feed
  * Worker, whose bindings name the mint deployment of its own environment at those named
  * entrypoints and carry its own deployed name as `props.caller`. The mint Worker's test config
- * binds itself. Nothing else binds the mint Worker, at any entrypoint.
+ * binds itself. A config in `TICKET_REDEEMER_BINDINGS` binds `TicketRedeemer` exactly as listed.
+ * Nothing else binds the mint Worker, at any entrypoint.
  */
 function mintBindingProblems(path: string, block: Block, binding: ServiceBinding): string[] {
   const where = `${block.where}: ${binding.binding}`;
   if (path === MINT_TEST_CONFIG && binding.service === block.deployedName) return [];
+  if (binding.entrypoint === TICKET_REDEEMER_ENTRYPOINT) {
+    return ticketRedeemerProblems(path, block, binding);
+  }
   if (path !== FEED_CONFIG) {
     return [`${where} binds the UTS mint Worker ${binding.service}; only the feed Worker may`];
   }
@@ -395,6 +420,29 @@ function mintBindingProblems(path: string, block: Block, binding: ServiceBinding
   if (caller !== block.deployedName || caller !== FEED_DEPLOYMENTS[environment]) {
     problems.push(
       `${where} sets props.caller ${JSON.stringify(caller)}; expected ${FEED_DEPLOYMENTS[environment]}, the block's own deployed name`
+    );
+  }
+  return problems;
+}
+
+function ticketRedeemerProblems(path: string, block: Block, binding: ServiceBinding): string[] {
+  const where = `${block.where}: ${binding.binding}`;
+  const expected = block.preview ? undefined : TICKET_REDEEMER_BINDINGS.get(path)?.get(block.env);
+  if (expected === undefined) {
+    return [`${where} binds the UTS mint Worker ${binding.service}; only the feed Worker may`];
+  }
+  const problems: string[] = [];
+  if (binding.service !== expected.service) {
+    problems.push(`${where} binds ${binding.service}; this block must bind ${expected.service}`);
+  }
+  if (binding.environment !== undefined) {
+    problems.push(
+      `${where} names service environment ${binding.environment}; bind the deployed name`
+    );
+  }
+  if (binding.props?.caller !== expected.caller || Object.keys(binding.props ?? {}).length !== 1) {
+    problems.push(
+      `${where} sets props ${JSON.stringify(binding.props)}; expected exactly {"caller":${JSON.stringify(expected.caller)}}`
     );
   }
   return problems;

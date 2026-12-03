@@ -99,14 +99,17 @@ describe('resolveEnvironmentBuildTarget', () => {
   it('routes a saved EC2 allocation to the EC2 builder and pins its connection and storage layout', async () => {
     resolveSaved.mockResolvedValue('aws-ec2-8g');
     fetchAwsConnection.mockResolvedValue({ credentialId: CREDENTIAL_ID, setupStatus: 'ready' });
-    resolveEc2Configuration.mockResolvedValue({ installation: INSTALLATION });
+    resolveEc2Configuration.mockResolvedValue({
+      installation: INSTALLATION,
+      imageId: 'ami-0123456789abcdef0',
+    });
     await expect(target()).resolves.toEqual({
       ok: true,
       target: {
         provider: 'aws-ec2',
         instance: 'aws-ec2-8g',
         credentialId: CREDENTIAL_ID,
-        baseImage: `aws-ec2-ebs:v1:${CREDENTIAL_ID}/${INSTALLATION}`,
+        baseImage: `aws-ec2-image:v1:${CREDENTIAL_ID}/${INSTALLATION}/ami-0123456789abcdef0`,
       },
     });
     expect(fetchAwsConnection).toHaveBeenCalledWith(

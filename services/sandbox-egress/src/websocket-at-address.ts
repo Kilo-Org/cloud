@@ -4,7 +4,6 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { cleanEgressHeaders } from '@kilocode/worker-utils/egress-http';
 import { isPublicAddress } from './destination.js';
-import { stripTestAccessHeaders, type Ec2TestAccess } from './ec2-test-access.js';
 import type { HttpsRequestFactory } from './https-transport.js';
 
 const websocketGuid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -28,7 +27,6 @@ export function openWebSocketAtAddress(input: {
   address: string;
   signal: AbortSignal;
   send?: HttpsRequestFactory;
-  testAccess?: Ec2TestAccess;
 }) {
   const { request, target, socket, signal } = input;
   const key = request.headers['sec-websocket-key'];
@@ -55,10 +53,6 @@ export function openWebSocketAtAddress(input: {
   }
 
   const headers = sanitized(request.rawHeaders);
-  if (input.testAccess && !input.testAccess.authorizeWorkload(target, request.method, headers)) {
-    socket.destroy();
-    return;
-  }
   headers.set('host', target.host);
   headers.set('connection', 'upgrade');
   headers.set('upgrade', 'websocket');
@@ -112,7 +106,6 @@ export function openWebSocketAtAddress(input: {
       return;
     }
     const forwarded = sanitized(response.rawHeaders);
-    if (input.testAccess) stripTestAccessHeaders(forwarded);
     forwarded.set('sec-websocket-accept', accept);
     if (protocol !== undefined) forwarded.set('sec-websocket-protocol', protocol);
     socket.write(

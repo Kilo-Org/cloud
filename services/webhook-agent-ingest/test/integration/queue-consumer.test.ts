@@ -8,6 +8,7 @@ import type { WebhookDeliveryMessage } from '../../src/util/queue';
 import { handleWebhookDeliveryBatch } from '../../src/queue-consumer';
 import { requests } from '../../src/db/sqlite-schema';
 import { seedTerminalRequestHistory, webhookRequest } from './request-history-fixtures';
+import { mintFixtureServiceTokens } from '../cloud-agent-sts-fixture';
 
 describe('Queue Consumer', () => {
   const testUserId = 'user123';
@@ -66,7 +67,7 @@ describe('Queue Consumer', () => {
           ...env,
           ENVIRONMENT: 'development',
           WEBHOOK_AGENT_URL: 'https://hooks.example.test',
-          INTERNAL_API_SECRET: 'fixture-internal-secret',
+          STS: { mintTokens: mintFixtureServiceTokens },
           CALLBACK_TOKEN_SECRET: 'fixture-callback-secret',
           WEBHOOK_TOKEN_CACHE: { get: async () => 'fixture-bot-token' },
           CLOUD_AGENT: { fetch: fetchCloudAgent },

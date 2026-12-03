@@ -1,8 +1,11 @@
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { ProviderLifecycleError } from '../sandbox-control/provider-failure.js';
-import type { AwsEc2EgressClaims } from '@kilocode/worker-utils/aws-egress';
 import { resolveSecret } from '../auth.js';
-import { createAwsEc2RuntimeAccess, prepareAwsEc2Host } from '../byoc/aws-ec2-runtime.js';
+import {
+  awsStackProxyEgress,
+  type AwsStackProxyEgressPolicy,
+} from '../aws-stack-proxy/egress-grants.js';
+import { createAwsEc2RuntimeAccess } from '../byoc/aws-ec2-runtime.js';
 import { awsEc2Ref, createAwsEc2Lifecycle } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { createAwsEc2SnapshotCapture } from '../sandbox-control/aws-ec2-snapshot.js';
 import { downloadedStartup } from '../sandbox-control/downloaded-startup.js';
@@ -41,17 +44,6 @@ function awsBuilderStartFailure(error: unknown): unknown {
   return error;
 }
 
-export function awsEc2BuildIdentity(
-  allocation: AwsEc2BuilderAllocation
-): NonNullable<AwsEc2EgressClaims['build']> {
-  return {
-    environmentId: allocation.environmentId,
-    buildId: allocation.buildId,
-    actorUserId: allocation.actorUserId,
-    credentialId: allocation.target.credentialId,
-  };
-}
-
 export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
   const runtime = createAwsEc2RuntimeAccess(env);
   const mutations = new Map<string, Promise<void>>();
@@ -69,11 +61,18 @@ export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
     return result;
   }
 
+  /** Only a launch grants egress; stop and capture only revoke, so they pass no policy. */
   function bind(
     allocation: AwsEc2BuilderAllocation,
     state: BuilderLifecycleState,
-    assertActive?: () => void
+    assertActive?: () => void,
+    policy?: Omit<AwsStackProxyEgressPolicy, 'build'>
   ) {
+    const egress = awsStackProxyEgress(env, {
+      allowlist: policy?.allowlist,
+      audit: policy?.audit ?? false,
+      build: { environmentId: allocation.environmentId, buildId: allocation.buildId },
+    });
     const read = (raw: unknown) => readAwsBuildState(raw, allocation);
     const configuration = () => resolveAwsEc2BuildConfiguration(env, allocation);
     const controller = createAwsEc2Lifecycle({
@@ -83,8 +82,11 @@ export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
       now,
       assertLaunchActive: assertActive,
       serialize: run => serialize(allocation.buildId, run),
-      prepareHost: workspace =>
-        prepareAwsEc2Host(env, allocation.sandboxId, workspace, awsEc2BuildIdentity(allocation)),
+      egress: {
+        grant: workspace =>
+          policy ? egress.grant(workspace) : Promise.reject(new BuilderStateInvalidError()),
+        revoke: workspace => egress.revoke(workspace),
+      },
       storage: {
         async get() {
           return read(await state.get()).workspace;
@@ -143,14 +145,15 @@ export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
     ) {
       const capture = readAwsBuildState(await state.get(), allocation).capture;
       if (!capture) return 'done' as const;
-      if (capture.operation.snapshotId !== snapshotId) throw new BuilderStateInvalidError();
+      if (capture.operation.imageId !== snapshotId) throw new BuilderStateInvalidError();
       return bind(allocation, state).captures.discard(capture.id);
     },
     async launch(
       allocation: AwsEc2BuilderAllocation,
       launch: BuilderLaunch,
       state: BuilderLifecycleState,
-      assertActive: () => void
+      assertActive: () => void,
+      policy: Omit<AwsStackProxyEgressPolicy, 'build'>
     ) {
       const secret = await resolveSecret(env.NEXTAUTH_SECRET);
       const claims = secret ? verifyRunnerCredential(launch.runner.credential, secret) : null;
@@ -162,7 +165,7 @@ export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
         !env.RUNTIME_RELEASE_DESCRIPTOR
       )
         throw new BuilderStateInvalidError();
-      const { configuration, controller } = bind(allocation, state, assertActive);
+      const { configuration, controller } = bind(allocation, state, assertActive, policy);
       try {
         const config = await configuration();
         await (await runtime(config)).verifyLaunch();
@@ -209,13 +212,13 @@ export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
       if ((await controller.stop(allocation.allocationId)) === 'pending')
         return { status: 'in_progress' } as const;
       const workspace = await controller.read();
-      const volumeId = workspace?.volumes?.data;
-      if (workspace && volumeId) {
+      const instanceId = workspace?.instanceId;
+      if (workspace && instanceId) {
         const started = await controller.captureStopped(awsEc2Ref(workspace), source =>
           captures.start(id, {
             config: source.config,
             generation: source.generation,
-            volumeId,
+            instanceId,
             baseImage: allocation.target.baseImage,
           })
         );

@@ -71,7 +71,6 @@ const ec2Configuration = {
   subnetId: ecsConfiguration.subnetId,
   securityGroupId: ecsConfiguration.securityGroupId,
   imageId: 'ami-0123456789abcdef0',
-  instanceProfileArn: `arn:aws:iam::${accountId}:instance-profile/customer`,
   launchTemplateId: 'lt-0123456789abcdef0',
   launchTemplateVersion: 1,
   installation: crypto.randomUUID(),
@@ -85,6 +84,7 @@ const ec2Release = {
 };
 let wrongEngineReply = false;
 let validationWaiting = false;
+let revalidatedEgressIp = '192.0.2.10';
 let user: User;
 let admin: User;
 let member: User;
@@ -118,6 +118,7 @@ beforeEach(async () => {
     );
   wrongEngineReply = false;
   validationWaiting = false;
+  revalidatedEgressIp = '192.0.2.10';
   requests = [];
   remoteFailure = undefined;
   beforeReply = async () => {};
@@ -145,9 +146,11 @@ beforeEach(async () => {
           : {
               state: 'connected',
               configuration: wrongEngineReply ? ecsConfiguration : ec2Configuration,
+              egressIp: '192.0.2.10',
             }
       );
-    if (input.action === 'revalidate') return Response.json({ verified: true });
+    if (input.action === 'revalidate')
+      return Response.json({ verified: true, egressIp: revalidatedEgressIp });
     return Response.json({
       launchUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
       accountId,
@@ -226,6 +229,7 @@ describe('EC2 owner and persistence contracts', () => {
     );
     expect(Object.keys(status).sort()).toEqual([
       'accountId',
+      'egressIp',
       'lastVerifiedAt',
       'region',
       'roleArn',
@@ -233,6 +237,7 @@ describe('EC2 owner and persistence contracts', () => {
       'state',
       'templateVersion',
     ]);
+    expect(status).toMatchObject({ egressIp: '192.0.2.10' });
     expect(JSON.stringify(status)).not.toContain(configuration.externalId);
   });
   it('a draft poll waits for the stack without a role ARN and keeps the draft', async () => {
@@ -252,11 +257,12 @@ describe('EC2 owner and persistence contracts', () => {
     validationWaiting = false;
     await expect(caller.validate()).resolves.toMatchObject({ state: 'ready' });
   });
-  it('ready revalidation sends the saved role ARN', async () => {
+  it('ready revalidation sends the saved role ARN and refreshes the egress IP', async () => {
     const caller = personalCaller({ user });
     await caller.prepare({ accountId });
     await caller.validate();
-    await caller.validate();
+    revalidatedEgressIp = '192.0.2.11';
+    await expect(caller.validate()).resolves.toMatchObject({ egressIp: '192.0.2.11' });
     expect(requests.at(-1)).toMatchObject({ action: 'revalidate', roleArn });
   });
   it('failed validation preserves the draft and returns fixed recovery text', async () => {

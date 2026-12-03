@@ -37,6 +37,7 @@ import { fetchAllGitHubRepositoriesForOrganization } from '@/lib/cloud-agent/git
 import { fetchGitLabRepositoriesForOrganization } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
+import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import { isCouncilEntitledForOrganization } from '@/lib/code-reviews/core/council-entitlement';
 import {
@@ -747,10 +748,23 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           }
         }
 
+        const authorizesScope =
+          input.repositorySelectionMode !== undefined ||
+          input.selectedRepositoryIds !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
         await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(
+                ctx,
+                { type: 'org', id: input.organizationId },
+                platform,
+                'scope'
+              )
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: input.reviewStyle,
             focus_areas: input.focusAreas,
@@ -780,6 +794,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         let webhookSyncResult = null;
         if (
           platform === PLATFORM.GITLAB &&
+          authorizesScope &&
           input.autoConfigureWebhooks !== false &&
           repositorySelectionMode === 'selected'
         ) {
@@ -1099,10 +1114,23 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           );
         }
 
+        const authorizesScope =
+          patchesSelection ||
+          input.repositorySelectionMode !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
         await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(
+                ctx,
+                { type: 'org', id: input.organizationId },
+                platform,
+                'scope'
+              )
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: merged.reviewStyle ?? 'balanced',
             focus_areas: merged.focusAreas ?? [],
@@ -1331,7 +1359,13 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             freshReadiness
           );
 
-          await setAgentEnabled(input.organizationId, 'code_review', platform, true);
+          await setAgentEnabled(
+            input.organizationId,
+            'code_review',
+            platform,
+            true,
+            reviewWorkGrantConsent(ctx, owner, platform, 'enable')
+          );
           didChange = config.is_enabled !== true;
         } else if (platform === PLATFORM.BITBUCKET) {
           const readiness = await getBitbucketCodeReviewerReadiness(input.organizationId);
@@ -1353,6 +1387,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             platform,
             isEnabled: input.isEnabled,
             createdBy: ctx.user.id,
+            workGrantConsent: input.isEnabled
+              ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
+              : undefined,
           });
           // Re-toggling to the same value is a no-op and must not be audited.
           didChange = toggle.changed;

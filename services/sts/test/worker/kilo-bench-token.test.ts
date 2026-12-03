@@ -11,6 +11,7 @@ import { config, env } from './test-env';
 const production = { ...env, STS_ENVIRONMENT: 'production' };
 const issuer = 'https://token.actions.githubusercontent.com';
 const workflow = 'Kilo-Org/kilocode/.github/workflows/';
+const installationToken = 'fixture.installation.token';
 const RELEASE_CLAIMS = {
   sub: 'repo:Kilo-Org/kilocode:environment:release',
   repository: 'Kilo-Org/kilocode',
@@ -76,7 +77,7 @@ function standIn(permissions: object = { contents: 'read', metadata: 'read' }) {
     requests.push({ body: await request.json(), appId: payload.iss });
     return Response.json(
       {
-        token: 'fixture-installation-token',
+        token: installationToken,
         expires_at,
         repository_selection: 'selected',
         repositories: [{ id: 1160413907, full_name: 'Kilo-Org/kilo-bench' }],
@@ -95,7 +96,7 @@ it('signs the App assertion at STS and returns only a one-repository read token'
   expect(reply.headers.get('cache-control')).toBe('no-store');
   expect(await reply.json()).toEqual({
     status: 'issued',
-    token: 'fixture-installation-token',
+    token: installationToken,
     expires_at,
   });
   expect(requests).toEqual([

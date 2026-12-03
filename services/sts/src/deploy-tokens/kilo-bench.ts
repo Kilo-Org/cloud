@@ -20,7 +20,7 @@ const AppCredential = z.strictObject({
 });
 const EmptyRequest = z.strictObject({});
 const InstallationReply = z.object({
-  token: z.string().regex(/^[A-Za-z0-9_-]{1,2048}$/),
+  token: z.string().regex(/^[A-Za-z0-9._-]{1,2048}$/),
   expires_at: z.iso.datetime(),
   repository_selection: z.literal('selected'),
   repositories: z.tuple([

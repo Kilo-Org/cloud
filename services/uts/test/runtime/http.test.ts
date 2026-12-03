@@ -1,15 +1,17 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
   AuthorizationServerMetadataSchema,
+  UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_ENDPOINTS,
   UTS_RUNTIME_DELEGATION_PATHS,
+  UTS_WORK_GRANT_REVOKE_PATH,
 } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { handleDevRequest } from '../../src/dev';
 import type { Env } from '../../src/env';
-import { handleRequest } from '../../src/http';
+import { handleRequest, runtimeDelegationSurface } from '../../src/http';
 import { claims, keySet } from './support';
 import { config, env } from './test-env';
 
@@ -157,4 +159,75 @@ describe('Cloud Agent runtime delegation routes', () => {
       expect(await on.json()).toEqual({ error: 'invalid_client' });
     }
   );
+});
+
+describe('bot runtime lease routes', () => {
+  const post = (path: string) => request(path, { method: 'POST' });
+
+  it('reaches the bot lease store only while its own selector is on', () => {
+    expect(runtimeDelegationSurface({ UTS_RUNTIME_DELEGATION_MODE: 'on' }, 'production')).toEqual({
+      runtime: true,
+      botStore: false,
+      botIssue: false,
+    });
+    expect(
+      runtimeDelegationSurface({ UTS_BOT_RUNTIME_DELEGATIONS: 'on' }, 'production')
+    ).toEqual({ runtime: false, botStore: true, botIssue: false });
+    const all = {
+      UTS_RUNTIME_DELEGATION_MODE: 'on',
+      UTS_BOT_RUNTIME_DELEGATIONS: 'on',
+      UTS_WORK_SOURCES: 'on',
+    };
+    expect(runtimeDelegationSurface(all, 'production')).toEqual({
+      runtime: true,
+      botStore: true,
+      botIssue: true,
+    });
+    expect(runtimeDelegationSurface(all, 'staging')).toEqual({
+      runtime: true,
+      botStore: false,
+      botIssue: false,
+    });
+  });
+
+  it.each(Object.values(UTS_RUNTIME_DELEGATION_PATHS))(
+    'keeps %s for bot leases with the Cloud Agent and work-source selectors off',
+    async path => {
+      const botOnly = await fetchMint(post(path), { ...env, UTS_BOT_RUNTIME_DELEGATIONS: 'on' });
+      expect(botOnly.status).toBe(401);
+      expect(await botOnly.json()).toEqual({ error: 'invalid_client' });
+    }
+  );
+
+  it('serves bot lease issuance only with all three selectors on', async () => {
+    const all = {
+      ...env,
+      UTS_RUNTIME_DELEGATION_MODE: 'on',
+      UTS_BOT_RUNTIME_DELEGATIONS: 'on',
+      UTS_WORK_SOURCES: 'on',
+    };
+    for (const off of [
+      'UTS_RUNTIME_DELEGATION_MODE',
+      'UTS_BOT_RUNTIME_DELEGATIONS',
+      'UTS_WORK_SOURCES',
+    ] as const) {
+      const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), { ...all, [off]: 'off' });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not_found' });
+    }
+    expect((await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), all)).status).toBe(401);
+  });
+});
+
+describe('work grant revoke route', () => {
+  it('answers 404 before any caller check or SQL while work sources are off', async () => {
+    const post = () => request(UTS_WORK_GRANT_REVOKE_PATH, { method: 'POST' });
+    for (const target of [env, { ...env, UTS_WORK_SOURCES: 'off' }]) {
+      const response = await fetchMint(post(), target);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not_found' });
+    }
+    const on = await fetchMint(post(), { ...env, UTS_WORK_SOURCES: 'on' });
+    expect(on.status).toBe(401);
+  });
 });

@@ -16,7 +16,11 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { activeFinding, activeReview } from '../job-link';
 
 const grants = [
-  { scope: UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE, workload: 'cloud-agent-next', caller: 'cloud-agent-next' },
+  {
+    scope: UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
+    workload: 'cloud-agent-next',
+    caller: 'cloud-agent-next',
+  },
   { scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' },
 ] as const;
 
@@ -29,11 +33,15 @@ export async function POST(request: Request): Promise<Response> {
     const deployment = await webStsDeployment();
     if (deployment === null) return outcome(503);
     const auth = await verifyServiceToken(
-      request, deployment, grants,
+      request,
+      deployment,
+      grants,
       `${deployment.origin}/.well-known/oauth-protected-resource/api/internal`
     );
     if (!auth.ok) return auth.response;
-    const parsed = AutomationRuntimeAdmissionSchema.safeParse(await request.json().catch(() => null));
+    const parsed = AutomationRuntimeAdmissionSchema.safeParse(
+      await request.json().catch(() => null)
+    );
     if (!parsed.success) return outcome(403);
     const input = parsed.data;
     const { source, phase, cloudAgentSessionId, repository, modelId } = input;
@@ -43,18 +51,24 @@ export async function POST(request: Request): Promise<Response> {
       (phase === 'prepare') !== (repository !== undefined) ||
       (phase === 'initiate' && modelId === undefined) ||
       ((issuerCall || phase === 'health' || phase === 'credit') && modelId !== undefined)
-    ) return outcome(403);
+    )
+      return outcome(403);
 
     const security = source.scope === 'cloud-agent-next:security-analysis.control';
     if (security && process.env.UTS_SECURITY_ANALYSIS_RUNTIME !== 'on') return outcome(403);
     const unbound = phase === 'credit' || phase === 'prepare' || phase === 'lease';
-    if (unbound && cloudAgentSessionId !== await automationWorkspaceId(source)) return outcome(403);
+    if (unbound && cloudAgentSessionId !== (await automationWorkspaceId(source)))
+      return outcome(403);
     if ('rootGrantId' in source) {
       if (
         (phase === 'credit' && !security) ||
-        ((phase === 'continue' || phase === 'health') && source.scope !== 'cloud-agent-next:review-session.resume') ||
-        (source.scope === 'cloud-agent-next:review-session.resume' && phase !== 'continue' && phase !== 'health')
-      ) return outcome(403);
+        ((phase === 'continue' || phase === 'health') &&
+          source.scope !== 'cloud-agent-next:review-session.resume') ||
+        (source.scope === 'cloud-agent-next:review-session.resume' &&
+          phase !== 'continue' &&
+          phase !== 'health')
+      )
+        return outcome(403);
       const link = {
         grant_id: source.rootGrantId,
         org: source.organizationId,
@@ -67,34 +81,58 @@ export async function POST(request: Request): Promise<Response> {
       // The Worker checks the exact captured request and active grant on the Trigger DO. Web
       // independently verifies the configured payer's namespace and its declared target.
       if (issuerCall || phase === 'credit' || phase === 'health') return outcome(403);
-      const prefix = source.organizationId === null ? `user/${source.subject}/` : `org/${source.organizationId}/`;
-      const [trigger] = await db.select({ id: triggers.id }).from(triggers).where(and(
-        sql`${prefix} || ${triggers.trigger_id} = ${source.target}`,
+      const prefix =
         source.organizationId === null
-          ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
-          : eq(triggers.organization_id, source.organizationId),
-        eq(triggers.is_active, true),
-        phase === 'continue' && cloudAgentSessionId !== await automationWorkspaceId(source)
-          ? and(eq(triggers.target_type, 'cloud_agent_chat'), eq(triggers.cloud_agent_session_id, cloudAgentSessionId))
-          : eq(triggers.target_type, 'cloud_agent'),
-        repository === undefined ? undefined : and(
-          sql`${repository.platform} = 'github'`, eq(triggers.github_repo, repository.identity)
+          ? `user/${source.subject}/`
+          : `org/${source.organizationId}/`;
+      const [trigger] = await db
+        .select({ id: triggers.id })
+        .from(triggers)
+        .where(
+          and(
+            sql`${prefix} || ${triggers.trigger_id} = ${source.target}`,
+            source.organizationId === null
+              ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
+              : eq(triggers.organization_id, source.organizationId),
+            eq(triggers.is_active, true),
+            phase === 'continue' && cloudAgentSessionId !== (await automationWorkspaceId(source))
+              ? and(
+                  eq(triggers.target_type, 'cloud_agent_chat'),
+                  eq(triggers.cloud_agent_session_id, cloudAgentSessionId)
+                )
+              : eq(triggers.target_type, 'cloud_agent'),
+            repository === undefined
+              ? undefined
+              : and(
+                  sql`${repository.platform} = 'github'`,
+                  eq(triggers.github_repo, repository.identity)
+                )
+          )
         )
-      )).limit(1);
+        .limit(1);
       if (!trigger) return outcome(403);
     }
 
-    if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined)) return outcome(204);
+    if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))
+      return outcome(204);
     const payer = await findUserById(source.subject);
     if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
     const organizationId = source.organizationId;
     if (modelId !== undefined) {
-      if (!(await isGatewayModelAvailable({
-        fromDb: db, modelId, countryCode: null,
-        payer: { kiloUserId: source.subject, organizationId },
-      }))) return outcome(403);
+      if (
+        !(await isGatewayModelAvailable({
+          fromDb: db,
+          modelId,
+          countryCode: null,
+          payer: { kiloUserId: source.subject, organizationId },
+        }))
+      )
+        return outcome(403);
       const eligibility = await computeCloudAgentNextBalanceCheckEligibility({
-        fromDb: db, user: payer, modelId, organizationId: organizationId ?? undefined,
+        fromDb: db,
+        user: payer,
+        modelId,
+        organizationId: organizationId ?? undefined,
       });
       if (eligibility.reconnectRequired) return outcome(403);
       if (eligibility.isFree || eligibility.hasUserByokAvailable) return outcome(204);

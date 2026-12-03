@@ -19,11 +19,29 @@ import {
 import type { AutomationRuntimeAdmissionSchema } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { alias } from 'drizzle-orm/pg-core';
-import { and, asc, eq, gt, inArray, isNotNull, isNull, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+  sql,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import type { z } from 'zod';
 
 const laterAttempt = alias(attempts, 'later_attempt');
-type WorkGrantJobLink = { root?: string; grant_id: string; org: string | null; target: string; scope: string };
+type WorkGrantJobLink = {
+  root?: string;
+  grant_id: string;
+  org: string | null;
+  target: string;
+  scope: string;
+};
 type RuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
 
 function repositoryNotExcluded(root: SQLWrapper, repositoryId: SQLWrapper) {
@@ -42,24 +60,33 @@ function activeGitHubInstallation() {
   );
 }
 
-export async function activeFinding(input: WorkGrantJobLink, runtime?: RuntimeAdmission): Promise<boolean> {
+export async function activeFinding(
+  input: WorkGrantJobLink,
+  runtime?: RuntimeAdmission
+): Promise<boolean> {
   const [, findingId, attemptId] = input.target.split(':');
   const repositoryId = sql`${findings.raw_data} -> 'github_repository_id'`;
   const mode = sql`${agent_configs.config} ->> 'repository_selection_mode'`;
-  const root = input.root === undefined ? sql`'security-config:' || ${agent_configs.id}::text` : sql`${input.root}`;
+  const root =
+    input.root === undefined
+      ? sql`'security-config:' || ${agent_configs.id}::text`
+      : sql`${input.root}`;
   const phase = runtime?.phase;
   const [config] = await db
     .select({ config: agent_configs.config })
     .from(findings)
     .innerJoin(queue, eq(queue.finding_id, findings.id))
-    .innerJoin(integrations, and(
-      eq(integrations.id, findings.platform_integration_id),
-      eq(integrations.platform, 'github'),
-      eq(integrations.integration_status, 'active'),
-      isNull(integrations.auth_invalid_at),
-      sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-      sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
-    ))
+    .innerJoin(
+      integrations,
+      and(
+        eq(integrations.id, findings.platform_integration_id),
+        eq(integrations.platform, 'github'),
+        eq(integrations.integration_status, 'active'),
+        isNull(integrations.auth_invalid_at),
+        sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
+        sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
+      )
+    )
     .innerJoin(installations, eq(installations.id, integrations.github_installation_id))
     .innerJoin(
       agent_configs,
@@ -81,15 +108,23 @@ export async function activeFinding(input: WorkGrantJobLink, runtime?: RuntimeAd
             : sql`${runtime.source.subject} = (${db
                 .select({ id: kilocode_users.id })
                 .from(organization_memberships)
-                .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-                .where(and(
-                  eq(organization_memberships.organization_id, input.org),
-                  inArray(organization_memberships.role, ['owner', 'member']),
-                  isNull(kilocode_users.blocked_at),
-                  isNull(kilocode_users.blocked_reason)
-                ))
-                .orderBy(sql`CASE WHEN ${organization_memberships.role} = 'owner' THEN 0 ELSE 1 END`,
-                  asc(kilocode_users.created_at), asc(kilocode_users.id))
+                .innerJoin(
+                  kilocode_users,
+                  eq(kilocode_users.id, organization_memberships.kilo_user_id)
+                )
+                .where(
+                  and(
+                    eq(organization_memberships.organization_id, input.org),
+                    inArray(organization_memberships.role, ['owner', 'member']),
+                    isNull(kilocode_users.blocked_at),
+                    isNull(kilocode_users.blocked_reason)
+                  )
+                )
+                .orderBy(
+                  sql`CASE WHEN ${organization_memberships.role} = 'owner' THEN 0 ELSE 1 END`,
+                  asc(kilocode_users.created_at),
+                  asc(kilocode_users.id)
+                )
                 .limit(1)})`,
         eq(findings.status, 'open'),
         sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
@@ -112,11 +147,16 @@ export async function activeFinding(input: WorkGrantJobLink, runtime?: RuntimeAd
                 isNotNull(findings.cli_session_id)
               ),
         runtime?.repository
-          ? and(sql`${runtime.repository.platform} = 'github'`, eq(findings.repo_full_name, runtime.repository.identity))
+          ? and(
+              sql`${runtime.repository.platform} = 'github'`,
+              eq(findings.repo_full_name, runtime.repository.identity)
+            )
           : undefined,
         sql`encode(sha256(convert_to(${queue.claim_token}, 'UTF8')), 'hex') = ${attemptId}`,
         sql`${queue.claim_token} ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'`,
-        input.root === undefined ? undefined : eq(agent_configs.id, input.root.slice('security-config:'.length)),
+        input.root === undefined
+          ? undefined
+          : eq(agent_configs.id, input.root.slice('security-config:'.length)),
         eq(agent_configs.agent_type, 'security_scan'),
         eq(agent_configs.platform, 'github'),
         eq(agent_configs.is_enabled, true),
@@ -158,13 +198,20 @@ function reviewRepositoryAccess() {
   );
 }
 
-export async function activeReview(input: WorkGrantJobLink, runtime?: RuntimeAdmission): Promise<boolean> {
+export async function activeReview(
+  input: WorkGrantJobLink,
+  runtime?: RuntimeAdmission
+): Promise<boolean> {
   const integrationId = input.root?.slice('review-installation:'.length);
-  const root = input.root === undefined ? sql`'review-installation:' || ${integrations.id}::text` : sql`${input.root}`;
+  const root =
+    input.root === undefined
+      ? sql`'review-installation:' || ${integrations.id}::text`
+      : sql`${input.root}`;
   const attemptId = input.target.slice('review-attempt:'.length);
-  const bound = runtime === undefined
-    ? input.scope === 'cloud-agent-next:review-session.resume'
-    : runtime.phase !== 'prepare' && runtime.phase !== 'lease';
+  const bound =
+    runtime === undefined
+      ? input.scope === 'cloud-agent-next:review-session.resume'
+      : runtime.phase !== 'prepare' && runtime.phase !== 'lease';
   const [match] = await db
     .select({
       platform: reviews.platform,
@@ -204,7 +251,9 @@ export async function activeReview(input: WorkGrantJobLink, runtime?: RuntimeAdm
         input.org === null
           ? isNull(reviews.owned_by_organization_id)
           : eq(reviews.owned_by_organization_id, input.org),
-        runtime && input.org === null ? eq(reviews.owned_by_user_id, runtime.source.subject) : undefined,
+        runtime && input.org === null
+          ? eq(reviews.owned_by_user_id, runtime.source.subject)
+          : undefined,
         eq(reviews.trigger_source, 'webhook'),
         isNotNull(reviews.provider_repository_id),
         integrationId === undefined ? undefined : eq(integrations.id, integrationId),
@@ -244,7 +293,9 @@ export async function activeReview(input: WorkGrantJobLink, runtime?: RuntimeAdm
               isNotNull(attempts.session_id),
               isNotNull(attempts.cli_session_id),
               eq(attempts.session_id, reviews.session_id),
-              runtime === undefined ? undefined : eq(attempts.session_id, runtime.cloudAgentSessionId),
+              runtime === undefined
+                ? undefined
+                : eq(attempts.session_id, runtime.cloudAgentSessionId),
               eq(attempts.cli_session_id, reviews.cli_session_id)
             )
           : and(
@@ -263,23 +314,31 @@ export async function activeReview(input: WorkGrantJobLink, runtime?: RuntimeAdm
     if (!submitted) return true;
     if (submitted.platform === 'github') return submitted.identity === match.repositoryName;
     if (submitted.platform === 'bitbucket') {
-      return submitted.identity === match.repositoryId &&
-        submitted.cloneUrl === `https://bitbucket.org/${match.repositoryName}.git`;
+      return (
+        submitted.identity === match.repositoryId &&
+        submitted.cloneUrl === `https://bitbucket.org/${match.repositoryName}.git`
+      );
     }
     return false;
   }
   try {
-    if (buildGitLabPlatformRepositoryId({
-      instanceUrl: match.gitLabInstance ?? undefined,
-      projectId: match.gitLabProjectId,
-    }) !== match.gitLabRepositoryId) return false;
-    return !submitted || submitted.identity === buildGitLabUrl(
-      match.gitLabInstance ?? undefined,
-      `/${match.repositoryName.split('/').map(encodeURIComponent).join('/')}.git`
+    if (
+      buildGitLabPlatformRepositoryId({
+        instanceUrl: match.gitLabInstance ?? undefined,
+        projectId: match.gitLabProjectId,
+      }) !== match.gitLabRepositoryId
+    )
+      return false;
+    return (
+      !submitted ||
+      submitted.identity ===
+        buildGitLabUrl(
+          match.gitLabInstance ?? undefined,
+          `/${match.repositoryName.split('/').map(encodeURIComponent).join('/')}.git`
+        )
     );
   } catch (error) {
     if (error instanceof GitLabInstanceUrlError) return false;
     throw error;
   }
 }
-

@@ -170,6 +170,7 @@ const prepareBody = {
 };
 const active = {
   current: true,
+  authorizationStatus: 204,
   wrongRuntimeTarget: false,
   renewals: 0,
   issues: 0,
@@ -206,6 +207,7 @@ function resetRuntime() {
   session.metadata = null;
   session.send.mockReset().mockResolvedValue({ type: 'queued' });
   active.current = true;
+  active.authorizationStatus = 204;
   active.wrongRuntimeTarget = false;
   active.renewals = 0;
   active.issues = 0;
@@ -244,7 +246,9 @@ beforeAll(() => {
           modelId: z.literal('test/model'),
         })
         .safeParse(body).success;
-      return new Response(null, { status: active.current && authorized ? 204 : 403 });
+      return new Response(null, {
+        status: active.current && authorized ? active.authorizationStatus : 403,
+      });
     }
     if (url.origin !== fixture.issuer) throw new Error('Unexpected destination');
     if (url.pathname === '/internal/delegations/revoke') {
@@ -328,6 +332,29 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     });
     expect(active.renewals).toBe(1);
   });
+
+  it.each([402, 503])(
+    'denies a stopped legacy bot before consulting Web (Web status %s)',
+    async status => {
+      const runtime = resetRuntime();
+      const bindings = { ...env, UTS_AUTOMATION_WORK_GRANT_ACCEPT: 'false' };
+      const token = await launchToken();
+      expect((await request('prepareSession', token, prepareBody, bindings)).status).toBe(200);
+      await expect(runtime.stop(async () => true)).resolves.toBe('confirmed');
+      active.authorizationStatus = status;
+
+      const response = await request(
+        'initiateFromKilocodeSessionV2',
+        token,
+        {
+          cloudAgentSessionId: sessionId,
+        },
+        bindings
+      );
+      expect(response.status).toBe(403);
+      expect(session.send).not.toHaveBeenCalled();
+    }
+  );
 
   it('retries bot registration storage resets against the same reserved allocation', async () => {
     const runtime = resetRuntime();

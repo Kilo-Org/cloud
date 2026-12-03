@@ -30,7 +30,13 @@ import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest } from './account/routes';
 import { identityStoreAccount } from './account/store';
 import { withIdentityStore } from './db/client';
-import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
+import {
+  patLookupsInFlight,
+  readConfig,
+  runtimeDelegationSurface,
+  type Env,
+  type UtsConfig,
+} from './env';
 import { identityStoreBinding } from './grants/binding';
 import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
@@ -321,24 +327,6 @@ function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbe
 }
 
 /**
- * Which Cloud Agent runtime surfaces a request may reach. `runtime` is the delegation itself
- * (`UTS_RUNTIME_DELEGATION_MODE`). `botStore` lets renew and revoke reach bot workspace leases
- * (`UTS_BOT_RUNTIME_DELEGATIONS`), so an ordinary revoke never reaches bot SQL while it is off;
- * a lease stays revocable with work-source issuance off. `botIssue` needs all three selectors.
- */
-export function runtimeDelegationSurface(
-  env: Pick<
-    Env,
-    'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'
-  >,
-  environment: UtsConfig['environment']
-): { runtime: boolean; botStore: boolean; botIssue: boolean } {
-  const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';
-  const botStore = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && environment !== 'staging';
-  return { runtime, botStore, botIssue: botStore && runtime && env.UTS_WORK_SOURCES === 'on' };
-}
-
-/**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
  * the issuer metadata; the OAuth endpoints, the sign-in pages, the device grant and the tickets
@@ -397,7 +385,10 @@ export async function handleRequest(
       return jsonResponse({ error: 'not_found' }, 404);
     }
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const needsBotStore = surface.botStore || automationEnabled;
+    const needsBotStore =
+      surface.botStore ||
+      automationEnabled ||
+      (delegationOperation === 'revoke' && surface.workspaceRevoke);
     const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
@@ -407,9 +398,16 @@ export async function handleRequest(
             validateLink: botEnabled
               ? botRuntimeLinkValidator(env.STS, config, ctx)
               : async () => 'invalid' as const,
-            ...(automationEnabled ? {
-              validateAutomation: automationRuntimeLinkValidator(env.STS, config, ctx, env.WEBHOOK_RUNTIME_ADMISSION),
-            } : {}),
+            ...(automationEnabled
+              ? {
+                  validateAutomation: automationRuntimeLinkValidator(
+                    env.STS,
+                    config,
+                    ctx,
+                    env.WEBHOOK_RUNTIME_ADMISSION
+                  ),
+                }
+              : {}),
             publish: feedPublisher(env, config, ctx),
             sign: oauth.deps.sign,
           }

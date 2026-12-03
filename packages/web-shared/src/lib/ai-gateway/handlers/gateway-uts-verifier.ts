@@ -38,7 +38,12 @@ let state: Verifier<false> | null | undefined;
 
 export async function verifyGatewayUtsBearer(
   authorization: string,
-  chat?: { ci: boolean; requestedOrganizationId: string | null; bearer: string; proof: string | null }
+  chat?: {
+    ci: boolean;
+    requestedOrganizationId: string | null;
+    bearer: string;
+    proof: string | null;
+  }
 ) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {

@@ -88,7 +88,10 @@ export const TriggerConfig = z.object({
 
 export type TriggerConfig = z.infer<typeof TriggerConfig>;
 
-export type TriggerConfigResponse = Omit<TriggerConfig, 'webhookAuthSecretHash' | 'utsWorkGrantId'> & {
+export type TriggerConfigResponse = Omit<
+  TriggerConfig,
+  'webhookAuthSecretHash' | 'utsWorkGrantId'
+> & {
   webhookAuthConfigured: boolean;
 };
 
@@ -645,7 +648,11 @@ export class TriggerDO extends DurableObject<Env> {
       return null;
     }
 
-    const { webhookAuthSecretHash: _webhookAuthSecretHash, utsWorkGrantId: _utsWorkGrantId, ...rest } = config;
+    const {
+      webhookAuthSecretHash: _webhookAuthSecretHash,
+      utsWorkGrantId: _utsWorkGrantId,
+      ...rest
+    } = config;
     const webhookAuth = sanitizeWebhookAuth(extractStoredWebhookAuth(config));
 
     return {
@@ -961,13 +968,14 @@ export class TriggerDO extends DurableObject<Env> {
    * never returned or logged.
    */
   async claimDispatch(requestId: string, claim: DispatchClaim): Promise<DispatchClaimResult> {
-    const workGrant = claim.workGrantId === undefined
-      ? sql`${requestsTable.uts_work_grant_id} IS NULL`
-      : and(
-          eq(requestsTable.uts_work_grant_id, claim.workGrantId),
-          sql`EXISTS (SELECT 1 FROM ${triggerConfigTable} WHERE ${triggerConfigTable.is_active} = 1
+    const workGrant =
+      claim.workGrantId === undefined
+        ? sql`${requestsTable.uts_work_grant_id} IS NULL`
+        : and(
+            eq(requestsTable.uts_work_grant_id, claim.workGrantId),
+            sql`EXISTS (SELECT 1 FROM ${triggerConfigTable} WHERE ${triggerConfigTable.is_active} = 1
             AND ${triggerConfigTable.uts_work_grant_id} = ${claim.workGrantId})`
-        );
+          );
     const claimed = this.db
       .update(requestsTable)
       .set({
@@ -977,7 +985,13 @@ export class TriggerDO extends DurableObject<Env> {
         callback_capability_hash: claim.capabilityHash,
         callback_capability_expires_at: claim.capabilityExpiresAt,
       })
-      .where(and(eq(requestsTable.id, requestId), eq(requestsTable.process_status, 'captured'), workGrant))
+      .where(
+        and(
+          eq(requestsTable.id, requestId),
+          eq(requestsTable.process_status, 'captured'),
+          workGrant
+        )
+      )
       .returning({ id: requestsTable.id })
       .all();
     if (claimed.length === 1) {
@@ -1021,36 +1035,48 @@ export class TriggerDO extends DurableObject<Env> {
   authorizeAutomationDispatch(input: z.infer<typeof AutomationRuntimeAdmissionSchema>): boolean {
     const { source, cloudAgentSessionId, phase, repository } = input;
     if (!('requestId' in source) || phase === 'credit' || phase === 'health') return false;
-    const [match] = this.db.select({ id: requestsTable.id })
+    const [match] = this.db
+      .select({ id: requestsTable.id })
       .from(requestsTable)
-      .innerJoin(triggerConfigTable, and(
-        eq(triggerConfigTable.uts_work_grant_id, source.grantId),
-        eq(triggerConfigTable.is_active, 1),
-        sql`${triggerConfigTable.namespace} || '/' || ${triggerConfigTable.trigger_id} = ${source.target}`,
-        sql`${triggerConfigTable.org_id} IS ${source.organizationId}`,
-        source.scope === 'cloud-agent-next:webhook.personal.execute'
-          ? eq(triggerConfigTable.user_id, source.subject)
-          : source.scope === 'cloud-agent-next:webhook.creator.execute'
-            ? eq(triggerConfigTable.execution_user_id, source.subject)
-            : sql`${triggerConfigTable.execution_user_id} IS NULL`,
-        phase === 'continue'
-          ? or(
-              eq(triggerConfigTable.target_type, 'cloud_agent'),
-              and(eq(triggerConfigTable.target_type, 'cloud_agent_chat'),
-                eq(triggerConfigTable.cloud_agent_session_id, cloudAgentSessionId))
-            )
-          : eq(triggerConfigTable.target_type, 'cloud_agent'),
-        repository === undefined ? undefined : and(
-          sql`${repository.platform} = 'github'`,
-          eq(triggerConfigTable.github_repo, repository.identity)
+      .innerJoin(
+        triggerConfigTable,
+        and(
+          eq(triggerConfigTable.uts_work_grant_id, source.grantId),
+          eq(triggerConfigTable.is_active, 1),
+          sql`${triggerConfigTable.namespace} || '/' || ${triggerConfigTable.trigger_id} = ${source.target}`,
+          sql`${triggerConfigTable.org_id} IS ${source.organizationId}`,
+          source.scope === 'cloud-agent-next:webhook.personal.execute'
+            ? eq(triggerConfigTable.user_id, source.subject)
+            : source.scope === 'cloud-agent-next:webhook.creator.execute'
+              ? eq(triggerConfigTable.execution_user_id, source.subject)
+              : sql`${triggerConfigTable.execution_user_id} IS NULL`,
+          phase === 'continue'
+            ? or(
+                eq(triggerConfigTable.target_type, 'cloud_agent'),
+                and(
+                  eq(triggerConfigTable.target_type, 'cloud_agent_chat'),
+                  eq(triggerConfigTable.cloud_agent_session_id, cloudAgentSessionId)
+                )
+              )
+            : eq(triggerConfigTable.target_type, 'cloud_agent'),
+          repository === undefined
+            ? undefined
+            : and(
+                sql`${repository.platform} = 'github'`,
+                eq(triggerConfigTable.github_repo, repository.identity)
+              )
         )
-      ))
-      .where(and(
-        eq(requestsTable.id, source.requestId),
-        eq(requestsTable.uts_work_grant_id, source.grantId),
-        eq(requestsTable.process_status, 'inprogress'),
-        eq(requestsTable.cloud_agent_session_id, cloudAgentSessionId)
-      )).limit(1).all();
+      )
+      .where(
+        and(
+          eq(requestsTable.id, source.requestId),
+          eq(requestsTable.uts_work_grant_id, source.grantId),
+          eq(requestsTable.process_status, 'inprogress'),
+          eq(requestsTable.cloud_agent_session_id, cloudAgentSessionId)
+        )
+      )
+      .limit(1)
+      .all();
     return match !== undefined;
   }
 

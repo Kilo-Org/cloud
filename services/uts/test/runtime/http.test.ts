@@ -10,8 +10,8 @@ import { createLocalJWKSet, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { handleDevRequest } from '../../src/dev';
-import type { Env } from '../../src/env';
-import { handleRequest, runtimeDelegationSurface } from '../../src/http';
+import { runtimeDelegationSurface, type Env } from '../../src/env';
+import { handleRequest } from '../../src/http';
 import { claims, keySet } from './support';
 import { config, env } from './test-env';
 
@@ -164,16 +164,24 @@ describe('Cloud Agent runtime delegation routes', () => {
 describe('bot runtime lease routes', () => {
   const post = (path: string) => request(path, { method: 'POST' });
 
-  it('reaches the bot lease store only while its own selector is on', () => {
+  it('keeps the workspace revoke fence available with only the runtime selector on', () => {
+    expect(runtimeDelegationSurface({}, 'production')).toEqual({
+      runtime: false,
+      botStore: false,
+      botIssue: false,
+      workspaceRevoke: false,
+    });
     expect(runtimeDelegationSurface({ UTS_RUNTIME_DELEGATION_MODE: 'on' }, 'production')).toEqual({
       runtime: true,
       botStore: false,
       botIssue: false,
+      workspaceRevoke: true,
     });
     expect(runtimeDelegationSurface({ UTS_BOT_RUNTIME_DELEGATIONS: 'on' }, 'production')).toEqual({
       runtime: false,
       botStore: true,
       botIssue: false,
+      workspaceRevoke: true,
     });
     const all = {
       UTS_RUNTIME_DELEGATION_MODE: 'on',
@@ -184,11 +192,13 @@ describe('bot runtime lease routes', () => {
       runtime: true,
       botStore: true,
       botIssue: true,
+      workspaceRevoke: true,
     });
     expect(runtimeDelegationSurface(all, 'staging')).toEqual({
       runtime: true,
       botStore: false,
       botIssue: false,
+      workspaceRevoke: false,
     });
   });
 

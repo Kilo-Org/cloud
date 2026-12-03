@@ -57,12 +57,22 @@ export async function authorizeBotExecution(
 ): Promise<void> {
   const grant = ctx.botWorkGrant;
   if (!grant) return;
+  const live = await withDORetry(
+    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
+    stub => stub.hasLiveBotRuntime(grant.binding),
+    'hasLiveBotRuntime'
+  ).catch(() => {
+    throw botDependencyUnavailable();
+  });
+  if (!live && !('requestId' in grant.binding && grant.launch?.sessionId !== sessionId))
+    throw botGrantDenied();
   const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
   if (!metadata || (metadata.identity.orgId ?? null) !== grant.binding.organizationId)
     throw botGrantDenied();
-  const modelId = command || phase === 'health'
-    ? undefined
-    : dispatchedKilocodeModelId(agent?.model ?? metadata.agent?.model);
+  const modelId =
+    command || phase === 'health'
+      ? undefined
+      : dispatchedKilocodeModelId(agent?.model ?? metadata.agent?.model);
   if (!command && phase !== 'health' && !modelId) throw botGrantDenied();
   await authorizeBotSession({
     env: ctx.env,
@@ -72,15 +82,6 @@ export async function authorizeBotExecution(
     phase,
     modelId,
   });
-  if ('requestId' in grant.binding && grant.launch?.sessionId !== sessionId) return;
-  const live = await withDORetry(
-    () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-    stub => stub.hasLiveBotRuntime(grant.binding),
-    'hasLiveBotRuntime'
-  ).catch(() => {
-    throw botDependencyUnavailable();
-  });
-  if (!live) throw botGrantDenied();
 }
 
 function withLegacyExecutionId(ack: QueueAckResponse): LegacyExecutionResponse {

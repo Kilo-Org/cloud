@@ -93,23 +93,39 @@ export async function verifyGatewayUtsAccess(
       claims.exp - claims.iat > 300 ||
       (claims.bot_user !== undefined &&
         (claims.bot_user !== true || org === null || subject !== `bot-webhook-${org}`))
-    ) return insufficientScope('automation_grant_shape');
+    )
+      return insufficientScope('automation_grant_shape');
     const requested = automation.requestedOrganizationId;
-    if ((requested === null ? null : canonicalUuid(requested)) !== org ||
-        (requested !== null && org === null)) {
-      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'automation_payer' } as const;
+    if (
+      (requested === null ? null : canonicalUuid(requested)) !== org ||
+      (requested !== null && org === null)
+    ) {
+      return {
+        kind: 'refused',
+        status: 403,
+        error: 'org_mismatch',
+        reason: 'automation_payer',
+      } as const;
     }
     let attested: boolean;
     try {
       attested = await automation.attest(subject, claims.sid, workspace);
     } catch {
       return {
-        kind: 'refused', status: 503, error: 'temporarily_unavailable',
-        reason: 'automation_attestation_unavailable', retryAfter: '60',
+        kind: 'refused',
+        status: 503,
+        error: 'temporarily_unavailable',
+        reason: 'automation_attestation_unavailable',
+        retryAfter: '60',
       } as const;
     }
     if (!attested) {
-      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'automation_attestation' } as const;
+      return {
+        kind: 'refused',
+        status: 401,
+        error: 'invalid_token',
+        reason: 'automation_attestation',
+      } as const;
     }
     return { kind: 'uts', subject, ...(org === null ? {} : { boundOrganizationId: org }) } as const;
   }

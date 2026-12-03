@@ -122,7 +122,12 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
-  chat?: { ci: boolean; requestedOrganizationId: string | null; bearer: string; proof: string | null }
+  chat?: {
+    ci: boolean;
+    requestedOrganizationId: string | null;
+    bearer: string;
+    proof: string | null;
+  }
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
   if (kiloApiBearerFamily(token) === 'legacy') {

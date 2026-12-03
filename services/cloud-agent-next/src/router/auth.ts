@@ -73,7 +73,8 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
     if (
       (path === 'getAnalysisCreditAdmission' && ctx.botWorkGrant?.platform === 'security-agent') ||
       (path === 'getSessionHealth' && ctx.botWorkGrant?.platform === 'code-review')
-    ) return next({ ctx });
+    )
+      return next({ ctx });
     if (ctx.cloudAgentAuthority) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -266,13 +267,20 @@ export const internalApiProtectedProcedure = t.procedure.use(
     if (ctx.botWorkGrant) {
       const { binding, platform } = ctx.botWorkGrant;
       if ('scope' in binding) {
-        const workload = platform === 'security-agent'
-          ? 'security-auto-analysis'
-          : platform === 'webhook' ? 'cloudflare-webhook-agent-ingest' : 'kilo-code-review-worker';
-        const allowed = admission.method === 'sts'
-          ? admission.workload === workload
-          : admission.method === 'binding' && platform === 'code-review';
-        if (!allowed || (path !== 'prepareSession' && (platform !== 'code-review' || path !== 'updateSession')))
+        const workload =
+          platform === 'security-agent'
+            ? 'security-auto-analysis'
+            : platform === 'webhook'
+              ? 'cloudflare-webhook-agent-ingest'
+              : 'kilo-code-review-worker';
+        const allowed =
+          admission.method === 'sts'
+            ? admission.workload === workload
+            : admission.method === 'binding' && platform === 'code-review';
+        if (
+          !allowed ||
+          (path !== 'prepareSession' && (platform !== 'code-review' || path !== 'updateSession'))
+        )
           throw botGrantDenied();
         if (admission.method === 'binding') observeCodeReviewBinding(path);
         else observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(workload));
@@ -283,8 +291,11 @@ export const internalApiProtectedProcedure = t.procedure.use(
       observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
       return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
     }
-    if (admission.method === 'sts' &&
-      (admission.workload === 'security-auto-analysis' || admission.workload === 'cloudflare-webhook-agent-ingest'))
+    if (
+      admission.method === 'sts' &&
+      (admission.workload === 'security-auto-analysis' ||
+        admission.workload === 'cloudflare-webhook-agent-ingest')
+    )
       throw botGrantDenied();
     if (!ctx.userId || !ctx.authToken) {
       throw new TRPCError({

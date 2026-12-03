@@ -44,7 +44,10 @@ const Issued = z.object({
   grant_id: z.uuid(),
   subject: z.string(),
   organization_id: z.uuid().nullable(),
-  purpose: z.union([BotRuntimePurposeSchema, z.enum(['security-auto-analysis', 'code-review', 'webhook-trigger'])]),
+  purpose: z.union([
+    BotRuntimePurposeSchema,
+    z.enum(['security-auto-analysis', 'code-review', 'webhook-trigger']),
+  ]),
   token_id: z.uuid(),
   lifetime_seconds: z.number().int().positive(),
 });
@@ -78,7 +81,11 @@ export type BotRuntimeStore = {
   revoke(input: Lease): Promise<z.infer<typeof Revoked> | null>;
 };
 
-export function botRuntimeDelegations(connection: string, context: WaitUntil, automation = false): BotRuntimeStore {
+export function botRuntimeDelegations(
+  connection: string,
+  context: WaitUntil,
+  automation = false
+): BotRuntimeStore {
   function statement<T extends z.ZodType>(text: string, values: readonly unknown[], schema: T) {
     return withIdentityStore(connection, context, store =>
       store.maybeOne({ text, values }, schema)
@@ -89,7 +96,16 @@ export function botRuntimeDelegations(connection: string, context: WaitUntil, au
       if ('scope' in link) {
         return statement(
           'SELECT uts.register_automation_runtime_delegation($1,$2,$3,$4,$5,$6,$7,$8) AS status',
-          [environment, id, JSON.stringify(link), issuedAt, kid, deadline, pepper.generation, pepper.tag],
+          [
+            environment,
+            id,
+            JSON.stringify(link),
+            issuedAt,
+            kid,
+            deadline,
+            pepper.generation,
+            pepper.tag,
+          ],
           Registered
         );
       }
@@ -124,7 +140,9 @@ export function botRuntimeDelegations(connection: string, context: WaitUntil, au
       return statement(
         'SELECT uts.read_workspace_runtime_link($1, $2) AS link',
         [environment, id],
-        z.object({ link: z.union([BotRuntimeLinkSchema, AutomationRuntimeSourceSchema]).nullable() })
+        z.object({
+          link: z.union([BotRuntimeLinkSchema, AutomationRuntimeSourceSchema]).nullable(),
+        })
       ).then(row => row?.link ?? null);
     },
     issue({ environment, id, pepper, issuedAt, automation }) {
@@ -182,7 +200,8 @@ async function botRuntimeToken(
     row.grant_id !== link.grantId ||
     row.subject !== link.subject ||
     row.organization_id !== link.organizationId
-  ) return invalidGrant();
+  )
+    return invalidGrant();
   const claims = UtsAccessTokenClaimsSchema.parse({
     iss: runtime.config.endpoints.issuer,
     aud: KILO_GATEWAY_AUDIENCE,
@@ -231,9 +250,10 @@ export async function renewBotRuntime(
 ) {
   const link = await runtime.store.read({ environment: runtime.config.environment, id });
   if (link === null) return invalidGrant();
-  const current = 'scope' in link
-    ? await runtime.validateAutomation?.(link, `workspace_${id}`, 'renew')
-    : await runtime.validateLink(link);
+  const current =
+    'scope' in link
+      ? await runtime.validateAutomation?.(link, `workspace_${id}`, 'renew')
+      : await runtime.validateLink(link);
   if (current === 'unavailable') return temporarilyUnavailable();
   if (current !== 'valid') return invalidGrant();
   return botRuntimeToken(runtime, id, pepper, now, false, link);
@@ -306,9 +326,10 @@ export async function issueBotRuntime(
       if (
         !runtime.validateAutomation ||
         automation.source.scope === 'cloud-agent-next:review-session.resume' ||
-        session_id !== await automationWorkspaceId(automation.source) ||
+        session_id !== (await automationWorkspaceId(automation.source)) ||
         session_deadline > maximumDeadline
-      ) return invalidGrant();
+      )
+        return invalidGrant();
       link = automation.source;
       current = await runtime.validateAutomation(link, session_id, 'lease');
     } else {
@@ -324,7 +345,8 @@ export async function issueBotRuntime(
         claims.req !== 'web' ||
         session_id !== `workspace_${claims.jti}` ||
         session_deadline !== maximumDeadline
-      ) return invalidGrant();
+      )
+        return invalidGrant();
       const purpose = launchPurposes.find(([scope]) => scope === claims.scope)?.[1];
       const installation = BotRuntimeLinkSchema.safeParse({
         grantId: claims.sid,

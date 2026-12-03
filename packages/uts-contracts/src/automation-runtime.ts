@@ -50,12 +50,13 @@ export const AutomationRuntimeSourceSchema = z
   ])
   .refine(source => {
     if ('rootGrantId' in source) return source.rootGrantId !== source.grantId;
-    const prefix = source.organizationId === null
-      ? `user/${source.subject}/`
-      : `org/${source.organizationId}/`;
-    return source.target.startsWith(prefix) && targetSlug.test(source.target.slice(prefix.length)) && (
-      source.scope !== 'cloud-agent-next:webhook.org-bot.execute' ||
-      source.subject === `bot-webhook-${source.organizationId}`
+    const prefix =
+      source.organizationId === null ? `user/${source.subject}/` : `org/${source.organizationId}/`;
+    return (
+      source.target.startsWith(prefix) &&
+      targetSlug.test(source.target.slice(prefix.length)) &&
+      (source.scope !== 'cloud-agent-next:webhook.org-bot.execute' ||
+        source.subject === `bot-webhook-${source.organizationId}`)
     );
   });
 export type AutomationRuntimeSource = z.infer<typeof AutomationRuntimeSourceSchema>;
@@ -100,15 +101,19 @@ export function readAutomationRuntimeSource(claims: unknown, requestId: string |
   const parsed = workflowClaims.safeParse(claims);
   if (!parsed.success) return null;
   const token = parsed.data;
-  const actor = token.scope === 'cloud-agent-next:security-analysis.control'
-    ? 'security-auto-analysis'
-    : token.scope === 'cloud-agent-next:review-session.start' || token.scope === 'cloud-agent-next:review-session.resume'
-      ? 'kilo-code-review-worker'
-      : 'cloudflare-webhook-agent-ingest';
+  const actor =
+    token.scope === 'cloud-agent-next:security-analysis.control'
+      ? 'security-auto-analysis'
+      : token.scope === 'cloud-agent-next:review-session.start' ||
+          token.scope === 'cloud-agent-next:review-session.resume'
+        ? 'kilo-code-review-worker'
+        : 'cloudflare-webhook-agent-ingest';
   if (
-    token.act.sub !== actor || token.req !== actor ||
+    token.act.sub !== actor ||
+    token.req !== actor ||
     (token.bot_user === true) !== (token.scope === 'cloud-agent-next:webhook.org-bot.execute')
-  ) return null;
+  )
+    return null;
   const source = AutomationRuntimeSourceSchema.safeParse({
     scope: token.scope,
     grantId: token.sid,
@@ -135,15 +140,20 @@ function runKey(source: AutomationRuntimeSource) {
 }
 
 export function sameAutomationRun(left: AutomationRuntimeSource, right: AutomationRuntimeSource) {
-  return left.subject === right.subject && left.organizationId === right.organizationId &&
-    JSON.stringify(runKey(left)) === JSON.stringify(runKey(right));
+  return (
+    left.subject === right.subject &&
+    left.organizationId === right.organizationId &&
+    JSON.stringify(runKey(left)) === JSON.stringify(runKey(right))
+  );
 }
 
 export async function automationWorkspaceId(source: AutomationRuntimeSource) {
-  const name = new TextEncoder().encode(JSON.stringify(['automation-runtime-v1', ...runKey(source)]));
+  const name = new TextEncoder().encode(
+    JSON.stringify(['automation-runtime-v1', ...runKey(source)])
+  );
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', name), 0, 16);
-  digest[6] = (digest[6]! & 0x0f) | 0x80;
-  digest[8] = (digest[8]! & 0x3f) | 0x80;
+  digest[6] = (digest[6] & 0x0f) | 0x80;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
   const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
   return `workspace_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

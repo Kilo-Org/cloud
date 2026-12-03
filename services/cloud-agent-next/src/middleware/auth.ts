@@ -22,7 +22,11 @@ import { logger } from '../logger.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
-import { verifyAutomationWorkGrant, verifyBotWorkGrant, type BotWorkGrant } from '../bot-work-grant.js';
+import {
+  verifyAutomationWorkGrant,
+  verifyBotWorkGrant,
+  type BotWorkGrant,
+} from '../bot-work-grant.js';
 import {
   PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
@@ -332,10 +336,13 @@ export const authMiddleware = createMiddleware<HonoContext>(
     const bearer = extractBearerToken(authHeader ?? null);
     if (
       c.env.UTS_AUTOMATION_WORK_GRANT_ACCEPT === 'true' &&
-      bearer && userBearerFamily(bearer) === 'uts'
+      bearer &&
+      userBearerFamily(bearer) === 'uts'
     ) {
       const phase =
-        c.req.method === 'GET' && !url.searchParams.has('batch') && pathname === '/trpc/getAnalysisCreditAdmission'
+        c.req.method === 'GET' &&
+        !url.searchParams.has('batch') &&
+        pathname === '/trpc/getAnalysisCreditAdmission'
           ? 'credit'
           : c.req.method === 'POST' && url.search === ''
             ? pathname === '/trpc/prepareSession'
@@ -351,7 +358,11 @@ export const authMiddleware = createMiddleware<HonoContext>(
       if (phase !== null) {
         try {
           const grant = await verifyAutomationWorkGrant(
-            c.env, bearer, phase, c.req.header(UTS_AUTOMATION_REQUEST_HEADER), executionCtx
+            c.env,
+            bearer,
+            phase,
+            c.req.header(UTS_AUTOMATION_REQUEST_HEADER),
+            executionCtx
           );
           if (grant) {
             c.set('userId', grant.binding.subject);

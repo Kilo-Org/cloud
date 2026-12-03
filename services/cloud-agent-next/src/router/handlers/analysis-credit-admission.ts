@@ -34,13 +34,19 @@ export const getAnalysisCreditAdmission = protectedProcedure
   .query(async ({ input, ctx }) => {
     const grant = ctx.botWorkGrant;
     if (grant) {
-      if (grant.platform !== 'security-agent' || !grant.launch ||
-        (input.organizationId ?? null) !== grant.binding.organizationId)
+      if (
+        grant.platform !== 'security-agent' ||
+        !grant.launch ||
+        (input.organizationId ?? null) !== grant.binding.organizationId
+      )
         throw botGrantDenied();
       try {
         await authorizeBotSession({
-          env: ctx.env, ctx: ctx.executionCtx, binding: grant.binding,
-          phase: 'credit', sessionId: grant.launch.sessionId,
+          env: ctx.env,
+          ctx: ctx.executionCtx,
+          binding: grant.binding,
+          phase: 'credit',
+          sessionId: grant.launch.sessionId,
         });
         return { outcome: 'admitted' as const };
       } catch (error) {

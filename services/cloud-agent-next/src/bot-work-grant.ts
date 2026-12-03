@@ -213,9 +213,12 @@ export async function verifyAutomationWorkGrant(
     default:
       if (phase === 'credit' || phase === 'health' || phase === 'stop') throw botGrantDenied();
   }
-  const platform = binding.scope === 'cloud-agent-next:security-analysis.control'
-    ? 'security-agent'
-    : 'requestId' in binding ? 'webhook' : 'code-review';
+  const platform =
+    binding.scope === 'cloud-agent-next:security-analysis.control'
+      ? 'security-agent'
+      : 'requestId' in binding
+        ? 'webhook'
+        : 'code-review';
   return {
     binding,
     platform,
@@ -278,12 +281,16 @@ export async function authorizeBotSession(input: {
   if ('requestId' in input.binding) {
     const binding = env.WEBHOOK_RUNTIME_ADMISSION;
     if (!binding) throw botDependencyUnavailable();
-    const allowed = await binding.authorizeDispatch({
-      source: input.binding,
-      cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
-      phase: input.phase,
-      ...(input.repository === undefined ? {} : { repository: input.repository }),
-    }).catch(() => { throw botDependencyUnavailable(); });
+    const allowed = await binding
+      .authorizeDispatch({
+        source: input.binding,
+        cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
+        phase: input.phase,
+        ...(input.repository === undefined ? {} : { repository: input.repository }),
+      })
+      .catch(() => {
+        throw botDependencyUnavailable();
+      });
     if (!allowed) throw botGrantDenied();
   }
   const automation = 'scope' in input.binding;
@@ -302,7 +309,9 @@ export async function authorizeBotSession(input: {
   if ((!development && !production) || url.username || url.password) {
     throw botDependencyUnavailable();
   }
-  const scope = automation ? UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE : 'web:cloud-agent-bot.authorize';
+  const scope = automation
+    ? UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE
+    : 'web:cloud-agent-bot.authorize';
   const response = await post(env, input.ctx, url, 'web', scope, {
     ...(automation ? { source: input.binding } : input.binding),
     phase: input.phase,
@@ -414,7 +423,8 @@ export async function requestBotRuntime(input: {
   if (
     !parsed.success ||
     parsed.data.sid !== delegationId ||
-    parsed.data.workflow_root !== ('rootGrantId' in binding ? binding.rootGrantId : binding.grantId) ||
+    parsed.data.workflow_root !==
+      ('rootGrantId' in binding ? binding.rootGrantId : binding.grantId) ||
     parsed.data.workflow_source !== ('rootGrantId' in binding ? binding.grantId : undefined) ||
     parsed.data.target !== reservation.sessionId ||
     parsed.data.sub !== reservation.binding.subject ||

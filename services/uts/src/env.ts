@@ -337,3 +337,21 @@ export function patLookupsInFlight(env: Env): number {
     ? MAX_PAT_LOOKUPS_IN_FLIGHT
     : Math.min(MAX_PAT_LOOKUPS_IN_FLIGHT, 3 * connections);
 }
+
+export function runtimeDelegationSurface(
+  env: Pick<
+    Env,
+    'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'
+  >,
+  environment: UtsConfig['environment']
+) {
+  const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';
+  const botStore = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && environment !== 'staging';
+  return {
+    runtime,
+    botStore,
+    botIssue: botStore && runtime && env.UTS_WORK_SOURCES === 'on',
+    // Keep Stop and its cleanup available when workspace issuance is rolled back.
+    workspaceRevoke: environment !== 'staging' && (runtime || botStore),
+  };
+}

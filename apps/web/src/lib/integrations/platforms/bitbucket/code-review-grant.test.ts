@@ -168,7 +168,9 @@ it('ends the grant with the integration it was given for', async () => {
     workspace,
     keepLive: false,
   });
-  await db.delete(platform_integrations).where(eq(platform_integrations.id, workspace.integrationId));
+  await db
+    .delete(platform_integrations)
+    .where(eq(platform_integrations.id, workspace.integrationId));
   await expect(
     db
       .select()

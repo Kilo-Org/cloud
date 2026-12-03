@@ -48,11 +48,11 @@ const base64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url'
 async function ed25519() {
   const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
   if (!('privateKey' in pair)) throw new Error('no key pair');
-  return {
-    pair,
-    publicJwk: await crypto.subtle.exportKey('jwk', pair.publicKey),
-    privateJwk: await crypto.subtle.exportKey('jwk', pair.privateKey),
-  };
+  // Only the JOSE members: Node also exports `alg: 'Ed25519'`, `key_ops` and `ext`.
+  const exported = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  if (exported instanceof ArrayBuffer) throw new Error('Expected a JWK');
+  const { kty, crv, x, d } = exported;
+  return { pair, publicJwk: { kty, crv, x }, privateJwk: { kty, crv, x, d } };
 }
 
 const ORIGIN = 'http://127.0.0.1:8802';
@@ -474,7 +474,9 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     // Deleting the integration deletes its grants.
     const third = randomUUID();
     await bind(third);
-    await database.db.delete(platform_integrations).where(eq(platform_integrations.id, integrationId));
+    await database.db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, integrationId));
     expect(
       await database.db
         .select()
@@ -495,7 +497,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         key,
         { kiloUserId: manager, organizationId },
         { route: DELETE, environment: 'staging' },
-        encoder.encode(body)
+        Uint8Array.from(encoder.encode(body))
       );
     };
     const grant = randomUUID();

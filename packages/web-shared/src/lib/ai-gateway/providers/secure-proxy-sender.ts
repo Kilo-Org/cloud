@@ -1,34 +1,19 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { z } from 'zod';
 import { SECURE_PROXY_EXPECTED_ORIGIN } from '@kilocode/web-shared/lib/config.server';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
- * `SECURE_PROXY_EXPECTED_ORIGIN`: exactly an `https:` origin, no path, query, fragment or
- * credentials. The same value as the proxy's own `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`.
+ * Whether `proxyUrl` is on `SECURE_PROXY_EXPECTED_ORIGIN`, which must be exactly an `https:` origin
+ * (no path, query, fragment or credentials): the same value as the proxy's own
+ * `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`. An unset or invalid expected origin matches nothing.
  */
-const ExpectedOriginSchema = z.string().refine(value => {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && url.origin === value;
-  } catch {
-    return false;
-  }
-});
-
-/** The configured `https:` origin, or null when unset or invalid: no token is ever sent. */
-function expectedProxyOrigin(value: string | undefined): string | null {
-  const parsed = ExpectedOriginSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-/** `url`'s origin, or null when it is not a URL: then it can satisfy no expected origin. */
-function originOf(url: string): string | null {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
+function isExpectedProxyOrigin(proxyUrl: string): boolean {
+  const expected = SECURE_PROXY_EXPECTED_ORIGIN;
+  if (!expected || !URL.canParse(expected) || !URL.canParse(proxyUrl)) return false;
+  const url = new URL(expected);
+  return (
+    url.protocol === 'https:' && url.origin === expected && new URL(proxyUrl).origin === expected
+  );
 }
 
 export type SecureProxySenderFailure =
@@ -93,10 +78,7 @@ function unavailable(
 export async function secureProxyCredential(
   options: SecureProxyCredentialOptions
 ): Promise<SecureProxyCredential> {
-  const destination = expectedProxyOrigin(SECURE_PROXY_EXPECTED_ORIGIN);
-  if (destination === null || originOf(options.proxyUrl) !== destination) {
-    return unavailable('proxy_origin_mismatch');
-  }
+  if (!isExpectedProxyOrigin(options.proxyUrl)) return unavailable('proxy_origin_mismatch');
   // Literal `process.env` access, so Next inlines the value `apps/ai-gateway/next.config.mjs`
   // sets at build time (`web-internal-sts.ts` does the same).
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable('not_ai_gateway');

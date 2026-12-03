@@ -39,7 +39,7 @@ jobs:
 
   stage-app:
     needs: [verify-main, vercel-cli]
-    if: github.repository == 'Kilo-Org/cloud'
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       id-token: write
@@ -54,7 +54,7 @@ jobs:
 
   promote-app:
     needs: [stage-app, vercel-cli]
-    if: github.repository == 'Kilo-Org/cloud'
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       id-token: write

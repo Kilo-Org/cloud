@@ -336,12 +336,12 @@ describe('the UTS scope registry', () => {
     ['session-ingest:live.register', ['kilo-cli'], true, 600, false],
     ['session-ingest:live.command', ['kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web', 'kilo-cli'], true, 600, false],
-    [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, ['kilo-mobile'], true, 600, true],
     ['session-ingest:sessions.rename-notify', ['kilo-web'], true, 600, false],
 
     ['session-ingest:sessions.delete-personal', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web', 'kilo-cli'], true, 600, false],
 
+    [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, ['kilo-mobile'], true, 600, true],
     ['cloud-agent-next:environment-build.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.write', ['kilo-web', 'kilo-cli'], true, 600, false],
     ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
@@ -388,6 +388,7 @@ describe('the UTS scope registry', () => {
     ['ai-attribution:identity.read', ['kilo-cli'], ['owner', 'member']],
     ['ai-attribution:attributions.write', ['kilo-cli'], ['owner', 'member']],
     ['session-sync:grants.exchange', ['kilo-cli', 'kilo-mobile'], null],
+    ['session-sync-live:connect', ['kilo-cli', 'kilo-mobile'], null],
     ['notifications:badges.read', ['kilo-mobile'], null],
     ['notifications:badges.write', ['kilo-mobile'], null],
     ['event-service:events.subscribe', ['kilo-web', 'kilo-mobile', 'kilo-cli'], null],
@@ -701,6 +702,7 @@ describe('Wave 1 resource and grant closure', () => {
       'session-ingest:sessions.write',
     ],
     'session-sync': ['session-sync:grants.exchange'],
+    'session-sync-live': ['session-sync-live:connect'],
   } as const;
 
   function grantScopesForAudience(

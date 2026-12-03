@@ -10,6 +10,7 @@ import { hostedSessionSummarySchema } from './hosted-session-list.js';
 import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import {
   readWorkspacePullRequestSummaries,
+  workspacePullRequestKey,
   workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
@@ -92,11 +93,15 @@ export const listHostedWorkspaces = protectedProcedure
       : await ctx.env.SESSION_INGEST.listCloudAgentWorkspaces(params);
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
-      workspaces: page.items.map(workspace => ({ workspaceId: workspace.workspaceId })),
+      workspaces: page.items,
     });
     return {
       items: page.items.map(workspace =>
-        projectWorkspace(workspace, ctx.userId, pullRequests.get(workspace.workspaceId) ?? null)
+        projectWorkspace(
+          workspace,
+          ctx.userId,
+          pullRequests.get(workspacePullRequestKey(workspace)) ?? null
+        )
       ),
       nextCursor: page.nextCursor,
     };
@@ -111,9 +116,13 @@ export const getHostedWorkspace = protectedProcedure
     if (!workspace) return null;
     const pullRequests = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
-      workspaces: [{ workspaceId: workspace.workspaceId }],
+      workspaces: [workspace],
     });
-    return projectWorkspace(workspace, ctx.userId, pullRequests.get(workspace.workspaceId) ?? null);
+    return projectWorkspace(
+      workspace,
+      ctx.userId,
+      pullRequests.get(workspacePullRequestKey(workspace)) ?? null
+    );
   });
 
 function projectWorkspace(

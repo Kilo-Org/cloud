@@ -75,7 +75,10 @@ beforeAll(async () => {
       updated_at timestamptz NOT NULL,
       deletion_started_at timestamptz,
       deletion_completed_at timestamptz,
-      deletion_sole_root_session_id text
+      deletion_sole_root_session_id text,
+      deletion_manifest jsonb,
+      runtime_locations jsonb,
+      deleted_session_ids text[]
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -92,6 +95,8 @@ beforeAll(async () => {
       created_at timestamptz NOT NULL,
       updated_at timestamptz NOT NULL,
       last_activity_at timestamptz,
+      status text,
+      cloud_agent_session_scope_id text,
       PRIMARY KEY (session_id, kilo_user_id)
     )
   `);
@@ -346,12 +351,33 @@ describe('hosted workspace catalog PostgreSQL queries', () => {
         INSERT INTO pg_temp.cli_sessions_v2 (
           session_id, kilo_user_id, organization_id, parent_session_id,
           cloud_agent_session_id, cloud_agent_worktree_id, title, created_on_platform,
-          created_at, updated_at, last_activity_at
+          created_at, updated_at, last_activity_at, status, cloud_agent_session_scope_id
         ) VALUES (${sessionId}, ${userId}, ${otherOrganizationId}, NULL, ${`workspace_${sessionId}`},
           ${firstWorkspaceId}, 'Other organization', 'cloud-agent-web', ${updatedAt}, ${updatedAt},
-          ${updatedAt})
+          ${updatedAt}, 'busy', ${`scope_${sessionId}`})
       `);
     }
+    // Only organization A's worktree row exists, and its deletion has started.
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees SET deletion_started_at = '2026-02-03'
+      WHERE worktree_id = ${firstWorkspaceId}
+    `);
+    const status = (tenant: string) =>
+      rpc.getCloudAgentWorkspaceStatus({
+        kiloUserId: userId,
+        workspaceId: firstWorkspaceId,
+        authorizedWorkspace: { userId, organizationId: tenant, deletionState: 'active' },
+      });
+    await expect(status(otherOrganizationId)).resolves.toMatchObject({
+      organizationId: otherOrganizationId,
+      activeSessionCount: 2,
+      deletion: { started: false, phase: 'not_started' },
+    });
+    await expect(status(organizationId)).resolves.toMatchObject({
+      organizationId,
+      activeSessionCount: 0,
+      deletion: { started: true },
+    });
 
     for (const tenant of [organizationId, otherOrganizationId]) {
       const workspace = await rpc.getTenantCloudAgentWorkspace(tenant, {

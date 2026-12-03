@@ -1302,9 +1302,14 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       })
       .from(cloud_agent_worktrees)
       // The catalog above authorized the caller (owner or current organization
-      // member), so the journal belongs to the requesting scope; the row owner
-      // may be a different member of the same organization.
-      .where(eq(cloud_agent_worktrees.worktree_id, parsed.workspaceId))
+      // member) for this workspace's tenant; the row owner may be a different
+      // member of the same organization.
+      .where(
+        and(
+          eq(cloud_agent_worktrees.worktree_id, parsed.workspaceId),
+          tenantCondition(cloud_agent_worktrees.organization_id, workspace.organizationId)
+        )
+      )
       .limit(1);
     const completed = row?.deletionCompletedAt != null;
     const manifest = row?.deletionManifest
@@ -1332,6 +1337,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
             and(
               eq(cli_sessions_v2.kilo_user_id, workspace.userId),
               eq(cli_sessions_v2.cloud_agent_worktree_id, parsed.workspaceId),
+              tenantCondition(cli_sessions_v2.organization_id, workspace.organizationId),
               isNotNull(cli_sessions_v2.cloud_agent_session_scope_id)
             )
           );

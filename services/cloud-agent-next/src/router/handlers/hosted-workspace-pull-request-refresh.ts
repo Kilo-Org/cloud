@@ -10,6 +10,7 @@ import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import { logger } from '../../logger.js';
 import {
   readWorkspacePullRequestSummaries,
+  workspacePullRequestKey,
   workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
@@ -89,9 +90,9 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
     );
     const summaries = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
-      workspaces: [{ workspaceId: input.workspaceId }],
+      workspaces: [workspace],
     });
-    const pullRequest = summaries.get(input.workspaceId) ?? null;
+    const pullRequest = summaries.get(workspacePullRequestKey(workspace)) ?? null;
 
     return {
       workspaceId: input.workspaceId,

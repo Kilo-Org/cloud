@@ -6,7 +6,6 @@ import {
   type STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
 } from '@kilocode/sts-contracts';
 import {
-  SESSION_INGEST_RENAME_SENDER_AUTH,
   SESSION_INGEST_WEB_ROUTES_SENDER_AUTH,
   SESSION_INGEST_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
@@ -43,7 +42,9 @@ const sender = resolveServiceSenderAuth({
 // The scoped rename arm's own switch: activation does not flip the shared Web-route sender
 // (and therefore does not depend on the separate active-sessions grant).
 const renameSender = resolveServiceSenderAuth({
-  auth: SESSION_INGEST_RENAME_SENDER_AUTH,
+  // Read directly rather than through config.server: the rename switch is only meaningful to
+  // this module, and unrelated config mocks must not need to grow for it.
+  auth: process.env.SESSION_INGEST_RENAME_SENDER_AUTH,
   url: stsOrigin,
   runtime: process.env,
 });

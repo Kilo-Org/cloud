@@ -441,7 +441,6 @@ export function createKiloWebClient(config: {
         case 'session-ingest:sessions.share':
         case SESSION_INGEST_RENAME_NOTIFY_SCOPE:
         case 'session-ingest:sessions.delete-personal':
-
         case SESSION_INGEST_LIVE_CONNECT_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;

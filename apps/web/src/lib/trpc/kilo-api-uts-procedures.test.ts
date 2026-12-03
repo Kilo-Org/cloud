@@ -43,10 +43,13 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test.each([
-    ['beside an unlisted read', calls('query', 'models.preferred', 'models.list')],
-    ['beside a first-party read', calls('query', 'models.providerNames', 'user.getMe')],
-  ])('a global model read %s needs more than one scope', (_label, info) => {
-    expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
+    ['an app-called read', calls('query', 'models.preferred', 'models.list')],
+    ['a first-party read', calls('query', 'models.providerNames', 'user.getMe')],
+  ])('a global model read beside %s takes the mobile session scope', (_label, info) => {
+    expect(kiloApiUtsProcedurePolicy(info)).toEqual({
+      scope: KILO_API_UTS_SCOPES.mobileSession,
+      allowedClients: ['kilo-mobile'],
+    });
   });
 
   test('a mutation request never takes the MCP read scope', () => {

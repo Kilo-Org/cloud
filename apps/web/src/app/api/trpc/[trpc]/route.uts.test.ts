@@ -1066,11 +1066,12 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     });
   });
 
-  test('refuses a batch that mixes the model preference read with another scope', async () => {
+  test('refuses a batch under a scope the token does not hold', async () => {
     const user = await insertTestUser();
 
     // A read and a write cannot share one HTTP batch, so the read/write pairing is covered by
-    // `kiloApiUtsProcedurePolicy`; this proves the route refuses two real scopes in one batch.
+    // `kiloApiUtsProcedurePolicy`; this proves the route refuses a batch that needs the mobile
+    // session scope when the token holds only a procedure scope.
     const response = await trpcBatch(
       ['modelPreferences.get', 'user.getMe'],
       await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead }),
@@ -1081,8 +1082,8 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     expect(response.status).toBe(403);
     const items = (await response.json()) as BatchItem[];
     expect(items.map(item => item.error?.data?.bearerRefusal)).toEqual([
-      { error: 'insufficient_scope' },
-      { error: 'insufficient_scope' },
+      { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.mobileSession },
+      { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.mobileSession },
     ]);
   });
 

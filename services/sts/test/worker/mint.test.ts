@@ -14,7 +14,6 @@ import {
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
-  STS_BOUNCER_SIGNUP_HISTORY,
   STS_BOUNCER_USAGE_WRITE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
@@ -1159,7 +1158,6 @@ describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
 describe('Bouncer grants of the shipped web and ai-gateway policies', () => {
   const WEB_SCOPES = [STS_BOUNCER_DECIDE, STS_BOUNCER_USAGE_WRITE, STS_BOUNCER_SIGNUP_DECIDE];
   const GATEWAY_SCOPES = [STS_BOUNCER_DECIDE, STS_BOUNCER_USAGE_WRITE];
-  const BOUNCER_SCOPES = [...WEB_SCOPES, STS_BOUNCER_SIGNUP_HISTORY];
 
   function caller(workload: 'web' | 'ai-gateway'): MintCaller {
     return {
@@ -1203,25 +1201,14 @@ describe('Bouncer grants of the shipped web and ai-gateway policies', () => {
     expect(await flushedDenials()).toEqual([]);
   });
 
-  it.each([STS_BOUNCER_SIGNUP_DECIDE, STS_BOUNCER_SIGNUP_HISTORY])(
-    'refuses ai-gateway %o in production, since the gateway sends no signup call',
-    async entry => {
-      expect(await mintIn('production', 'ai-gateway', entry)).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
-      });
-    }
-  );
-
-  it('refuses web bouncer:signup.history in production, since the web app sends no signup-history call', async () => {
-    expect(await mintIn('production', 'web', STS_BOUNCER_SIGNUP_HISTORY)).toEqual({
+  it('refuses the production signup scope to ai-gateway', async () => {
+    expect(await mintIn('production', 'ai-gateway', STS_BOUNCER_SIGNUP_DECIDE)).toEqual({
       status: 'ok',
-      tokens: [{ status: 'denied', ...STS_BOUNCER_SIGNUP_HISTORY, reason: 'scope_not_allowed' }],
+      tokens: [{ status: 'denied', ...STS_BOUNCER_SIGNUP_DECIDE, reason: 'scope_not_allowed' }],
     });
-    expect(await issuedRows()).toEqual([]);
   });
 
-  it.each(BOUNCER_SCOPES)(
+  it.each(WEB_SCOPES)(
     'refuses web and ai-gateway %o outside production, where no Bouncer accepts it',
     async entry => {
       for (const environment of ['staging'] as const) {

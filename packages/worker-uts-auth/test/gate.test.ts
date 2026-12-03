@@ -7,6 +7,7 @@ import {
   FIXTURE_CLIENT,
   FIXTURE_REVOKED_SESSION,
   FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
   createUtsFixture,
   fixtureScopeRegistry,
   type FixtureClaims,
@@ -221,7 +222,7 @@ describe('a UTS user token', () => {
       userId: 'user-1',
       clientId: FIXTURE_CLIENT,
       org: null,
-      sessionId: 'uts-fixture-live-session',
+      sessionId: FIXTURE_SESSION,
     });
     expect(decision.claims.scope).toBe(READ);
     expect(decision.claims.exp - decision.claims.iat).toBe(600);

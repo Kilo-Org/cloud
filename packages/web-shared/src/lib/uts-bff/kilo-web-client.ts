@@ -128,6 +128,7 @@ type AccountTokenTarget =
         | 'cloud-agent-next:environment-build.read'
         | 'session-ingest:sessions.read'
         | 'session-ingest:sessions.share'
+        | 'session-ingest:sessions.delete-personal'
         | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE;
       org?: never;
     }
@@ -143,7 +144,8 @@ type AccountTokenTarget =
       org?: never;
     }
   /** The account-wide live instance roster, on the Session Ingest origin. */
-  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never };
+  | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never }
+  | { scope: 'git-token-service:github-user-authorizations.disconnect'; org?: never };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -416,6 +418,7 @@ export function createKiloWebClient(config: {
           break;
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
+        case 'session-ingest:sessions.delete-personal':
         case SESSION_INGEST_LIVE_CONNECT_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
@@ -437,6 +440,9 @@ export function createKiloWebClient(config: {
           break;
         case SESSION_INGEST_INSTANCES_READ_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+          break;
+        case 'git-token-service:github-user-authorizations.disconnect':
+          resource = resourceOriginOf(config.environment, 'git-token-service');
           break;
       }
       if (resource === null) {

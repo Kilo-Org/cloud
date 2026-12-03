@@ -131,7 +131,7 @@ export async function verifyGatewayUtsAccess(
  * The access-token policy over one verification result, for a verifier that has already decided
  * whether the credential is its own kind (a PAT is decided before this runs).
  */
-export function decideGatewayUtsAccess(
+export async function decideGatewayUtsAccess(
   result: VerifyResult,
   scope: string,
   ci?: GatewayChatContext & { payer: string | undefined },

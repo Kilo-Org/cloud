@@ -12,6 +12,7 @@ import { PrefetchedOrganizations } from './components/PrefetchedOrganizations';
 import { PlatformPresenceMount } from './components/PlatformPresenceMount';
 import { LegacySessionDatabasePurge } from '@/components/LegacySessionDatabasePurge';
 import { CustomerSourceSurvey } from '@/components/CustomerSourceSurvey';
+import { ChatGptPlanOfferDialog } from '@/components/chatgpt/ChatGptPlanOfferDialog';
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleTestingProvider>
@@ -41,6 +42,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               </div>
             </SidebarProvider>
             <CustomerSourceSurvey />
+            <ChatGptPlanOfferDialog />
           </PrefetchedOrganizations>
         </EventServiceProvider>
       </PageTitleProvider>

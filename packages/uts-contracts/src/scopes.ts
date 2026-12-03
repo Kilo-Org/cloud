@@ -197,6 +197,12 @@ export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
  */
 export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
 
+/**
+ * One personal session's rename relay: after the Web rename commits the title, the BFF notifies
+ * the owning CLI. The receiver checks the committed title and the personal owner before delivery.
+ */
+export const SESSION_INGEST_RENAME_NOTIFY_SCOPE = 'session-ingest:sessions.rename-notify';
+
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
@@ -424,6 +430,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
+  [SESSION_INGEST_RENAME_NOTIFY_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+    requiresSession: true,
+  }),
   // A runtime writer's one root session (`session-ingest-runtime.ts`): minted only from a live
   // runtime lease, never by a grant or a PAT, so it lists no OAuth client.
   [SESSION_INGEST_RUNTIME_WRITE_SCOPE]: {
@@ -442,6 +451,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText: null,
   },
+
   // Deleting the caller's own personal session tree: the web app and the CLI.
   [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,

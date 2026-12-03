@@ -1394,7 +1394,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installez l'application GitHub de Kilo pour synchroniser automatiquement les alertes Dependabot et gérer les signalements de sécurité dans tous vos dépôts.",
-      "connectOwnerOnly": "Demandez à un propriétaire ou à un administrateur de l'organisation de connecter {{platform}}.",
       "connectTitle": "Connecter GitHub pour commencer",
       "couldNotLoad": "Impossible de charger l'agent de sécurité",
       "installApp": "Installer l'application GitHub",

@@ -228,45 +228,6 @@ describe('UTS session-reader admission', () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   });
 
-  it('admits the personal history hydrator only under its own signed scope and switch', async () => {
-    const hydrate = await mint({ scope: 'kilo-api:cloud-agent.session-history.hydrate' });
-    expect(
-      (
-        await request(hydrate, {
-          path: '/trpc/getSessionMessagesPage',
-          acceptHistoryHydrate: true,
-        })
-      ).response.status
-    ).toBe(200);
-    // The passive read scope never selects the effectful hydrator.
-    expect(
-      (
-        await request(await mint(), {
-          path: '/trpc/getSessionMessagesPage',
-          acceptHistoryHydrate: true,
-        })
-      ).response.status
-    ).toBe(403);
-    // The switch off refuses the same signed hydrate token.
-    expect(
-      (await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).response.status
-    ).toBe(401);
-  });
-
-  it('refuses an organization-bearing hydrate token', async () => {
-    const hydrate = await mint({
-      scope: 'kilo-api:cloud-agent.session-history.hydrate',
-      org: '22222222-2222-4222-8222-222222222222',
-    });
-    expect(
-      (
-        await request(hydrate, {
-          path: '/trpc/getSessionMessagesPage',
-          acceptHistoryHydrate: true,
-        })
-      ).response.status
-    ).toBe(403);
-  });
 
   async function request(
     token: string,
@@ -1231,6 +1192,46 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     vi.clearAllMocks();
     vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  it('admits the personal history hydrator only under its own signed scope and switch', async () => {
+    const hydrate = await mint({ scope: 'kilo-api:cloud-agent.session-history.hydrate' });
+    expect(
+      (
+        await request(hydrate, {
+          path: '/trpc/getSessionMessagesPage',
+          acceptHistoryHydrate: true,
+        })
+      ).response.status
+    ).toBe(200);
+    // The passive read scope never selects the effectful hydrator.
+    expect(
+      (
+        await request(await mint(), {
+          path: '/trpc/getSessionMessagesPage',
+          acceptHistoryHydrate: true,
+        })
+      ).response.status
+    ).toBe(403);
+    // The switch off refuses the same signed hydrate token.
+    expect(
+      (await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).response.status
+    ).toBe(401);
+  });
+
+  it('refuses an organization-bearing hydrate token', async () => {
+    const hydrate = await mint({
+      scope: 'kilo-api:cloud-agent.session-history.hydrate',
+      org: '22222222-2222-4222-8222-222222222222',
+    });
+    expect(
+      (
+        await request(hydrate, {
+          path: '/trpc/getSessionMessagesPage',
+          acceptHistoryHydrate: true,
+        })
+      ).response.status
+    ).toBe(403);
   });
 
   async function request(

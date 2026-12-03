@@ -62,7 +62,10 @@ export async function createSessionCallerForUser(
 }
 
 /** Test-only caller for the mobile app's UTS access-token bearer. */
-export async function createUtsBearerCallerForUser(userId: string) {
+export async function createUtsBearerCallerForUser(
+  userId: string,
+  opts?: { headers?: Record<string, string> }
+) {
   const user = await findUserById(userId);
   if (!user) {
     throw new Error(`Test user not found: ${userId}`);
@@ -72,9 +75,11 @@ export async function createUtsBearerCallerForUser(userId: string) {
     credential: 'human_bearer',
     authViaToken: true,
     userBearerFamily: 'uts' as const,
-    headersList: new Headers({
-      Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
-    }),
+    headersList: new Headers(
+      opts?.headers ?? {
+        Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+      }
+    ),
   });
 }
 

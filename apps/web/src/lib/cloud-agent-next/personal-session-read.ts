@@ -120,7 +120,7 @@ export async function readNativeUtsSession(
 ) {
   const client = createCloudAgentNextClient(nativeUtsBearer(ctx));
   return parseSessionResult(
-    stackedWorkspaceSessionSchema,
+    baseGetSessionNextOutputSchema,
     await client.getSession(cloudAgentSessionId),
     cloudAgentSessionId,
     ctx.user.id

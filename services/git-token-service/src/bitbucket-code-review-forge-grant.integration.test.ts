@@ -645,6 +645,11 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       } finally {
         uts.setAvailable(true);
       }
+      // A failed fetch holds its retry window before the next fetch may start; let it pass so the
+      // next case begins with a healthy feed. Fake timers cannot move the verifier's real clock.
+      const { promise: retry, resolve: resolveRetry } = Promise.withResolvers<void>();
+      setTimeout(resolveRetry, 5_200);
+      await retry;
     }
   );
 });

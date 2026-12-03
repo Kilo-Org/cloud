@@ -8,6 +8,7 @@ import type {
 } from '@kilocode/worker-utils/aws-ec2-client';
 import {
   awsEc2LaunchKey,
+  awsEc2Ref,
   createAwsEc2Lifecycle,
   type AwsEc2Workspace,
 } from './aws-ec2-lifecycle.js';
@@ -43,6 +44,7 @@ function fixture(assertLaunchActive?: () => void) {
   let vm: AwsEc2Instance | null = null;
   let volumesRemain = false;
   let encrypted = true;
+  let now = 1000;
   const describeVolume = vi.fn<AwsEc2Client['describeVolume']>(async id => {
     if (!vm || !volumesRemain) return null;
     const device = id === data.id ? data : root;
@@ -118,8 +120,8 @@ function fixture(assertLaunchActive?: () => void) {
       put: async (value: AwsEc2Workspace) => {
         workspace = structuredClone(value);
       },
-      delete: async () => {
-        workspace = undefined;
+      delete: async (ref: string) => {
+        if (workspace && awsEc2Ref(workspace) === ref) workspace = undefined;
       },
     },
     configuration: async () => config,
@@ -140,7 +142,7 @@ function fixture(assertLaunchActive?: () => void) {
       },
       token: 'signed-host-token',
     }),
-    now: () => 1000,
+    now: () => now,
   };
   return {
     controller: createAwsEc2Lifecycle(deps),
@@ -150,6 +152,9 @@ function fixture(assertLaunchActive?: () => void) {
     ec2,
     objects,
     documents,
+    advanceTime: (ms: number) => {
+      now += ms;
+    },
     state(state: AwsEc2Instance['state']) {
       if (!vm) throw new Error('Test VM missing');
       vm.state = state;
@@ -227,6 +232,23 @@ describe('EC2 retained workspace lifecycle', () => {
     f.deleteTestVolumes();
     expect(await f.controller.retireAllocation(firstAllocation)).toBe('ready');
     expect(await f.controller.hasRetainedWorkspace()).toBe(false);
+  });
+
+  it('keeps a stopped workspace through missing instance reads while its disk exists', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    await f.controller.retireAllocation(firstAllocation);
+    f.ec2.describeInstance.mockResolvedValueOnce(null);
+    await expect(f.controller.hasRetainedWorkspace()).rejects.toMatchObject({ code: 'stopping' });
+    f.advanceTime(6 * 60_000);
+    f.ec2.describeInstance.mockResolvedValueOnce(null);
+    await expect(f.controller.hasRetainedWorkspace()).rejects.toMatchObject({ code: 'stopping' });
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(await f.controller.hasRetainedWorkspace()).toBe(true);
+    expect(f.workspace().instanceMissingSince).toBeUndefined();
   });
 
   it('waits for a second observation before treating a retained disk as lost', async () => {

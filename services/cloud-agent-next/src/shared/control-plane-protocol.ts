@@ -1,4 +1,3 @@
-import { AGENT_SANDBOX_PROVIDERS } from './sandbox-provider.js';
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
 import {
   RuntimeSkillsSchema,
@@ -332,8 +331,12 @@ export const controlPlaneWorkspaceFailureSubtypeSchema = z.enum(
 // Bounded run-container facts are duplicated locally (type-only import above)
 // so the standalone wrapper bundle never contains worker-utils. The drift
 // guards below and control-plane-run-container.test.ts contain the drift risk.
-export const CONTROL_PLANE_RUN_CONTAINER_PROVIDERS =
-  AGENT_SANDBOX_PROVIDERS satisfies readonly CloudAgentRunContainer['provider'][];
+export const CONTROL_PLANE_RUN_CONTAINER_PROVIDERS = [
+  'cloudflare',
+  'vercel',
+  'cloudflare-containers',
+  'aws',
+] as const satisfies readonly CloudAgentRunContainer['provider'][];
 
 const controlPlaneRunContainerIdentifierSchema = z.string().min(1).max(128);
 

@@ -110,7 +110,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
       const parsed = parseRef(ref);
       if (!parsed || parsed.sandboxId !== input.sandboxId) return undefined;
       return {
-        provider: 'aws-ec2',
+        provider: 'aws',
         sandboxId: input.sandboxId,
         allocationId: parsed.allocationId,
         instanceType: AWS_EC2_INSTANCE_TYPE,

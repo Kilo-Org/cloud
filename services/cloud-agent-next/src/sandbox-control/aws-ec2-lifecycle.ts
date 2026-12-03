@@ -56,6 +56,7 @@ export const awsEc2WorkspaceSchema = z.object({
   restoreSnapshotId: awsEc2SnapshotIdSchema.optional(),
   instanceId: awsEc2InstanceIdSchema.optional(),
   volumes: z.object({ root: awsEc2VolumeIdSchema, data: awsEc2VolumeIdSchema }).optional(),
+  instanceMissingSince: z.number().int().nonnegative().optional(),
   dataMissingSince: z.number().int().nonnegative().optional(),
   admitted: z.literal(true).optional(),
   submittedAt: z.number().int().nonnegative().optional(),
@@ -65,7 +66,7 @@ export type AwsEc2Workspace = z.infer<typeof awsEc2WorkspaceSchema>;
 export type AwsEc2WorkspaceStorage = {
   get(): Promise<unknown>;
   put(record: AwsEc2Workspace): Promise<void>;
-  delete(): Promise<void>;
+  delete(ref: string): Promise<void>;
 };
 
 type LifecycleEc2Client = Pick<
@@ -294,7 +295,7 @@ export function createAwsEc2Lifecycle(deps: {
     if (workspace.phase === 'destroying') return destroy(workspace);
     workspace = await write({ ...workspace, phase: 'stopping' });
     if (!workspace.instanceId && workspace.submittedAt === undefined) {
-      await deps.storage.delete();
+      await deps.storage.delete(awsEc2Ref(workspace));
       return 'ready';
     }
     const { ec2, objects } = await deps.runtime(workspace.config);
@@ -340,7 +341,7 @@ export function createAwsEc2Lifecycle(deps: {
   async function destroy(workspace: AwsEc2Workspace): Promise<Readiness> {
     workspace = await write({ ...workspace, phase: 'destroying' });
     if (!workspace.instanceId && workspace.submittedAt === undefined) {
-      await deps.storage.delete();
+      await deps.storage.delete(awsEc2Ref(workspace));
       return 'ready';
     }
     const { ec2, objects } = await deps.runtime(workspace.config);
@@ -376,7 +377,7 @@ export function createAwsEc2Lifecycle(deps: {
       for (const id of [workspace.volumes.root, workspace.volumes.data])
         if (await ec2.describeVolume(id)) return 'pending';
     }
-    await deps.storage.delete();
+    await deps.storage.delete(awsEc2Ref(workspace));
     return 'ready';
   }
 
@@ -406,16 +407,41 @@ export function createAwsEc2Lifecycle(deps: {
     },
     hasRetainedWorkspace() {
       return serialized(async () => {
-        const workspace = await read();
+        let workspace = await read();
         if (!workspace) return false;
         if (workspace.phase === 'destroying') {
           if ((await destroy(workspace)) === 'ready') return false;
           throw new ProviderCreationError('stopping');
         }
         if (workspace.phase !== 'retained') throw new ProviderCreationError('stopping');
-        const { ec2 } = await deps.runtime(workspace.config);
+        const { ec2, objects } = await deps.runtime(workspace.config);
         const vm = await findVm(workspace, ec2);
-        if (vm?.state === 'terminated' || !vm) {
+        if (!vm) {
+          const { instanceMissingSince, submittedAt, volumes } = workspace;
+          if (instanceMissingSince === undefined) {
+            await write({ ...workspace, instanceMissingSince: now() });
+            throw new ProviderCreationError('stopping');
+          }
+          if (
+            submittedAt === undefined ||
+            now() - submittedAt < AWS_LAUNCH_RECOVERY_MS + AWS_ABSENCE_SETTLE_MS ||
+            now() - instanceMissingSince < AWS_ABSENCE_SETTLE_MS ||
+            (volumes &&
+              ((await ec2.describeVolume(volumes.root)) ||
+                (await ec2.describeVolume(volumes.data)))) ||
+            (await ec2.generationVolumes(workspace.config, workspace.generation)).length > 0 ||
+            (await findVm(workspace, ec2))
+          )
+            throw new ProviderCreationError('stopping');
+          workspace = await revoke(workspace, objects);
+          if (workspace.instanceId)
+            await objects.deleteCleanStop(hostObjectKey(workspace, 'stopped'));
+          await deps.storage.delete(awsEc2Ref(workspace));
+          return false;
+        }
+        if (workspace.instanceMissingSince !== undefined)
+          workspace = await write({ ...workspace, instanceMissingSince: undefined });
+        if (vm.state === 'terminated') {
           if ((await destroy(workspace)) === 'ready') return false;
           throw new ProviderCreationError('stopping');
         }

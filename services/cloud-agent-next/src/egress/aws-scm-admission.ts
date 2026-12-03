@@ -5,6 +5,9 @@ import {
   type ControlPlaneScmForwardAdmissionResult,
 } from '../shared/control-plane-protocol.js';
 import { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
+import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
+import type { Env } from '../types.js';
+import { persistAwsEgressAudit } from './aws-egress-audit.js';
 import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
 import {
   admitScopedScmRequest,
@@ -25,6 +28,7 @@ const scmAdmissionSchema = controlPlaneScmForwardAdmissionSchema.omit({ oidcToke
 
 export async function admitAwsScm<G extends ScopedScmGrant, C extends AwsScopedEgressContext<G>>(
   deps: Pick<ScopedScmAdmissionDependencies<G, C>, 'resolve' | 'persist' | 'memberIds'> & {
+    env: Env;
     identity: AwsEgressIdentity<G, C>;
   },
   proof: AwsEgressProof,
@@ -60,15 +64,48 @@ export async function admitAwsScm<G extends ScopedScmGrant, C extends AwsScopedE
         return { ok: true, isCurrent: () => identity.expiresAt > deps.identity.now() };
       },
     });
-    if (!admission.ok) return admission;
-    if (!authenticated) throw new AdmissionFailure(403, 'invalid_identity');
+    if (!authenticated) {
+      if (admission.ok) throw new AdmissionFailure(403, 'invalid_identity');
+      // The broker can reject malformed credentials before it calls authenticate.
+      const context = await deps.identity.serial(deps.identity.readContext);
+      if (!context.audit) return admission;
+      authenticated = await deps.identity.authenticate(context, proof);
+    }
     const identity = authenticated;
-    // Validate the current egress policy too. A managed host is never an allowlist bypass.
-    await deps.identity.withCurrent(identity, context => {
-      if (context.allowlist !== undefined && !isAllowedEgressUrl(target, context.allowlist))
-        throw new AdmissionFailure(403, 'destination_denied');
+    const { result, audit } = await deps.identity.withCurrent(identity, context => {
+      const allowed =
+        admission.ok &&
+        (context.allowlist === undefined || isAllowedEgressUrl(target, context.allowlist));
+      const result: ControlPlaneScmForwardAdmissionResult =
+        admission.ok && !allowed
+          ? { ok: false, status: 403, code: 'destination_denied' }
+          : admission;
+      const allocationRef = context.allocation.providerRef;
+      const audit =
+        context.audit && allocationRef !== null
+          ? {
+              sandboxId: context.sandboxId,
+              row: buildEgressAuditRequest({
+                requestId: crypto.randomUUID(),
+                allocationRef,
+                timestamp: new Date(deps.identity.now()).toISOString(),
+                method: parsed.data.target.method,
+                url: target,
+                decision: result.ok ? 'allowed' : 'denied',
+              }),
+            }
+          : undefined;
+      return { result, audit };
     });
-    return admission;
+    if (audit) {
+      try {
+        await persistAwsEgressAudit(deps.env, audit.sandboxId, audit.row);
+      } catch (error) {
+        if (result.ok) throw error;
+      }
+      await deps.identity.withCurrent(identity, () => undefined);
+    }
+    return result;
   } catch (error) {
     return { ok: false, ...awsEgressFailure(error) };
   }

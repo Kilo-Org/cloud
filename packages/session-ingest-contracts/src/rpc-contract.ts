@@ -121,10 +121,17 @@ export type CanGenerateTitleForCloudAgentParams = z.infer<
 export const cloudAgentWorktreeLocationSchema = z
   .object({
     sandboxId: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
-    provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers', 'aws-ec2']),
+    provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers', 'aws']),
   })
   .strict();
 export type CloudAgentWorktreeLocation = z.infer<typeof cloudAgentWorktreeLocationSchema>;
+
+/** Keep the Session Ingest provider value stable across independent Worker deployments. */
+export function cloudAgentWorktreeProvider(
+  provider: CloudAgentWorktreeLocation['provider'] | 'aws-ec2'
+): CloudAgentWorktreeLocation['provider'] {
+  return provider === 'aws-ec2' ? 'aws' : provider;
+}
 export const WORKTREE_RUNTIME_HISTORY_UNAVAILABLE = 'worktree_runtime_history_unavailable';
 export const WORKTREE_UNREGISTERED_CHILD_SESSIONS = 'worktree_unregistered_child_sessions';
 export const WORKTREE_CHILD_LINEAGE_CONFLICT = 'worktree_child_lineage_conflict';

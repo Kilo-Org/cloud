@@ -13,9 +13,13 @@ export function awsEc2WorkspaceStorage(storage: Storage): AwsEc2WorkspaceStorage
   return {
     get: () => storage.get(WORKSPACE_KEY),
     put: workspace => storage.transaction(transaction => transaction.put(WORKSPACE_KEY, workspace)),
-    async delete() {
-      await storage.delete(WORKSPACE_KEY);
-    },
+    delete: ref =>
+      storage.transaction(async transaction => {
+        const workspace = awsEc2WorkspaceSchema
+          .optional()
+          .parse(await transaction.get(WORKSPACE_KEY));
+        if (workspace && awsEc2Ref(workspace) === ref) await transaction.delete(WORKSPACE_KEY);
+      }),
   };
 }
 

@@ -1,6 +1,9 @@
 import type { ScopedScmGrant } from '../scm-broker/scoped-admission.js';
 import { withTimeout } from '@kilocode/worker-utils';
-import { EgressAuditRequestSchema } from '@kilocode/worker-utils/egress-audit';
+import {
+  EgressAuditRequestSchema,
+  type EgressAuditRequest,
+} from '@kilocode/worker-utils/egress-audit';
 import type { Env } from '../types.js';
 import type {
   AwsEgressIdentity,
@@ -32,14 +35,18 @@ export async function recordAwsEgressAudit<
         throw new AdmissionFailure(403, 'audit_denied');
       return { sandboxId: context.sandboxId, identity };
     });
-    await withTimeout(
-      egressAuditStore(deps.env, { logicalSandboxId: admitted.sandboxId }).recordEgressRequest(row),
-      5_000,
-      'AWS egress audit unavailable'
-    );
+    await persistAwsEgressAudit(deps.env, admitted.sandboxId, row);
     await deps.identity.withCurrent(admitted.identity, () => undefined);
     return new Response(null, { status: 204 });
   } catch (error) {
     return awsEgressFailureResponse(error);
   }
+}
+
+export async function persistAwsEgressAudit(env: Env, sandboxId: string, row: EgressAuditRequest) {
+  await withTimeout(
+    egressAuditStore(env, { logicalSandboxId: sandboxId }).recordEgressRequest(row),
+    5_000,
+    'AWS egress audit unavailable'
+  );
 }

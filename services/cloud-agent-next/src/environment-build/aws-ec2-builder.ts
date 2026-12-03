@@ -96,8 +96,13 @@ export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
             return read({ ...current, workspace });
           });
         },
-        async delete() {
-          await state.update(raw => ({ ...read(raw), workspace: undefined }));
+        async delete(ref) {
+          await state.update(raw => {
+            const current = read(raw);
+            return current.workspace && awsEc2Ref(current.workspace) === ref
+              ? { ...current, workspace: undefined }
+              : current;
+          });
         },
       },
     });
@@ -180,7 +185,7 @@ export function createAwsEc2BuilderLifecycle(env: Env, now = Date.now) {
               argv: [
                 '/bin/sh',
                 '-c',
-                `${ENVIRONMENT_BUILD_RUNNER_DELIVERY_SCRIPT}\nunset ${ENVIRONMENT_BUILD_RUNNER_ENV}\nexec "$@"`,
+                `${ENVIRONMENT_BUILD_RUNNER_DELIVERY_SCRIPT}\nunset ${ENVIRONMENT_BUILD_RUNNER_ENV} SANDBOX_CONTROL_CREDENTIAL\nexec "$@"`,
                 'aws-environment-builder',
                 ...command.argv,
               ],

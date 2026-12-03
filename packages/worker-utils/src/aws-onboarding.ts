@@ -101,6 +101,8 @@ export const AWS_SETUP_ERRORS = {
   byoc_aws_external_id_not_enforced:
     'The AWS role must require the ExternalId from this setup. Update its trust policy.',
   byoc_aws_stack_unavailable: 'Kilo could not read this AWS stack. Check its role permissions.',
+  byoc_aws_stack_failed:
+    'The AWS stack failed or was deleted. Delete any failed stack, then restart setup.',
   byoc_aws_stack_not_ready: 'The AWS stack has not completed. Check its events, then try again.',
   byoc_aws_stack_outdated:
     'The AWS stack needs a template update. Contact Kilo to update the existing connection.',

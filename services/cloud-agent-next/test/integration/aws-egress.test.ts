@@ -62,6 +62,13 @@ describe('AWS egress RPC transport', () => {
         workspace
       );
       expect(await readAwsEc2EgressWorkspace(state.storage, 'aws-ec2/other')).toBeNull();
+
+      const replacement = { ...workspace, generation: crypto.randomUUID() };
+      await storage.put(replacement);
+      await storage.delete(awsEc2Ref(workspace));
+      expect(await storage.get()).toEqual(replacement);
+      await storage.delete(awsEc2Ref(replacement));
+      expect(await storage.get()).toBeUndefined();
     });
   });
   it('initializes the actual sandbox and refuses absent allocation authority', async () => {
@@ -109,6 +116,9 @@ describe('AWS egress RPC transport', () => {
     expect(new Uint8Array(await received)).toEqual(body);
     expect(h.admitted).toHaveLength(1);
     expect(h.fixture.redeem).toHaveBeenCalledOnce();
+    expect(h.fixture.recordEgressRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hostname: 'github.com', method: 'POST', decision: 'allowed' })
+    );
     expect(forwarded).toHaveBeenCalledOnce();
   });
 
@@ -125,6 +135,9 @@ describe('AWS egress RPC transport', () => {
     expect((await h.forward(request)).status).toBe(403);
     expect(request.bodyUsed).toBe(false);
     expect(h.fixture.redeem).not.toHaveBeenCalled();
+    expect(h.fixture.recordEgressRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hostname: 'github.com', method: 'POST', decision: 'denied' })
+    );
     expect(forwarded).not.toHaveBeenCalled();
     await request.body?.cancel();
   });

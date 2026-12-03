@@ -93,11 +93,22 @@ function parameters(intent: AwsEc2SetupIntent) {
   };
 }
 
+const TERMINAL_STACK_FAILURES = new Set([
+  'CREATE_FAILED',
+  'ROLLBACK_COMPLETE',
+  'ROLLBACK_FAILED',
+  'DELETE_COMPLETE',
+  'DELETE_FAILED',
+  'UPDATE_ROLLBACK_FAILED',
+  'IMPORT_ROLLBACK_FAILED',
+]);
+
 export function awsEc2ResourcesFromSetupStack(
   intent: AwsEc2SetupIntent,
   roleArn: string,
   stack: AwsStack
 ) {
+  if (TERMINAL_STACK_FAILURES.has(stack.status)) throw new AwsSetupError('byoc_aws_stack_failed');
   if (!['CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'].includes(stack.status))
     throw new AwsSetupError('byoc_aws_stack_not_ready');
   const pinned = parameters(intent);

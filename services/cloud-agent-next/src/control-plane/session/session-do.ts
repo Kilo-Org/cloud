@@ -77,6 +77,15 @@ import {
   type RuntimeProxyGrantIssuance,
   type RuntimeProxyGrantResolution,
 } from '../../runtime-credential-proxy-rpc.js';
+import { RUNTIME_PROXY_GRANT_KEY, runtimeProxyGrantSchema } from '../../runtime-credential-proxy.js';
+import {
+  admitSandboxGrant,
+  mintSandboxGrantToken,
+  retireSandboxGrants,
+  sandboxGrantRetryAt,
+  sandboxGrantScope,
+  sandboxGrantSelected,
+} from '../../uts-sandbox-grant.js';
 import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
 import type { ScopeHandleResolution } from '../sandbox/accepted-handles.js';
 import type { AllocationView } from '../sandbox/allocation.js';
@@ -1607,6 +1616,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const authorization = RuntimeAuthorizationSchema.safeParse(
       await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
     );
+    // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
+    if (
+      sandboxGrantSelected(this.env) &&
+      (!authorization.success ||
+        metadata === null ||
+        !(await admitSandboxGrant({
+          env: this.env,
+          ctx: this.ctx,
+          storage: this.ctx.storage,
+          sessionId: metadata.identity.sessionId,
+          authorization: authorization.data,
+          allocationId: fence.allocationId,
+        })))
+    )
+      return null;
+    // A superseded allocation's grant ends now, or from the alarm.
+    await this.retireSandboxGrantsNow(false);
     return issuePersistedRuntimeProxyGrant({
       env: this.env,
       ctx: this.ctx,
@@ -1830,6 +1856,24 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination: RuntimeTokenDestination | undefined,
     beforeRenew?: () => Promise<boolean>
   ) {
+    const grantScope = sandboxGrantScope(this.env, destination);
+    if (grantScope !== null) {
+      // A selected destination is served only from the grant: no backing token, no fallback.
+      const [authorization, proxyGrant] = await Promise.all([
+        this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),
+        this.ctx.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
+      ]);
+      const parsedAuthorization = RuntimeAuthorizationSchema.safeParse(authorization);
+      const parsedGrant = runtimeProxyGrantSchema.safeParse(proxyGrant);
+      return mintSandboxGrantToken({
+        env: this.env,
+        ctx: this.ctx,
+        storage: this.ctx.storage,
+        scope: grantScope,
+        authorization: parsedAuthorization.success ? parsedAuthorization.data : null,
+        allocationId: parsedGrant.success ? parsedGrant.data.allocationId : null,
+      });
+    }
     const metadata = await this.getMetadata();
     return renewStoredRuntimeAuthorization({
       metadata,
@@ -2260,7 +2304,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return true;
     }
     await this.settleCancelledRoute(retiredAttemptId);
+    await this.retireSandboxGrantsNow(true);
     return true;
+  }
+
+  /** Ends superseded (or with `all`, every) sandbox grant; pending ends retry from the alarm. */
+  private async retireSandboxGrantsNow(all: boolean): Promise<number | null> {
+    const retryAt = await retireSandboxGrants({
+      env: this.env,
+      ctx: this.ctx,
+      storage: this.ctx.storage,
+      all,
+    });
+    if (retryAt !== null) await this.armAlarm();
+    return retryAt;
   }
 
   private async rememberStoppedAttempt(attemptId: string): Promise<void> {
@@ -2933,6 +2990,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.messages = await this.loadMessages();
       // Retry any report/callback obligation a previous attempt could not send.
       await this.repairOutboxes();
+      if (((await sandboxGrantRetryAt(this.ctx.storage)) ?? Infinity) <= Date.now()) {
+        await this.retireSandboxGrantsNow(false);
+      }
       const now = Date.now();
       let due = dueBackstopMessages(this.messages, now, this.sessionTimers());
       let reconciled = false;
@@ -3050,6 +3110,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.messageCallbacks.nextCallbackDueAt() ?? null,
       statusDueAt,
       harnessDueAt,
+      await sandboxGrantRetryAt(this.ctx.storage),
     ].filter((value): value is number => value !== null);
     if (candidates.length === 0) {
       await this.ctx.storage.deleteAlarm();
@@ -3649,6 +3710,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         );
       }
       await this.settleWorkspaceAuthorityBeforeDelete();
+      // The grant must be ended before the storage that records it is gone; a failure retries the delete.
+      if ((await this.retireSandboxGrantsNow(true)) !== null) {
+        throw new Error('Sandbox grant end unavailable');
+      }
       await this.tearDownSession();
     });
   }

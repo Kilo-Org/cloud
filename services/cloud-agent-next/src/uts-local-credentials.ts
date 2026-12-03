@@ -25,7 +25,8 @@ export async function requestUtsLocalCredential(
   path: string,
   scope: string,
   body: unknown,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  method: 'POST' | 'DELETE' = 'POST'
 ): Promise<{ status: 'ok'; body: unknown } | { status: 'denied' | 'unavailable' }> {
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   if (!environment.success || !canMint(env.STS)) return { status: 'unavailable' };
@@ -33,7 +34,7 @@ export async function requestUtsLocalCredential(
   if (token.kind !== 'token') return { status: 'unavailable' };
   try {
     const response = await fetch(`${UTS_ENDPOINTS[environment.data].issuer}${path}`, {
-      method: 'POST',
+      method,
       redirect: 'manual',
       signal: AbortSignal.timeout(3_000),
       headers: {
@@ -43,6 +44,7 @@ export async function requestUtsLocalCredential(
       body: JSON.stringify(body),
     });
     if (response.status === 403) return { status: 'denied' };
+    if (response.status === 204) return { status: 'ok', body: null };
     if (!response.ok || !response.body) return { status: 'unavailable' };
     const result = await readBoundedStream(response.body, 8192);
     return result.ok

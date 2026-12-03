@@ -1,0 +1,257 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import {
+  SandboxGrantResponseSchema,
+  SandboxTokenResponseSchema,
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
+  UTS_SANDBOX_GRANT_MIN_TTL_SECONDS,
+  UTS_SANDBOX_GRANT_PATH,
+  UTS_SANDBOX_TOKEN_MINT_SCOPE,
+  UTS_SANDBOX_TOKEN_PATH,
+} from '@kilocode/uts-contracts';
+import type {
+  RuntimeAuthorization,
+  RuntimeTokenDestination,
+} from '@kilocode/worker-utils/runtime-authorization-contract';
+import { z } from 'zod';
+import {
+  localCredentialIssuer,
+  requestUtsLocalCredential,
+  type UtsLocalCredentialsEnv,
+} from './uts-local-credentials.js';
+
+/**
+ * The Cloud Agent side of the sandbox grant (contract C5). With `SANDBOX_GRANT_ISSUER=uts` the
+ * Session DO records one UTS grant when an allocation admits its runtime handle, and the broker
+ * mints each destination's token from that grant instead of from the backing session token. A
+ * destination without a sandbox scope keeps its existing token. Unset or `legacy` changes nothing.
+ */
+export type SandboxGrantEnv = UtsLocalCredentialsEnv & { SANDBOX_GRANT_ISSUER?: string };
+
+export const UTS_SANDBOX_GRANT_KEY = 'uts_sandbox_grant';
+
+/** The one destination UTS approves for a sandbox broker today. */
+const DESTINATION_SCOPES: Partial<Record<RuntimeTokenDestination, string>> = {
+  'kilo-gateway': 'kilo-gateway:inference',
+};
+const GRANT_SCOPES = [...new Set(Object.values(DESTINATION_SCOPES))].sort();
+
+const RETRY_MS = 60_000;
+
+const BindingSchema = z.strictObject({
+  grantId: z.uuid(),
+  sessionKey: z.string().min(1).max(256),
+  authorizationId: z.string().min(1),
+  allocationId: z.string().min(1),
+  expiresAt: z.number().int().positive(),
+});
+type Binding = z.infer<typeof BindingSchema>;
+
+const StateSchema = z.strictObject({
+  generation: z.number().int().nonnegative(),
+  current: BindingSchema.nullable(),
+  retiring: z.array(BindingSchema),
+  retryAt: z.number().int().positive().nullable(),
+});
+type State = z.infer<typeof StateSchema>;
+
+type Storage = {
+  get<T>(key: string): Promise<T | undefined>;
+  put(key: string, value: unknown): Promise<void>;
+};
+
+const EMPTY: State = { generation: 0, current: null, retiring: [], retryAt: null };
+
+async function readState(storage: Storage): Promise<State> {
+  const parsed = StateSchema.safeParse(await storage.get<unknown>(UTS_SANDBOX_GRANT_KEY));
+  return parsed.success ? parsed.data : EMPTY;
+}
+
+export function sandboxGrantSelected(env: SandboxGrantEnv): boolean {
+  return localCredentialIssuer(env.SANDBOX_GRANT_ISSUER) === 'uts';
+}
+
+/** The sandbox scope of a destination when the grant serves it, else null. */
+export function sandboxGrantScope(
+  env: SandboxGrantEnv,
+  destination: RuntimeTokenDestination | undefined
+): string | null {
+  if (!sandboxGrantSelected(env) || destination === undefined) return null;
+  return DESTINATION_SCOPES[destination] ?? null;
+}
+
+/**
+ * Records the grant for one allocation before its handle is issued. A replay for the same
+ * authorization and allocation keeps the recorded grant and its original expiry; a new
+ * allocation or authorization supersedes it. `false` fails the handle issuance.
+ */
+export async function admitSandboxGrant(input: {
+  env: SandboxGrantEnv;
+  ctx?: SecretsExecutionContext;
+  storage: Storage;
+  sessionId: string;
+  authorization: RuntimeAuthorization;
+  allocationId: string;
+  now?: number;
+}): Promise<boolean> {
+  const now = input.now ?? Date.now();
+  const { authorization } = input;
+  // The grant acts for the owner alone; a delegated actor has no sandbox grant.
+  if (authorization.state !== 'active' || authorization.userId !== authorization.authorizationUserId)
+    return false;
+  const ttl = Math.min(
+    UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
+    Math.floor((Date.parse(authorization.delegationExpiresAt) - now) / 1000)
+  );
+  if (!(ttl >= UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)) return false;
+
+  let state = await readState(input.storage);
+  const held = state.current;
+  if (
+    held !== null &&
+    held.authorizationId === authorization.id &&
+    held.allocationId === input.allocationId &&
+    held.expiresAt > now
+  )
+    return true;
+  if (held !== null) {
+    state = {
+      generation: state.generation + 1,
+      current: null,
+      retiring: [...state.retiring, held],
+      retryAt: now,
+    };
+    await input.storage.put(UTS_SANDBOX_GRANT_KEY, state);
+  }
+
+  const sessionKey = `${input.sessionId}:${state.generation}`;
+  const answer = await requestUtsLocalCredential(
+    input.env,
+    UTS_SANDBOX_GRANT_PATH,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    {
+      sub: authorization.userId,
+      session_id: sessionKey,
+      authorization_id: authorization.id,
+      allocation_id: input.allocationId,
+      ...(authorization.organizationId === undefined ? {} : { org: authorization.organizationId }),
+      scopes: GRANT_SCOPES,
+      ttl,
+    },
+    input.ctx
+  );
+  if (answer.status === 'denied') {
+    // An ended or rebound session key never serves again: move to the next one.
+    await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
+      ...state,
+      generation: state.generation + 1,
+    });
+    return false;
+  }
+  if (answer.status !== 'ok') return false;
+  const issued = SandboxGrantResponseSchema.safeParse(answer.body);
+  if (!issued.success) return false;
+  await input.storage.put(UTS_SANDBOX_GRANT_KEY, {
+    ...state,
+    current: {
+      grantId: issued.data.grant_id,
+      sessionKey,
+      authorizationId: authorization.id,
+      allocationId: input.allocationId,
+      expiresAt: now + ttl * 1000,
+    },
+  });
+  return true;
+}
+
+/**
+ * Mints the destination's token from the recorded grant. `null` denies with no fallback; a
+ * transport failure throws so the caller answers a retryable error.
+ */
+export async function mintSandboxGrantToken(input: {
+  env: SandboxGrantEnv;
+  ctx?: SecretsExecutionContext;
+  storage: Storage;
+  scope: string;
+  authorization: RuntimeAuthorization | null;
+  allocationId: string | null;
+  now?: number;
+}): Promise<string | null> {
+  const now = input.now ?? Date.now();
+  const { authorization } = input;
+  const held = (await readState(input.storage)).current;
+  if (
+    held === null ||
+    authorization === null ||
+    authorization.state !== 'active' ||
+    Date.parse(authorization.delegationExpiresAt) <= now ||
+    held.authorizationId !== authorization.id ||
+    held.allocationId !== input.allocationId ||
+    held.expiresAt <= now
+  )
+    return null;
+  const answer = await requestUtsLocalCredential(
+    input.env,
+    UTS_SANDBOX_TOKEN_PATH,
+    UTS_SANDBOX_TOKEN_MINT_SCOPE,
+    { grant_id: held.grantId, scope: input.scope },
+    input.ctx
+  );
+  if (answer.status === 'denied') return null;
+  if (answer.status !== 'ok') throw new Error('Sandbox grant mint unavailable');
+  const minted = SandboxTokenResponseSchema.safeParse(answer.body);
+  if (!minted.success || minted.data.scope !== input.scope) return null;
+  return minted.data.access_token;
+}
+
+/**
+ * Ends superseded grants, and with `all` the current one too. Each end is idempotent and stays
+ * recorded until UTS confirms it; the answer is the next retry time, or null when none remain.
+ */
+export async function retireSandboxGrants(input: {
+  env: SandboxGrantEnv;
+  ctx?: SecretsExecutionContext;
+  storage: Storage;
+  all: boolean;
+  now?: number;
+}): Promise<number | null> {
+  const now = input.now ?? Date.now();
+  let state = await readState(input.storage);
+  if (input.all && state.current !== null) {
+    state = {
+      generation: state.generation + 1,
+      current: null,
+      retiring: [...state.retiring, state.current],
+      retryAt: now,
+    };
+    await input.storage.put(UTS_SANDBOX_GRANT_KEY, state);
+  }
+  if (state.retiring.length === 0) return null;
+  const left: Binding[] = [];
+  for (const binding of state.retiring) {
+    if (binding.expiresAt <= now) continue;
+    const answer = await requestUtsLocalCredential(
+      input.env,
+      UTS_SANDBOX_GRANT_PATH,
+      UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+      {
+        grant_id: binding.grantId,
+        session_id: binding.sessionKey,
+        authorization_id: binding.authorizationId,
+        allocation_id: binding.allocationId,
+      },
+      input.ctx,
+      'DELETE'
+    );
+    // A refusal means UTS holds no grant with this binding: nothing is left to end.
+    if (answer.status === 'unavailable') left.push(binding);
+  }
+  const retryAt = left.length === 0 ? null : now + RETRY_MS;
+  await input.storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, retiring: left, retryAt });
+  return retryAt;
+}
+
+/** When the alarm must retry pending ends, or null. */
+export async function sandboxGrantRetryAt(storage: Storage): Promise<number | null> {
+  return (await readState(storage)).retryAt;
+}

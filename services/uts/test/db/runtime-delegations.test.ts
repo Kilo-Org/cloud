@@ -4,6 +4,8 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_BOT_RUNTIME_ISSUE_PATH,
+  UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_ENDPOINTS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   RuntimeDelegationSlowDownSchema,
@@ -17,9 +19,15 @@ import {
   resourceOriginOf,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  botRuntimeDelegations,
+  issueBotRuntime,
+  type BotRuntime,
+} from '../../src/exchange/bot-runtime';
 import { runMaintenance } from '../../src/audit/maintenance';
 import { withIdentityStore } from '../../src/db/client';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
@@ -35,7 +43,13 @@ import { paramsOf } from '../../src/oauth/params';
 import type { SignerAccess } from '../../src/token/mint';
 import type { UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
-import { TestDatabase, insertAccount, insertDeviceSession, randomHash } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertBrowserSession,
+  insertDeviceSession,
+  randomHash,
+} from './harness';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -198,6 +212,8 @@ async function act(
     windows?: ExchangeWindows;
     store?: RuntimeDelegations;
     operation?: 'renew' | 'revoke';
+    botRuntime?: BotRuntime;
+    botRenewalEnabled?: boolean;
     disabled?: boolean;
   } = {}
 ) {
@@ -218,6 +234,8 @@ async function act(
       runtime: options.disabled
         ? undefined
         : { store: options.store ?? store, pepper: id => pepper(id, options.bundle) },
+      ...(options.botRuntime === undefined ? {} : { botRuntime: options.botRuntime }),
+      botRenewalEnabled: options.botRenewalEnabled ?? true,
       sign,
       now: () => (options.time ?? now + 90) * 1000,
       windows: options.windows ?? newExchangeWindows(),
@@ -238,6 +256,227 @@ async function invalidGrant(response: Response) {
   expect(response.status).toBe(400);
   expect(await response.json()).toEqual({ error: 'invalid_grant' });
 }
+
+it('registers one distinct bot workspace lease and rechecks the live consent on renewal', async () => {
+  const account = await insertAccount(owner);
+  const session = await insertBrowserSession(owner, account);
+  const app = await db.connect('uts_app_a');
+  const hash = randomHash();
+  const target = `installation:${randomUUID()}`;
+  const launchScope = 'cloud-agent-next:slack.session.launch';
+  await owner.query(
+    `UPDATE uts.browser_sessions SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(),
+      handle_amr='{oauth}' WHERE id=$1`,
+    [session, hash]
+  );
+  const created = await app.query<{ grant_id: string }>(
+    `SELECT grant_id FROM uts.create_work_source('development', $1, $2, $3,
+      now()+interval '1 minute', 'slack-bot', 'web', $4, NULL, 'installation', 'kilo-api', $5, 'session')`,
+    [hash, randomHash(), randomUUID(), [launchScope], target]
+  );
+  const grant = created.rows[0]?.grant_id;
+  if (!grant) throw new Error('Missing consent fixture grant');
+  const id = randomUUID();
+  const workspace = `workspace_${id}`;
+  const botDeadline = now + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
+  const publish = vi.fn(async () => 'published' as const);
+  let current = true;
+  let linkUnavailable = false;
+  const validateLink = vi.fn<BotRuntime['validateLink']>(async link => {
+    if (linkUnavailable) return 'unavailable';
+    return current &&
+      link.grantId === grant &&
+      link.subject === account &&
+      link.purpose === 'slack-bot' &&
+      link.target === target &&
+      link.organizationId === null
+      ? 'valid'
+      : 'invalid';
+  });
+  const botRuntime: BotRuntime = {
+    config,
+    sign,
+    publish,
+    store: botRuntimeDelegations(db.url('uts_app_a'), context),
+    validateLink,
+  };
+  async function register({
+    scope = launchScope,
+    cutoff = botDeadline,
+    sessionId = workspace,
+    jti = id,
+    bundle = cachedBundle,
+  } = {}) {
+    const launch = await new SignJWT({
+      iss: config.endpoints.issuer,
+      aud: 'cloud-agent-next',
+      sub: account,
+      sid: grant,
+      client_id: 'kilo-web',
+      jti,
+      scope,
+      target,
+      workflow_grant: true,
+      act: { sub: 'web' },
+      req: 'web',
+      iat: now,
+      exp: now + 60,
+      env: environment,
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+      .sign(keyPair.privateKey);
+    return issueBotRuntime(
+      new Request(`${config.endpoints.issuer}${UTS_BOT_RUNTIME_ISSUE_PATH}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer workspace.fixture' },
+        body: JSON.stringify({
+          launch_token: launch,
+          session_id: sessionId,
+          session_deadline: cutoff,
+        }),
+      }),
+      botRuntime,
+      {
+        callers: async (header, scope) =>
+          header === 'Bearer workspace.fixture' && scope === UTS_BOT_RUNTIME_ISSUE_SCOPE
+            ? { status: 'verified', workload: actor }
+            : { status: 'invalid' },
+        keys: async () => ({ status: 'found', key }),
+        pepper: delegationId => pepper(delegationId, bundle),
+        windows: newExchangeWindows(),
+        now: () => now * 1000,
+      }
+    );
+  }
+
+  await invalidGrant(await register({ scope: 'cloud-agent-next:slack.session.continue' }));
+  await invalidGrant(await register({ sessionId: `workspace_${randomUUID()}` }));
+  const first = await register();
+  expect(first.status).toBe(200);
+  const reply = TokenExchangeResponseSchema.parse(await first.json());
+  expect(reply.delegation_id).toBe(id);
+  expect(await verify(reply.access_token, now)).toMatchObject({
+    sub: account,
+    sid: id,
+    workflow_root: grant,
+    bot_purpose: 'slack-bot',
+    bot_provider: 'slack',
+    target: workspace,
+    scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    act: { sub: 'cloud-agent-next' },
+    exp: now + 300,
+  });
+  const retry = await register();
+  expect(TokenExchangeResponseSchema.parse(await retry.json()).delegation_id).toBe(id);
+  await invalidGrant(await register({ cutoff: botDeadline + 1 }));
+  await invalidGrant(await register({ cutoff: botDeadline - 1 }));
+
+  current = false;
+  await invalidGrant(await act(id, { botRuntime }));
+  current = true;
+  const renewal = await act(id, { botRuntime });
+  expect(renewal.status).toBe(200);
+  const renewed = TokenExchangeResponseSchema.parse(await renewal.json());
+  expect(await verify(renewed.access_token, now + 90)).toMatchObject({
+    sub: account,
+    sid: id,
+    workflow_root: grant,
+    bot_purpose: 'slack-bot',
+    bot_provider: 'slack',
+    target: workspace,
+    exp: now + 390,
+  });
+  await invalidGrant(await act(id, { botRuntime, botRenewalEnabled: false }));
+  expect(
+    (await act(id, { operation: 'revoke', botRuntime, botRenewalEnabled: false })).status
+  ).toBe(204);
+  expect(publish).toHaveBeenCalledWith([expect.objectContaining({ kind: 'workflow_grant', id })]);
+  const initialFeedBatch = publish.mock.calls[0];
+  publish.mockClear();
+  expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
+  expect(publish.mock.calls).toEqual([initialFeedBatch]);
+  await invalidGrant(await act(id, { botRuntime }));
+  await invalidGrant(await register());
+
+  // With the Cloud Agent runtime selector off, a lease still stops; it cannot renew.
+  const botOnlyId = randomUUID();
+  expect((await register({ jti: botOnlyId, sessionId: `workspace_${botOnlyId}` })).status).toBe(
+    200
+  );
+  publish.mockClear();
+  await invalidGrant(await act(botOnlyId, { botRuntime, disabled: true }));
+  expect(
+    (
+      await act(botOnlyId, {
+        operation: 'revoke',
+        botRuntime,
+        botRenewalEnabled: false,
+        disabled: true,
+      })
+    ).status
+  ).toBe(204);
+  expect(publish).toHaveBeenCalledWith([
+    expect.objectContaining({ kind: 'workflow_grant', id: botOnlyId }),
+  ]);
+  await invalidGrant(await act(botOnlyId, { botRuntime }));
+
+  const stoppedId = randomUUID();
+  publish.mockClear();
+  const ordinary = await issue();
+  expect((await act(ordinary.id, { operation: 'revoke', botRuntime })).status).toBe(204);
+  expect((await act(grant, { operation: 'revoke', botRuntime })).status).toBe(204);
+  const otherEnvId = randomUUID();
+  expect(await botRuntime.store.revoke({ environment: 'production', id: otherEnvId })).toEqual({
+    entries: [],
+  });
+  expect((await register({ jti: otherEnvId, sessionId: `workspace_${otherEnvId}` })).status).toBe(
+    200
+  );
+  expect((await act(stoppedId, { operation: 'revoke', botRuntime })).status).toBe(204);
+  await invalidGrant(await act(ordinary.id, { botRuntime }));
+  expect(publish).not.toHaveBeenCalled();
+  expect(
+    (
+      await owner.query(
+        `SELECT subject_id FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = ANY($1::text[])`,
+        [[ordinary.id, grant, stoppedId, otherEnvId]]
+      )
+    ).rows
+  ).toEqual([]);
+  await invalidGrant(await register({ jti: stoppedId, sessionId: `workspace_${stoppedId}` }));
+  await owner.query('UPDATE uts.bot_runtime_stops SET expires_at = now() WHERE id = $1', [
+    stoppedId,
+  ]);
+  expect(
+    (await app.query('SELECT * FROM uts.maintain_bot_runtime_delegations()')).rows
+  ).toContainEqual({ kind: 'bot_runtime_stops', deleted: 1 });
+
+  const oldId = randomUUID();
+  expect((await register({ jti: oldId, sessionId: `workspace_${oldId}` })).status).toBe(200);
+  try {
+    await owner.query('SELECT uts.advance_runtime_delegation_pepper($1, 1)', [environment]);
+    validateLink.mockClear();
+    linkUnavailable = true;
+    await invalidGrant(await act(oldId, { botRuntime, bundle: cachedBundle }));
+    await invalidGrant(await act(oldId, { botRuntime, bundle: rotatedBundle }));
+    expect(validateLink).not.toHaveBeenCalled();
+    linkUnavailable = false;
+    const newId = randomUUID();
+    expect(
+      (await register({ jti: newId, sessionId: `workspace_${newId}`, bundle: rotatedBundle }))
+        .status
+    ).toBe(200);
+    const stale = await act(newId, { botRuntime, bundle: cachedBundle });
+    expect(stale.status).toBe(503);
+    expect(await stale.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect((await act(newId, { botRuntime, bundle: rotatedBundle })).status).toBe(200);
+  } finally {
+    await owner.query(
+      'UPDATE uts.runtime_delegation_pepper_generations SET generation = 1 WHERE environment = $1',
+      [environment]
+    );
+  }
+});
 
 describe('Cloud Agent runtime delegation', () => {
   it.each([false, true])(

@@ -17,6 +17,10 @@ import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
 import {
+  readNativeUtsSession,
+  usesNativeUtsRuntimeRead,
+} from '@/lib/cloud-agent-next/personal-session-read';
+import {
   readPersonalUtsSession,
   readPersonalUtsStackedWorkspaceSource,
   usesPersonalUtsRuntimeRead,
@@ -1121,7 +1125,9 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const ownership = assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
       let read: (signal: AbortSignal) => Promise<GetSessionOutput>;
-      if (usesPersonalUtsRuntimeRead(ctx, null)) {
+      if (usesNativeUtsRuntimeRead(ctx, null)) {
+        read = () => readNativeUtsSession(ctx, input.cloudAgentSessionId);
+      } else if (usesPersonalUtsRuntimeRead(ctx, null)) {
         await ownership;
         read = signal => readPersonalUtsSession(ctx, input.cloudAgentSessionId, signal);
       } else {

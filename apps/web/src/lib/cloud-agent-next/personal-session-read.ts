@@ -1,9 +1,11 @@
 import 'server-only';
 import { preparationAttemptPageSchema } from '@kilocode/cloud-agent-sdk/cloud-conversation-schemas';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { TRPCError } from '@trpc/server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import * as z from 'zod';
 import { baseGetSessionNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
+import { createCloudAgentNextClient } from './cloud-agent-client';
 import { createScopedSessionQueries } from './scoped-browser-read';
 
 type BrowserReadContext = Parameters<typeof createScopedSessionQueries>[0];
@@ -75,6 +77,79 @@ function parseSessionResult<T extends { sessionId: string; userId: string }>(
   const session = parseResult(schema, result);
   if (session.sessionId !== sessionId || session.userId !== userId) throw unavailable();
   return session;
+}
+
+/**
+ * The verified UTS access token the request already carried. No copy is kept on
+ * the context: the authenticated branch reads the same `Authorization` header
+ * the request arrived with, and a missing or malformed bearer fails closed
+ * instead of falling back to the legacy signer.
+ */
+export function nativeUtsBearer(
+  ctx: Pick<TRPCContext, 'headersList' | 'userBearerFamily'>
+): string {
+  if (ctx.userBearerFamily !== 'uts') {
+    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'A UTS bearer is required' });
+  }
+  const token = extractBearerToken(ctx.headersList?.get('authorization') ?? null);
+  if (!token) {
+    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Missing bearer credential' });
+  }
+  return token;
+}
+
+/** A native UTS bearer reads only the caller's personal runtime state. */
+export function usesNativeUtsRuntimeRead(
+  ctx: Pick<TRPCContext, 'userBearerFamily'>,
+  organizationId: string | null
+): boolean {
+  return (
+    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER === 'uts' &&
+    organizationId === null &&
+    ctx.userBearerFamily === 'uts'
+  );
+}
+
+/**
+ * Personal runtime state for a native UTS bearer: the verified bearer is
+ * forwarded to the Worker, which rechecks the scope and session ownership.
+ */
+export async function readNativeUtsSession(
+  ctx: Pick<TRPCContext, 'user' | 'headersList' | 'userBearerFamily'>,
+  cloudAgentSessionId: string
+) {
+  const client = createCloudAgentNextClient(nativeUtsBearer(ctx));
+  return parseSessionResult(
+    stackedWorkspaceSessionSchema,
+    await client.getSession(cloudAgentSessionId),
+    cloudAgentSessionId,
+    ctx.user.id
+  );
+}
+
+/** First-page watermark and preparation rows over the same forwarded bearer. */
+export async function readNativeUtsFirstPageStreamState(
+  ctx: Pick<TRPCContext, 'user' | 'headersList' | 'userBearerFamily'>,
+  cloudAgentSessionId: string
+) {
+  const client = createCloudAgentNextClient(nativeUtsBearer(ctx));
+  try {
+    const [session, attempts] = await Promise.all([
+      client
+        .getSession(cloudAgentSessionId)
+        .then(result =>
+          parseSessionResult(sessionWatermarkSchema, result, cloudAgentSessionId, ctx.user.id)
+        ),
+      client.getPreparationAttempts(cloudAgentSessionId),
+    ]);
+    return {
+      watermarkEventId: session.latestEventId ?? null,
+      preparationAttempts: parseResult(preparationAttemptsSchema, attempts),
+    };
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    throw unavailable();
+  }
 }
 
 export async function readPersonalUtsSession(

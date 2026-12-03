@@ -57,6 +57,8 @@ import {
 import {
   readPersonalUtsSession,
   readPersonalUtsSessionParent,
+  readNativeUtsSession,
+  usesNativeUtsRuntimeRead,
   usesPersonalUtsRuntimeRead,
 } from '@/lib/cloud-agent-next/personal-session-read';
 import {
@@ -2391,9 +2393,12 @@ export const cliSessionsV2Router = createTRPCRouter({
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
 
       if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
+        const nativeUts = usesNativeUtsRuntimeRead(ctx, session.organization_id);
         const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
         try {
-          runtimeState = useUts
+          runtimeState = nativeUts
+            ? await readNativeUtsSession(ctx, session.cloud_agent_session_id)
+            : useUts
             ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
             : await readLegacyRuntimeSession(
                 ctx,

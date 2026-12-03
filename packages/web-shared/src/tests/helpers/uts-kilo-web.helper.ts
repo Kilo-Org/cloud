@@ -193,6 +193,19 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
         first ? { status: 'ended', session_id: session.session_id } : { status: 'ended' }
       );
     }
+    if (path === '/account/browser-sessions/end-all') {
+      // A dead or unknown handle ends nothing more, as the issuer answers a repeat.
+      let ended = 0;
+      if (live) {
+        for (const other of sessions.values()) {
+          if (other.subject === session.subject && !other.ended) {
+            other.ended = true;
+            ended += 1;
+          }
+        }
+      }
+      return json(200, { status: 'ended', ended });
+    }
     return json(404, { error: 'not_found' });
   }
 

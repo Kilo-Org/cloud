@@ -965,37 +965,56 @@ describe('UTS browser session routes', () => {
     expect(await readWebSessionPepper(user.id)).toBe(pepper);
   });
 
-  test('a sign-out whose end UTS did not confirm reaches UTS on retry, after a status read', async () => {
-    const END_PATH = '/account/browser-sessions/end';
-    const endCalls = () => uts.calls.filter(call => call.path === END_PATH);
+  test('sign out everywhere ends every issuer session of the account, and an unconfirmed end-all is never success', async () => {
+    const END_ALL_PATH = '/account/browser-sessions/end-all';
+    const endAllCalls = () => uts.calls.filter(call => call.path === END_ALL_PATH);
     const user = await insertTestUser();
+    // Browser Y: another browser signed in to the same account.
+    await signIn(user.id);
     const { cookie: signInCookie, authority } = await signIn(user.id);
     const cookie = `${signInCookie}; next-auth.session-token=other-account`;
     mockHeaders.mockResolvedValue(new Headers({ cookie }));
+    const issuerSessions = () => {
+      const all = [...uts.sessions.values()];
+      expect(all).toHaveLength(2);
+      return all;
+    };
 
     const receipt = await prepareEnd(cookie, true);
-    uts.failNext(END_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+    uts.failNext(END_ALL_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
     const unfinished = await commitEnd(cookie, receipt);
     expect(unfinished.status).toBe(503);
     expect(unfinished.headers.get('Retry-After')).toBe('7');
     expect(unfinished.headers.getSetCookie()).toEqual([]);
+    expect(uts.calls.some(call => call.path === '/account/browser-sessions/end')).toBe(false);
 
     // The end-all commit rotated the pepper before UTS failed, so the status read is ended and
-    // the UTS handle stays for the explicit retry.
+    // the UTS handle stays for the explicit retry. No issuer session ended yet.
     const between = await session();
     expect(between.status).toBe(401);
     expect(await between.json()).toEqual({ status: 'ended' });
     expect(between.headers.getSetCookie()).toEqual([]);
-    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
-    expect(endCalls().map(call => call.status)).toEqual([503]);
+    expect(issuerSessions().some(value => value.ended)).toBe(false);
+    expect(endAllCalls().map(call => call.status)).toEqual([503]);
 
     const retried = await commitEnd(cookie, receipt);
     expect(retried.status).toBe(200);
-    expect(endCalls().map(call => call.status)).toEqual([503, 200]);
-    expect([...uts.sessions.values()].every(value => value.ended)).toBe(true);
+    expect(endAllCalls().map(call => call.status)).toEqual([503, 200]);
+    // Browser Y's issuer session ended too, so its next authorization asks for credentials.
+    expect(issuerSessions().every(value => value.ended)).toBe(true);
     const cleared = retried.headers.getSetCookie().map(firstPair);
     expect(cleared).toHaveLength(1);
     expect(pairName(cleared[0] ?? '')).toBe(pairName(authority));
+  });
+
+  test('signing out this browser only leaves the account’s other issuer sessions live', async () => {
+    const user = await insertTestUser();
+    await signIn(user.id);
+    const { cookie } = await signIn(user.id);
+    const ended = await commitEnd(cookie, await prepareEnd(cookie, false));
+    expect(ended.status).toBe(200);
+    expect([...uts.sessions.values()].map(value => value.ended).sort()).toEqual([false, true]);
+    expect(uts.calls.some(call => call.path === '/account/browser-sessions/end-all')).toBe(false);
   });
 
   test('an end UTS committed but answered 503 is asked again after a status read reads it ended', async () => {

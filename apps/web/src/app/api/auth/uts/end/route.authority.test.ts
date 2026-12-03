@@ -263,10 +263,12 @@ test('a lost commit reply never clears or revokes a newer generation on replay',
   expect(first.status).toBe(200);
   expect(first.headers.getSetCookie()).toEqual([clearedOld]);
   expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
+  // Sign out everywhere ends every issuer browser session of the account.
   expect(endBrowserSession).toHaveBeenCalledWith(
     expect.anything(),
     '__Host-kilo-web-session=old-generation-opaque',
-    true
+    true,
+    'all'
   );
   replaceBrowser();
   const repeated = await call(commit, 'binding=fixture; selected=new');

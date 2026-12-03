@@ -260,10 +260,13 @@ export async function POST(request: Request): Promise<Response> {
 
     const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');
     if (authority.family === 'uts' && selected.kind === 'current') {
+      // Signing out everywhere ends every issuer browser session of the account too, or another
+      // browser's next authorization would sign it straight back in.
       const outcome = await endBrowserSession(
         setup,
         `${setup.cookies.session}=${selected.credential}`,
-        true
+        true,
+        action === 'end_all' ? 'all' : 'this'
       );
       if (outcome.kind === 'retry') {
         const settled = await settledAfterLoss(() => retry(outcome.retryAfterSeconds));

@@ -59,7 +59,11 @@ const send = jest
 const { handleFetch } = jest.requireActual<{
   handleFetch: (
     request: Request,
-    env: { USAGE_INGEST_PUBLISH_SECRET: string; USAGE_INGEST_QUEUE: { send: typeof send } }
+    env: {
+      STS_ENVIRONMENT: 'staging';
+      USAGE_INGEST_PUBLISH_SECRET: string;
+      USAGE_INGEST_QUEUE: { send: typeof send };
+    }
   ) => Promise<Response>;
 }>('../../../../../services/usage-ingest/src/publish-usage');
 const provider = jest.fn();
@@ -115,6 +119,7 @@ beforeEach(() => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) =>
     handleFetch(new Request(String(url), init), {
+      STS_ENVIRONMENT: 'staging',
       USAGE_INGEST_PUBLISH_SECRET: publishSecret,
       USAGE_INGEST_QUEUE: { send },
     })
@@ -281,7 +286,11 @@ test('ingress still rejects a malformed organization identity without enqueueing
       headers: { Authorization: `Bearer ${publishSecret}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, core: { ...payload.core, organization_id: '' } }),
     }),
-    { USAGE_INGEST_PUBLISH_SECRET: publishSecret, USAGE_INGEST_QUEUE: { send } }
+    {
+      STS_ENVIRONMENT: 'staging',
+      USAGE_INGEST_PUBLISH_SECRET: publishSecret,
+      USAGE_INGEST_QUEUE: { send },
+    }
   );
   expect(response.status).toBe(400);
   expect(send).not.toHaveBeenCalled();

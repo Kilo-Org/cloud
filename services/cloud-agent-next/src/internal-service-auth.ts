@@ -36,12 +36,13 @@ export type ServiceContract = {
 
 /** The STS workload of code-review-infra (services/code-review-infra/wrangler.jsonc). */
 const CODE_REVIEW_WORKLOAD = 'kilo-code-review-worker';
+const WEBHOOK_WORKLOAD = 'cloudflare-webhook-agent-ingest';
 
 /** The tRPC procedures behind `internalApiProtectedProcedure`, one action scope each. */
 export const INTERNAL_PROCEDURES = {
   prepareSession: {
     scope: STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope,
-    workloads: ['web', CODE_REVIEW_WORKLOAD, 'security-auto-analysis'],
+    workloads: ['web', CODE_REVIEW_WORKLOAD, 'security-auto-analysis', WEBHOOK_WORKLOAD],
   },
   /** code-review-infra only; web never calls it. */
   updateSession: {
@@ -59,6 +60,11 @@ export const INTERNAL_PROCEDURES = {
 export const BALANCE_BYPASS = {
   scope: STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS.scope,
   workloads: ['web', CODE_REVIEW_WORKLOAD],
+} as const satisfies ServiceContract;
+
+const INITIATE_BALANCE_BYPASS = {
+  ...BALANCE_BYPASS,
+  workloads: [...BALANCE_BYPASS.workloads, WEBHOOK_WORKLOAD],
 } as const satisfies ServiceContract;
 
 /**
@@ -280,6 +286,8 @@ export type BalanceBypassDecision =
  */
 export async function decideBalanceBypass(input: {
   site: 'balance' | 'authority_preflight';
+  /** The single, non-batched tRPC call, when decided by the balance middleware. */
+  procedure?: string;
   request: Request;
   env: Env;
   executionCtx: SecretsExecutionContext | undefined;
@@ -329,7 +337,9 @@ export async function decideBalanceBypass(input: {
   const verdict = await verifyServiceToken(
     input.env,
     credential,
-    BALANCE_BYPASS,
+    input.site === 'balance' && input.procedure === 'initiateFromKilocodeSessionV2'
+      ? INITIATE_BALANCE_BYPASS
+      : BALANCE_BYPASS,
     input.executionCtx
   );
   if (!verdict.ok) return refuse(verdict.reason);

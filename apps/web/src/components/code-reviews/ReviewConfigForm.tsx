@@ -260,7 +260,6 @@ export function ReviewConfigForm({
   const [repositoryModelOverrides, setRepositoryModelOverrides] = useState<
     Map<number, RepositoryModelOverrideValue>
   >(new Map());
-  // Target branches excluded from automatic reviews: owner-wide and per repository.
   const [excludedBaseBranches, setExcludedBaseBranches] = useState<string[]>([]);
   const [repositoryExcludedBaseBranches, setRepositoryExcludedBaseBranches] = useState<
     BranchExclusionRepositoryEntry[]

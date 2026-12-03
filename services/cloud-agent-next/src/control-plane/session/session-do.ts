@@ -1660,6 +1660,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         !this.metadata?.auth.botRuntime ||
         !bot ||
         bot.lease.state !== 'active' ||
+        !('purpose' in bot.reservation.binding) ||
         bot.reservation.binding.purpose !== 'discord-bot' ||
         !sameBotGrant(bot.reservation.binding, binding) ||
         bot.reservation.initialMessageId !== initialMessageId ||
@@ -1682,6 +1683,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       !!this.metadata?.auth.botRuntime &&
       bot !== null &&
       bot.lease.state === 'active' &&
+      'purpose' in bot.reservation.binding &&
       bot.reservation.binding.purpose === 'discord-bot' &&
       bot.reservation.kiloSessionId === kiloSessionId &&
       this.metadata.auth.kiloSessionId === kiloSessionId &&

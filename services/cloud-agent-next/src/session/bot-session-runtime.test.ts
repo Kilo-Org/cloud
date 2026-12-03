@@ -187,7 +187,7 @@ const active = {
   revokeStatus: 204,
 };
 const streamReference = '53814ec0-4315-4b05-ad4c-0478f0b2c422';
-let admittedPurpose: BotGrantBinding['purpose'] = 'slack-bot';
+let admittedPurpose: 'slack-bot' | 'github-bot' | 'discord-bot' = 'slack-bot';
 const stored = new Map<string, unknown>();
 const doCtx = {
   id: { name: sessionDoName(subject, sessionId) },

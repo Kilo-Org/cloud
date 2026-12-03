@@ -53,8 +53,10 @@ import { handleInternalRequest } from './subjects/routes';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
+import { WORKTREE_GRANT_PATH } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { handleRuntimeDelegation } from './exchange/delegation-route';
 import { botRuntimeDelegations, issueBotRuntime } from './exchange/bot-runtime';
+import { handleWorktreeRuntimeGrant } from './exchange/worktree-runtime';
 import { temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import { newExchangeWindows } from './exchange/limits';
@@ -283,6 +285,23 @@ export async function handleRequest(
   }
   const secrets = requestSecrets(env, config, ctx);
   const oauth = oauthService(env, ctx, config, mint, secrets);
+  if (pathname === WORKTREE_GRANT_PATH) {
+    if (env.UTS_WORKTREE_RUNTIME_GRANTS !== 'on') {
+      return jsonResponse({ error: 'not_found' }, 404);
+    }
+    const binding = identityStoreBinding(env);
+    if (oauth.kind !== 'ready' || binding.kind !== 'ready' || !oauth.deps.exchange) {
+      return temporarilyUnavailable();
+    }
+    return await handleWorktreeRuntimeGrant(request, {
+      callers: mint.runtimeDelegationCallers,
+      keys: oauth.deps.exchange.keys,
+      sign: oauth.deps.sign,
+      config,
+      connectionString: binding.connectionString,
+      ctx,
+    });
+  }
   const delegationOperation =
     pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
       ? 'renew'

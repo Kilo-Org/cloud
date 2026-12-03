@@ -380,6 +380,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  'cloud-agent-next:worktrees.chat.create': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    orgRoles: 'any',
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

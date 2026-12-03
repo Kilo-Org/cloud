@@ -19,6 +19,14 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
+import {
+  WORKTREE_CHAT_SCOPE,
+  WORKTREE_GRANT_PATH,
+  WORKTREE_RUNTIME_SCOPE,
+  WorktreeGrantLeaseSchema,
+  type WorktreeGrantBinding,
+  type WorktreeGrantRequest,
+} from '@kilocode/worker-utils/worktree-runtime-grant';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -28,6 +36,7 @@ import {
   type BotRuntime,
 } from '../../src/exchange/bot-runtime';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
+import { handleWorktreeRuntimeGrant } from '../../src/exchange/worktree-runtime';
 import {
   delegationPepper,
   runtimeDelegations,
@@ -210,10 +219,10 @@ async function act(
   );
 }
 
-async function verify(token: string, time: number) {
+async function verify(token: string, time: number, audience: string = KILO_GATEWAY_AUDIENCE) {
   const { payload } = await jwtVerify(token, keyPair.publicKey, {
     issuer: config.endpoints.issuer,
-    audience: KILO_GATEWAY_AUDIENCE,
+    audience,
     currentDate: new Date(time * 1000),
   });
   return UtsAccessTokenClaimsSchema.parse(payload);
@@ -223,6 +232,79 @@ async function invalidGrant(response: Response) {
   expect(response.status).toBe(400);
   expect(await response.json()).toEqual({ error: 'invalid_grant' });
 }
+
+it('binds a signed worktree launch to one renewable allocation and refuses revoked authority', async () => {
+  const account = await insertAccount(owner);
+  const session = await insertBrowserSession(owner, account);
+  await owner.query(
+    `UPDATE uts.browser_sessions
+       SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(), handle_amr='{oauth}'
+     WHERE id=$1`,
+    [session, randomHash()]
+  );
+  const binding: WorktreeGrantBinding = {
+    grantId: randomUUID(),
+    ownerId: account,
+    organizationId: null,
+    sourceSessionId: `workspace_${randomUUID()}`,
+    sourceKiloSessionId: `ses_${randomUUID()}`,
+    destinationSessionId: `workspace_${randomUUID()}`,
+    destinationKiloSessionId: `ses_${randomUUID()}`,
+    worktreeId: `worktree_${randomUUID()}`,
+    operationKey: randomUUID(),
+    allocationId: randomUUID(),
+    payer: { type: 'personal', userId: account },
+  };
+  const issueAt = Math.floor(Date.now() / 1000);
+  const admission = await new SignJWT({
+    iss: config.endpoints.issuer,
+    aud: actor,
+    sub: account,
+    client_id: 'kilo-web',
+    scope: WORKTREE_CHAT_SCOPE,
+    sid: session,
+    jti: randomUUID(),
+    iat: issueAt,
+    exp: issueAt + 60,
+    env: environment,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .sign(keyPair.privateKey);
+  const call = (request: WorktreeGrantRequest) =>
+    handleWorktreeRuntimeGrant(
+      new Request(`${config.endpoints.issuer}${WORKTREE_GRANT_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify(request),
+      }),
+      {
+        config,
+        callers: async () => ({ status: 'verified', workload: actor }),
+        keys: async () => ({ status: 'found', key }),
+        sign,
+        connectionString: db.url('uts_app_a'),
+        ctx: context,
+      }
+    );
+  const issue = { action: 'issue', admission, binding } as const;
+  const first = await call(issue);
+  expect(first.status).toBe(200);
+  const lease = WorktreeGrantLeaseSchema.parse(await first.json());
+  const retryResponse = await call(issue);
+  expect(retryResponse.status).toBe(200);
+  const retry = WorktreeGrantLeaseSchema.parse(await retryResponse.json());
+  expect(retry.destination).toEqual(lease.destination);
+  expect(retry.deadline).toBe(lease.deadline);
+  const payload = await verify(lease.token, Math.floor(Date.now() / 1000), actor);
+  expect(payload.scope).toBe(WORKTREE_RUNTIME_SCOPE);
+  expect(payload.sid).toBe(binding.grantId);
+  expect(payload.target).toBe(`${binding.destinationSessionId}:${binding.destinationKiloSessionId}`);
+  const renew = { action: 'renew', binding } as const;
+  expect((await call(renew)).status).toBe(200);
+  expect((await call({ ...renew, binding: { ...binding, allocationId: randomUUID() } })).status).toBe(403);
+  await owner.query("UPDATE uts.browser_sessions SET status='revoked' WHERE id=$1", [session]);
+  expect((await call(renew)).status).toBe(403);
+  expect((await call(issue)).status).toBe(403);
+});
 
 it('registers one distinct bot workspace lease and rechecks the live consent on renewal', async () => {
   const account = await insertAccount(owner);

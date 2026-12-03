@@ -1605,6 +1605,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     fence: ControlRuntimeCredentialProxyFence
   ): Promise<RuntimeProxyGrantIssuance> {
     await this.initialized;
+    // A stop that settles after this call began ends whatever this call could reserve.
+    const stopEpoch = this.workspaceStop.epoch;
     // Read the backing token first so metadata/authorization are read after it and
     // reflect the latest state at issuance time (parity with the legacy
     // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
@@ -1615,17 +1617,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       throw error;
     });
     if (token !== null && typeof token !== 'string') return token;
-    const metadata = await this.getMetadata();
-    const authorization = RuntimeAuthorizationSchema.safeParse(
+    let metadata = await this.getMetadata();
+    let authorization = RuntimeAuthorizationSchema.safeParse(
       await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
     );
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
     // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
     let sandboxSessionKey: string | undefined;
     if (sandboxGrantSelected(this.env)) {
-      if (!authorization.success || metadata === null) return null;
       const admission = await this.enqueue(async () => {
-        if (this.registration === null) return 'unavailable' as const;
+        // Recheck in the queue: a stop or delete that ran first leaves this call nothing to admit,
+        // and the session state it reads is the state after them.
+        if (this.registration === null || this.workspaceStop.epoch !== stopEpoch) {
+          return 'unavailable' as const;
+        }
+        metadata = await this.getMetadata();
+        authorization = RuntimeAuthorizationSchema.safeParse(
+          await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
+        );
+        if (!authorization.success || metadata === null) return 'unavailable' as const;
         const outcome = await admitSandboxGrant({
           env: this.env,
           ctx: this.ctx,

@@ -563,4 +563,31 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect((await state())?.retiring).toEqual([]);
     expect(await utsMints(grantId)).toBe(403);
   });
+
+  it('reserves nothing for a call that a stop settled ahead of', async () => {
+    const { stub } = await launch();
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    // Hold the queue, queue the stop behind it, then start the call: the stop runs first.
+    const blocked = runInDurableObject(stub, instance =>
+      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [() => held])
+    );
+    const stopped = runInDurableObject(stub, instance =>
+      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+      ])
+    );
+    const issued = stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    release();
+    await blocked;
+    await stopped;
+    await expect(issued).resolves.toBeNull();
+    const after = await runInDurableObject(stub, (_instance, storage) =>
+      storage.storage.get<{ generation: number; current: unknown; retiring: unknown[] }>(
+        UTS_SANDBOX_GRANT_KEY
+      )
+    );
+    expect(after?.generation ?? 0).toBe(0);
+    expect(after?.current ?? null).toBeNull();
+    expect(after?.retiring ?? []).toEqual([]);
+  });
 });

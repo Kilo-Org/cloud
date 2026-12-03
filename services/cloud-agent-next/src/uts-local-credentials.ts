@@ -68,6 +68,12 @@ export async function requestUtsLocalCredential(
           }
         : { status: 'denied', error: null, description: null };
     }
+    // An end is confirmed by 204 alone; any other success answer leaves it unconfirmed.
+    if (method === 'DELETE') {
+      return response.status === 204
+        ? { status: 'ok', body: null }
+        : { status: 'unavailable', dispatched: true };
+    }
     if (response.status === 204) return { status: 'ok', body: null };
     if (!response.ok || !response.body) return { status: 'unavailable', dispatched: true };
     const result = await readBoundedStream(response.body, 8192);

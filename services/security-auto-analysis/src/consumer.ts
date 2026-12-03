@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { z } from 'zod';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { decideAutoAnalysisEligibility } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
@@ -292,6 +293,34 @@ async function resolveGitHubToken(params: {
   return lookup.token;
 }
 
+const githubRepositorySchema = z.object({ id: z.number(), full_name: z.string().min(1) });
+
+type RepositoryResolution = { status: 'ok'; fullName: string } | { status: 'missing' };
+
+/**
+ * Resolves the repository's current name from its immutable ID with the installation token,
+ * so a stale or reused name can never select another repository. `missing` means the ID is
+ * not visible to this installation.
+ */
+async function resolveRepositoryById(
+  githubToken: string,
+  repositoryId: string
+): Promise<RepositoryResolution> {
+  const response = await fetch(`https://api.github.com/repositories/${repositoryId}`, {
+    headers: {
+      Authorization: `Bearer ${githubToken}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'cloudflare-security-auto-analysis',
+    },
+  });
+  if (response.status === 404 || response.status === 403) return { status: 'missing' };
+  if (!response.ok) throw new Error(`GitHub repository lookup failed: ${response.status}`);
+  const repository = githubRepositorySchema.parse(await response.json());
+  if (String(repository.id) !== repositoryId) return { status: 'missing' };
+  return { status: 'ok', fullName: repository.full_name };
+}
+
 async function processOwnerMessage(params: {
   env: CloudflareEnv;
   owner: QueueOwner;
@@ -387,6 +416,25 @@ async function processOwnerMessage(params: {
       });
 
       if (!stillEligible) {
+        await markQueuePendingState({
+          db,
+          rowId: row.id,
+          claimToken: row.claim_token,
+          status: 'completed',
+          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+          logContext: {
+            jobId,
+            owner: params.owner,
+            findingId: row.finding_id,
+            attemptCount: row.attempt_count,
+          },
+        });
+        counters.completed += 1;
+        continue;
+      }
+
+      // Analysis is bound to the immutable repository ID; a finding without one is refused.
+      if (!finding.provider_repository_id) {
         await markQueuePendingState({
           db,
           rowId: row.id,
@@ -525,6 +573,46 @@ async function processOwnerMessage(params: {
         continue;
       }
 
+      let repository: RepositoryResolution;
+      try {
+        repository = await resolveRepositoryById(githubToken, finding.provider_repository_id);
+      } catch (error) {
+        await markQueuePendingState({
+          db,
+          rowId: row.id,
+          claimToken: row.claim_token,
+          status: 'queued',
+          failureCode: 'TEMP_TOKEN_FAILURE',
+          errorMessage: error instanceof Error ? error.message : String(error),
+          nextRetryAt: nextRetryAt(row.attempt_count + 1),
+          logContext: {
+            jobId,
+            owner: launchOwner,
+            findingId: row.finding_id,
+            attemptCount: row.attempt_count,
+          },
+        });
+        counters.requeued += 1;
+        continue;
+      }
+      if (repository.status === 'missing') {
+        await markQueuePendingState({
+          db,
+          rowId: row.id,
+          claimToken: row.claim_token,
+          status: 'completed',
+          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+          logContext: {
+            jobId,
+            owner: launchOwner,
+            findingId: row.finding_id,
+            attemptCount: row.attempt_count,
+          },
+        });
+        counters.completed += 1;
+        continue;
+      }
+
       const models = resolveSecurityAgentModels(claim.config);
       const startResult = await startSecurityAnalysis({
         db,
@@ -532,6 +620,7 @@ async function processOwnerMessage(params: {
         findingId: finding.id,
         actorUser: actorResolution.user,
         githubToken,
+        githubRepo: repository.fullName,
         triageModel: models.triageModel,
         analysisModel: models.analysisModel,
         analysisMode: claim.config.analysis_mode,

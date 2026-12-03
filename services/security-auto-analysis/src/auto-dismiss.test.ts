@@ -19,6 +19,7 @@ function makeFinding(overrides: Partial<SecurityFinding> = {}): SecurityFinding 
     owned_by_user_id: null,
     platform_integration_id: INTEGRATION_ID,
     repo_full_name: 'kilo/repo',
+    provider_repository_id: null,
     source: 'dependabot',
     source_id: '42',
     severity: 'high',

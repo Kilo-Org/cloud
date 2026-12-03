@@ -115,6 +115,8 @@ type StartSecurityAnalysisParams = {
     api_token_pepper: string | null;
   };
   githubToken?: string;
+  /** Current repository name, resolved from the finding's immutable repository ID. */
+  githubRepo?: string;
   triageModel: string;
   analysisModel: string;
   analysisMode: AnalysisMode;
@@ -370,7 +372,7 @@ export async function startSecurityAnalysis(
       prompt: buildAnalysisPrompt(finding),
       mode: 'code',
       model: params.analysisModel,
-      githubRepo: finding.repo_full_name,
+      githubRepo: params.githubRepo ?? finding.repo_full_name,
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
       createdOnPlatform: 'security-agent',

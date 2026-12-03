@@ -67,6 +67,7 @@ beforeEach(() => {
     status: 'open',
     severity: 'high',
     repo_full_name: 'kilo/repo',
+    provider_repository_id: '4242',
     platform_integration_id: 'integration-a',
   } as never);
   vi.mocked(resolveAutoAnalysisActor).mockResolvedValue({
@@ -77,6 +78,103 @@ beforeEach(() => {
   vi.mocked(updateQueueFromPending).mockResolvedValue({ updated: true, attemptCount: 1 });
   vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
   vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
+  vi.stubGlobal('fetch', githubStandIn({ '4242': 'kilo/repo' }));
+});
+
+// GitHub stand-in: resolves repositories only by immutable ID, for the installation token.
+function githubStandIn(namesById: Record<string, string>) {
+  return vi.fn(async (input: unknown, init?: RequestInit) => {
+    const match = /^https:\/\/api\.github\.com\/repositories\/(\d+)$/.exec(String(input));
+    const authorized = new Headers(init?.headers).get('authorization') === 'Bearer github-token';
+    const fullName = match ? namesById[match[1]] : undefined;
+    if (!match || !authorized || !fullName) return new Response('Not Found', { status: 404 });
+    return Response.json({ id: Number(match[1]), full_name: fullName });
+  });
+}
+
+function scheduledEnv(): CloudflareEnv {
+  return {
+    HYPERDRIVE: { connectionString: 'postgres://example' },
+    ENVIRONMENT: 'development',
+    NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+    INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+    CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
+    GIT_TOKEN_SERVICE: {
+      getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+    },
+  } as unknown as CloudflareEnv;
+}
+
+function scheduledMessage() {
+  return {
+    body: {
+      ownerType: 'user',
+      ownerId: userId,
+      dispatchId: 'dispatch-repository-identity',
+      enqueuedAt: '2026-05-19T08:00:00.000Z',
+    },
+    attempts: 1,
+    ack: vi.fn(),
+    retry: vi.fn(),
+  };
+}
+
+describe('consumeOwnerBatch repository identity', () => {
+  it('analyzes the repository named by the finding ID, not a stale queued name', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: findingId,
+      created_at: '2026-05-19T08:01:00.000Z',
+      status: 'open',
+      severity: 'high',
+      repo_full_name: 'kilo/old-name',
+      provider_repository_id: '4242',
+      platform_integration_id: 'integration-a',
+    } as never);
+    vi.stubGlobal('fetch', githubStandIn({ '4242': 'kilo/new-name', '7': 'kilo/old-name' }));
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({ githubRepo: 'kilo/new-name', githubToken: 'github-token' })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a finding without a repository ID', null],
+    ['a repository ID the installation cannot see', '9999'],
+  ])('refuses %s', async (_label, providerRepositoryId) => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: findingId,
+      created_at: '2026-05-19T08:01:00.000Z',
+      status: 'open',
+      severity: 'high',
+      repo_full_name: 'kilo/repo',
+      provider_repository_id: providerRepositoryId,
+      platform_integration_id: 'integration-a',
+    } as never);
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'completed',
+        failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+      })
+    );
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
@@ -451,6 +549,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       status: 'open',
       severity: 'unexpected',
       repo_full_name: 'kilo/repo',
+      provider_repository_id: '4242',
       platform_integration_id: 'integration-a',
     } as never);
     const message = {

@@ -168,6 +168,7 @@ function makeFinding(overrides: Partial<SecurityFinding> = {}): SecurityFinding 
     owned_by_user_id: 'user-1',
     platform_integration_id: 'integration-1',
     repo_full_name: 'acme/repo',
+    provider_repository_id: null,
     source: 'dependabot',
     source_id: '42',
     severity: 'high',

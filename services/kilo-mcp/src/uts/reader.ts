@@ -277,7 +277,10 @@ export function createKiloMcpUts<ReaderEnv>(
           authorizer.authorization(
             props,
             async request => {
-              if ((props.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE) !== (target !== undefined)) {
+              if (
+                (props.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE) !==
+                (target !== undefined)
+              ) {
                 return { status: 'failed' };
               }
               const orgPending = props.catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
@@ -300,7 +303,10 @@ export function createKiloMcpUts<ReaderEnv>(
               );
               if (!verified.ok && verified.status === 503) {
                 const retryAfter = Number(verified.headers['retry-after']);
-                return { status: 'unavailable', retryAfterSeconds: retryAfter > 0 ? retryAfter : 5 };
+                return {
+                  status: 'unavailable',
+                  retryAfterSeconds: retryAfter > 0 ? retryAfter : 5,
+                };
               }
               if (
                 !verified.ok ||
@@ -315,8 +321,7 @@ export function createKiloMcpUts<ReaderEnv>(
                 verified.claims.req !== UTS_TOKEN_EXCHANGE_ACTOR ||
                 verified.claims.target !== target ||
                 verified.claims.exp > props.expiresAt ||
-                verified.claims.exp - verified.claims.iat >
-                  UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS
+                verified.claims.exp - verified.claims.iat > UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS
               ) {
                 return { status: 'failed' };
               }

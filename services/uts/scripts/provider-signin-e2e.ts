@@ -476,23 +476,24 @@ async function main() {
       stdio: ['ignore', 'ignore', 'pipe'],
     }
   );
-  const feed = MOBILE_SELECTED || MCP_SELECTED
-    ? spawn(
-        './node_modules/.bin/wrangler',
-        [
-          'dev',
-          '--env',
-          'local',
-          '--port',
-          String(PORT + 6),
-          '--inspector-port',
-          String(PORT + 7),
-          '--persist-to',
-          `/tmp/uts-signin-e2e-${PORT}`,
-        ],
-        { cwd: '../uts-feed', stdio: 'ignore' }
-      )
-    : null;
+  const feed =
+    MOBILE_SELECTED || MCP_SELECTED
+      ? spawn(
+          './node_modules/.bin/wrangler',
+          [
+            'dev',
+            '--env',
+            'local',
+            '--port',
+            String(PORT + 6),
+            '--inspector-port',
+            String(PORT + 7),
+            '--persist-to',
+            `/tmp/uts-signin-e2e-${PORT}`,
+          ],
+          { cwd: '../uts-feed', stdio: 'ignore' }
+        )
+      : null;
   const admin = new pg.Client({ connectionString: adminUrl });
   try {
     for (let attempt = 0; ; attempt += 1) {
@@ -1265,7 +1266,10 @@ async function runMobileSelected(admin: pg.Client) {
   );
 }
 
-async function runMcpSelected(admin: pg.Client, callerToken: (workload: string) => Promise<string>) {
+async function runMcpSelected(
+  admin: pg.Client,
+  callerToken: (workload: string) => Promise<string>
+) {
   const { organizationId, otherOrganizationId, subject } =
     await createSelectedOrganizationSession(admin);
   const clientId = 'https://mcp-client.example.com/oauth/client.json';
@@ -1295,7 +1299,7 @@ async function runMcpSelected(admin: pg.Client, callerToken: (workload: string) 
       org,
       dev_handoff: 'signin',
     });
-    return { url: `${base}/authorize?${query}`, verifier };
+    return { url: `${base}/authorize?${query.toString()}`, verifier };
   };
   const token = (fields: Record<string, string>, authorization?: string) =>
     fetch(`${base}/token`, {
@@ -1391,7 +1395,10 @@ async function runMcpSelected(admin: pg.Client, callerToken: (workload: string) 
     organizationId,
   ]);
   check(!(await current(organizationId)), 'inactive WorkOS connection invalidates active grant');
-  check((await exchange(subjectToken)).status === 400, 'inactive connection blocks broker exchange');
+  check(
+    (await exchange(subjectToken)).status === 400,
+    'inactive connection blocks broker exchange'
+  );
   await admin.query(`UPDATE uts.sso_connections SET status = 'active' WHERE org_id = $1`, [
     organizationId,
   ]);

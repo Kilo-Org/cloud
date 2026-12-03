@@ -661,9 +661,15 @@ describe('selected organization MCP delegation', () => {
       [browserSessionId, workosConnectionId, workosOrganizationId]
     );
     await expect(
-      grants.issueCode({ ...issue, client: { ...issue.client, consentId: genericConsent.consentId } })
+      grants.issueCode({
+        ...issue,
+        client: { ...issue.client, consentId: genericConsent.consentId },
+      })
     ).resolves.toEqual({ outcome: 'consent_required' });
-    await expect(grants.issueCode(issue)).resolves.toEqual({ outcome: 'issued', orgRole: 'member' });
+    await expect(grants.issueCode(issue)).resolves.toEqual({
+      outcome: 'issued',
+      orgRole: 'member',
+    });
 
     const grantId = randomUUID();
     const refreshTokenHash = sha256(token());
@@ -724,7 +730,7 @@ describe('selected organization MCP delegation', () => {
     );
     await expect(current()).resolves.toBe(true);
     await owner.query(
-      'UPDATE uts.browser_sessions SET idle_expires_at = now() - interval \'1 second\' WHERE id = $1',
+      "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
       [browserSessionId]
     );
     await expect(current()).resolves.toBe(false);

@@ -1,4 +1,5 @@
 import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from '@kilocode/event-service';
+import { KILO_API_UTS_PROCEDURE_SCOPES } from '@kilocode/uts-contracts';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { httpBatchLink, httpLink, splitLink, type TRPCLink } from '@trpc/client';
 import { z } from 'zod';
@@ -6,7 +7,7 @@ import { z } from 'zod';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { buildAuthHeaders } from './auth-header';
-import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
+import { MOBILE_SCOPES } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
@@ -59,19 +60,38 @@ function scopedBatch(scope: string): TRPCLink<MobileRouter> {
   });
 }
 
+const unavailableUtsLink: TRPCLink<MobileRouter> = httpLink({
+  url,
+  headers: () => {
+    throw new MobileUtsError('route_not_available');
+  },
+});
+
+/**
+ * The procedures this sign-in's grant can mint a token for, grouped by the one scope each needs.
+ * The table is shared with the Web receiver, so a path is routed here exactly when the Web accepts
+ * it under a scope the grant holds; a path absent from the table falls through to the refusal.
+ */
+function proceduresByGrantScope(): ReadonlyMap<string, ReadonlySet<string>> {
+  const grantScopes = new Set<string>(MOBILE_SCOPES);
+  const groups = new Map<string, Set<string>>();
+  for (const [path, scope] of Object.entries(KILO_API_UTS_PROCEDURE_SCOPES)) {
+    if (!grantScopes.has(scope)) continue;
+    const paths = groups.get(scope) ?? new Set<string>();
+    paths.add(path);
+    groups.set(scope, paths);
+  }
+  return groups;
+}
+
 export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
-  return splitLink({
-    condition: op => op.path === 'user.getMe' || op.path === 'user.getBalance',
-    true: scopedBatch(PROFILE_SCOPE),
-    false: splitLink({
-      condition: op => op.path === 'organizations.list',
-      true: scopedBatch(ORGANIZATIONS_SCOPE),
-      false: httpLink({
-        url,
-        headers: () => {
-          throw new MobileUtsError('route_not_available');
-        },
+  return [...proceduresByGrantScope()].reduceRight<TRPCLink<MobileRouter>>(
+    (rest, [scope, paths]) =>
+      splitLink({
+        condition: op => paths.has(op.path),
+        true: scopedBatch(scope),
+        false: rest,
       }),
-    }),
-  });
+    unavailableUtsLink
+  );
 }

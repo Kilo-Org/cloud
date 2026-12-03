@@ -15,7 +15,6 @@ import { eq } from 'drizzle-orm';
 import {
   extractBearerToken,
   formatError,
-  getCachedSecret,
   verifyKiloTokenForResource,
   type KiloTokenPayload,
 } from '@kilocode/worker-utils';
@@ -97,12 +96,8 @@ async function verifyCallerToken(
   token: string,
   ctx?: SecretsExecutionContext
 ): Promise<KiloTokenPayload> {
-  // A lazy binding, not an eager read: `getCachedSecret` keeps the resolved value for the
-  // isolate, so one read serves every later request.
-  const secret = await getCachedSecret(
-    { get: () => readAutoRoutingSecret(env, 'NEXTAUTH_SECRET', ctx) },
-    'NEXTAUTH_SECRET'
-  );
+  const secret = await readAutoRoutingSecret(env, 'NEXTAUTH_SECRET', ctx);
+  if (!secret) throw new Error("Secret 'NEXTAUTH_SECRET' is not configured");
   let payload: KiloTokenPayload;
   try {
     // The CLI presents its gateway token, so accept exactly the audiences the gateway accepts.

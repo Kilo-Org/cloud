@@ -282,7 +282,7 @@ describe('classifier usage delivery', () => {
     const outcome = await writeClassifierUsage(
       {
         KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
-        INTERNAL_API_SECRET_PROD: { get: async () => 'test-internal-secret' } as SecretsStoreSecret,
+        INTERNAL_API_SECRET_PROD: { get: async () => 'legacy-only-fixture' } as SecretsStoreSecret,
         STS: stsBinding({ INTERNAL_API_SECRET: 'test-internal-secret' }),
       },
       usage
@@ -308,9 +308,7 @@ describe('classifier usage delivery', () => {
         {
           KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
           INTERNAL_API_SECRET_PROD: {
-            get: async () => {
-              throw new Error('secrets unavailable');
-            },
+            get: async () => 'legacy-only-fixture',
           } as SecretsStoreSecret,
           STS: stsBinding({}),
         },

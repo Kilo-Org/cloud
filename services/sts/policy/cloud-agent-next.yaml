@@ -39,3 +39,4 @@ scopes:
   - uts:preview-session.verify
   - uts:token-exchange
   - uts:delegation-renew
+  - uts:work-grant.runtime

@@ -67,8 +67,18 @@ export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
 const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
   workflow_grant: z.literal(true).optional(),
+  workflow_root: z.uuid().optional(),
+  bot_purpose: z.string().optional(),
+  bot_provider: z.string().optional(),
   sandbox_grant: z.literal(true).optional(),
-});
+  target: z.string().min(1).max(512).optional(),
+}).refine(
+  claims =>
+    claims.workflow_root === undefined ||
+    (claims.workflow_grant === true &&
+      claims.sid !== undefined &&
+      claims.sid !== claims.workflow_root)
+);
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 
 /** What the UTS scope registry says about one scope of one audience (phase 3 supplies it). */
@@ -574,7 +584,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (revokedBefore !== undefined && claims.iat <= revokedBefore) {
       return failures.invalidToken('revoked_subject');
     }
-    if (claims.sid !== undefined && list.revokedSids.has(claims.sid)) {
+    if (
+      (claims.sid !== undefined && list.revokedSids.has(claims.sid)) ||
+      (claims.workflow_root !== undefined && list.revokedSids.has(claims.workflow_root))
+    ) {
       return failures.invalidToken('revoked_session');
     }
     if (list.revokedKids.has(signed.kid)) return failures.invalidToken('revoked_kid');

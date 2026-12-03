@@ -17,3 +17,6 @@ CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=""
 # keeps a WORKER_ENV in .env.local from being copied here.
 # @override
 WORKER_ENV=development
+
+# @override
+WEB_INTERNAL_AUTH=legacy

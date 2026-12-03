@@ -269,7 +269,36 @@ it('admits an owned standalone personal root but refuses a foreign owner or orga
   ).resolves.toBeNull();
 });
 
-it('does not infer a standalone root from an unscoped cloud session row', async () => {
+it('admits an existing owned standalone root whose scope was never recorded', async () => {
+  const cloudAgentSessionId = `workspace_${randomUUID()}`;
+  const kiloSessionId = `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`;
+  await client.db.insert(cli_sessions_v2).values({
+    session_id: kiloSessionId,
+    kilo_user_id: callerId,
+    cloud_agent_session_id: cloudAgentSessionId,
+    cloud_agent_session_scope_id: null,
+  });
+  await expect(
+    queryPersonalRuntimeControlTarget(client.db, callerId, cloudAgentSessionId)
+  ).resolves.toEqual({ kiloSessionId, worktreeId: null });
+  await expect(
+    queryPersonalRuntimeControlTarget(client.db, 'another-owner', cloudAgentSessionId)
+  ).resolves.toBeNull();
+});
+
+it('refuses a cloud session with a parent even when its own scope is NULL', async () => {
+  const child = `workspace_${randomUUID()}`;
+  await client.db.insert(cli_sessions_v2).values({
+    session_id: `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`,
+    kilo_user_id: callerId,
+    cloud_agent_session_id: child,
+    cloud_agent_session_scope_id: null,
+    parent_session_id: personalKiloSessionId,
+  });
+  await expect(queryPersonalRuntimeControlTarget(client.db, callerId, child)).resolves.toBeNull();
+});
+
+it('refuses a standalone Cloud ID with scope bound to a different Cloud ID', async () => {
   const nonRoot = `workspace_${randomUUID()}`;
   await client.db.insert(cli_sessions_v2).values({
     session_id: `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`,

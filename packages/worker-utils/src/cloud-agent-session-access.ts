@@ -131,7 +131,11 @@ export async function queryPersonalRuntimeControlTarget(
         eq(cli_sessions_v2.kilo_user_id, kiloUserId),
         eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
         isNull(cli_sessions_v2.organization_id),
-        eq(cli_sessions_v2.cloud_agent_session_scope_id, cloudAgentSessionId),
+        isNull(cli_sessions_v2.parent_session_id),
+        or(
+          isNull(cli_sessions_v2.cloud_agent_session_scope_id),
+          eq(cli_sessions_v2.cloud_agent_session_scope_id, cloudAgentSessionId)
+        ),
         or(
           isNull(cli_sessions_v2.cloud_agent_worktree_id),
           and(

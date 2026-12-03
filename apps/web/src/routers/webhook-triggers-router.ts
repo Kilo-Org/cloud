@@ -2,6 +2,8 @@ import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validatio
 import {
   existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
+  skipIfRunningUnsupported,
+  supportsSkipIfRunning,
   triggerChatIdRequired,
   triggerChatIdSchema,
   triggerChatRequiresCreator,
@@ -628,6 +630,13 @@ async function assertSandboxAllocationAvailable(
   });
 }
 
+function assertSkipIfRunningTarget(target: string, skipIfRunning: boolean | undefined) {
+  if (skipIfRunning && !supportsSkipIfRunning(target)) {
+    console.warn({ event: 'webhook_trigger_skip_option_rejected' });
+    throw new TRPCError({ code: 'BAD_REQUEST', message: skipIfRunningUnsupported });
+  }
+}
+
 export const webhookTriggersRouter = createTRPCRouter({
   listChatTargets: baseProcedure
     .input(z.object({ organizationId: z.string().uuid().optional() }))
@@ -920,6 +929,7 @@ export const webhookTriggersRouter = createTRPCRouter({
    * Profile is referenced by ID - resolved at runtime in the worker.
    */
   create: baseProcedure.input(WebhookTriggerCreateInput).mutation(async ({ ctx, input }) => {
+    assertSkipIfRunningTarget(input.targetType, input.skipIfRunning);
     const userId = ctx.user.id;
 
     // Verify org membership if organizationId provided
@@ -1149,6 +1159,7 @@ export const webhookTriggersRouter = createTRPCRouter({
 
     // Verify ownership via PostgreSQL
     const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+    assertSkipIfRunningTarget(dbTrigger.target_type, input.skipIfRunning);
 
     let executionUserId: string | null = null;
     if (input.organizationId) {

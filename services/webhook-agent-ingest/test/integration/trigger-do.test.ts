@@ -6,7 +6,7 @@ import { requests, triggerConfig } from '../../src/db/sqlite-schema';
 import type { TriggerDO } from '../../src/dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateWebhookBody } from '@kilocode/worker-utils/webhook-body-validation';
-import { MAX_REQUESTS } from '../../src/util/constants';
+import { ACTIVE_RUN_STALE_AFTER_SECONDS, MAX_REQUESTS } from '../../src/util/constants';
 import {
   requestHistoryRow,
   seedTerminalRequestHistory,
@@ -1466,6 +1466,16 @@ describe('TriggerDO', () => {
       sourceIp: null,
     };
 
+    async function ageRequest(stub: DurableObjectStub<TriggerDO>, id: string, seconds: number) {
+      await runInDurableObject(stub, async (_instance, state) => {
+        drizzle(state.storage)
+          .update(requests)
+          .set({ created_at: Math.floor(Date.now() / 1000) - seconds })
+          .where(eq(requests.id, id))
+          .run();
+      });
+    }
+
     it('defaults to off and round-trips through updates', async () => {
       const triggerId = 'skip-config';
       const stub = env.TRIGGER_DO.get(
@@ -1499,6 +1509,7 @@ describe('TriggerDO', () => {
       });
       const [first] = (await stub.listRequests()).requests;
       await stub.updateRequest(first.id, { process_status: 'inprogress' });
+      await ageRequest(stub, first.id, 11 * 60 * 60);
       const before = await stub.getConfig();
 
       await runInDurableObject(stub, async (instance, state) => {
@@ -1534,31 +1545,31 @@ describe('TriggerDO', () => {
       expect((await stub.listRequests()).requests).toHaveLength(2);
     });
 
-    it('ignores unfinished requests older than the stale threshold', async () => {
-      const triggerId = 'skip-stale';
-      const stub = env.TRIGGER_DO.get(
-        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
-      );
-      await stub.configure(testUserNamespace, triggerId, {
-        ...scheduledConfig,
-        skipIfRunning: true,
-      });
-      const first = await stub.invokeScheduled();
-      if (!first.success) throw new Error('Expected request to be captured');
-      await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
+    it.each(['alarm', 'manual'] as const)(
+      'recovers from a missing completion by %s',
+      async source => {
+        const triggerId = `skip-stale-${source}`;
+        const stub = env.TRIGGER_DO.get(
+          env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+        );
+        await stub.configure(testUserNamespace, triggerId, {
+          ...scheduledConfig,
+          skipIfRunning: true,
+        });
+        const first = await stub.invokeScheduled();
+        if (!first.success) throw new Error('Expected request to be captured');
+        await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
 
-      await runInDurableObject(stub, async (_instance, state) => {
-        drizzle(state.storage)
-          .update(requests)
-          .set({ created_at: Math.floor(Date.now() / 1000) - 3 * 60 * 60 - 1 })
-          .where(eq(requests.id, first.requestId))
-          .run();
-      });
+        await ageRequest(stub, first.requestId, ACTIVE_RUN_STALE_AFTER_SECONDS + 1);
 
-      const second = await stub.invokeScheduled();
-      expect(second.success).toBe(true);
-      expect((await stub.listRequests()).requests).toHaveLength(2);
-    });
+        if (source === 'alarm') {
+          await runInDurableObject(stub, async instance => instance.alarm());
+        } else {
+          await expect(stub.invokeScheduled()).resolves.toMatchObject({ success: true });
+        }
+        expect((await stub.listRequests()).requests).toHaveLength(2);
+      }
+    );
 
     it('skips webhook captures while a previous run is in progress', async () => {
       const triggerId = 'skip-webhook';
@@ -1574,15 +1585,16 @@ describe('TriggerDO', () => {
       });
 
       const first = await stub.captureRequest(webhookRequest);
-      expect(first.success).toBe(true);
+      if (!first.success) throw new Error('Expected request to be captured');
+      await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
+      await ageRequest(stub, first.requestId, 11 * 60 * 60);
       await expect(stub.captureRequest(webhookRequest)).resolves.toEqual({
         success: false,
         error: 'RUN_IN_PROGRESS',
       });
       expect((await stub.listRequests()).requests).toHaveLength(1);
 
-      if (!first.success) throw new Error('Expected request to be captured');
-      await stub.updateRequest(first.requestId, { process_status: 'failed' });
+      await ageRequest(stub, first.requestId, ACTIVE_RUN_STALE_AFTER_SECONDS + 1);
       await expect(stub.captureRequest(webhookRequest)).resolves.toMatchObject({ success: true });
       expect((await stub.listRequests()).requests).toHaveLength(2);
     });

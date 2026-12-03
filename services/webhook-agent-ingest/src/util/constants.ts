@@ -5,10 +5,11 @@ export const MAX_REQUESTS = 100;
 export const MAX_INFLIGHT_REQUESTS = 20;
 
 /**
- * Age after which an unfinished request no longer blocks a skip-if-running trigger.
- * The three-hour window allows time for a two-hour run and its completion callback.
+ * A queued delivery can start on its final attempt. Allow Cloudflare's maximum
+ * queue retention (14 days), the 12-hour native turn cap, and two hours for
+ * consumer execution, turn admission and callback retries.
  */
-export const ACTIVE_RUN_STALE_AFTER_SECONDS = 3 * 60 * 60;
+export const ACTIVE_RUN_STALE_AFTER_SECONDS = (14 * 24 + 12 + 2) * 60 * 60;
 
 export const DEFAULT_REQUEST_LIMIT = 50;
 

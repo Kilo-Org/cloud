@@ -57,7 +57,10 @@ import {
   CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
-import { triggerChatIdSchema } from '@kilocode/worker-utils/webhook-trigger-target';
+import {
+  supportsSkipIfRunning,
+  triggerChatIdSchema,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { ExistingChatField } from './ExistingChatField';
 import { TimezoneSelector } from './TimezoneSelector';
 import { ScheduleBuilder } from './ScheduleBuilder';
@@ -202,6 +205,7 @@ export function TriggerForm({
     initialData?.cloudAgentSessionId ?? ''
   );
   const isExistingChat = targetType === 'cloud_agent_chat';
+  const canSkipIfRunning = supportsSkipIfRunning(targetType);
   const [runAsCreator, setRunAsCreator] = useState(!!initialData?.executionUserId);
   const isOtherCreator =
     isEditMode && !!initialData?.executionUserId && initialData.executionUserId !== viewer.id;
@@ -593,7 +597,7 @@ export function TriggerForm({
       ...(!isScheduled ? { bodySchema } : {}),
       autoCommit,
       condenseOnComplete,
-      skipIfRunning,
+      skipIfRunning: canSkipIfRunning ? skipIfRunning : undefined,
       isActive: isEditMode ? isActive : undefined,
       webhookAuth: webhookAuthData,
     };
@@ -626,6 +630,7 @@ export function TriggerForm({
     autoCommit,
     condenseOnComplete,
     skipIfRunning,
+    canSkipIfRunning,
     isEditMode,
     isActive,
     webhookAuthEnabled,
@@ -1309,27 +1314,28 @@ export function TriggerForm({
                 </Label>
               </div>
 
-              {/* Skip if Running */}
-              <div className="flex items-start gap-3">
-                <Checkbox
-                  id="skipIfRunning"
-                  checked={skipIfRunning}
-                  onCheckedChange={checked => setSkipIfRunning(checked === true)}
-                  disabled={isLoading}
-                  className="mt-0.5"
-                  aria-describedby="skipIfRunningDescription"
-                />
-                <div className="space-y-1">
-                  <Label htmlFor="skipIfRunning" className="cursor-pointer font-normal">
-                    Skip if a previous run is still in progress
-                  </Label>
-                  <p id="skipIfRunningDescription" className="text-muted-foreground text-xs">
-                    {isScheduled
-                      ? 'Scheduled runs are skipped until the current run finishes.'
-                      : 'Webhook requests are acknowledged and skipped while a run is in progress.'}
-                  </p>
+              {canSkipIfRunning && (
+                <div className="flex items-start gap-3">
+                  <Checkbox
+                    id="skipIfRunning"
+                    checked={skipIfRunning}
+                    onCheckedChange={checked => setSkipIfRunning(checked === true)}
+                    disabled={isLoading}
+                    className="mt-0.5"
+                    aria-describedby="skipIfRunningDescription"
+                  />
+                  <div className="space-y-1">
+                    <Label htmlFor="skipIfRunning" className="cursor-pointer font-normal">
+                      Skip if a previous run is still in progress
+                    </Label>
+                    <p id="skipIfRunningDescription" className="text-muted-foreground text-xs">
+                      {isScheduled
+                        ? 'Scheduled runs are skipped until the current run finishes.'
+                        : 'Webhook requests are acknowledged and skipped while a run is in progress.'}
+                    </p>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Active Toggle (edit mode only) */}
               {isEditMode && (

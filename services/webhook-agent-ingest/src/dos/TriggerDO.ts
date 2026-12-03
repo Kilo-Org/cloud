@@ -8,6 +8,8 @@ import {
 import {
   existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
+  skipIfRunningUnsupported,
+  supportsSkipIfRunning,
   triggerChatIdSchema,
   triggerChatRequiresCreator,
   webhookTriggerTargetSchema,
@@ -214,6 +216,7 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     const targetType = configOverrides.targetType ?? 'cloud_agent';
+    this.assertSkipIfRunningTarget(targetType, configOverrides.skipIfRunning);
     const cloudAgentSessionId =
       targetType === 'cloud_agent_chat'
         ? triggerChatIdSchema.parse(configOverrides.cloudAgentSessionId)
@@ -390,6 +393,7 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     const record = rows[0];
+    const targetType = webhookTriggerTargetSchema.parse(record.target_type);
     return {
       triggerId: record.trigger_id,
       namespace: record.namespace,
@@ -399,7 +403,7 @@ export class TriggerDO extends DurableObject<Env> {
       createdAt: record.created_at,
       isActive: record.is_active === 1,
       utsWorkGrantId: record.uts_work_grant_id,
-      targetType: webhookTriggerTargetSchema.parse(record.target_type),
+      targetType,
       ...(record.cloud_agent_session_id
         ? { cloudAgentSessionId: triggerChatIdSchema.parse(record.cloud_agent_session_id) }
         : {}),
@@ -417,7 +421,7 @@ export class TriggerDO extends DurableObject<Env> {
       autoCommit: record.auto_commit !== null ? record.auto_commit === 1 : undefined,
       condenseOnComplete:
         record.condense_on_complete !== null ? record.condense_on_complete === 1 : undefined,
-      skipIfRunning: record.skip_if_running === 1,
+      skipIfRunning: record.skip_if_running === 1 && supportsSkipIfRunning(targetType),
       webhookAuthHeader: record.webhook_auth_header ?? undefined,
       webhookAuthSecretHash: record.webhook_auth_secret_hash ?? undefined,
       activationMode: record.activation_mode === 'scheduled' ? 'scheduled' : 'webhook',
@@ -450,6 +454,7 @@ export class TriggerDO extends DurableObject<Env> {
     if (!existingConfig) {
       return { success: false };
     }
+    this.assertSkipIfRunningTarget(existingConfig.targetType, updates.skipIfRunning);
     if (
       existingConfig.targetType === 'cloud_agent_chat' &&
       hasExistingChatWorkspaceSettings(updates)
@@ -724,13 +729,7 @@ export class TriggerDO extends DurableObject<Env> {
       }
     }
 
-    const inflightRows = this.db
-      .select({ count: sql<number>`count(*)` })
-      .from(requestsTable)
-      .where(inArray(requestsTable.process_status, ['captured', 'inprogress']))
-      .all();
-    const inflightCount = inflightRows[0]?.count ?? 0;
-    if (inflightCount >= MAX_INFLIGHT_REQUESTS) {
+    if (!config.skipIfRunning && this.hasReachedInflightLimit()) {
       return { success: false, error: 'Too many in-flight requests' };
     }
 
@@ -754,7 +753,7 @@ export class TriggerDO extends DurableObject<Env> {
       }
     }
 
-    if (config.skipIfRunning && this.hasActiveRun()) {
+    if (this.hasActiveRunToSkip(config)) {
       logger.info('Webhook skipped: previous run still in progress', {
         event: 'webhook_trigger_run_skipped',
         reason: 'RUN_IN_PROGRESS',
@@ -1178,15 +1177,10 @@ export class TriggerDO extends DurableObject<Env> {
     config: TriggerConfig,
     timestamp: string
   ): Promise<ScheduledInvocationResult> {
-    const inflightRows = this.db
-      .select({ count: sql<number>`count(*)` })
-      .from(requestsTable)
-      .where(inArray(requestsTable.process_status, ['captured', 'inprogress']))
-      .all();
-    const inflightCount = inflightRows[0]?.count ?? 0;
-
-    if (inflightCount >= MAX_INFLIGHT_REQUESTS) return { success: false, error: 'INFLIGHT_LIMIT' };
-    if (config.skipIfRunning && this.hasActiveRun()) {
+    if (!config.skipIfRunning && this.hasReachedInflightLimit()) {
+      return { success: false, error: 'INFLIGHT_LIMIT' };
+    }
+    if (this.hasActiveRunToSkip(config)) {
       logger.info('Scheduled run skipped: previous run still in progress', {
         event: 'webhook_trigger_run_skipped',
         reason: 'RUN_IN_PROGRESS',
@@ -1258,7 +1252,27 @@ export class TriggerDO extends DurableObject<Env> {
     return { success: true, requestId };
   }
 
-  private hasActiveRun(): boolean {
+  private assertSkipIfRunningTarget(target: WebhookTriggerTarget, skipIfRunning?: boolean): void {
+    if (skipIfRunning && !supportsSkipIfRunning(target)) {
+      logger.warn(skipIfRunningUnsupported, {
+        event: 'webhook_trigger_skip_option_rejected',
+        target,
+      });
+      throw new Error(skipIfRunningUnsupported);
+    }
+  }
+
+  private hasReachedInflightLimit(): boolean {
+    const row = this.db
+      .select({ count: sql<number>`count(*)` })
+      .from(requestsTable)
+      .where(inArray(requestsTable.process_status, ['captured', 'inprogress']))
+      .get();
+    return (row?.count ?? 0) >= MAX_INFLIGHT_REQUESTS;
+  }
+
+  private hasActiveRunToSkip(config: TriggerConfig): boolean {
+    if (!config.skipIfRunning) return false;
     const staleBefore = Math.floor(Date.now() / 1000) - ACTIVE_RUN_STALE_AFTER_SECONDS;
     const activeRun = this.db
       .select({ id: requestsTable.id })

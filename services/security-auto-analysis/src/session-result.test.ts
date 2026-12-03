@@ -62,12 +62,36 @@ it('keeps a command-derived restart on the historical path without minting STS',
     fetchAnalysisResult(
       env,
       { ...target, claim: `manual-restart:${target.claim}` },
-      true,
+      false,
       readLegacy
     )
   ).resolves.toBe('Historical result');
   expect(mintTokens).not.toHaveBeenCalled();
   expect(fetchStub).not.toHaveBeenCalled();
+});
+
+it('refuses a command-derived restart marked for scoped reads without falling back', async () => {
+  const { env, readLegacy, fetchStub, mintTokens } = fixture(
+    Response.json({ text: 'Scoped result' })
+  );
+  await expect(
+    fetchAnalysisResult(
+      env,
+      { ...target, claim: `manual-restart:${target.claim}` },
+      true,
+      readLegacy
+    )
+  ).resolves.toEqual({ kind: 'refused' });
+  expect(readLegacy).not.toHaveBeenCalled();
+  expect(mintTokens).not.toHaveBeenCalled();
+  expect(fetchStub).not.toHaveBeenCalled();
+});
+
+it('keeps a scoped attempt on STS after disabling selection for new attempts', async () => {
+  const { env, readLegacy } = fixture(Response.json({ text: 'Scoped result' }));
+  env.SECURITY_ANALYSIS_RESULT_READ_AUTH = 'legacy';
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toBe('Scoped result');
+  expect(readLegacy).not.toHaveBeenCalled();
 });
 
 it('reads just the scoped result using the private proof at the registered receiver', async () => {

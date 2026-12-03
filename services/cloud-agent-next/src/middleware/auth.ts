@@ -399,17 +399,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
                         )
                       : environmentBuildRead !== undefined
                         ? await environmentBuildReaderGate.decide(
-                          token,
-                          env,
-                          environmentBuildRead,
-                          waitUntil
-                        )
-                      : await pendingInteractionsReaderGate.decide(
-                          token,
-                          env,
-                          'getPendingInteractions',
-                          waitUntil
-                        );
+                            token,
+                            env,
+                            environmentBuildRead,
+                            waitUntil
+                          )
+                        : await pendingInteractionsReaderGate.decide(
+                            token,
+                            env,
+                            'getPendingInteractions',
+                            waitUntil
+                          );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })

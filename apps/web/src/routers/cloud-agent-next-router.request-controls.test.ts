@@ -60,10 +60,9 @@ jest.mock('@/lib/cloud-agent-next/personal-session-read', () => ({
 
 let mockUseRealResolver = false;
 jest.mock('@/lib/cloud-agent/stacked-workspace-preparation', () => {
-  const actual =
-    jest.requireActual<typeof StackedWorkspaceModule>(
-      '@/lib/cloud-agent/stacked-workspace-preparation'
-    );
+  const actual = jest.requireActual<typeof StackedWorkspaceModule>(
+    '@/lib/cloud-agent/stacked-workspace-preparation'
+  );
   return {
     ...actual,
     resolveStackedWorkspaceSource: (

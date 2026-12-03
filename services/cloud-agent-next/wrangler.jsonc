@@ -93,6 +93,10 @@
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
+    // Opts the two personal environment-build reads into the scoped-browser admission. Absent
+    // keeps them on the legacy control token; the matching feed and the `legacy-and-uts` dual
+    // mode above must already be live. src/middleware/auth.ts.
+    "UTS_ENVIRONMENT_BUILD_READ_ACCEPT": "true",
     // Inbound service credentials (decision D59), each edge independent: the Code Review binding
     // caller, the Hono `/internal/*` routes and the tRPC guard with its balance bypasses.
     // `legacy-and-*` keeps every legacy caller admitted while the named credential is verified;

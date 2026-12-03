@@ -140,7 +140,6 @@ import {
   orgPendingInteractionsGrant,
   utsScopeEntry,
   type OrgPendingInteractionsGrant,
-  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 
 // NextAuth calls a user-provided `debug` logger regardless of the `debug` option,

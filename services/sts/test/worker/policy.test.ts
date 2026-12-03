@@ -118,6 +118,8 @@ const WEB_PRODUCTION_SECRETS = [
   'GITHUB_LITE_APP_PRIVATE_KEY',
   'GITHUB_LITE_APP_WEBHOOK_SECRET',
   'GITLAB_CLIENT_SECRET',
+  'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
+  'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
   'GOOGLE_CLIENT_SECRET',
   'GOOGLE_WEB_RISK_API_KEY',
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
@@ -204,6 +206,7 @@ const WEB_PRODUCTION_SCOPES = [
   'user-data-export:internal.dispatch',
   'user-data-export:internal.download',
   'session-ingest:session-access.invalidate',
+  'session-ingest:account-erasure.delete-leaf',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
   'security-auto-analysis:internal.call',
@@ -1582,6 +1585,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'user-data-export:internal.dispatch': ['web'],
     'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
+    'session-ingest:account-erasure.delete-leaf': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
     'security-auto-analysis:internal.call': ['web'],
@@ -1632,6 +1636,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:browser-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
+    'uts:delegation-renew': 'UTS Cloud Agent runtime renewal and revoke',
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
@@ -1731,13 +1736,17 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     expect(policyFor('staging', workload)).toBeNull();
   });
 
-  it('grants each activated Worker only its own C1 scopes', () => {
+  it('grants each activated Worker only its own C1 and Cloud Agent runtime scopes', () => {
     for (const workload of ACTIVATED) {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
       if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
-      expect(policyFor('production', workload)?.scopes).toEqual(own);
+      expect(policyFor('production', workload)?.scopes).toEqual(
+        workload === 'cloud-agent-next'
+          ? [...own, 'uts:token-exchange', 'uts:delegation-renew']
+          : own
+      );
     }
   });
 });
@@ -1809,7 +1818,9 @@ describe('the shipped kilo-mcp policy', () => {
         .forEnvironment(environment)
         .filter(policy => policy.scopes.includes('uts:token-exchange'));
       expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
-        environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'kilo-mcp'].sort() : []
+        environment === 'production'
+          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort()
+          : []
       );
       for (const policy of exchangeCallers) {
         expect(policy.identity).toEqual({ kind: 'worker-binding' });

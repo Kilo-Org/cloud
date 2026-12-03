@@ -5,6 +5,7 @@ const mockBrowserSetup = jest.fn();
 const mockBrowserAuthority = jest.fn();
 const mockBrowserCredential = jest.fn();
 const mockBrowserMint = jest.fn();
+const mockCurrentPepper = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get USER_DATA_EXPORT_WORKER_URL() {
@@ -31,10 +32,22 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockBrowserAuthority(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
+  readWebSessionPepper: (...args: unknown[]) => mockCurrentPepper(...args),
+}));
+
 import { SignJWT, generateKeyPair } from 'jose';
 import jwt from 'jsonwebtoken';
-import { __test__, requestUserDataExportDownload } from '@/lib/user-data-export-worker-client';
+import {
+  __test__,
+  dispatchUserDataExport,
+  requestUserDataExportDownload,
+} from '@/lib/user-data-export-worker-client';
 import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts';
+import {
+  EXPORT_DISPATCH_TARGET_AUDIENCE,
+  EXPORT_DISPATCH_TARGET_HEADER,
+} from '@kilocode/worker-utils/export-dispatch-target';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 const mockMint = jest.mocked(serviceSenderToken);
@@ -224,7 +237,154 @@ describe('personal export download from a UTS browser session', () => {
       handle: 'fixture-browser-handle',
     });
     mockBrowserMint.mockReset();
+    // The primary pepper the recheck reads, matching the cookie's binding.
+    mockCurrentPepper.mockReset().mockResolvedValue(input.browserSession.webSessionPepper);
     mockMint.mockResolvedValue({ kind: 'token', token: serviceProof });
+  });
+
+  describe('personal immediate dispatch', () => {
+    const dispatchScope = 'user-data-export:exports.dispatch';
+    const dispatchInput = { ...input, generation: 7 };
+
+    it('sends the exact generation with a scoped bearer and an independent service proof', async () => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      const token = await signedToken({ scope: dispatchScope });
+      mockBrowserMint.mockResolvedValue({ kind: 'ok', value: token });
+      const fetchImpl = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 202 }));
+
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toEqual({ kind: 'accepted' });
+      expect(mockBrowserMint).toHaveBeenCalledWith('fixture-browser-handle', {
+        scope: dispatchScope,
+      });
+      expect(mockMint).toHaveBeenCalledWith('development', {
+        audience: 'user-data-export',
+        scope: 'user-data-export:internal.dispatch',
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const targetHeader = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get(
+        EXPORT_DISPATCH_TARGET_HEADER
+      );
+      expect(jwt.decode(targetHeader ?? '')).toMatchObject({
+        aud: EXPORT_DISPATCH_TARGET_AUDIENCE,
+        kiloUserId: userId,
+        utsJti: jti,
+        exportId,
+        generation: 7,
+      });
+      expect(fetchImpl).toHaveBeenCalledWith(
+        new URL(`${UTS_WORKER_URL}/internal/exports/dispatch`),
+        expect.objectContaining({
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+            [EXPORT_DISPATCH_TARGET_HEADER]: expect.any(String),
+            [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${serviceProof}`,
+          },
+          body: JSON.stringify({ version: 1, operation: 'generate', exportId, generation: 7 }),
+        })
+      );
+    });
+
+    it('mints nothing when the account pepper rotated after the request authenticated', async () => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      mockCurrentPepper.mockResolvedValue('rotated-after-authentication');
+      const fetchImpl = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 202 }));
+
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toEqual({
+        kind: 'unavailable',
+        reason: 'not_configured',
+      });
+      expect(mockCurrentPepper).toHaveBeenCalledWith(userId);
+      expect(mockBrowserMint).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('mints nothing when the primary cannot be read', async () => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      mockCurrentPepper.mockRejectedValue(new Error('primary unavailable'));
+      const fetchImpl = jest.spyOn(globalThis, 'fetch');
+
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toMatchObject({
+        kind: 'unavailable',
+      });
+      expect(mockBrowserMint).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it.each(['off', 'fixed cookie', 'no session'] as const)(
+      'keeps the legacy bearer: %s',
+      async arm => {
+        if (arm === 'off') delete process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER;
+        else process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+        const browserSession =
+          arm === 'off'
+            ? dispatchInput.browserSession
+            : arm === 'fixed cookie'
+              ? { ...dispatchInput.browserSession, scopedUtsBrowserSession: undefined }
+              : undefined;
+        const fetchImpl = jest
+          .spyOn(globalThis, 'fetch')
+          .mockResolvedValue(new Response(null, { status: 202 }));
+        await expect(dispatchUserDataExport({ ...dispatchInput, browserSession })).resolves.toEqual(
+          { kind: 'accepted' }
+        );
+        expect(mockBrowserSetup).not.toHaveBeenCalled();
+        const bearer = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization');
+        expect(jwt.decode(bearer?.slice(7) ?? '')).toMatchObject({
+          kiloUserId: userId,
+          aud: 'user-data-export',
+        });
+      }
+    );
+
+    it.each([
+      ['origin', 0],
+      ['refused mint', 0],
+      ['download scope', 0],
+      ['another audience', 0],
+      ['another owner', 0],
+      ['receiver refusal', 1],
+    ] as const)('never falls back to the legacy bearer after %s', async (fault, requests) => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      if (fault === 'origin') mockWorkerUrl = LEGACY_WORKER_URL;
+      if (fault === 'refused mint') mockBrowserMint.mockResolvedValue({ kind: 'invalid_session' });
+      if (fault === 'download scope')
+        mockBrowserMint.mockResolvedValue({ kind: 'ok', value: await signedToken({ scope }) });
+      if (fault === 'another audience')
+        mockBrowserMint.mockResolvedValue({
+          kind: 'ok',
+          value: await signedToken({ scope: dispatchScope, aud: 'another-service' }),
+        });
+      if (fault === 'another owner')
+        mockBrowserMint.mockResolvedValue({
+          kind: 'ok',
+          value: await signedToken({ scope: dispatchScope, sub: 'other-user' }),
+        });
+      if (fault === 'receiver refusal')
+        mockBrowserMint.mockResolvedValue({
+          kind: 'ok',
+          value: await signedToken({ scope: dispatchScope }),
+        });
+      const fetchImpl = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 401 }));
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toMatchObject({
+        kind: 'unavailable',
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(requests);
+      expect(mockBrowserMint).toHaveBeenCalledTimes(fault === 'origin' ? 0 : 1);
+      if (requests === 1) {
+        const bearer =
+          new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('authorization')?.slice(7) ?? '';
+        expect(jwt.decode(bearer)).toMatchObject({ scope: dispatchScope, sub: userId });
+      }
+    });
   });
 
   afterEach(() => {

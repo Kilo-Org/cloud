@@ -86,6 +86,9 @@ const FUNCTION_ONLY_TABLES = [
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
   'code_attestations',
+  'runtime_delegations',
+  'runtime_delegation_pepper_generations',
+  'runtime_delegation_revoked_keys',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */
@@ -447,6 +450,10 @@ describe.each(['uts_app_a', 'uts_app_b'] as const)('app login %s', login => {
 
   it.each([
     [
+      'advance the runtime delegation pepper',
+      `SELECT uts.advance_runtime_delegation_pepper('development', 1)`,
+    ],
+    [
       'revoke a grant without its audit row',
       `SELECT uts.end_grant('first_party', gen_random_uuid(), 'sign_out')`,
     ],
@@ -701,6 +708,7 @@ describe('functions', () => {
       { routine: 'ack_app_account_events', grantee: 'uts_app' },
       { routine: 'advance_audit_watermark', grantee: 'uts_app' },
       { routine: 'apply_subject_operation', grantee: 'uts_app' },
+      { routine: 'begin_bound_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'begin_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'bridge_legacy_session', grantee: 'uts_app' },
       { routine: 'bulk_import_ready', grantee: 'uts_app' },
@@ -716,6 +724,7 @@ describe('functions', () => {
       { routine: 'create_bot_key', grantee: 'uts_app' },
       { routine: 'create_device_code', grantee: 'uts_app' },
       { routine: 'create_pat', grantee: 'uts_app' },
+      { routine: 'create_runtime_delegation', grantee: 'uts_app' },
       { routine: 'create_webauthn_challenge', grantee: 'uts_app' },
       { routine: 'decide_device_code', grantee: 'uts_app' },
       { routine: 'end_all_web_sessions', grantee: 'uts_app' },
@@ -737,6 +746,7 @@ describe('functions', () => {
       { routine: 'import_account', grantee: 'uts_app' },
       { routine: 'import_account_attested', grantee: 'uts_app' },
       { routine: 'import_account_guarded', grantee: 'uts_app' },
+      { routine: 'import_bound_guided_account', grantee: 'uts_app' },
       { routine: 'import_bulk_account', grantee: 'uts_app' },
       { routine: 'introspect_refresh_token', grantee: 'uts_app' },
       { routine: 'is_audit_event', grantee: 'uts_app' },
@@ -759,6 +769,7 @@ describe('functions', () => {
       { routine: 'maintain_notice_rows', grantee: 'uts_app' },
       { routine: 'maintain_oauth_rows', grantee: 'uts_app' },
       { routine: 'maintain_provider_sign_in_rows', grantee: 'uts_app' },
+      { routine: 'maintain_runtime_delegations', grantee: 'uts_app' },
       { routine: 'maintain_sign_in_rows', grantee: 'uts_app' },
       { routine: 'maintain_subject_operation_rows', grantee: 'uts_app' },
       { routine: 'maintain_third_party_client_rows', grantee: 'uts_app' },
@@ -781,10 +792,12 @@ describe('functions', () => {
       { routine: 'refresh_third_party', grantee: 'uts_app' },
       { routine: 'register_passkey', grantee: 'uts_app' },
       { routine: 'remove_org_member', grantee: 'uts_app' },
+      { routine: 'renew_runtime_delegation', grantee: 'uts_app' },
       { routine: 'resolve_authority_hold', grantee: 'uts_app' },
       { routine: 'revoke_bot_key', grantee: 'uts_app' },
       { routine: 'revoke_pat', grantee: 'uts_app' },
       { routine: 'revoke_refresh_token', grantee: 'uts_app' },
+      { routine: 'revoke_runtime_delegation', grantee: 'uts_app' },
       { routine: 'revoke_web_device', grantee: 'uts_app' },
       { routine: 'save_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'save_third_party_client', grantee: 'uts_app' },

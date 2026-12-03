@@ -1,4 +1,3 @@
-import { timingSafeEqual } from '@kilocode/encryption';
 import {
   STS_CODE_REVIEW_CANCEL,
   STS_CODE_REVIEW_DISPATCH,
@@ -16,49 +15,16 @@ import {
   type Verifier,
   type WaitUntil,
 } from '@kilocode/verify';
-import { backendAuthMiddleware, extractBearerToken } from '@kilocode/worker-utils';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { backendAuthMiddleware } from '@kilocode/worker-utils';
+import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import type { Context, MiddlewareHandler } from 'hono';
 import { matchedRoutes } from 'hono/route';
 
 /**
- * Which credentials the review routes accept (design 6.5, D59: web's shared `BACKEND_AUTH_TOKEN`
- * bearer moves to an STS service token with the `code-review` audience). The values are o11y's
- * `ADMIN_CREDENTIAL_ACCEPT` values, and the set is closed: any other value answers 500 on the review
- * routes, never a default. Unset or empty means `legacy-only`, exactly the check before this switch.
- * Rollback is a redeploy with the value set back to `legacy-only`, independent of web's own
- * `CODE_REVIEW_WORKER_SENDER_AUTH`.
+ * The credential of the review routes (design 6.5, D59: web's shared `BACKEND_AUTH_TOKEN` bearer
+ * moved to an STS service token with the `code-review` audience, which is now the routes' only
+ * credential). `/health` and unmatched paths keep the `BACKEND_AUTH_TOKEN` check.
  */
-export const BACKEND_CREDENTIAL_ACCEPT_MODES = [
-  'disabled',
-  'legacy-only',
-  'legacy-and-sts',
-  'sts-only',
-] as const;
-export type BackendCredentialAcceptMode = (typeof BACKEND_CREDENTIAL_ACCEPT_MODES)[number];
-
-type Acceptance = { legacy: boolean; sts: boolean };
-
-const ACCEPTANCE: Readonly<Record<BackendCredentialAcceptMode, Acceptance>> = {
-  disabled: { legacy: false, sts: false },
-  'legacy-only': { legacy: true, sts: false },
-  'legacy-and-sts': { legacy: true, sts: true },
-  'sts-only': { legacy: false, sts: true },
-};
-
-function isAcceptMode(mode: string): mode is BackendCredentialAcceptMode {
-  return Object.hasOwn(ACCEPTANCE, mode);
-}
-
-/** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function backendCredentialAcceptance(mode: string | undefined): Acceptance | null {
-  if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return isAcceptMode(mode) ? ACCEPTANCE[mode] : null;
-}
 
 /** The STS audience of this Worker; all four review scopes belong to it. */
 export const CODE_REVIEW_STS_AUDIENCE = STS_CODE_REVIEW_DISPATCH.audience;
@@ -124,11 +90,9 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
 /**
  * The deployment settings the review routes read, only from the Worker's own configuration:
- * `BACKEND_CREDENTIAL_ACCEPT` (default `legacy-only`) and `STS_ENVIRONMENT`, the one `env` claim
- * and issuer STS tokens must carry.
+ * `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry.
  */
 export type BackendCredentialEnv = {
-  BACKEND_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;
@@ -152,11 +116,10 @@ function stsRouteConfig(env: BackendCredentialEnv): StsRouteConfig | { error: st
 
 /**
  * `GET /.well-known/oauth-protected-resource` (RFC 9728): the document the STS challenge names,
- * only while the mode admits STS and its environment is configured; otherwise null, and the path
- * behaves as any unmatched path. Built from configuration and code only.
+ * from configuration and code only. Null when the STS environment is not configured, and the path
+ * behaves as any unmatched path.
  */
 export function protectedResourceMetadata(env: BackendCredentialEnv): Response | null {
-  if (backendCredentialAcceptance(env.BACKEND_CREDENTIAL_ACCEPT)?.sts !== true) return null;
   const config = stsRouteConfig(env);
   if ('error' in config) return null;
   return Response.json(
@@ -199,10 +162,10 @@ type MaybePromise<T> = T | Promise<T>;
 /**
  * The guard of every path. `getSecret` reads `BACKEND_AUTH_TOKEN`, undefined when unavailable.
  * Create it once at module scope: it holds one STS verifier per environment, built on the first
- * STS request, so its key set serves every later request of the isolate. In `legacy-only` it is
- * the original `backendAuthMiddleware` check and builds and fetches nothing.
+ * STS request, so its key set serves every later request of the isolate.
  *
- * `/health` and unmatched paths keep that original check in every mode: no scope names them.
+ * `/health` and unmatched paths keep the original `backendAuthMiddleware` check: no scope names
+ * them.
  */
 export function createBackendAuth<E extends { Bindings: BackendCredentialEnv }>(
   getSecret: (c: Context<E>) => MaybePromise<string | undefined>
@@ -230,19 +193,7 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv }>(
     return verifier;
   }
 
-  /**
-   * Whether `authorization` carries exactly the shared secret, compared as `backendAuthMiddleware`
-   * compares it. An unavailable or empty secret matches nothing, so the request goes to the STS
-   * check.
-   */
-  async function isSharedSecret(c: Context<E>, authorization: string | null): Promise<boolean> {
-    const secret = await getSecret(c);
-    if (!secret || secret.trim() === '') return false;
-    const bearer = extractBearerToken(authorization);
-    return bearer !== null && timingSafeEqual(bearer, secret);
-  }
-
-  /** The STS check alone: a refusal here is final and never reaches the shared secret. */
+  /** The STS check alone: a refusal here is final. */
   async function stsCheck(
     c: Context<E>,
     route: ReviewRouteName,
@@ -280,29 +231,11 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv }>(
   return async (c, next) => {
     const route = reviewRouteOf(c);
     if (route === null) return legacyOnly(c, next);
-    const acceptance = backendCredentialAcceptance(c.env.BACKEND_CREDENTIAL_ACCEPT);
-    if (acceptance === null) return misconfigured('accept_mode');
-    // The default: exactly the original check. No verifier, key set or new header read.
-    if (acceptance.legacy && !acceptance.sts) return legacyOnly(c, next);
-    if (!acceptance.legacy && !acceptance.sts) return c.json({ error: 'Unauthorized' }, 401);
-
-    // Both credentials arrive in `Authorization: Bearer`, so one request carries at most one. In
-    // `legacy-and-sts` the shared secret is compared exactly first; every other value, a malformed
-    // token included, goes to the STS check, whose refusal is final. `sts-only` never reads the
-    // secret.
-    const authorization = c.req.header('Authorization') ?? null;
-    if (acceptance.legacy && (await isSharedSecret(c, authorization))) {
-      observeInternalAuth(
-        RECEIVER,
-        COUNTER_ROUTE,
-        'legacy_shared_secret',
-        callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
-      );
-      return next();
-    }
     const config = stsRouteConfig(c.env);
     if ('error' in config) return misconfigured(config.error);
-    return (await stsCheck(c, route, authorization, config)) ?? (await next());
+    const refused = await stsCheck(c, route, c.req.header('Authorization') ?? null, config);
+    if (refused !== null) return refused;
+    return next();
   };
 }
 

@@ -213,6 +213,8 @@ test('runs the AI gateway app with the core services', () => {
     `AI_GATEWAY_WEB_PORT=${getService('nextjs').port}`,
     `STS_URL=${stsOrigin}`,
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
+    `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
+    'O11Y_API_METRICS_SENDER_AUTH=sts',
     'STS_LOCAL_WORKLOAD=ai-gateway',
     'pnpm',
     'run',
@@ -315,6 +317,9 @@ test('starts the AI gateway app before the web app that rewrites to it', () => {
     `AI_GATEWAY_URL=http://localhost:${gateway.port}`,
     `STS_URL=${stsOrigin}`,
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
+    `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
+    'O11Y_ALERTING_SENDER_AUTH=sts',
+    'O11Y_API_METRICS_SENDER_AUTH=sts',
     'SESSION_INGEST_READ_TOKEN_ISSUER=uts',
     'SESSION_INGEST_SHARE_TOKEN_ISSUER=uts',
     'KILO_CHAT_TOKEN_ISSUER=uts',
@@ -347,6 +352,13 @@ test('moves the web app and gateway cross-references with the port offset', () =
       'AI_GATEWAY_URL=http://localhost:7210',
     ]);
     assert.ok(getService('ai-gateway').command.includes('AI_GATEWAY_WEB_PORT=7200'));
+    const o11y = getService('cloudflare-o11y');
+    const origin = 'http://localhost:13029';
+    assert.equal(o11y.port, 13029);
+    assert.ok(o11y.command.includes(`STS_RESOURCE_ORIGIN:${origin}`));
+    for (const app of ['nextjs', 'ai-gateway']) {
+      assert.ok(getService(app).command.includes(`O11Y_SERVICE_URL=${origin}`));
+    }
   } finally {
     if (originalPort === undefined) delete process.env.PORT;
     else process.env.PORT = originalPort;

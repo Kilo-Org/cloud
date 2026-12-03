@@ -395,6 +395,11 @@ export const STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE = {
   scope: 'session-ingest:session-access.invalidate',
 } as const;
 
+export const STS_SESSION_INGEST_ACCOUNT_ERASURE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:account-erasure.delete-leaf',
+} as const;
+
 /** Web reads the active-session list; the user assertion is verified separately. */
 export const STS_SESSION_INGEST_ACTIVE_SESSIONS_READ = {
   audience: 'session-ingest',
@@ -859,6 +864,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:browser-sessions.end',
       'uts:api-credentials.revoke',
       'uts:token-exchange',
+      'uts:delegation-renew',
       'uts:bot-token.mint',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
@@ -926,6 +932,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'session-ingest': {
     scopes: [
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
       STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
       STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,

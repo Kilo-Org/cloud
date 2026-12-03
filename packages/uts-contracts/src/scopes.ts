@@ -1,4 +1,5 @@
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
+import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 
 /**
  * The UTS scope registry (design 5.3): every scope a UTS token, a PAT or an org bot key can carry.
@@ -176,6 +177,8 @@ export const AUTO_ROUTING_UTS_SCOPES = {
 
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
+/** The web app's custom-router REST reads (`/api/auto-routing/custom-routers`). */
+export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
 
 /**
  * The account-wide live instance roster of `kilo remote` (the web and native instance picker).
@@ -226,6 +229,7 @@ function firstPartyScope(
     requiresSession: boolean;
     lifetimeSeconds?: number;
     orgRoles?: 'any' | readonly UtsOrgRole[];
+    delegatesTo?: readonly string[];
     accountOnly?: boolean;
   }
 ): UtsScopeEntry {
@@ -246,7 +250,7 @@ function firstPartyScope(
     ...(options.accountOnly === true ? { accountOnly: true } : {}),
     delegable: false,
     issuance: 'grant',
-    delegatesTo: [],
+    delegatesTo: options.delegatesTo ?? [],
     consentText: null,
   };
 }
@@ -301,6 +305,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,
   }),
+  'kilo-api:permission-policy.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
   // The browser extension's model picker: the user's last-selected model and favorites.
   'kilo-api:model-preferences.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
@@ -320,8 +328,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
+    delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
   }),
-  'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
   'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
@@ -389,12 +398,20 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // The caller's own personal environment's build status and logs.
+  'cloud-agent-next:environment-build.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   // The sandbox allocation offers one tenant is shown before saving a choice. The grant names
   // that tenant: it is a preview read only, so it never reaches a build or a cost operation.
   'cloud-agent-next:allocation-offers.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
+  'cloud-agent-next:org-message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     orgRoles: 'any',
   }),
@@ -506,6 +523,22 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     issuance: 'token_exchange',
     delegatesTo: [],
     consentText: null,
+  },
+};
+
+/** Exchange issuance is actor-bound; direct grant issuance of the same scope is independent. */
+export const UTS_EXCHANGE_POLICY: Readonly<
+  Partial<Record<string, { subjectAudience: string; targetScope: string; renewable: boolean }>>
+> = {
+  [UTS_TOKEN_EXCHANGE_ACTOR]: {
+    subjectAudience: KILO_MCP_AUDIENCE,
+    targetScope: KILO_API_MCP_READ_SCOPE,
+    renewable: false,
+  },
+  [UTS_RUNTIME_DELEGATION_ACTOR]: {
+    subjectAudience: KILO_API_AUDIENCE,
+    targetScope: KILO_GATEWAY_INFERENCE_SCOPE,
+    renewable: true,
   },
 };
 

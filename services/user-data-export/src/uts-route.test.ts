@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { decodeJwt } from 'jose';
 import { testSts } from './sts-test-fixture';
 import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
 import {
@@ -156,9 +157,11 @@ describe('user-data-export authentication', () => {
       [DISPATCH, DISPATCH_SCOPE],
       [DOWNLOAD, DOWNLOAD_SCOPE],
     ] as const) {
-      await expect(authenticate(request(path, await mint({ scope })))).resolves.toEqual({
+      const token = await mint({ scope });
+      await expect(authenticate(request(path, token))).resolves.toEqual({
         status: 'authenticated',
         userId: 'uts-user',
+        ...(path === DISPATCH ? { utsDispatchJti: decodeJwt(token).jti } : {}),
       });
       expectRefused(
         await authenticate(request(path, await mint({ scope, client_id: CLI_CLIENT }))),
@@ -174,9 +177,11 @@ describe('user-data-export authentication', () => {
 
   it('admits a UTS token for the route scope and keeps the legacy assertion', async () => {
     const { mint, authenticate } = await setup('legacy-and-uts');
-    await expect(authenticate(request(DISPATCH, await mint()))).resolves.toEqual({
+    const token = await mint();
+    await expect(authenticate(request(DISPATCH, token))).resolves.toEqual({
       status: 'authenticated',
       userId: 'uts-user',
+      utsDispatchJti: decodeJwt(token).jti,
     });
     await expect(authenticate(request(DISPATCH, await legacyAssertion()))).resolves.toEqual({
       status: 'authenticated',

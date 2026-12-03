@@ -273,6 +273,7 @@ describe('STS scope registry', () => {
           'uts:browser-sessions.end',
           'uts:api-credentials.revoke',
           'uts:token-exchange',
+          'uts:delegation-renew',
           'uts:bot-token.mint',
           'uts:accounts.import',
           'uts:accounts.read',
@@ -329,6 +330,7 @@ describe('STS scope registry', () => {
       'session-ingest': {
         scopes: [
           'session-ingest:session-access.invalidate',
+          'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
           'session-ingest:security-analysis.result.read',

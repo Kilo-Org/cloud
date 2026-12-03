@@ -156,6 +156,19 @@ describe('the UTS scope registry', () => {
     );
   });
 
+  it.each(['kilo-cli', 'kilo-mobile', 'kilo-extension'])(
+    'keeps direct inference grant issuance for %s',
+    clientId => {
+      expect(
+        clientScopeRefusal(
+          [KILO_GATEWAY_INFERENCE_SCOPE],
+          { kind: 'first_party', clientId },
+          utsScopeEntry
+        )
+      ).toBeNull();
+    }
+  );
+
   it.each([
     ['kilo-api:model-preferences.read', ['kilo-extension']],
     ['kilo-api:model-preferences.write', ['kilo-extension']],
@@ -178,7 +191,8 @@ describe('the UTS scope registry', () => {
         requiresOrgClaim: false,
         delegable: false,
         issuance: 'grant',
-        delegatesTo: [],
+        delegatesTo:
+          scope === 'kilo-api:cloud-agent.sessions.write' ? [KILO_GATEWAY_INFERENCE_SCOPE] : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
@@ -313,6 +327,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:environment-build.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.write', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.preview', ['kilo-web'], true, 600, false],
@@ -341,7 +356,8 @@ describe('the UTS scope registry', () => {
         requiresOrgClaim: orgClaim,
         delegable: false,
         issuance: 'grant',
-        delegatesTo: [],
+        delegatesTo:
+          scope === 'kilo-api:cloud-agent.sessions.write' ? [KILO_GATEWAY_INFERENCE_SCOPE] : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
@@ -358,6 +374,7 @@ describe('the UTS scope registry', () => {
     ['kilo-chat:chat.use', ['kilo-web'], null],
     ['kilo-api:home-widget.use', ['kilo-mobile'], null],
     ['cloud-agent-next:allocation-offers.read', ['kilo-web'], 'any'],
+    ['cloud-agent-next:org-message-result.read', ['kilo-web'], 'any'],
   ] as const)(
     'lists %s for %j with a session for 10 minutes, org roles %j, no PAT and no delegation',
     (scope, clients, roles) => {
@@ -385,6 +402,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:organizations.read', false, false],
     ['kilo-api:auto-routing.read', false, false],
     ['kilo-api:organizations.write', true, true],
+    ['kilo-api:permission-policy.read', true, true],
     ['kilo-api:auto-routing.write', true, false],
     ['kilo-api:sessions.write', true, false],
     ['kilo-api:shell-security.analyze', true, false],
@@ -437,6 +455,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:notifications.read',
       'kilo-api:organizations.read',
       'kilo-api:organizations.write',
+      'kilo-api:permission-policy.read',
       'kilo-api:profile.read',
       'kilo-api:sessions.write',
       'kilo-api:shell-security.analyze',
@@ -465,7 +484,10 @@ describe('the UTS scope registry', () => {
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.delegatesTo.length > 0)
         .map(([scope, entry]) => [scope, entry.delegatesTo])
-    ).toEqual([[KILO_MCP_CATALOG_READ_SCOPE, [KILO_API_MCP_READ_SCOPE]]]);
+    ).toEqual([
+      ['kilo-api:cloud-agent.sessions.write', ['kilo-gateway:inference']],
+      [KILO_MCP_CATALOG_READ_SCOPE, [KILO_API_MCP_READ_SCOPE]],
+    ]);
     expect(credentialScopeCheck(KILO_MCP_CATALOG_READ_SCOPE, null)).toEqual({
       status: 'not_pat_eligible',
     });
@@ -609,6 +631,8 @@ describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
     'cloud-agent-next': [
       'cloud-agent-next:allocation-offers.read',
+      'cloud-agent-next:environment-build.read',
+      'cloud-agent-next:org-message-result.read',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:sessions.delete',
       'cloud-agent-next:sessions.preview',

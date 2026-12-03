@@ -3,6 +3,7 @@ import {
   THIRD_PARTY_CLIENTS,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
+  UTS_EXCHANGE_POLICY,
   UTS_ORG_ROLES,
   UtsEnvironmentSchema,
   UtsScopeSchema,
@@ -128,7 +129,14 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     }
     for (const target of entry.delegatesTo) {
       const targetEntry = Object.hasOwn(registry, target) ? registry[target] : undefined;
-      if (targetEntry?.issuance !== 'token_exchange') {
+      const runtimeTarget = Object.values(UTS_EXCHANGE_POLICY).some(
+        rule =>
+          rule?.renewable && rule.targetScope === target && rule.subjectAudience === entry.audience
+      );
+      if (
+        targetEntry === undefined ||
+        (targetEntry.issuance !== 'token_exchange' && !runtimeTarget)
+      ) {
         problem(`delegates to ${target}, which is not a registered exchange scope`);
       }
     }

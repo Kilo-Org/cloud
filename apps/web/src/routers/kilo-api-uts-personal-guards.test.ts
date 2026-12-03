@@ -198,7 +198,15 @@ describe('native UTS runtime reads at the procedure boundary', () => {
       createdOnPlatform: null,
       profileId: null,
       latestEventId: 7,
-      execution: {},
+      execution: {
+        id: 'exec_native_uts_01',
+        status: 'completed',
+        startedAt: 0,
+        lastHeartbeat: 0,
+        processId: 'proc_native_uts_01',
+        error: '',
+        health: 'healthy',
+      },
       timestamp: 0,
       version: 1,
     });

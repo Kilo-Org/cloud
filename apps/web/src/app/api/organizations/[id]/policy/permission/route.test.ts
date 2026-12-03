@@ -20,10 +20,7 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => {
 
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type * as OrganizationMembership from '@kilocode/worker-utils/organization-membership';
-import {
-  createKiloChatEventServiceTokenResponse,
-  createKiloChatTokenResponse,
-} from '@/lib/kilo-chat/token';
+import { createKiloChatTokenResponse, issueKiloChatEventServiceToken } from '@/lib/kilo-chat/token';
 import { GET as getProfile } from '@/app/api/profile/route';
 import { GET as getResourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import {
@@ -749,7 +746,12 @@ test('keeps a direct membership lock when the organization is omitted from the p
 });
 
 test('delegated Chat and Event credentials can still load plain profile but not the account-policy context', async () => {
-  for (const mint of [createKiloChatTokenResponse, createKiloChatEventServiceTokenResponse]) {
+  const legacyEventToken = async (user: User) => {
+    const issuance = await issueKiloChatEventServiceToken({ user, cookieHeader: null });
+    if (issuance.kind !== 'issued') throw new Error('Expected the legacy Event mint');
+    return issuance.response;
+  };
+  for (const mint of [createKiloChatTokenResponse, legacyEventToken]) {
     const { token } = await mint(member);
     const plain = await requestProfile({ token, includeContext: false });
     expect(plain.status).toBe(200);

@@ -301,7 +301,8 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
             isNull(cli_sessions_v2.organization_id)
           )
         )
-        .limit(1);
+        .limit(1)
+        .for('share');
       if (!parent) return { status: 'session_not_found' } as const;
     }
 

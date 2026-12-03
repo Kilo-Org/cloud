@@ -1,7 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
 
@@ -15,6 +13,7 @@ import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
 } from '../services/session-access';
+import { readPersonalRelayLineage } from '../services/personal-relay-sessions';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import { errorClass } from '../util/error-class';
@@ -804,22 +803,27 @@ export class UserConnectionDO extends DurableObject<Env> {
         if (attachment.grant?.personal) {
           const marker = {};
           this.latestPersonalHeartbeat.set(ws, marker);
-          const ids = msg.sessions.flatMap(session =>
-            session.parentSessionId ? [session.id, session.parentSessionId] : [session.id]
+          if (!(await this.authorizeCliSocket(ws, attachment))) return;
+          const personal = await this.readPersonalRelaySessions(
+            attachment,
+            msg.sessions.map(s => s.id)
           );
-          const personal = await this.readPersonalRelaySessions(attachment, ids);
           if (
             !personal ||
-            !(await this.authorizeCliSocket(ws, attachment)) ||
+            !this.isCurrentCliSocket(ws, attachment) ||
             this.latestPersonalHeartbeat.get(ws) !== marker
           )
             return;
-          msg.sessions = msg.sessions.filter(
+          const claims = msg.sessions.filter(
             session =>
-              personal.has(session.id) &&
-              personal.get(session.id) === (session.parentSessionId ?? null) &&
-              (!session.parentSessionId || personal.has(session.parentSessionId))
+              personal.get(session.id)?.parent === (session.parentSessionId ?? null) &&
+              !this.isSessionDeleted(session.id)
           );
+          const claimed = new Set(claims.map(session => session.id));
+          msg.sessions = claims.filter(session => {
+            const lineage = personal.get(session.id);
+            return lineage && claimed.has(lineage.root);
+          });
         } else if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) {
           return;
         }
@@ -835,11 +839,13 @@ export class UserConnectionDO extends DurableObject<Env> {
         break;
       case 'event': {
         const parent = msg.parentSessionId;
-        if (attachment.grant?.personal) {
-          const root = await this.resolvePersonalRoot(attachment, msg.sessionId);
-          if (!root || root !== (parent ?? msg.sessionId)) return;
-        }
         if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) return;
+        if (attachment.grant?.personal) {
+          const lineage = (await this.readPersonalRelaySessions(attachment, [msg.sessionId]))?.get(
+            msg.sessionId
+          );
+          if (lineage?.root !== (parent ?? msg.sessionId)) return;
+        }
         if (attachment.grant && !this.isCurrentCliSocket(ws, attachment, msg.sessionId, parent))
           return;
         this.handleCliEvent(msg.sessionId, parent, msg.event, msg.data);
@@ -1274,40 +1280,56 @@ export class UserConnectionDO extends DurableObject<Env> {
       ownsReservation = true;
 
       try {
-        const durable = await this.getDurablePendingCommand(id);
+        let durable = await this.getDurablePendingCommand(id);
         if (!durable || durable.state !== 'pending') {
           this.completedCorrelationIds.delete(id);
           ownsReservation = false;
           return;
         }
+        const key = `${PENDING_COMMAND_KEY_PREFIX}${id}`;
+        if (durable.expiresAt > Date.now()) {
+          if (
+            respondingAttachment?.role !== 'cli' ||
+            respondingAttachment.connectionId !== durable.targetConnectionId ||
+            respondingAttachment.grant?.sid !== durable.targetGrantSid ||
+            (respondingAttachment.grant !== undefined &&
+              !(await this.canRelayCliResponse(
+                respondingWs,
+                respondingAttachment,
+                durable.sessionId
+              )))
+          ) {
+            this.completedCorrelationIds.delete(id);
+            ownsReservation = false;
+            return;
+          }
+          if (respondingAttachment.grant) {
+            const latest = this.ctx.storage.kv.get<PendingCommandEntry>(key);
+            if (
+              latest?.state !== 'pending' ||
+              this.pendingCommands.has(id) ||
+              latest.targetConnectionId !== durable.targetConnectionId ||
+              latest.targetGrantSid !== durable.targetGrantSid ||
+              latest.expectedOwnerConnectionId !== durable.expectedOwnerConnectionId ||
+              latest.sessionId !== durable.sessionId ||
+              latest.command !== durable.command ||
+              latest.expiresAt !== durable.expiresAt
+            ) {
+              this.completedCorrelationIds.delete(id);
+              ownsReservation = false;
+              return;
+            }
+            durable = latest;
+          }
+        }
         rehydratedDurable = durable;
 
-        // Guard: a rehydrated entry that has already expired must not deliver
-        // or persist a late success outcome. Write the terminal expiry error
-        // durably and return without delivering.
         if (durable.expiresAt <= Date.now()) {
-          await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, {
+          await this.ctx.storage.put(key, {
             ...durable,
             state: 'done',
             error: COMMAND_EXPIRED_ERROR,
           });
-          // Reservation held through the terminal write; clear after success.
-          this.completedCorrelationIds.delete(id);
-          ownsReservation = false;
-          return;
-        }
-
-        if (
-          respondingAttachment?.role !== 'cli' ||
-          respondingAttachment.connectionId !== durable.targetConnectionId ||
-          respondingAttachment.grant?.sid !== durable.targetGrantSid ||
-          (respondingAttachment.grant !== undefined &&
-            !(await this.canRelayCliResponse(
-              respondingWs,
-              respondingAttachment,
-              durable.sessionId
-            )))
-        ) {
           this.completedCorrelationIds.delete(id);
           ownsReservation = false;
           return;
@@ -2744,49 +2766,20 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private async readPersonalRelaySessions(attachment: CliAttachment, ids: string[]) {
     if (!attachment.kiloUserId) return undefined;
-    if (ids.length === 0) return new Map<string, string | null>();
     try {
-      const rows = await getWorkerDb(this.env.HYPERDRIVE.connectionString)
-        .select({ id: cli_sessions_v2.session_id, parent: cli_sessions_v2.parent_session_id })
-        .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.kilo_user_id, attachment.kiloUserId),
-            isNull(cli_sessions_v2.organization_id),
-            inArray(cli_sessions_v2.session_id, ids)
-          )
-        );
-      return new Map(rows.map(row => [row.id, row.parent]));
-    } catch (error) {
-      console.warn('Relay session ownership lookup failed', { errorClass: errorClass(error) });
-      return undefined;
-    }
-  }
-
-  private async resolvePersonalRoot(
-    attachment: CliAttachment,
-    sessionId: string
-  ): Promise<string | undefined> {
-    if (!attachment.kiloUserId) return undefined;
-    try {
-      const result = await getWorkerDb(this.env.HYPERDRIVE.connectionString).execute<{
-        id: string;
-      }>(sql`
-        WITH RECURSIVE lineage AS (
-          SELECT session_id, parent_session_id FROM cli_sessions_v2
-          WHERE session_id = ${sessionId} AND kilo_user_id = ${attachment.kiloUserId} AND organization_id IS NULL
-          UNION
-          SELECT parent.session_id, parent.parent_session_id FROM cli_sessions_v2 AS parent
-          JOIN lineage ON parent.session_id = lineage.parent_session_id
-          WHERE parent.kilo_user_id = ${attachment.kiloUserId} AND parent.organization_id IS NULL
-        )
-        SELECT session_id AS id FROM lineage WHERE parent_session_id IS NULL
-      `);
-      return result.rows[0]?.id;
+      return await readPersonalRelayLineage(
+        getWorkerDb(this.env.HYPERDRIVE.connectionString),
+        attachment.kiloUserId,
+        ids
+      );
     } catch (error) {
       console.warn('Relay lineage lookup failed', { errorClass: errorClass(error) });
       return undefined;
     }
+  }
+
+  private ownsRelaySession(connectionId: string, sessionId: string): boolean {
+    return this.sessionOwners.get(sessionId) === connectionId && !this.isSessionDeleted(sessionId);
   }
 
   private isCurrentCliSocket(
@@ -2797,14 +2790,12 @@ export class UserConnectionDO extends DurableObject<Env> {
   ): boolean {
     if (this.findCliByConnectionId(attachment.connectionId) !== ws) return false;
     if (!attachment.grant?.personal) return true;
-    for (const id of [sessionId, root]) {
-      if (
-        id &&
-        (this.sessionOwners.get(id) !== attachment.connectionId || this.isSessionDeleted(id))
-      )
-        return false;
-    }
-    return true;
+    return (
+      (sessionId === undefined || this.ownsRelaySession(attachment.connectionId, sessionId)) &&
+      (root === undefined ||
+        root === sessionId ||
+        this.ownsRelaySession(attachment.connectionId, root))
+    );
   }
 
   private commandGrantBinding(ws: WebSocket) {
@@ -2817,16 +2808,13 @@ export class UserConnectionDO extends DurableObject<Env> {
     attachment: CliAttachment,
     sessionId: string | undefined
   ) {
-    if (
-      attachment.grant?.personal &&
-      sessionId !== undefined &&
-      !(await this.readPersonalRelaySessions(attachment, [sessionId]))?.has(sessionId)
-    )
-      return false;
-    return (
-      (await this.authorizeCliSocket(ws, attachment)) &&
-      this.isCurrentCliSocket(ws, attachment, sessionId)
-    );
+    if (!(await this.authorizeCliSocket(ws, attachment))) return false;
+    const lineage =
+      attachment.grant?.personal && sessionId !== undefined
+        ? (await this.readPersonalRelaySessions(attachment, [sessionId]))?.get(sessionId)
+        : undefined;
+    if (attachment.grant?.personal && sessionId !== undefined && !lineage) return false;
+    return this.isCurrentCliSocket(ws, attachment, sessionId, lineage?.root);
   }
 
   private async deliverToAuthorizedCli(
@@ -2841,16 +2829,15 @@ export class UserConnectionDO extends DurableObject<Env> {
         : msg.type === 'heartbeat_ack'
           ? undefined
           : msg.sessionId;
-    if (attachment.grant?.personal) {
-      if (msg.type === 'system' && sessionId === undefined) return false;
-      if (
-        sessionId !== undefined &&
-        !(await this.readPersonalRelaySessions(attachment, [sessionId]))?.has(sessionId)
-      )
-        return false;
-    }
+    if (attachment.grant?.personal && msg.type === 'system' && sessionId === undefined)
+      return false;
     if (!(await this.authorizeCliSocket(ws, attachment))) return false;
-    if (!this.isCurrentCliSocket(ws, attachment, sessionId)) return false;
+    const lineage =
+      attachment.grant?.personal && sessionId !== undefined
+        ? (await this.readPersonalRelaySessions(attachment, [sessionId]))?.get(sessionId)
+        : undefined;
+    if (attachment.grant?.personal && sessionId !== undefined && !lineage) return false;
+    if (!this.isCurrentCliSocket(ws, attachment, sessionId, lineage?.root)) return false;
     if (msg.type === 'command') {
       if (
         pending?.targetCliWs !== ws ||

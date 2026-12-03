@@ -280,24 +280,10 @@ describe('UTS CLI relay authorization', () => {
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: fixture.feed,
     });
+    const db = drizzle(async () => ({ rows: [] }));
     vi.mocked(getWorkerDb).mockReturnValue(
-      drizzle(async (sql, params) => {
-        if (!sql.includes('"parent_session_id"')) return { rows: [] };
-        const rows = [
-          { id: 'personal', user: 'fixture-user', org: null },
-          { id: 'organization', user: 'fixture-user', org: 'fixture-org' },
-          { id: 'foreign', user: 'another-user', org: null },
-        ];
-        return {
-          rows: rows
-            .filter(
-              row =>
-                params.includes(row.id) &&
-                (!sql.includes('"kilo_user_id" =') || row.user === params[0]) &&
-                (!sql.includes('"organization_id" is null') || row.org === null)
-            )
-            .map(row => [row.id, null]),
-        };
+      Object.assign(db, {
+        execute: async () => ({ rows: [{ id: 'personal', parent: null, root: 'personal' }] }),
       }) as never
     );
     addCliSocket(mockCtx, 'legacy', [makeSession('organization')]);
@@ -370,12 +356,19 @@ describe('UTS CLI relay authorization', () => {
 
   it('routes a grandchild to its verified root and drops sends after an owner transfer', async () => {
     const { doInstance, mockCtx, ctx } = setup(databaseEnv());
-    const db = drizzle(async (_query, params) => ({
-      rows: params.includes('root') ? [['root', null]] : [],
-    }));
+    const db = drizzle(async () => ({ rows: [] }));
+    let personal = true;
     vi.mocked(getWorkerDb).mockReturnValue(
       Object.assign(db, {
-        execute: async () => ({ rows: [{ id: 'root' }] }),
+        execute: async () => ({
+          rows: personal
+            ? [
+                { id: 'root', parent: null, root: 'root' },
+                { id: 'child', parent: 'root', root: 'root' },
+                { id: 'grandchild', parent: 'child', root: 'root' },
+              ]
+            : [],
+        }),
       }) as never
     );
     const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
@@ -429,9 +422,108 @@ describe('UTS CLI relay authorization', () => {
       expect(allSent(web).some(message => message.type === 'event')).toBe(false);
       expect(allSent(cli).some(message => message.event === 'session.renamed')).toBe(false);
       expect(ctx.storage.store.get('rename:root')).toMatchObject({ title: 'Updated' });
+
+      sendHeartbeat(doInstance, replacement, []);
+      const confirmationId = crypto.randomUUID();
+      const heartbeat = JSON.stringify({
+        type: 'heartbeat',
+        confirmationId,
+        sessions: [
+          makeSession('root'),
+          makeSession('child', 'idle', 'Child', 'root'),
+          makeSession('grandchild', 'idle', 'Grandchild', 'child'),
+        ],
+      });
+      await doInstance.webSocketMessage(cli as never, heartbeat);
+      expect(allSent(cli)).toContainEqual({
+        type: 'heartbeat_ack',
+        confirmationId,
+        confirmedSessionIds: ['root', 'child', 'grandchild'],
+      });
+      cli.send.mockClear();
+
+      const checking = Promise.withResolvers<void>();
+      const check = Promise.withResolvers<{ ok: true }>();
+      verify.mockImplementation(() => {
+        checking.resolve();
+        return check.promise;
+      });
+      const finalEvent = doInstance.webSocketMessage(cli as never, event);
+      const finalRename = doInstance.notifySessionRenamed('root', 'Moved');
+      const finalClaim = doInstance.webSocketMessage(cli as never, heartbeat);
+      await checking.promise;
+      personal = false;
+      check.resolve({ ok: true });
+      await expect(finalRename).resolves.toEqual({ delivered: false });
+      await Promise.all([finalEvent, finalClaim]);
+      expect(allSent(web).some(message => message.type === 'event')).toBe(false);
+      expect(allSent(cli)).toContainEqual({
+        type: 'heartbeat_ack',
+        confirmationId,
+        confirmedSessionIds: [],
+      });
+      expect(allSent(cli)).not.toContainEqual({
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId: 'root', title: 'Moved' },
+      });
     } finally {
       verify.mockRestore();
       vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('does not persist a rehydrated reply that expires while verifying its grant', async () => {
+    const { doInstance, mockCtx, ctx } = setup();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const entered = Promise.withResolvers<void>();
+    const authorized = Promise.withResolvers<{ ok: true }>();
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockImplementation(() => {
+      entered.resolve();
+      return authorized.promise;
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'restored-cli',
+      kiloUserId: 'fixture-user',
+      sessions: [],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(now / 1000),
+        expiresAt: now + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const viewer = addWebSocket(mockCtx, 'viewer');
+    const key = 'pendingCommand/fixture';
+    await ctx.storage.put(key, {
+      originalId: 'viewer-request',
+      command: 'list_directories',
+      targetConnectionId: 'restored-cli',
+      targetGrantSid: FIXTURE_SESSION,
+      expiresAt: now + 500,
+      webConnectionId: 'viewer',
+      state: 'pending',
+    });
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({ type: 'response', id: 'fixture', result: { directories: [] } })
+      );
+      await entered.promise;
+      clock.mockReturnValue(now + 500);
+      authorized.resolve({ ok: true });
+      await Promise.all(ctx.waitUntil.mock.calls.map(([task]) => task));
+      expect(await ctx.storage.get(key)).toMatchObject({ state: 'done', error: expect.anything() });
+      expect(await ctx.storage.get(key)).not.toHaveProperty('result');
+      expect(allSent(viewer).filter(message => message.type === 'response')).toEqual([]);
+    } finally {
+      authorized.resolve({ ok: true });
+      clock.mockRestore();
+      verify.mockRestore();
     }
   });
 });

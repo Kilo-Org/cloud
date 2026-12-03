@@ -1964,6 +1964,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 | `migrations/` | Ordered SQL migrations, `NNNN_name.sql` |
 | `scripts/migrator.ts` | Applies the migrations and records each file's SHA-256 |
 | `scripts/migrate.sh` | Production migration launcher |
+| `scripts/ci-migrate.sh`, `production-migration-target.json`, `supabase-root-2021-ca.pem` | The production launcher run of the `UTS production migrations` workflow and its pinned target |
 | `scripts/connection.ts` | Connection rules for the admin login: plaintext to loopback only, otherwise verified TLS |
 | `scripts/platform-access.ts`, `scripts/check-platform-access.ts` | Deploy-time check of the platform roles |
 | `scripts/local-db.sh` | Local Postgres 17 container for development and tests |
@@ -2525,3 +2526,30 @@ resulting ledger before printing applied names. Run `--status` again to record t
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
+
+#### Production migrations from CI
+
+The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`) is
+the operator machine for production. It runs only by manual dispatch on `main`; no deploy or
+push workflow runs it.
+
+- `mode: status` prints each migration on `main` as `applied <name>` or `pending <name>`, read-only.
+- `mode: apply` with `expect_top: <NNNN_name>` applies exactly that migration, which must be a file
+  in `migrations/` on `main` and the next pending one; any other value is refused before anything
+  is written. The run removes the later migrations from its checkout, so the launcher sees a
+  release that ends at the approved migration, then prints the ledger again. Apply one migration
+  per dispatch, in order.
+
+The `migrate` job runs in the GitHub environment `uts-production-migrations`. Its required
+reviewers approve each run, in place of the secret admin's approval of a manual break-glass read.
+The job installs the committed target (`production-migration-target.json`, pinning the project
+reference and the SHA-256 of `supabase-root-2021-ca.pem`) as the runner's operator policy and
+copies the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.
+`scripts/ci-migrate.sh` builds the direct-host URL from the target and the password and runs
+`scripts/migrate.sh`; it never prints either.
+
+The password comes from STS (workload `ci-uts-migrate`, `services/sts/policy/ci-uts-migrate.yaml`)
+as `UTS_MIGRATION_DB_PASSWORD`, a CI copy of the admin login's password kept only in the
+production secret manager folder `/ci/ci-uts-migrate`. Update that copy whenever the admin login's
+password changes. The runner must reach the direct host on port 5432: the job checks this before
+it reads the password.

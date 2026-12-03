@@ -20,7 +20,9 @@ const UTS = 'http://localhost:8800';
 const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
 const READ_SCOPE = 'kilo-api:cloud-agent.sessions.read';
 const PROFILE_SCOPE = 'kilo-api:profile.read';
-const db = new pg.Client({ connectionString: 'postgres://postgres:postgres@localhost:5432/postgres' });
+const db = new pg.Client({
+  connectionString: 'postgres://postgres:postgres@localhost:5432/postgres',
+});
 await db.connect();
 
 const results: Array<[string, boolean]> = [];
@@ -324,10 +326,18 @@ expect('replayed ticket refused', await upgrade(live, t1.ticket), 401);
 
 // ---- refusals across the wire ----
 const otherOrg = await streamTicket(grant, live, randomUUID());
-expect('organization the account is not a member of', [otherOrg.status, otherOrg.error], [403, 'access_denied']);
+expect(
+  'organization the account is not a member of',
+  [otherOrg.status, otherOrg.error],
+  [403, 'access_denied']
+);
 const narrow = await mobileGrant([PROFILE_SCOPE]);
 const unscoped = await streamTicket(narrow, live);
-expect('grant without the session read scope', [unscoped.status, unscoped.error], [400, 'invalid_target']);
+expect(
+  'grant without the session read scope',
+  [unscoped.status, unscoped.error],
+  [400, 'invalid_target']
+);
 const bearer = await form('/token', grant.key, {
   grant_type: 'refresh_token',
   client_id: 'kilo-mobile',
@@ -335,7 +345,11 @@ const bearer = await form('/token', grant.key, {
   scope: 'cloud-agent-next:stream',
   resource: 'urn:kilo:service:cloud-agent-next',
 });
-expect('no bearer token for the ticket scope', [bearer.status, bearer.json.error], [400, 'invalid_scope']);
+expect(
+  'no bearer token for the ticket scope',
+  [bearer.status, bearer.json.error],
+  [400, 'invalid_scope']
+);
 const terminal = await form('/tickets', grant.key, {
   client_id: 'kilo-mobile',
   refresh_token: grant.refreshToken,
@@ -343,7 +357,11 @@ const terminal = await form('/tickets', grant.key, {
   resource: 'urn:kilo:service:cloud-agent-terminal',
   resource_id: `terminal:${live}:pty_1`,
 });
-expect('no terminal ticket from the grant', [terminal.status, terminal.json.error], [400, 'invalid_target']);
+expect(
+  'no terminal ticket from the grant',
+  [terminal.status, terminal.json.error],
+  [400, 'invalid_target']
+);
 const foreignKey = await form('/tickets', deviceKey(), {
   client_id: 'kilo-mobile',
   refresh_token: grant.refreshToken,

@@ -18,6 +18,9 @@ export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
 export const THIRD_PARTY_CLIENTS = 'third_party';
 
+/** The scoped browser permission to delete the caller's own personal session tree. */
+export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-personal';
+
 /** The roles of an organization membership (`uts.org_role`). */
 export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
 export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
@@ -367,7 +370,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.write': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
-  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
     accountOnly: true,
   }),
@@ -378,7 +381,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     accountOnly: true,
   }),
-  'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {
+  // Sharing the caller's own personal session: the web app and the CLI. Session Ingest treats a UTS
+  // bearer on the share routes as personal-only.
+  'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
+    requiresSession: true,
+  }),
+  [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
@@ -409,6 +417,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // One stored send result (delivery, failure or queued state) of a personal session. It reads
   // DO-local history only and never starts or reconciles a sandbox.
   'cloud-agent-next:message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // The Worker's preview host template for one personal session or worktree. It grants no preview
+  // entry: opening one still needs the ticket. The organization-bound read keeps the legacy token.
+  'cloud-agent-next:preview-options.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   // The sandbox allocation offers one tenant is shown before saving a choice. The grant names
@@ -544,9 +557,6 @@ export function utsScopeEntry(scope: string): UtsScopeEntry | null {
  * by `wrangler.dev.jsonc`'s entry and by a Worker running with `WORKER_ENV=development`.
  */
 export const DEVELOPMENT_SCOPE_CLIENT_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
-  // The seed's shared-transcript fixture mints the share capability as the CLI after the local
-  // handoff signs in its synthetic account. Deployed sharing stays web-BFF-only.
-  'session-ingest:sessions.share': ['kilo-cli'],
   'session-sync:grants.exchange': [BFF],
 };
 

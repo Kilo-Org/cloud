@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { trpcServer } from '@hono/trpc-server';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -47,6 +49,8 @@ vi.mock('../logger.js', () => {
 });
 
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
+const { appRouter } = await import('../router.js');
+const { requestContext } = await import('../request-context.js');
 
 // One fixture for the whole file: the module-scope gates cache the verifier for an environment,
 // and a second fixture would sign with keys that verifier never learned.
@@ -460,6 +464,33 @@ describe('UTS session-reader admission', () => {
     });
   });
 
+  it('opts in only an exact preview-options GET with its own personal scope', async () => {
+    const path = '/trpc/getPreviewOptions';
+    const overrides = { UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true' };
+    const token = await mint({ scope: 'cloud-agent-next:preview-options.read' });
+    expect((await request(token, { path })).response.status).toBe(401);
+    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
+      401
+    );
+    vi.mocked(validateKiloToken).mockClear();
+    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    const orgToken = await mint({
+      scope: 'cloud-agent-next:preview-options.read',
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(token)).response.status).toBe(403);
+    const { response, secret } = await request(token, { path, overrides });
+    expect(await response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
   it('adds only the opted-in preparation GET using the same live personal reader policy', async () => {
     const path = '/trpc/getPreparationAttempts';
     const token = await mint();
@@ -527,6 +558,14 @@ describe('UTS session-reader admission', () => {
     const { body } = await metadata({ UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' });
     expect(body.scopes_supported.sort()).toEqual([
       'cloud-agent-next:message-result.read',
+      'cloud-agent-next:sessions.read',
+    ]);
+  });
+
+  it('adds the preview-options scope only when that dispatch is on', async () => {
+    const { body } = await metadata({ UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true' });
+    expect(body.scopes_supported.sort()).toEqual([
+      'cloud-agent-next:preview-options.read',
       'cloud-agent-next:sessions.read',
     ]);
   });
@@ -1050,5 +1089,123 @@ describe('UTS kilo-api forwarded-grant admission', () => {
   it('refuses a blocked account after the gate', async () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
     expect((await request(await mint())).status).toBe(401);
+  });
+});
+
+/**
+ * The real Worker HTTP route: the exact `authMiddleware` then the exact tRPC router. The scoped
+ * context carries no legacy `authToken`, so a handler that required one would fail here.
+ */
+describe('scoped preview options over the real Worker HTTP route', () => {
+  const fixture = utsFixture;
+  const sessionId = 'workspace_55555555-5555-4555-8555-555555555555';
+  const organization = '11111111-1111-4111-8111-111111111111';
+
+  const mintScoped = async () =>
+    (await fixture).mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:preview-options.read',
+      sub: 'current-app-user',
+      client_id: 'kilo-web',
+    });
+
+  function previewRequest(token: string, input: unknown, method = 'GET') {
+    const body = JSON.stringify(input);
+    const url = new URL('https://worker.test/trpc/getPreviewOptions');
+    if (method === 'GET') url.searchParams.set('input', body);
+    return new Request(url, {
+      method,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      ...(method === 'GET' ? {} : { body }),
+    });
+  }
+
+  async function app() {
+    const server = new Hono<HonoContext>();
+    server.use('/trpc/*', authMiddleware);
+    server.use(
+      '/trpc/*',
+      trpcServer({
+        router: appRouter,
+        endpoint: '/trpc',
+        createContext: (_opts: unknown, c: Context<HonoContext>) => ({
+          env: c.env,
+          executionCtx: requestContext(c),
+          codeReviewBindingAction: c.get('codeReviewBindingAction'),
+          userId: c.get('userId'),
+          authToken: c.get('authToken'),
+          cloudAgentAuthority: c.get('cloudAgentAuthority'),
+          utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
+          utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
+          utsWriteBearer: c.get('utsWriteBearer'),
+          utsAdmittedModelId: c.get('utsAdmittedModelId'),
+          utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
+          utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
+          utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
+          botId: c.get('botId'),
+          validatedSessionAccess: c.get('validatedSessionAccess'),
+          request: c.req.raw,
+        }),
+      })
+    );
+    return server;
+  }
+
+  async function env(overrides: Partial<Env> = {}) {
+    return {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true',
+      PREVIEW_HOST_SUFFIX: 'preview.test',
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      ...overrides,
+    } as unknown as Env;
+  }
+
+  beforeEach(() => {
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  it('answers a personal preview target for a scoped-only context', async () => {
+    const res = await (
+      await app()
+    ).fetch(previewRequest(await mintScoped(), { cloudAgentSessionId: sessionId }), await env());
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      result: { data: { enabled: boolean; hostTemplate?: string } };
+    };
+    expect(body.result.data.enabled).toBe(true);
+    expect(body.result.data.hostTemplate).toMatch(
+      /^p\{port\}-55555555555545558555555555555555\.preview\.test$/
+    );
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization input with the same scoped credential', async () => {
+    const res = await (
+      await app()
+    ).fetch(
+      previewRequest(await mintScoped(), {
+        cloudAgentSessionId: sessionId,
+        organizationId: organization,
+      }),
+      await env()
+    );
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: { data: { code: string } } };
+    expect(body.error.data.code).toBe('FORBIDDEN');
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses the scoped bearer before the handler when the Worker flag is off', async () => {
+    const res = await (
+      await app()
+    ).fetch(
+      previewRequest(await mintScoped(), { cloudAgentSessionId: sessionId }),
+      await env({ UTS_PREVIEW_OPTIONS_READ_ACCEPT: undefined })
+    );
+    expect(res.status).toBe(401);
   });
 });

@@ -17,10 +17,15 @@ import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-ac
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
 import {
   readPersonalUtsSession,
+  readPersonalUtsStackedWorkspaceSource,
   usesPersonalUtsRuntimeRead,
+  usesPersonalUtsStackedWorkspaceRead,
 } from '@/lib/cloud-agent-next/personal-session-read';
 import { readScopedPendingInteractions } from '@/lib/cloud-agent-next/pending-interactions';
-import { queryScopedMessageResult } from '@/lib/cloud-agent-next/scoped-browser-read';
+import {
+  queryScopedMessageResult,
+  queryScopedPreviewOptions,
+} from '@/lib/cloud-agent-next/scoped-browser-read';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { resolveGitHubPrepareParams } from '@/lib/cloud-agent-next/github-prepare-params';
 import {
@@ -150,6 +155,13 @@ function messageResultUnavailable(): TRPCError {
   return new TRPCError({
     code: 'SERVICE_UNAVAILABLE',
     message: 'Message result is temporarily unavailable. Try again.',
+  });
+}
+
+function previewOptionsUnavailable(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Preview options are unavailable. Try again.',
   });
 }
 
@@ -621,8 +633,12 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(baseGetStackedWorkspaceSourceNextSchema)
     .output(baseStackedWorkspaceSourceNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
+      const client =
+        usesPersonalUtsStackedWorkspaceRead(ctx) && ctx.cloudAgentAuthority === undefined
+          ? { getSession: (id: string) => readPersonalUtsStackedWorkspaceSource(ctx, id) }
+          : createCloudAgentNextClient(
+              await createCloudAgentControlToken(ctx.user, ctx.headersList)
+            );
       const parent = await resolveStackedWorkspaceSource({
         db,
         client,
@@ -764,11 +780,50 @@ export const cloudAgentNextRouter = createTRPCRouter({
   getPreviewOptions: baseProcedure
     .input(basePreviewOptionsNextSchema)
     .output(basePreviewOptionsNextOutputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
       const target = previewTargetFromInput(input);
       if (target === null) return { enabled: false };
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const options = await createCloudAgentNextClient(authToken)
+      if (
+        process.env.CLOUD_AGENT_PREVIEW_OPTIONS_TOKEN_ISSUER === 'uts' &&
+        input.organizationId === undefined &&
+        ctx.scopedUtsBrowserSession === true &&
+        ctx.cloudAgentAuthority === undefined
+      ) {
+        try {
+          const options = await queryScopedPreviewOptions(
+            ctx,
+            target,
+            previewOptionsUnavailable,
+            signal
+          );
+          if (!options.enabled) return { enabled: false };
+          return { enabled: true, urlTemplate: buildPreviewUrlTemplate(options.hostTemplate) };
+        } catch (error) {
+          // The browser session is stale or the session is not this user's: that refusal is
+          // terminal for the target, and hiding preview is the same answer the legacy path gives.
+          // A transient UTS or Worker failure must surface so the query retries after recovery,
+          // and a scoped refusal never retries with the legacy control token.
+          if (
+            error instanceof TRPCError &&
+            (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')
+          ) {
+            return { enabled: false };
+          }
+          console.warn('[cloud-agent-next.getPreviewOptions] Scoped read failed:', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          throw error instanceof TRPCError
+            ? error
+            : new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message: 'Preview options are temporarily unavailable. Try again.',
+                cause: error,
+              });
+        }
+      }
+      const options = await createCloudAgentNextClient(
+        await createCloudAgentControlToken(ctx.user, ctx.headersList)
+      )
         .getPreviewOptions({
           ...target,
           organizationId: input.organizationId,

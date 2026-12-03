@@ -1,5 +1,7 @@
 import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
-import type { UtsConfig } from '../env';
+import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
+import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
+import type { Env, UtsConfig } from '../env';
 import type { FeedPublish } from '../revocation/publish';
 import type { MintClient, ScopeRegistry } from '../scopes/policy';
 import type { SignerAccess } from '../token/mint';
@@ -12,6 +14,24 @@ export const WEB_MINT_CLIENT: MintClient = {
   kind: 'confidential_web',
   clientId: KILO_WEB_CLIENT_ID,
 };
+
+export function workspaceAdmissionScopes(
+  registry: ScopeRegistry,
+  env: Pick<Env, 'UTS_WORKTREE_RUNTIME_GRANTS' | 'UTS_WORKSPACE_SIDEBAR_GRANTS'>
+): ScopeRegistry {
+  const worktree = env.UTS_WORKTREE_RUNTIME_GRANTS === 'on';
+  const sidebar = env.UTS_WORKSPACE_SIDEBAR_GRANTS === 'on';
+  if (worktree && sidebar) return registry;
+  return scope => {
+    if (
+      (!worktree && scope === WORKTREE_CHAT_SCOPE) ||
+      (!sidebar && scope === WORKSPACE_PARENT_SCOPE)
+    ) {
+      return null;
+    }
+    return registry(scope);
+  };
+}
 
 /**
  * The WorkOS ids a legacy bridge subject token names, which the web app verified server-side.
@@ -49,7 +69,6 @@ export type WebClientDeps = {
   sessions: WebSessionAccess;
   sign: SignerAccess;
   scopes: ScopeRegistry;
-  workspaceAdmission?: { worktree: boolean; sidebar: boolean };
   publish: FeedPublish;
   bridge: LegacyBridge;
   /** Per-isolate call windows of each session handle (src/bff/limits.ts). */

@@ -19,8 +19,6 @@ import {
   resourceOriginOf,
   ticketMappingOfScope,
 } from '@kilocode/uts-contracts';
-import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
-import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
@@ -130,8 +128,6 @@ async function mintSessionToken(
   if (
     !scope.success ||
     entry === null ||
-    (scope.data === WORKTREE_CHAT_SCOPE && deps.workspaceAdmission?.worktree !== true) ||
-    (scope.data === WORKSPACE_PARENT_SCOPE && deps.workspaceAdmission?.sidebar !== true) ||
     clientScopeRefusal([scope.data], client, deps.scopes) !== null
   ) {
     return oauthError('invalid_scope', 400, 'the scope is not registered for this client');

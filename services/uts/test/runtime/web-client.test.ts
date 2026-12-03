@@ -32,7 +32,11 @@ import {
   legacyBridgeKeys,
   webClientKeys,
 } from '../../src/bff/client-auth';
-import type { LegacySsoAuthority, WebClientDeps } from '../../src/bff/deps';
+import {
+  type LegacySsoAuthority,
+  type WebClientDeps,
+  workspaceAdmissionScopes,
+} from '../../src/bff/deps';
 import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bff/store';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
@@ -1244,20 +1248,25 @@ describe('browser-session API', () => {
   });
 
   it.each([
-    ['cloud-agent-next:worktrees.chat.create', { worktree: true, sidebar: false }],
-    ['cloud-agent-next:workspaces.parent.register', { worktree: false, sidebar: true }],
-  ])(
+    [
+      'cloud-agent-next:worktrees.chat.create',
+      'UTS_WORKTREE_RUNTIME_GRANTS',
+      'UTS_WORKSPACE_SIDEBAR_GRANTS',
+    ],
+    [
+      'cloud-agent-next:workspaces.parent.register',
+      'UTS_WORKSPACE_SIDEBAR_GRANTS',
+      'UTS_WORKTREE_RUNTIME_GRANTS',
+    ],
+  ] as const)(
     'mints %s only with its selector on, leaving organization membership to the statement',
-    async (scope, workspaceAdmission) => {
+    async (scope, paired, opposite) => {
       const resource = 'http://localhost:8794';
       const off = fakeSessions();
       const disabled = await call(
         formRequest(path('token'), await fields('token', { scope, resource })),
         webDeps(off, {
-          workspaceAdmission: {
-            worktree: !workspaceAdmission.worktree,
-            sidebar: !workspaceAdmission.sidebar,
-          },
+          scopes: workspaceAdmissionScopes(testScopes, { [opposite]: 'on' }),
         })
       );
       expect(disabled.status).toBe(400);
@@ -1277,7 +1286,7 @@ describe('browser-session API', () => {
           path('token'),
           await fields('token', { scope, resource, include_session_deadline: 'true' })
         ),
-        webDeps(personal, { workspaceAdmission })
+        webDeps(personal, { scopes: workspaceAdmissionScopes(testScopes, { [paired]: 'on' }) })
       );
       expect(ok.status).toBe(200);
       const token = decodeJwt(BrowserSessionTokenSchema.parse(await ok.json()).access_token);
@@ -1289,7 +1298,7 @@ describe('browser-session API', () => {
       const outsider = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
       const refused = await call(
         formRequest(path('token'), await fields('token', { scope, resource, org })),
-        webDeps(outsider, { workspaceAdmission })
+        webDeps(outsider, { scopes: workspaceAdmissionScopes(testScopes, { [paired]: 'on' }) })
       );
       expect(refused.status).toBe(403);
       expect(outsider.calls.map(entry => entry.input)).toMatchObject([{ scope, orgId: org }]);

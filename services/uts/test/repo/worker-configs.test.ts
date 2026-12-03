@@ -285,9 +285,7 @@ describe('the TicketRedeemer entrypoint', () => {
   });
 
   it('lets Cloud Agent Next bind it as itself, at the mint deployment of each block', () => {
-    expect(
-      workerConfigProblems([cloudAgent(redeemer('uts'), redeemer('uts-local'))])
-    ).toEqual([]);
+    expect(workerConfigProblems([cloudAgent(redeemer('uts'), redeemer('uts-local'))])).toEqual([]);
   });
 
   it('fails another config, a preview, a wrong deployment, a wrong caller or extra props', () => {
@@ -307,9 +305,7 @@ describe('the TicketRedeemer entrypoint', () => {
         ),
       ])
     ).toEqual([expect.stringContaining('only the feed Worker may')]);
-    expect(
-      workerConfigProblems([cloudAgent(redeemer('uts-local'), redeemer('uts'))])
-    ).toEqual([
+    expect(workerConfigProblems([cloudAgent(redeemer('uts-local'), redeemer('uts'))])).toEqual([
       expect.stringContaining('binds uts-local; this block must bind uts'),
       expect.stringContaining('binds uts; this block must bind uts-local'),
     ]);

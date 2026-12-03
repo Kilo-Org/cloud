@@ -423,6 +423,6 @@ console.log(JSON.stringify(events));
     expect(
       workflow.match(/dist\/worker\/index\.js --no-bundle --upload-source-maps/g)
     ).toHaveLength(10);
-    expect(workflow.match(/name: Deploy to Cloudflare Workers \(retry\)/g)).toHaveLength(5);
+    expect(workflow.match(/name: Deploy to Cloudflare Workers \(retry\)/g)).toHaveLength(6);
   });
 });

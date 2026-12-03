@@ -3,11 +3,14 @@ import {
   KILO_MOBILE_CLIENT_ID,
   OAuthErrorSchema,
   resourceOfAudience,
+  type TicketResponse,
+  TicketResponseSchema,
   type TokenResponse,
   TokenResponseSchema,
   UTS_GRANT_TYPES,
   UTS_REFRESH_TOKEN_PREFIX,
   UTS_REVOKE_PATH,
+  UTS_TICKETS_PATH,
   UTS_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
@@ -22,17 +25,28 @@ export const refreshGrantSchema = z
   .string()
   .regex(new RegExp(`^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{65}$`));
 
-export async function requestUtsTokens(
+/**
+ * POSTs `params` to the issuer with a DPoP proof for the URL. `signal` (the caller's) aborts the
+ * request as the endpoint deadline does; an aborted request throws the abort, never a refusal.
+ */
+async function postToIssuer(
   key: string,
-  params: URLSearchParams
-): Promise<TokenResponse> {
+  path: string,
+  params: URLSearchParams,
+  signal?: AbortSignal
+): Promise<unknown> {
+  signal?.throwIfAborted();
   const { issuer } = mobileUtsConfig();
-  const url = issuer + UTS_TOKEN_PATH;
+  const url = issuer + path;
   params.set('client_id', KILO_MOBILE_CLIENT_ID);
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
   }, endpointDeadlineMs);
+  const onAbort = () => {
+    controller.abort();
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     // Only the native UTS transport loads the device crypto implementation.
     const { dpopProof } = await import('./uts-dpop');
@@ -45,6 +59,7 @@ export async function requestUtsTokens(
       signal: controller.signal,
     });
     const body: unknown = await response.json();
+    signal?.throwIfAborted();
     if (!response.ok) {
       const refusal = OAuthErrorSchema.safeParse(body);
       const code = refusal.success ? refusal.data.error : 'server_error';
@@ -56,10 +71,30 @@ export async function requestUtsTokens(
       }
       throw new MobileUtsError(code);
     }
-    return TokenResponseSchema.parse(body);
+    return body;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
+}
+
+export async function requestUtsTokens(
+  key: string,
+  params: URLSearchParams
+): Promise<TokenResponse> {
+  return TokenResponseSchema.parse(await postToIssuer(key, UTS_TOKEN_PATH, params));
+}
+
+/**
+ * A one-use ticket minted from the grant at `POST /tickets` (DPoP-bound like a refresh). An abort
+ * of `signal` throws the abort.
+ */
+export async function requestUtsTicket(
+  key: string,
+  params: URLSearchParams,
+  signal?: AbortSignal
+): Promise<TicketResponse> {
+  return TicketResponseSchema.parse(await postToIssuer(key, UTS_TICKETS_PATH, params, signal));
 }
 
 export async function revokeMobileGrant(refreshToken: string): Promise<void> {

@@ -7,14 +7,22 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
-import type { createGitForgeGrant } from '../git-forge-grants';
-import type { enrollGitLabForgeGrant as EnrollGitLabForgeGrant } from './forge-grant';
+import type { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
+import type { upsertAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import type {
+  enrollGitLabForgeGrant as EnrollGitLabForgeGrant,
+  gitLabForgeBearer as GitLabForgeBearer,
+} from './forge-grant';
 
 let enrollGitLabForgeGrant: typeof EnrollGitLabForgeGrant;
+let gitLabForgeBearer: typeof GitLabForgeBearer;
 let mockCreateGitForgeGrant: jest.MockedFunction<typeof createGitForgeGrant>;
+let mockMintGitForgeToken: jest.MockedFunction<typeof mintGitForgeToken>;
+let upsertAgentConfig: typeof upsertAgentConfigForOwner;
 let fetchSpy: jest.SpyInstance;
 jest.mock('../git-forge-grants', () => ({
   createGitForgeGrant: jest.fn(),
+  mintGitForgeToken: jest.fn(),
   gitForgeIssuer: (variable: string) => process.env[variable] ?? 'legacy',
 }));
 jest.mock('next/headers', () => ({ headers: () => Promise.resolve(new Headers()) }));
@@ -23,7 +31,11 @@ beforeAll(async () => {
   fetchSpy = jest.spyOn(globalThis, 'fetch');
   const grants = await import('../git-forge-grants');
   mockCreateGitForgeGrant = jest.mocked(grants.createGitForgeGrant);
-  ({ enrollGitLabForgeGrant } = await import('./forge-grant'));
+  mockMintGitForgeToken = jest.mocked(grants.mintGitForgeToken);
+  ({ enrollGitLabForgeGrant, gitLabForgeBearer } = await import('./forge-grant'));
+  ({ upsertAgentConfigForOwner: upsertAgentConfig } = await import(
+    '@/lib/agent-config/db/agent-configs'
+  ));
 });
 
 const grantId = randomUUID();
@@ -97,6 +109,7 @@ afterEach(() => {
   if (oldSelector === undefined) delete process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER;
   else process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = oldSelector;
   mockCreateGitForgeGrant.mockReset();
+  mockMintGitForgeToken.mockReset();
   fetchSpy.mockClear();
 });
 
@@ -182,4 +195,68 @@ it('replaces the binding of a prior grant without revoking the displaced one', a
     binding(owner.id, configId, credentialId, created)
   );
   expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('releases the newer selection’s credential when a settings-only write preserves it', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db.insert(platform_access_token_credentials).values({
+    platform_integration_id: integrationId,
+    provider_credential_type: 'project_access_token',
+    provider_resource_id: '43',
+    provider_base_url: providerBase,
+    token_encrypted: 'synthetic-envelope-fixture',
+    credential_version: 4,
+    provider_metadata: {
+      providerCredentialId: '5',
+      authorizedAccountId: '98',
+      expiresOn: '2031-01-01',
+    },
+  });
+  process.env.GITLAB_CREDENTIAL_TOKEN_ISSUER = 'enroll';
+  mockCreateGitForgeGrant.mockResolvedValue({ kind: 'created', grantId });
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-forge-token' });
+  const save = (config: Record<string, unknown>, preserve = false) =>
+    upsertAgentConfig({
+      owner,
+      agentType: 'code_review',
+      platform: 'gitlab',
+      config,
+      preserveCodeReviewRepositorySelection: preserve,
+      createdBy: owner.id,
+    });
+
+  // The selection patch writes [42, 43] and enrolls the binding at the revision it wrote.
+  await save({ repository_selection_mode: 'selected', selected_repository_ids: [42, 43] });
+  await expect(enrollGitLabForgeGrant(owner, owner.id, async () => syntheticToken)).resolves.toBe(
+    'enrolled'
+  );
+  const [enrolled] = await db
+    .select({ revision: agent_configs.config_revision })
+    .from(agent_configs)
+    .where(eq(agent_configs.owned_by_user_id, owner.id));
+
+  // The settings-only write read [42] before that commit; it preserves the stored [42, 43].
+  await save(
+    {
+      repository_selection_mode: 'selected',
+      selected_repository_ids: [42],
+      focus_areas: ['security'],
+    },
+    true
+  );
+  const [stored] = await db
+    .select({ config: agent_configs.config, revision: agent_configs.config_revision })
+    .from(agent_configs)
+    .where(eq(agent_configs.owned_by_user_id, owner.id));
+  expect(stored.config).toEqual(
+    expect.objectContaining({ selected_repository_ids: [42, 43], focus_areas: ['security'] })
+  );
+  expect(stored.revision).toBe(enrolled.revision);
+
+  // The enrollment still matches the stored revision, so the new project releases a credential.
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '43')).resolves.toEqual({
+    kind: 'token',
+    token: 'uts-forge-token',
+    actor: { userId: owner.id },
+  });
 });

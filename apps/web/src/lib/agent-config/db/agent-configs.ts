@@ -299,17 +299,22 @@ export async function upsertAgentConfigForOwner(
     data.agentType === 'code_review'
       ? withPlatformRepositoryMode(data.platform, data.config)
       : data.config;
+  // The revision must follow the config that is actually persisted. `EXCLUDED.config` holds the
+  // request config, which still carries the selection of the caller's earlier read when the write
+  // preserves the stored selection; comparing against it bumps the revision without re-enrolling
+  // and strands the enrollment that the newer selector already committed.
+  const nextConfig = configForAtomicUpdate(config, data);
   const updateSet = {
-    config: configForAtomicUpdate(config, data),
+    config: nextConfig,
     updated_at: new Date().toISOString(),
     ...(data.isEnabled !== undefined ? { is_enabled: data.isEnabled } : {}),
     ...(data.platform === 'gitlab' && data.agentType === 'code_review'
       ? {
           config_revision: sql`${agent_configs.config_revision} + CASE WHEN
             (${agent_configs.config}->'selected_repository_ids') IS DISTINCT FROM
-              (EXCLUDED.config->'selected_repository_ids')
+              (${nextConfig}->'selected_repository_ids')
             OR (${agent_configs.config}->'repository_selection_mode') IS DISTINCT FROM
-              (EXCLUDED.config->'repository_selection_mode')
+              (${nextConfig}->'repository_selection_mode')
             ${data.isEnabled === undefined ? sql`` : sql`OR ${agent_configs.is_enabled} IS DISTINCT FROM EXCLUDED.is_enabled`}
             THEN 1 ELSE 0 END`,
         }

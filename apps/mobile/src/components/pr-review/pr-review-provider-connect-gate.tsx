@@ -17,7 +17,7 @@ import { PrReviewGateSurface } from '@/components/pr-review/pr-review-gate-surfa
 import { OrgOnlyDescription } from '@/components/pr-review/pr-review-org-only-description';
 import { QueryError } from '@/components/query-error';
 import { Text } from '@/components/ui/text';
-import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
+import { appShellStartUrl } from '@/lib/app-shell-handoff';
 import { PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useReviewerPermission } from '@/lib/hooks/use-reviewer-permission';
@@ -162,11 +162,11 @@ export function ProviderConnectGate({
     connectAbort.current = controller;
     setConnecting(true);
     try {
-      // GitLab's OAuth callback lands on the web, so its connection stays a
-      // hand-off: mint the shell integration page's single-use URL and re-check
-      // the status on return. Bitbucket's token is pasted in the app's sheet.
+      // GitLab's OAuth callback lands on the web, so its connection opens the
+      // shell integration page in the system browser and re-checks the status
+      // on return. Bitbucket's token is pasted in the app's sheet.
       await launchConnectGateBrowser(
-        await appShellHandoffUrl({
+        appShellStartUrl({
           page: 'integration',
           platform: 'gitlab',
           ...(organizationId ? { organizationId } : {}),
@@ -186,13 +186,6 @@ export function ProviderConnectGate({
           },
         }
       );
-    } catch {
-      // A mint that failed never reached the browser, so nothing else reported
-      // it. `launchConnectGateBrowser` reports a failed launch through
-      // `onOpenFailure`; the status read's own states carry the rest.
-      if (!controller.signal.aborted) {
-        void toast.error(t('authErrors.couldNotOpenBrowser'));
-      }
     } finally {
       if (!controller.signal.aborted) {
         setConnecting(false);

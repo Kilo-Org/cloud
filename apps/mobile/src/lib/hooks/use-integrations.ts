@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
+import { appShellStartUrl } from '@/lib/app-shell-handoff';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
 import { type IntegrationProvider, providerLabelKey } from '@/lib/integrations/provider-catalog';
 import {
@@ -169,26 +169,21 @@ export function useDisconnectIntegration(organizationId: string | undefined) {
 /**
  * The provider's connect URL. OAuth callbacks land on the web, so every
  * provider is connected there; each destination is an app-shell page, reached
- * through a one-time hand-off token. The mint is the only step that can fail,
- * and its failure is the tap's failure: the caller reports it instead of
- * opening a page that would refuse the reader again.
+ * through its start URL in the system browser, which holds the Kilo web session.
  *
  * GitHub's connect is the App installation, so it opens the shell's install
  * page; Slack, Linear, Discord and GitLab open their integration page.
  * Bitbucket never reaches this function: its workspace access token is pasted
  * in the app's own connect sheet.
  */
-function connectUrl(
-  provider: WebConnectProvider,
-  organizationId: string | undefined
-): Promise<string> {
+function connectUrl(provider: WebConnectProvider, organizationId: string | undefined): string {
   if (provider === 'github') {
-    return appShellHandoffUrl({
+    return appShellStartUrl({
       page: 'github-app',
       ...(organizationId ? { organizationId } : {}),
     });
   }
-  return appShellHandoffUrl({
+  return appShellStartUrl({
     page: 'integration',
     platform: provider,
     ...(organizationId ? { organizationId } : {}),
@@ -228,7 +223,7 @@ export function useIntegrationConnect(params: {
   async function connect(provider: WebConnectProvider) {
     setPendingProvider(provider);
     try {
-      const url = await connectUrl(provider, params.organizationId);
+      const url = connectUrl(provider, params.organizationId);
       const wait = await openAuthorizationAndWaitForReturn(url);
       reportLateLaunchFailure(wait, {
         onFailure: () => {

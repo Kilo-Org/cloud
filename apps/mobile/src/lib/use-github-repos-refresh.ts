@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
-import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
+import { appShellStartUrl } from '@/lib/app-shell-handoff';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import {
   openAuthorizationAndWaitForReturn,
@@ -106,7 +106,7 @@ export function useGitHubReposRefresh({
   // ── Open GitHub integration ──────────────────────────────────────
   const openGitHubIntegration = useCallback(async () => {
     try {
-      const url = await appShellHandoffUrl({
+      const url = appShellStartUrl({
         page: 'github-app',
         ...(organizationId ? { organizationId } : {}),
       });

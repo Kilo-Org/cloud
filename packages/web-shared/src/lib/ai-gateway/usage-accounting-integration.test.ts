@@ -67,7 +67,6 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: () => {},
 }));
 jest.mock('./providers/upstream-request', () => ({ fetchGeneration: jest.fn() }));
-jest.mock('./custom-pricing', () => ({ calculateCustomCost_mUsd: () => undefined }));
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   normalizeJa4: () => null,
   usageEventWireBody: jest.fn((event: unknown) => event),

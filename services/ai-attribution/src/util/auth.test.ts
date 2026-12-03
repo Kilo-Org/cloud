@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { HonoContext } from '../ai-attribution.worker';
+import { stsBinding } from '../test-support/sts';
 import {
   authMiddleware,
   createIdentityMiddleware,
@@ -190,13 +191,10 @@ describe('authMiddleware', () => {
   it('preserves server errors from the secret provider without calling downstream', async () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
-    const env = {
-      NEXTAUTH_SECRET: {
-        get: async (): Promise<string> => {
-          throw new Error('test secret provider unavailable');
-        },
-      },
-    } as Env;
+    const binding: Env['STS'] = {
+      getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
+    };
+    const env = { STS: binding } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -213,7 +211,7 @@ describe('authMiddleware', () => {
   it('does not call the downstream handler for an invalid audience', async () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: 'another-service' });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -237,7 +235,7 @@ describe('authMiddleware', () => {
       audience: AI_ATTRIBUTION_AUDIENCE,
       organizationRole: 'owner',
     });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -266,7 +264,7 @@ describe('authMiddleware', () => {
     const checkIdentity = jest.fn(async () => refusal);
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -296,7 +294,7 @@ describe('authMiddleware', () => {
       audience: AI_ATTRIBUTION_AUDIENCE,
       pepper: 'pepper-previous',
     });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -320,7 +318,7 @@ describe('authMiddleware', () => {
     });
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
-    const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
+    const env = { STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }) } as Env;
 
     const response = await app.request(
       '/attributions/whoami',
@@ -346,7 +344,7 @@ describe('authMiddleware', () => {
     const { app, downstreamCalls } = buildApp();
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
     const env = {
-      NEXTAUTH_SECRET: { get: async () => TEST_SECRET },
+      STS: stsBinding({ NEXTAUTH_SECRET: TEST_SECRET }),
       HYPERDRIVE: { connectionString: 'postgres://hyperdrive-connection' },
     } as unknown as Env;
 

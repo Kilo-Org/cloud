@@ -427,21 +427,26 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     );
   });
 
-  it('the Claude payer-state read presents a held web:claude-billing.payer-state.read token', async () => {
-    heldToken.mockResolvedValue({ kind: 'token', token: 'sts-payer-state-token' });
-    fetchMock.mockResolvedValue(Response.json({ connection: null }));
-    await expect(
-      getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
-    ).resolves.toBeNull();
-    expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      'https://app.example.com/api/internal/claude-billing/payer-state'
-    );
-    expect(heldToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
-    expect(mintedToken).not.toHaveBeenCalled();
-    expect(sentHeaders().get('authorization')).toBe('Bearer sts-payer-state-token');
-    expect(sentHeaders().has('x-internal-api-key')).toBe(false);
-    expect(secretRead).not.toHaveBeenCalled();
-  });
+  it.each([undefined, 'legacy', 'sts'])(
+    'payer-state uses its held STS token when usage auth is %s',
+    async usageAuth => {
+      mockSenderAuth.value = usageAuth;
+      const token = 'fixture-payer-state-token';
+      heldToken.mockResolvedValue({ kind: 'token', token });
+      fetchMock.mockResolvedValue(Response.json({ connection: null }));
+      await expect(
+        getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
+      ).resolves.toBeNull();
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
+        'https://app.example.com/api/internal/claude-billing/payer-state'
+      );
+      expect(heldToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
+      expect(mintedToken).not.toHaveBeenCalled();
+      expect(sentHeaders().get('authorization')).toBe(`Bearer ${token}`);
+      expect(sentHeaders().has('x-internal-api-key')).toBe(false);
+      expect(secretRead).not.toHaveBeenCalled();
+    }
+  );
 
   it('the Claude payer-state read makes no blocking call without a held token and fails retryably', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});

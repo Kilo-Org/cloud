@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
@@ -50,8 +51,7 @@ type TestBindings = {
   SESSION_ACCESS_CACHE_DO: unknown;
   NEXTAUTH_SECRET: unknown;
   NEXTAUTH_SECRET_RAW?: string;
-  INTERNAL_API_SECRET_PROD: { get(): Promise<string> };
-  SESSION_SHARE_JWT_SECRET_PROD: { get(): Promise<string> };
+  STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
 };
 
@@ -82,10 +82,11 @@ const defaultEnv: TestBindings = {
   SESSION_ACCESS_CACHE_DO: {},
   NEXTAUTH_SECRET: {},
   NEXTAUTH_SECRET_RAW: 'secret',
-  INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
-  SESSION_SHARE_JWT_SECRET_PROD: {
-    get: async () => 'session-share-secret-for-tests-32-bytes',
-  },
+  STS: testSts({
+    NEXTAUTH_SECRET: 'secret',
+    INTERNAL_API_SECRET: 'internal-secret',
+    SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes',
+  }),
   SESSION_SHARE_TOKEN_MIN_IAT: '0',
 };
 
@@ -235,7 +236,7 @@ describe('internal-secret middleware', () => {
     expect(res.status).toBe(401);
   });
 
-  it('returns 503 when the Secrets Store cannot resolve the internal secret', async () => {
+  it('returns 503 when STS cannot resolve the internal secret', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const suppliedSecret = 'caller-supplied-secret';
 
@@ -249,24 +250,20 @@ describe('internal-secret middleware', () => {
       },
       {
         ...defaultEnv,
-        INTERNAL_API_SECRET_PROD: {
-          get: async () => {
-            throw new Error('secret store unavailable');
-          },
-        },
+        STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
       }
     );
 
     const body = await res.json();
     expect(res.status).toBe(503);
     expect(body).toEqual({ success: false, error: 'Service temporarily unavailable' });
-    expect(JSON.stringify(body)).not.toContain('secret store unavailable');
+    expect(JSON.stringify(body)).not.toContain('STS denied');
     expect(JSON.stringify(body)).not.toContain(suppliedSecret);
     expect(error).toHaveBeenCalledWith(
       'Auth infrastructure failure',
       expect.objectContaining({
         operation: 'internal-api-secret-get',
-        errorClass: 'Error',
+        errorClass: 'SecretUnavailableError',
       })
     );
     expect(JSON.stringify(error.mock.calls)).not.toContain(suppliedSecret);

@@ -1,4 +1,7 @@
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import {
+  generateBoundedInternalServiceToken,
+  generatePurposeLabelledInternalServiceToken,
+} from '@/lib/auth/kilo-token-signing';
 import { notifyCliSessionRenamed } from './session-events';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -14,11 +17,13 @@ const mockFetch = jest.fn();
 global.fetch = mockFetch;
 
 const mockGenerateBoundedInternalServiceToken = jest.mocked(generateBoundedInternalServiceToken);
+const mockGeneratePurposeLabelledToken = jest.mocked(generatePurposeLabelledInternalServiceToken);
 
 describe('notifyCliSessionRenamed', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
+    mockGeneratePurposeLabelledToken.mockReset().mockResolvedValue('mock-jwt-token');
   });
 
   it('returns delivered on success', async () => {
@@ -50,7 +55,7 @@ describe('notifyCliSessionRenamed', () => {
       credential: 'user_test_456',
     });
 
-    expect(mockGenerateBoundedInternalServiceToken).toHaveBeenCalledWith('user_test_456', {
+    expect(mockGeneratePurposeLabelledToken).toHaveBeenCalledWith('user_test_456', {
       audience: 'session-ingest',
       expiresIn: 60 * 60,
     });

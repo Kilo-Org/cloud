@@ -303,90 +303,93 @@ describe('POST /internal/workflow-tokens', () => {
       scope: 'git-token-service:bitbucket.workspace-access-token',
       purpose: 'git-forge',
     },
-  ] as const)('signs the canonical grant SID and honors revocation for $scope', async ({
-    audience,
-    scope,
-    purpose,
-  }) => {
-    const store = recordingGrants(undefined, async () => ({
-      outcome: 'issued',
-      tokenId: crypto.randomUUID(),
-      subjectId: 'app-user-42',
-      orgId: ORG,
-      purpose,
-      grantId: GRANT,
-    }));
-    const mintPolicies = workflowTokenPolicies(
-      { WORKFLOW_TOKEN_POLICIES: JSON.stringify([{ workload: WORKLOAD, purpose, scopes: [scope] }]) },
-      utsScopeEntry
-    );
-    const response = await handleWorkflowTokenRequest(
-      mintRequest({ grant_id: GRANT.toUpperCase(), scope }, await stsToken(WORKLOAD)),
-      tokenDeps({ grants: store.access, policies: mintPolicies })
-    );
-    expect(response.status).toBe(200);
-    const body = WorkflowTokenResponseSchema.parse(await response.json());
-    expect(body).toMatchObject({
-      token_type: 'Bearer',
-      expires_in: 300,
-      audience,
-      scope,
-    });
-    expect(store.mints).toHaveLength(1);
-    expect(store.mints[0]).toMatchObject({
-      environment: 'development',
-      workload: WORKLOAD,
-      scope,
-      purposes: [purpose],
-      lifetimeSeconds: 300,
-    });
-    const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
-    expect(claims).toMatchObject({
-      iss: config.endpoints.issuer,
-      aud: audience,
-      sub: 'app-user-42',
-      client_id: 'kilo-web',
-      org: ORG,
-      scope,
-      act: { sub: WORKLOAD },
-      req: WORKLOAD,
-      sid: GRANT,
-      workflow_grant: true,
-      env: 'development',
-    });
-    expect(claims.exp - claims.iat).toBe(300);
+  ] as const)(
+    'signs the canonical grant SID and honors revocation for $scope',
+    async ({ audience, scope, purpose }) => {
+      const store = recordingGrants(undefined, async () => ({
+        outcome: 'issued',
+        tokenId: crypto.randomUUID(),
+        subjectId: 'app-user-42',
+        orgId: ORG,
+        purpose,
+        grantId: GRANT,
+      }));
+      const mintPolicies = workflowTokenPolicies(
+        {
+          WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+            { workload: WORKLOAD, purpose, scopes: [scope] },
+          ]),
+        },
+        utsScopeEntry
+      );
+      const response = await handleWorkflowTokenRequest(
+        mintRequest({ grant_id: GRANT.toUpperCase(), scope }, await stsToken(WORKLOAD)),
+        tokenDeps({ grants: store.access, policies: mintPolicies })
+      );
+      expect(response.status).toBe(200);
+      const body = WorkflowTokenResponseSchema.parse(await response.json());
+      expect(body).toMatchObject({
+        token_type: 'Bearer',
+        expires_in: 300,
+        audience,
+        scope,
+      });
+      expect(store.mints).toHaveLength(1);
+      expect(store.mints[0]).toMatchObject({
+        environment: 'development',
+        workload: WORKLOAD,
+        scope,
+        purposes: [purpose],
+        lifetimeSeconds: 300,
+      });
+      const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
+      expect(claims).toMatchObject({
+        iss: config.endpoints.issuer,
+        aud: audience,
+        sub: 'app-user-42',
+        client_id: 'kilo-web',
+        org: ORG,
+        scope,
+        act: { sub: WORKLOAD },
+        req: WORKLOAD,
+        sid: GRANT,
+        workflow_grant: true,
+        env: 'development',
+      });
+      expect(claims.exp - claims.iat).toBe(300);
 
-    const feed = await utsFeed();
-    const keys = [...(await keySet()).keys, feed.key];
-    const verifier = createVerifier({
-      audience,
-      environment: 'development',
-      resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
-      uts: {
-        issuer: config.endpoints.issuer,
-        jwks: async () => ({ body: { keys }, age: 0, oldestAge: 0 }),
-        scopeRegistry: (_audience, scope) => utsScopeEntry(scope),
-        revocation: feed.source,
-      },
-    });
-    const ctx = createExecutionContext();
-    const verify = () =>
-      verifier.verify(`Bearer ${body.access_token}`, { issuer: 'uts', scope }, ctx);
-    expect(await verify()).toMatchObject({ ok: true });
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(Date.now() + 31_000);
-    const now = Date.now();
-    feed.entries = [
-      {
-        kind: 'workflow_grant',
-        id: GRANT,
-        revokedBefore: null,
-        revokedAt: now,
-        expiresAt: now + 1_200_000,
-      },
-    ];
-    expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
-  });
+      const feed = await utsFeed();
+      const keys = [...(await keySet()).keys, feed.key];
+      const verifier = createVerifier({
+        audience,
+        environment: 'development',
+        resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
+        uts: {
+          issuer: config.endpoints.issuer,
+          jwks: async () => ({ body: { keys }, age: 0, oldestAge: 0 }),
+          scopeRegistry: (_audience, scope) => utsScopeEntry(scope),
+          revocation: feed.source,
+        },
+      });
+      const ctx = createExecutionContext();
+      const verify = () =>
+        verifier.verify(`Bearer ${body.access_token}`, { issuer: 'uts', scope }, ctx);
+      expect(await verify()).toMatchObject({ ok: true });
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 31_000);
+      const now = Date.now();
+      feed.entries = [
+        {
+          kind: 'workflow_grant',
+          id: GRANT,
+          revokedBefore: null,
+          revokedAt: now,
+          expiresAt: now + 1_200_000,
+        },
+      ];
+      expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
+    }
+  );
 
   it('timestamps the token no later than the grant check', async () => {
     const token = await stsToken(WORKLOAD);

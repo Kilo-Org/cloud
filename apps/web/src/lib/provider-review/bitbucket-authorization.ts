@@ -258,8 +258,7 @@ async function readWorkspaceGrant(input: {
       )
     )
     .limit(1);
-  return BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row?.metadata).data
-    ?.workflowGrantId;
+  return BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row?.metadata).data?.workflowGrantId;
 }
 
 const BitbucketWorkspaceAccessTokenReleaseResultSchema = z.discriminatedUnion('status', [

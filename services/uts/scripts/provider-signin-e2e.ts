@@ -1133,6 +1133,30 @@ async function runMobileSelected(admin: pg.Client) {
       response.status === 302 && callback.searchParams.get('error') === 'invalid_scope',
       'feature off refuses dedicated scope'
     );
+    await admin.query('BEGIN');
+    await admin.query(
+      'SELECT 1 FROM uts.sso_connections WHERE workos_connection_id = $1 FOR NO KEY UPDATE',
+      [SSO_CONNECTION]
+    );
+    let settled = false;
+    const ordinary = signInWithSso((await cliAuthorization()).url).finally(() => {
+      settled = true;
+    });
+    await sleep(1500);
+    const blockedWhileHeld = !settled;
+    await admin.query('ROLLBACK');
+    await ordinary;
+    check(blockedWhileHeld, 'ordinary WorkOS callback overlapped the held connection row');
+    const ordinarySession = await sessionOf(email);
+    const stamped = await admin.query<{ selected_sso_activation: string | null }>(
+      'SELECT selected_sso_activation FROM uts.browser_sessions WHERE id = $1',
+      [ordinarySession.session_id]
+    );
+    check(
+      ordinarySession.session_id !== browserSessionId && stamped.rows[0].selected_sso_activation !== null,
+      'ordinary WorkOS sign-in waited for the held connection row and recorded provenance'
+    );
+    console.log('Feature off: ordinary WorkOS start and callback completed while the connection row was held');
     console.log('Feature off: selected scope refused, personal and widget controls passed');
     return;
   }

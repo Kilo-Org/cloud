@@ -26,8 +26,7 @@ AS $$
 BEGIN
   SELECT connection.selected_sso_activation INTO NEW.selected_sso_activation
   FROM uts.sso_connections AS connection
-  WHERE connection.id = NEW.sso_connection_id AND connection.status = 'active'
-  FOR SHARE NOWAIT;
+  WHERE connection.id = NEW.sso_connection_id AND connection.status = 'active';
   RETURN NEW;
 END
 $$;
@@ -63,8 +62,7 @@ BEGIN
     WHERE flow.state_hash = p_state_hash AND connection.status = 'active'
       AND connection.workos_connection_id = p_workos_connection_id
       AND connection.workos_organization_id = p_workos_organization_id
-      AND connection.selected_sso_activation = flow.selected_sso_activation
-    FOR SHARE OF connection NOWAIT;
+      AND connection.selected_sso_activation = flow.selected_sso_activation;
     UPDATE uts.browser_sessions AS session
     SET sso_connection_id = p_workos_connection_id, sso_organization_id = p_workos_organization_id,
       selected_sso_activation = activation

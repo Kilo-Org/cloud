@@ -45,6 +45,10 @@
   "kiloclaw-billing": { "secrets": [], "scopes": [] },
   "security-auto-analysis": { "secrets": [], "scopes": ["web:security-notifications.lifecycle"] },
   "cloudflare-security-sync": { "secrets": [], "scopes": ["web:security-notifications.dispatch"] },
+  "cloudflare-webhook-agent-ingest": {
+    "secrets": [],
+    "scopes": ["cloud-agent-next:session.prepare", "cloud-agent-next:balance.bypass"]
+  },
   "session-ingest": { "secrets": ["SESSION_SHARE_JWT_SECRET"], "scopes": [] },
   "session-sync": { "secrets": ["SESSION_SYNC_SECRET"], "scopes": [] },
   "user-data-export": { "secrets": [], "scopes": ["web:user-data-exports.ready"] },

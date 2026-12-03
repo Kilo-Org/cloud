@@ -171,7 +171,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'cloudflare-webhook-agent-ingest': {
     group: 'cloud-agent',
-    dependsOn: ['cloud-agent-next', 'nextjs', 'postgres'],
+    dependsOn: ['cloud-agent-next', 'nextjs', 'postgres', 'sts'],
     dir: 'services/webhook-agent-ingest',
   },
   'cloudflare-session-ingest': {

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
@@ -30,6 +30,7 @@ type LocalWorker = {
   caller?: keyof typeof workloads;
   profile?: 'dev' | 'local';
   feed?: boolean;
+  useDevVars?: true;
   vars?: Record<string, string | number | boolean>;
 };
 
@@ -65,6 +66,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
       CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
     },
+  },
+  'webhook-agent-ingest': {
+    caller: 'cloudflare-webhook-agent-ingest',
+    profile: 'dev',
+    useDevVars: true,
   },
   'event-service': { feed: true },
   'git-token-service': {
@@ -283,7 +289,7 @@ export function renderLocalWorker(
           ? undefined
           : resolve(directory, container.image_build_context),
     })),
-    name: service === 'uts' ? config.name : (local.caller ?? config.name),
+    name: service === 'uts' || local.useDevVars ? config.name : (local.caller ?? config.name),
     main: resolve(
       directory,
       service === 'sts'
@@ -345,7 +351,10 @@ async function main() {
   mkdirSync(configDir, { recursive: true });
   const configPath = join(configDir, 'wrangler.dev.jsonc');
   writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
-  const varsPath = privateFile(`${service}.dev.vars`, () => '');
+  const devVars = localWorkers[service]?.useDevVars
+    ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
+    : undefined;
+  const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
   if (service === 'sts') {
     const identities = Object.fromEntries(
       Object.entries(localIdentityFiles()).map(([caller, file]) => [

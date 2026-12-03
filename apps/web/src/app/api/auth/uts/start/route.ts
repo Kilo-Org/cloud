@@ -13,6 +13,7 @@ import {
   browserReservationIsLive,
   createBrowserBinding,
   createLegacyBrowserBinding,
+  isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
@@ -136,10 +137,13 @@ export async function GET(request: NextRequest): Promise<Response> {
     }
     let verified: VerifiedCohortLaunch | null = null;
     const hasAttempt = request.nextUrl.searchParams.has('attempt');
+    const recover =
+      selected.kind === 'recoverable' ||
+      (selected.kind === 'ended' && isBrowserStartRecovery(selected.authority));
     if (
       reauth.length === 0 &&
       (hasAttempt ||
-        (selected.kind !== 'recoverable' &&
+        (!recover &&
           selected.kind !== 'missing_credential' &&
           browserSessionCohortStage() !== 'off'))
     ) {
@@ -189,11 +193,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
     }
     const authority = selected.authority;
-    if (
-      selected.kind === 'recoverable'
-        ? isAppOriginSubmission(setup, request)
-        : !browserReservationIsLive(authority)
-    ) {
+    if (recover ? isAppOriginSubmission(setup, request) : !browserReservationIsLive(authority)) {
       const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
       const pending =
         reauth.length === 0
@@ -207,7 +207,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
-        if (selected.kind === 'recoverable') {
+        if (recover) {
           const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
           if (recovered === undefined) {
             return browserSessionResponse({

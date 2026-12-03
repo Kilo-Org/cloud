@@ -1,7 +1,7 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import * as z from 'zod';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readBrowserCohortKeyring } from '@kilocode/web-shared/lib/uts-bff/web-browser-cohort-key';
 import { nextAuthSessionCookieWrite } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   cookieValues,
@@ -29,9 +29,6 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
  * attempt that has already been selected.
  */
 
-/** The Web-only key for cohort assignment and launch proofs; never the NextAuth token secret. */
-export const BROWSER_COHORT_SECRET = 'UTS_BROWSER_COHORT_KEY';
-
 export type BrowserSessionCohortStage = 'off' | 'staff' | 'canary' | 'all';
 export type BrowserSessionCohortRoute = 'uts' | 'legacy';
 
@@ -51,8 +48,7 @@ const COHORT_LABEL = 'kilo-web browser cohort v1:';
  */
 export async function browserSessionCohortSecret(): Promise<string | null> {
   try {
-    const secret = await readServerSecret(BROWSER_COHORT_SECRET);
-    return /\S/.test(secret) ? secret : null;
+    return (await readBrowserCohortKeyring()).active;
   } catch {
     return null;
   }

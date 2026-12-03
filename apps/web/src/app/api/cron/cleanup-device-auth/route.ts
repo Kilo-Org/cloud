@@ -21,8 +21,6 @@ import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { reconcileBrowserSessionRetirements } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 /**
@@ -64,8 +62,6 @@ export async function GET(request: Request) {
     )(`Cleaned up ${pendingAuthLinksDeleted} expired pending auth links`);
 
     await cleanupExpiredBrowserAuthorityRows(new Date());
-    const browserSessions = browserSessionSetup(undefined, undefined, 'existing');
-    if (browserSessions !== null) await reconcileBrowserSessionRetirements(browserSessions);
     const passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
     sentryLogger(
       'cron',

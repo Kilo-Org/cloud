@@ -40,6 +40,7 @@ const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
 // A deletion has no ordinary end receipt, whose SHA-256 hash is always hex.
 const ACCOUNT_DELETION_SETTLED = 'account-deleted';
+const BROWSER_START_RECOVERY = 'browser-start-recovery';
 
 export type BrowserAuthority = typeof web_browser_authorities.$inferSelect;
 export type BrowserContinuation = typeof web_browser_continuations.$inferSelect;
@@ -698,20 +699,29 @@ const idleReservation = {
   reservation_expires_at: null,
 };
 
+export function isBrowserStartRecovery(authority: BrowserAuthority): boolean {
+  return authority.state === 'ended' && authority.last_end_hash === BROWSER_START_RECOVERY;
+}
+
 /** A same-origin start can reconcile a dead generation without issuing a new binding. */
 export async function recoverBrowserAuthority(
-  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' }>,
+  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' }>,
   cookieHeader: string | null,
   secure: boolean,
   startState?: string
 ): Promise<{ authority: BrowserAuthority; setCookies: readonly string[] } | undefined> {
   const { authority } = read;
+  if (read.kind === 'ended' && (startState === undefined || !isBrowserStartRecovery(authority))) {
+    return undefined;
+  }
   const parsed = cookieHeader === null ? null : parseBrowserAuthorityCookies(cookieHeader, secure);
   if (!parsed?.bindings.has(authority.binding_hash)) return undefined;
   const credential = parsed.credentials.get(authority.generation);
   if (
     credential !== undefined &&
-    (read.retirement === 'local' || hash(credential) !== authority.credential_hash)
+    (read.kind === 'ended' ||
+      read.retirement === 'local' ||
+      hash(credential) !== authority.credential_hash)
   ) {
     return undefined;
   }
@@ -725,17 +735,20 @@ export async function recoverBrowserAuthority(
         family: null,
         user_id: null,
         credential_hash: null,
+        ...(startState === undefined ? {} : { last_end_hash: BROWSER_START_RECOVERY }),
       })
       .where(
         and(
           eq(web_browser_authorities.binding_hash, authority.binding_hash),
           eq(web_browser_authorities.generation, authority.generation),
-          eq(web_browser_authorities.state, 'live'),
+          eq(web_browser_authorities.state, read.kind === 'ended' ? 'ended' : 'live'),
           gt(web_browser_authorities.binding_expires_at, sql`now()`),
           claimableReservation('end'),
-          read.retirement === 'expired'
-            ? lte(web_browser_authorities.expires_at, sql`now()`)
-            : eq(web_browser_authorities.family, 'nextauth')
+          read.kind === 'ended'
+            ? eq(web_browser_authorities.last_end_hash, BROWSER_START_RECOVERY)
+            : read.retirement === 'expired'
+              ? lte(web_browser_authorities.expires_at, sql`now()`)
+              : eq(web_browser_authorities.family, 'nextauth')
         )
       )
       .returning();
@@ -1078,7 +1091,9 @@ export async function publishBrowserAuthority(
         state: 'live',
         expires_at: new Date(authorityExpiry).toISOString(),
         ...(firstPublication ? { binding_expires_at: bindingExpiry.toISOString() } : {}),
-        ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED ? { last_end_hash: null } : {}),
+        ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED || isBrowserStartRecovery(expected)
+          ? { last_end_hash: null }
+          : {}),
         ...idleReservation,
       })
       .where(

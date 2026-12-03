@@ -60,7 +60,7 @@ import { GET as session } from './session/route';
 import { POST as end } from './end/route';
 import { POST as revokeLegacy } from '../revoke-web-session/route';
 import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route';
-import { GET as reconcileViaCron } from '@/app/api/cron/cleanup-device-auth/route';
+import { GET as reconcileViaCron } from '@/app/api/cron/uts-browser-retirement/route';
 
 const APP = 'http://localhost:3000';
 const REDIRECT_URI = `${APP}/api/auth/uts/callback`;
@@ -609,6 +609,47 @@ describe('UTS browser session routes', () => {
     expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
   });
 
+  test('a cancelled recovery can restart only on its own recovery binding', async () => {
+    const [owner, other] = await Promise.all([insertTestUser(), insertTestUser()]);
+    const recovered = await signIn(owner.id);
+    const ordinary = await signIn(other.id);
+    const receipt = await prepareEnd(ordinary.cookie, false);
+    expect((await commitEnd(ordinary.cookie, receipt)).status).toBe(200);
+    const before = await readBrowserAuthority(recovered.cookie, false);
+    if (before.kind !== 'current') throw new Error('Expected the original session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, before.authority.binding_hash));
+    process.env.UTS_BROWSER_SESSION_COHORT = 'all';
+    process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-signing-fixture';
+    const launch = (cookie: string) =>
+      start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, { cookie }));
+    const first = await launch(recovered.cookie);
+    expect(first.status).toBe(303);
+    const firstUrl = new URL(first.headers.get('location') ?? '');
+    const transaction = firstPair(first.headers.getSetCookie()[0]);
+    const query = new URLSearchParams({
+      iss: uts.issuer,
+      state: firstUrl.searchParams.get('state') ?? '',
+      error: 'access_denied',
+    });
+    const cancelled = await callback(
+      new NextRequest(`${REDIRECT_URI}?${query}`, {
+        headers: { cookie: `${recovered.binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(cancelled.status).toBe(400);
+    expect(cancelled.headers.getSetCookie().map(firstPair)).toEqual([`${pairName(transaction)}=`]);
+    expect((await launch(ordinary.binding)).status).toBe(403);
+    expect((await launch('')).status).toBe(403);
+    const restarted = await launch(recovered.binding);
+    expect(restarted.status).toBe(303);
+    const restartUrl = new URL(restarted.headers.get('location') ?? '');
+    expect(restartUrl.origin).toBe(uts.issuer);
+    expect(restartUrl.searchParams.get('state')).not.toBe(firstUrl.searchParams.get('state'));
+  });
+
   test('selector and verified launch preserve temporary session-check retry information', async () => {
     const user = await insertTestUser();
     const { cookie } = await signIn(user.id);
@@ -643,9 +684,10 @@ describe('UTS browser session routes', () => {
     expect((await begin()).status).toBe(303);
   });
 
-  test.each([false, true])(
-    'replacement survives publication failure and reconciles retirement (issuer unavailable: %s)',
-    async retirementUnavailable => {
+  test.each(['direct', 'retry', 'expiry'] as const)(
+    'replacement survives publication failure and reconciles retirement (%s)',
+    async settlement => {
+      const retirementUnavailable = settlement !== 'direct';
       const user = await insertTestUser();
       const scoped = await signIn(user.id);
       const credential = scoped.authority.slice(scoped.authority.indexOf('=') + 1);
@@ -714,39 +756,63 @@ describe('UTS browser session routes', () => {
       if (retirementUnavailable) {
         const selected = await readBrowserAuthority(successor, false);
         if (selected.kind !== 'current') throw new Error('Expected a current successor');
-        const jobs = await db
-          .update(web_browser_continuations)
-          .set({
-            facts: sql`jsonb_set(${web_browser_continuations.facts}, '{retryAt}', '"2000-01-01T00:00:00.000Z"'::jsonb)`,
-          })
-          .where(
-            eq(
-              web_browser_continuations.proof_hash,
-              `uts-session-retirement:${selected.authority.generation}`
-            )
-          )
-          .returning({ facts: web_browser_continuations.facts });
+        const id = `uts-session-retirement:${selected.authority.generation}`;
+        const readJobs = () =>
+          db
+            .select({ facts: web_browser_continuations.facts })
+            .from(web_browser_continuations)
+            .where(eq(web_browser_continuations.proof_hash, id));
+        const jobs = await readJobs();
         expect(jobs).toHaveLength(1);
         const [predecessorHandle] = credential.split('.');
         expect(JSON.stringify(jobs[0]?.facts).includes(predecessorHandle)).toBe(false);
-        const result = await reconcileViaCron(
-          new Request(`${APP}/api/cron/cleanup-device-auth`, {
-            headers: { authorization: `Bearer ${getEnvVariable('CRON_SECRET')}` },
-          })
-        );
-        expect(result.status).toBe(200);
-        expect(prior?.ended).toBe(true);
-        const remaining = await db
-          .select({ id: web_browser_continuations.proof_hash })
-          .from(web_browser_continuations)
-          .where(
-            eq(
-              web_browser_continuations.proof_hash,
-              `uts-session-retirement:${selected.authority.generation}`
-            )
+        const originalCohortKey = getEnvVariable('UTS_BROWSER_COHORT_KEY');
+        const oldReader = globalThis.__kilocodeServerSecretRead;
+        const startTime = Date.now();
+        const clock = jest.spyOn(Date, 'now');
+        const run = (authorize: boolean) =>
+          reconcileViaCron(
+            new Request(`${APP}/api/cron/uts-browser-retirement`, {
+              headers: authorize
+                ? { authorization: `Bearer ${getEnvVariable('CRON_SECRET')}` }
+                : {},
+            })
           );
-        expect(remaining).toEqual([]);
-        expect((await session()).status).toBe(200);
+        const countEnds = () =>
+          uts.calls.filter(call => call.path === '/account/browser-sessions/end').length;
+        const attempts = countEnds();
+        try {
+          selectBrowserSigner('synthetic-rotated-browser-signer');
+          process.env.UTS_BROWSER_COHORT_KEY = JSON.stringify({
+            active: 'synthetic-rotated-cohort-root',
+            previous: originalCohortKey,
+          });
+          expect((await run(false)).status).toBe(401);
+          expect((await run(true)).status).toBe(204);
+          expect(countEnds()).toBe(attempts);
+          clock.mockReturnValue(startTime + 5 * 60_000);
+          uts.failNext('/account/browser-sessions/end', 503, { error: 'temporarily_unavailable' });
+          expect((await run(true)).status).toBe(204);
+          expect(countEnds()).toBe(attempts + 1);
+          expect((await readJobs()).length).toBe(1);
+          expect((await session()).status).toBe(200);
+          if (settlement === 'retry') {
+            clock.mockReturnValue(startTime + 10 * 60_000);
+            expect((await run(true)).status).toBe(204);
+            expect(countEnds()).toBe(attempts + 2);
+            expect(prior?.ended).toBe(true);
+            expect((await session()).status).toBe(200);
+          } else {
+            clock.mockReturnValue(startTime + 31 * 24 * 60 * 60_000);
+            expect((await run(true)).status).toBe(204);
+            expect(countEnds()).toBe(attempts + 1);
+            await cleanupExpiredBrowserAuthorityRows(new Date(Date.now()));
+          }
+          expect((await readJobs()).length).toBe(0);
+        } finally {
+          globalThis.__kilocodeServerSecretRead = oldReader;
+          clock.mockRestore();
+        }
       }
     }
   );

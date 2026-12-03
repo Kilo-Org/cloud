@@ -4,12 +4,12 @@ import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { web_browser_authorities, web_browser_continuations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { BrowserSessionSetup } from './browser-session';
+import { readBrowserCohortKeyring } from './web-browser-cohort-key';
 
 const RETIREMENT_PREFIX = 'uts-session-retirement:';
-const RETRY_INTERVAL_MS = 5 * 60_000;
+const RETIREMENT_LEASE_MS = 60_000;
 const MAX_SESSION_AGE_MS = 30 * 24 * 60 * 60_000;
 const MAX_PENDING_PER_RUN = 12;
 const sealedSchema = z.strictObject({
@@ -32,10 +32,8 @@ function receiptId(generation: string): string {
   return `${RETIREMENT_PREFIX}${generation}`;
 }
 
-async function retirementKey() {
-  return createHmac('sha256', await readNextAuthSecret())
-    .update('kilo-web session retirement encryption v1')
-    .digest();
+function retirementKey(secret: string) {
+  return createHmac('sha256', secret).update('kilo-web session retirement encryption v1').digest();
 }
 
 function authenticatedContext(environment: string, id: string) {
@@ -48,7 +46,8 @@ export async function prepareBrowserSessionRetirement(
   handles: readonly string[]
 ): Promise<BrowserSessionRetirement> {
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', await retirementKey(), iv);
+  const { active } = await readBrowserCohortKeyring();
+  const cipher = createCipheriv('aes-256-gcm', retirementKey(active), iv);
   cipher.setAAD(authenticatedContext(environment, receiptId(generation)));
   const ciphertext = Buffer.concat([
     cipher.update(JSON.stringify(handles), 'utf8'),
@@ -97,6 +96,30 @@ const retirementFacts = z.strictObject({
   retryAt: z.iso.datetime(),
 });
 
+function openRetirement(
+  facts: z.infer<typeof retirementFacts>,
+  id: string,
+  keys: readonly Buffer[]
+) {
+  const { environment, sealed } = facts;
+  const context = authenticatedContext(environment, id);
+  const iv = Buffer.from(sealed.iv, 'base64url');
+  const tag = Buffer.from(sealed.tag, 'base64url');
+  const ciphertext = Buffer.from(sealed.ciphertext, 'base64url');
+  for (const key of keys) {
+    try {
+      const decipher = createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAAD(context);
+      decipher.setAuthTag(tag);
+      const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+      return handlesSchema.parse(JSON.parse(plain));
+    } catch {
+      // The other retained key may have sealed this receipt.
+    }
+  }
+  throw new Error('Retirement receipt could not be opened');
+}
+
 export async function reconcileBrowserSessionRetirements(
   setup: BrowserSessionSetup,
   generation?: string
@@ -120,7 +143,7 @@ export async function reconcileBrowserSessionRetirements(
       .orderBy(sql`${web_browser_continuations.facts}->>'retryAt'`)
       .limit(generation === undefined ? MAX_PENDING_PER_RUN : 1)
       .for('update', { skipLocked: true });
-    const retryAt = new Date(now + RETRY_INTERVAL_MS).toISOString();
+    const retryAt = new Date(now + RETIREMENT_LEASE_MS).toISOString();
     for (const { id } of candidates) {
       await tx
         .update(web_browser_continuations)
@@ -132,18 +155,14 @@ export async function reconcileBrowserSessionRetirements(
     return candidates;
   });
   if (rows.length === 0) return;
-  const key = await retirementKey();
+  const { active, previous } = await readBrowserCohortKeyring();
+  const keys =
+    previous === undefined || previous === active
+      ? [retirementKey(active)]
+      : [retirementKey(active), retirementKey(previous)];
   for (const { id, facts } of rows) {
     try {
-      const { sealed, environment } = retirementFacts.parse(facts);
-      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(sealed.iv, 'base64url'));
-      decipher.setAAD(authenticatedContext(environment, id));
-      decipher.setAuthTag(Buffer.from(sealed.tag, 'base64url'));
-      const plain = Buffer.concat([
-        decipher.update(Buffer.from(sealed.ciphertext, 'base64url')),
-        decipher.final(),
-      ]).toString('utf8');
-      const handles = handlesSchema.parse(JSON.parse(plain));
+      const handles = openRetirement(retirementFacts.parse(facts), id, keys);
       let retired = true;
       for (const handle of handles) {
         const outcome = await setup.client.endSession(handle);

@@ -386,17 +386,27 @@ describe('the bot-token mint', () => {
     // Another account: Watch cannot mint as the Benchmark bot, nor Benchmark as the Watch bot.
     expect(
       await answer(
-        { account: benchmarkAccount, audience: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+        {
+          account: benchmarkAccount,
+          audience: 'kilo-gateway',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        },
         watchToken
       )
-    ).toEqual({ status: 403, body: { error: 'access_denied', error_description: 'unknown_account' } });
+    ).toEqual({
+      status: 403,
+      body: { error: 'access_denied', error_description: 'unknown_account' },
+    });
     const benchmarkToken = await stsToken(benchmark);
     expect(
       await answer(
         { account: BOT, audience: 'kilo-api', scope: KILO_API_WATCH_CATALOG_SCOPE },
         benchmarkToken
       )
-    ).toEqual({ status: 403, body: { error: 'access_denied', error_description: 'unknown_account' } });
+    ).toEqual({
+      status: 403,
+      body: { error: 'access_denied', error_description: 'unknown_account' },
+    });
     // Another workload, or the Watch workload with an STS token for another scope.
     for (const token of [await stsToken('web'), await stsToken('intruder')]) {
       expect(await answer(gatewayBody, token)).toEqual({
@@ -418,9 +428,9 @@ describe('the bot-token mint', () => {
         route
       );
       expect(response.status).toBe(200);
-      expect(decodeJwt(BotTokenResponseSchema.parse(await response.json()).access_token)).toMatchObject(
-        { sub: benchmarkAccount, client_id: benchmark, scope }
-      );
+      expect(
+        decodeJwt(BotTokenResponseSchema.parse(await response.json()).access_token)
+      ).toMatchObject({ sub: benchmarkAccount, client_id: benchmark, scope });
     }
   });
 

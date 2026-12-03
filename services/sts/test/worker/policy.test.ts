@@ -1741,6 +1741,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
       if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
+      if (workload === 'auto-routing-benchmark') own.unshift('uts:bot-token.mint');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });

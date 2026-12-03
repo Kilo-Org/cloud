@@ -742,10 +742,7 @@ function claimableReservation(action: BrowserAuthorityAction) {
         : or(
             eq(web_browser_authorities.reservation_action, 'issue'),
             action === 'end_all'
-              ? and(
-                  eq(web_browser_authorities.reservation_action, 'end_all'),
-                  eq(web_browser_authorities.reservation_rotated, false)
-                )
+              ? eq(web_browser_authorities.reservation_action, 'end_all')
               : undefined
           )
     )
@@ -851,7 +848,11 @@ export async function reserveBrowserAuthority(
     .set({
       reservation_hash: hash(operation),
       reservation_action: action,
-      reservation_rotated: false,
+      // A new end-all that takes over an expired one which already rotated the pepper continues it.
+      reservation_rotated:
+        action === 'end_all'
+          ? sql`(${web_browser_authorities.reservation_action} is not distinct from 'end_all' and ${web_browser_authorities.reservation_rotated})`
+          : false,
       reservation_expires_at: expiresAt,
     })
     .where(
@@ -868,6 +869,8 @@ export async function reserveBrowserAuthority(
                 gt(web_browser_authorities.reservation_expires_at, sql`now()`)
               )
             ),
+        // Only an end-all may take over an end-all that rotated the pepper but never settled.
+        action === 'end' ? eq(web_browser_authorities.reservation_rotated, false) : undefined,
         gt(web_browser_authorities.binding_expires_at, sql`now()`)
       )
     )

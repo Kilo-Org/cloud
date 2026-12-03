@@ -185,12 +185,13 @@ export async function POST(request: Request): Promise<Response> {
     originalBinding = authority.binding_hash;
     const reservation = browserReservation(authority);
     if (body.data.action === 'prepare') {
-      // If the original operation already rotated the account pepper, finish only its browser end.
-      const revokeAll =
-        body.data.revokeAllBrowsers &&
-        !(reservation.kind === 'end_all' && reservation.phase === 'retire');
+      // A sign-out everywhere that already rotated the account pepper has not been confirmed by
+      // UTS until it retires the browser, so any new sign-out here continues it as one.
+      const pendingAll = reservation.kind === 'end_all' && reservation.phase === 'retire';
+      const revokeAll = body.data.revokeAllBrowsers || pendingAll;
       if (
-        (selected.kind !== 'current' && (selected.kind !== 'recoverable' || revokeAll)) ||
+        (selected.kind !== 'current' &&
+          (selected.kind !== 'recoverable' || (revokeAll && !pendingAll))) ||
         authority.user_id === null ||
         browserReservationIsLive(authority) ||
         (revokeAll && reservation.kind === 'end')
@@ -251,16 +252,6 @@ export async function POST(request: Request): Promise<Response> {
       if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
         return settledAfterLoss(refused);
       }
-      // A NextAuth-bridge browser holds no UTS handle to end the others with, so UTS ends the
-      // account's browser sessions by subject first; only its confirmation lets the end go on.
-      // With UTS_BROWSER_SESSIONS off the end stays as before.
-      if (
-        authority.family !== 'uts' &&
-        browserSessionSetup() !== null &&
-        !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id, authority.generation))
-      ) {
-        return settledAfterLoss(retry);
-      }
       if (
         !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {
           authority,
@@ -272,12 +263,16 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');
-    // A UTS browser signing out everywhere ends every issuer session of the account through its
-    // own handle. When that handle no longer ends anything (it already ended, or a retry finds the
-    // Web session expired), UTS ends them by subject instead, so another browser's next
-    // authorization cannot sign it straight back in.
-    let othersEnded = action !== 'end_all' || authority.family !== 'uts';
-    if (authority.family === 'uts' && selected.kind === 'current') {
+    // Signing out everywhere ends the account's UTS browser sessions by subject, under one
+    // operation id for this authority generation, so a retry or a fresh sign-out everywhere
+    // replays the same UTS batch until UTS confirms it. Outside production the Web workload has
+    // no grant for that call, so a UTS browser ends the others through its own handle there.
+    let bySubject =
+      action === 'end_all' &&
+      (authority.family === 'uts'
+        ? setup.environment === 'production' || selected.kind !== 'current'
+        : browserSessionSetup() !== null);
+    if (authority.family === 'uts' && selected.kind === 'current' && !bySubject) {
       const outcome = await endBrowserSession(
         setup,
         `${setup.cookies.session}=${selected.credential}`,
@@ -295,10 +290,10 @@ export async function POST(request: Request): Promise<Response> {
         });
         return settled;
       }
-      othersEnded ||= outcome.othersEnded;
+      bySubject = action === 'end_all' && !outcome.othersEnded;
     }
     if (
-      !othersEnded &&
+      bySubject &&
       !(await endUtsBrowserSessionsOf(setup.environment, authority.user_id, authority.generation))
     ) {
       return settledAfterLoss(retry);

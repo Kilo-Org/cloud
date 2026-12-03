@@ -1057,22 +1057,60 @@ describe('UTS browser session routes', () => {
     );
   });
 
+  test('an unconfirmed sign out everywhere is never downgraded: after its reservation expires, a new one still ends the other browser', async () => {
+    const SUBJECT_END_PATH = '/internal/subjects/end-browser-sessions';
+    const user = await insertTestUser();
+    // Browser Y: a UTS sign-in to the same account.
+    await signIn(user.id);
+    const cookie = await scopedNextAuthSessionCookie(user);
+    browserSends(cookie);
+
+    uts.failNext(SUBJECT_END_PATH, 503, { error: 'temporarily_unavailable' });
+    expect((await commitEnd(cookie, await prepareEnd(cookie, true))).status).toBe(503);
+    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([false]);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected the signed-in browser authority');
+    await db
+      .update(web_browser_authorities)
+      .set({ reservation_expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+
+    // Even a plain sign-out continues the unconfirmed sign out everywhere.
+    const again = await commitEnd(cookie, await prepareEnd(cookie, false));
+    expect(again.status).toBe(200);
+    expect(
+      uts.calls.filter(call => call.path === SUBJECT_END_PATH).map(call => call.status)
+    ).toEqual([503, 200]);
+    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([true]);
+  });
+
   test('a retry after UTS committed a sign-out but could not publish it replays the same operation', async () => {
     const user = await insertTestUser();
     await signIn(user.id);
     const cookie = await scopedNextAuthSessionCookie(user);
     browserSends(cookie);
+    const [other] = [...uts.sessions.keys()];
 
     const receipt = await prepareEnd(cookie, true);
     uts.failSubjectPublishNext();
     const unpublished = await commitEnd(cookie, receipt);
     expect(unpublished.status).toBe(503);
     expect(unpublished.headers.getSetCookie()).toEqual([]);
+    expect(uts.published.size).toBe(0);
+
+    // The Web session expires before the retry.
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected the signed-in browser authority');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'recoverable' });
 
     const retried = await commitEnd(cookie, receipt);
     expect(retried.status).toBe(200);
     // The same operation id both times: UTS answers the repeat with the batch it committed and
-    // publishes that batch again.
+    // publishes that batch.
     expect(uts.subjectOperations).toHaveLength(2);
     expect(new Set(uts.subjectOperations).size).toBe(1);
     expect(
@@ -1080,7 +1118,7 @@ describe('UTS browser session routes', () => {
         .filter(call => call.path === '/internal/subjects/end-browser-sessions')
         .map(call => call.status)
     ).toEqual([503, 200]);
-    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([true]);
+    expect([...uts.published]).toEqual([other]);
   });
 
   test.each(['handle already ended', 'Web session expired'] as const)(

@@ -35,11 +35,12 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
       }),
   },
 }));
+let mockEnvironment = 'staging';
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: () => ({
     appOrigin: 'https://app.example.test',
-    environment: 'staging',
+    environment: mockEnvironment,
     cookies: { session: '__Host-kilo-web-session' },
   }),
   endBrowserSession: jest.fn(),
@@ -111,6 +112,7 @@ function replaceBrowser() {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockEnvironment = 'staging';
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValue(true);
   pending = new Map();
@@ -153,7 +155,12 @@ beforeEach(() => {
         stored.binding_hash !== expected.binding_hash ||
         stored.user_id !== expected.user_id ||
         (authority.reservation_hash !== null &&
-          !(scope === 'end' && Date.parse(authority.reservation_expires_at ?? '') <= Date.now()))
+          !(
+            Date.parse(authority.reservation_expires_at ?? '') <= Date.now() &&
+            (scope === 'end_all'
+              ? authority.reservation_action === 'end_all'
+              : !authority.reservation_rotated)
+          ))
       )
         return undefined;
       pending.delete(receipt);
@@ -162,7 +169,10 @@ beforeEach(() => {
         reservation_hash: receipt,
         reservation_action: scope,
         reservation_expires_at: stored.expires_at,
-        reservation_rotated: false,
+        reservation_rotated:
+          scope === 'end_all' &&
+          authority.reservation_action === 'end_all' &&
+          authority.reservation_rotated,
       };
       return stored;
     });
@@ -346,7 +356,7 @@ test('a foreign-origin request cannot prepare or end a session', async () => {
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
-test('an abandoned rotated end can be freshly settled without rotating the subject again', async () => {
+function abandonRotatedEndAll() {
   authority = {
     ...authority,
     reservation_action: 'end_all',
@@ -354,15 +364,60 @@ test('an abandoned rotated end can be freshly settled without rotating the subje
     reservation_expires_at: '2000-01-01T00:00:00Z',
     reservation_rotated: true,
   };
-  const commit = await prepare();
-  expect(storeBrowserContinuation).toHaveBeenCalledWith(
-    commit.receipt,
-    authority,
-    expect.objectContaining({ facts: 'end' })
-  );
-  expect((await call(commit)).status).toBe(200);
-  expect(revokeWebSessions).not.toHaveBeenCalled();
-  expect(endBrowserSession).toHaveBeenCalledTimes(1);
+}
+
+test.each([true, false])(
+  'a fresh sign-out after an abandoned rotated sign out everywhere continues it without rotating again (revokeAllBrowsers %s)',
+  async revokeAllBrowsers => {
+    abandonRotatedEndAll();
+    const prepared = await call({ action: 'prepare', revokeAllBrowsers });
+    expect(prepared.status).toBe(200);
+    const { receipt } = await prepared.json();
+    expect(storeBrowserContinuation).toHaveBeenCalledWith(
+      receipt,
+      authority,
+      expect.objectContaining({ facts: 'end_all' })
+    );
+    expect((await call({ action: 'commit', receipt })).status).toBe(200);
+    expect(revokeWebSessions).not.toHaveBeenCalled();
+    expect(endBrowserSession).toHaveBeenCalledTimes(1);
+    expect(endBrowserSession).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      true,
+      'all'
+    );
+  }
+);
+
+test('a plain end receipt cannot take over an abandoned rotated sign out everywhere', async () => {
+  const prepared = await call({ action: 'prepare', revokeAllBrowsers: false });
+  const { receipt } = await prepared.json();
+  abandonRotatedEndAll();
+  expect((await call({ action: 'commit', receipt })).status).toBe(409);
+  expect(endBrowserSession).not.toHaveBeenCalled();
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('in production a sign out everywhere ends the account by subject under one id until UTS confirms, even across a fresh sign-out', async () => {
+  mockEnvironment = 'production';
+  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+  const unconfirmed = await call(await prepare());
+  expect(unconfirmed.status).toBe(503);
+  expect(unconfirmed.headers.getSetCookie()).toEqual([]);
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
+  // Its reservation expires; a new sign out everywhere still ends the others by subject.
+  authority = { ...authority, reservation_expires_at: '2000-01-01T00:00:00Z' };
+  const confirmed = await call(await prepare());
+  expect(confirmed.status).toBe(200);
+  expect(confirmed.headers.getSetCookie()).toEqual([clearedOld]);
+  expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls).toEqual([
+    ['production', oldUser.id, 'old-generation'],
+    ['production', oldUser.id, 'old-generation'],
+  ]);
+  expect(endBrowserSession).not.toHaveBeenCalled();
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
 
 function observeDeletion(lastEnd = 'account-deleted') {
@@ -542,7 +597,7 @@ test.each([true, false])(
   }
 );
 
-test('a NextAuth-bridge sign out everywhere ends the account UTS sessions first and never reports success without them', async () => {
+test('a NextAuth-bridge sign out everywhere ends the account UTS sessions by subject and never reports success without them', async () => {
   authority = { ...authority, family: 'nextauth' };
   const commit = await prepare();
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
@@ -550,7 +605,8 @@ test('a NextAuth-bridge sign out everywhere ends the account UTS sessions first 
   expect(unfinished.status).toBe(503);
   expect(await unfinished.json()).toEqual({ status: 'retry' });
   expect(unfinished.headers.getSetCookie()).toEqual([]);
-  expect(revokeWebSessions).not.toHaveBeenCalled();
+  // The pepper rotated, but that alone is not success.
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
 
   const finished = await call(commit);

@@ -472,7 +472,8 @@ export function createKilo2Harness(options: {
       ...reads,
       getBackgroundActivity: (id, directory, signal) =>
         readKilo2BackgroundActivity(api, id, directory, signal),
-      getAgentBoard: (id, directory, signal) => readKilo2AgentBoard(api, id, directory, signal),
+      getAgentBoard: (id, directory, signal, onDiagnostic) =>
+        readKilo2AgentBoard(api, id, directory, signal, onDiagnostic),
     },
     terminals,
     worktree: {

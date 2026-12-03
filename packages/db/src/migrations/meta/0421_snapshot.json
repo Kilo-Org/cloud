@@ -1,5 +1,5 @@
 {
-  "id": "2046037d-533b-4e36-b188-0d5d1905ee32",
+  "id": "c2c6854e-b318-4c1a-838d-2dabc50a4f0d",
   "prevId": "5a285a4c-1979-40ea-891c-0019a79c65d8",
   "version": "7",
   "dialect": "postgresql",
@@ -43643,6 +43643,12 @@
           "notNull": true,
           "default": "now()"
         },
+        "saved_at": {
+          "name": "saved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "updated_by_kilo_user_id": {
           "name": "updated_by_kilo_user_id",
           "type": "text",
@@ -47035,60 +47041,6 @@
           "value": "(\n        (\"webhook_events_v2\".\"owned_by_user_id\" IS NOT NULL AND \"webhook_events_v2\".\"owned_by_organization_id\" IS NULL) OR\n        (\"webhook_events_v2\".\"owned_by_user_id\" IS NULL AND \"webhook_events_v2\".\"owned_by_organization_id\" IS NOT NULL)\n      )"
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.work_grant_root_retirements": {
-      "name": "work_grant_root_retirements",
-      "schema": "",
-      "columns": {
-        "grant_id": {
-          "name": "grant_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "target": {
-          "name": "target",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "idx_work_grant_root_retirements_created": {
-          "name": "idx_work_grant_root_retirements_created",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "grant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     }
   },

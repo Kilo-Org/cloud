@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
+import type { WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
 import {
   kilocode_users,
   uts_web_authority_intents,
@@ -11,6 +12,7 @@ import {
 import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  createWebAuthorityHoldTransport,
   drainWebAuthorityHold,
   runHeldWebAuthorityMutation,
   type WebAuthorityHoldTransport,
@@ -548,18 +550,40 @@ describe('durable Web authority hold', () => {
     }
   });
 
-  it('publishes the fence with just one free connection in the writer pool', async () => {
+  it('adopts an accepted heartbeat while a writer sleeps in the last pool slot', async () => {
     const max = pool.options.max;
     if (max === undefined || max < 2) throw new Error('Expected a bounded writer pool');
     const held = await Promise.all(Array.from({ length: max - 1 }, () => pool.connect()));
-    const heartbeat = jest.fn(async () => {
-      // This query can use the renewal's only connection once the fence commits.
-      const { rows } = await db.execute(sql`
-        SELECT 1 FROM web_uts_authority.uts_web_authority_sender_fences
-        WHERE held_until > clock_timestamp()
-      `);
+    const observer = held[0];
+    let renewalId: string | undefined;
+    let writerPid: number | undefined;
+    let waiter: Promise<void> | undefined;
+    const heartbeat = jest.fn(async (_signal: AbortSignal, request: WebAuthorityHeartbeatRequest) => {
+      const { rows } = await observer.query<{ renewal_id: string }>(
+        `SELECT renewal_id FROM web_uts_authority.uts_web_authority_sender_fences
+         WHERE held_until = to_timestamp($1 / 1000.0) AND held_until > clock_timestamp()`,
+        [request.accept_by + 1_000]
+      );
       expect(rows).toHaveLength(1);
-      return 'refused' as const;
+      renewalId = rows[0].renewal_id;
+      const entered = Promise.withResolvers<number>();
+      waiter = db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL statement_timeout = '4s'`);
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        entered.resolve(rows[0].pid);
+        await acquireWebAuthoritySenderFence(tx);
+      });
+      void waiter.catch(entered.reject);
+      writerPid = await entered.promise;
+      for (let attempt = 0; attempt < 500; attempt++) {
+        const sleeping = await observer.query(
+          "SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event = 'PgSleep'",
+          [writerPid]
+        );
+        if (sleeping.rowCount === 1) return 'accepted' as const;
+        await sleep(2);
+      }
+      throw new Error('The writer did not occupy the last connection while waiting for the fence');
     });
     const renewal = renewWebAuthorityReadiness(
       AbortSignal.timeout(5000),
@@ -567,11 +591,52 @@ describe('durable Web authority hold', () => {
       heartbeat
     );
     try {
-      await expect(Promise.race([renewal, sleep(3000, 'pool blocked')])).resolves.toBe(false);
-      expect(heartbeat).toHaveBeenCalledTimes(1);
+      await expect(Promise.race([renewal, sleep(3000, 'pool blocked')])).resolves.toBe(true);
     } finally {
-      for (const client of held) client.release();
-      await Promise.allSettled([renewal]);
+      try {
+        if (writerPid !== undefined) await observer.query('SELECT pg_cancel_backend($1)', [writerPid]);
+        if (renewalId !== undefined) {
+          await observer.query(
+            'DELETE FROM web_uts_authority.uts_web_authority_sender_fences WHERE renewal_id = $1',
+            [renewalId]
+          );
+        }
+      } finally {
+        for (const client of held) client.release();
+        await Promise.allSettled([renewal, waiter]);
+      }
+    }
+  });
+
+  it('gives an unguarded hold status fetch its own budget after minting', async () => {
+    const mintBudget = new AbortController();
+    const fetchBudget = new AbortController();
+    const timeout = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() => (mintBudget.signal.aborted ? fetchBudget.signal : mintBudget.signal));
+    const reference = { subject: 'fixture', intent_id: randomUUID(), batch_digest: digest };
+    const receipt = {
+      outcome: 'prepared',
+      intent_id: reference.intent_id,
+      batch_digest: digest,
+      applied_count: 0,
+    };
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_resource, init) => {
+      init?.signal?.throwIfAborted();
+      return Response.json(receipt);
+    });
+    try {
+      const transport = createWebAuthorityHoldTransport({
+        issuer: 'https://uts.fixture.invalid',
+        async mint() {
+          mintBudget.abort();
+          return 'synthetic';
+        },
+      });
+      await expect(transport.command('status', reference)).resolves.toEqual(receipt);
+    } finally {
+      timeout.mockRestore();
+      fetch.mockRestore();
     }
   });
 

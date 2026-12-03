@@ -28,6 +28,7 @@ const subjectScopes = new Set(
 // UTS stores accept_by verbatim. Keep writers fenced even if the Web primary
 // clock is up to one second ahead of the UTS primary clock.
 const databaseClockMarginMs = 1_000;
+const heartbeatWindowMs = UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS;
 
 async function checkSenderScopes() {
   await Promise.all(
@@ -71,6 +72,9 @@ export async function withWebAuthorityReadiness<T>(
         | typeof uts_web_authority_intents.intent_id
         | typeof uts_web_organization_authority_intents.intent_id
     ) => (allowed?.stream === stream ? sql`WHERE ${intent} <> ${allowed.intentId}` : sql``);
+    // Start the monotonic budget before reading the primary clock. The DB floors
+    // that clock to milliseconds, so subtract one millisecond conservatively.
+    const deadlineAt = performance.now() + heartbeatWindowMs - 1;
     const { rows } = await tx.execute<{
       settled: boolean;
       generation: string;
@@ -81,8 +85,7 @@ export async function withWebAuthorityReadiness<T>(
         EXISTS (SELECT 1 FROM ${uts_web_authority_intents} ${exclude('user', uts_web_authority_intents.intent_id)}) OR
         EXISTS (SELECT 1 FROM ${uts_web_organization_authority_intents} ${exclude('organization', uts_web_organization_authority_intents.intent_id)})
       ) AS settled, txid_current()::text AS generation,
-        (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
-          + ${UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS})::text AS accept_by
+        (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + ${heartbeatWindowMs})::text AS accept_by
     `);
     const state = rows[0];
     if (!state?.settled || signal.aborted) return undefined;
@@ -91,13 +94,13 @@ export async function withWebAuthorityReadiness<T>(
 
     const renewalId = randomUUID();
     await armWebAuthoritySenderFence(tx, renewalId, acceptBy + databaseClockMarginMs);
-    return { renewalId, acceptBy, generation: Number(state.generation) };
+    return { renewalId, acceptBy, generation: Number(state.generation), deadlineAt };
   });
   if (!renewal) return;
 
   // The committed row protects the settled view without a pinned connection.
   // A failed commit or a lost commit acknowledgement sends no heartbeat.
-  const { renewalId, acceptBy, generation } = renewal;
+  const { renewalId, acceptBy, generation, deadlineAt } = renewal;
   const result = signal.aborted
     ? 'refused'
     : await heartbeat(signal, { accept_by: acceptBy, generation });
@@ -106,13 +109,8 @@ export async function withWebAuthorityReadiness<T>(
     return;
   }
   // Acceptance and a lost response both keep the durable window until expiry.
-  if (result !== 'accepted' || signal.aborted) return;
-  const started = performance.now();
-  const { rows } = await db.execute<{ remaining_ms: number }>(sql`
-    SELECT greatest(0, floor(${acceptBy} - extract(epoch FROM clock_timestamp()) * 1000))::int
-      AS remaining_ms
-  `);
-  const remainingMs = (rows[0]?.remaining_ms ?? 0) - Math.ceil(performance.now() - started);
+  if (result !== 'accepted') return;
+  const remainingMs = Math.floor(deadlineAt - performance.now());
   if (remainingMs <= 0 || signal.aborted) return;
   return guarded(AbortSignal.any([signal, AbortSignal.timeout(remainingMs)]));
 }

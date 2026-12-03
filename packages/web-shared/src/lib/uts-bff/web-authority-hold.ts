@@ -138,9 +138,10 @@ export function createWebAuthorityHoldTransport({
     deadline?: AbortSignal
   ): Promise<Answer | null> {
     try {
+      deadline?.throwIfAborted();
+      const token = await mint(UTS_AUTHORITY_SCOPE);
       const timeout = AbortSignal.timeout(8000);
       const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
-      const token = await mint(UTS_AUTHORITY_SCOPE);
       signal.throwIfAborted();
       const response = await fetch(new URL(UTS_AUTHORITY_HOLD_PATH_PREFIX + action, issuer), {
         method: 'POST',

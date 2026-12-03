@@ -10,6 +10,7 @@ import { chainSave } from '@/lib/hooks/save-chain';
 import { getDevicePushTokenOutcome } from '@/lib/notifications';
 import { LOGOUT_CLEANUP_TOMBSTONE_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
+import { retireOwnedActivityTokens, retireOwnedPushToken } from './delivery-versions';
 
 /**
  * Reconciliation for remote cleanup that failed at logout ("next authenticated
@@ -229,8 +230,10 @@ async function persistRecords(epoch: number, records: LogoutCleanupRecord[]): Pr
 }
 
 /**
- * Attempts the outstanding push unregisters. A retryable failure (network,
- * 5xx, deadline) keeps the token or the pending lookup for the next attempt.
+ * Attempts the outstanding push unregisters: each token's row is retired at
+ * the version an owned lookup observed. A row a newer registration rewrote
+ * meanwhile stays and its token stays owed, as does any token whose call hit a
+ * retryable failure (network, 5xx, deadline).
  */
 async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   lookupPending: boolean;
@@ -242,8 +245,7 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
       const outcome = await getDevicePushTokenOutcome();
       if (outcome.kind === 'token') {
         try {
-          await trpcClient.user.unregisterPushToken.mutate({ token: outcome.token });
-          lookupPending = false;
+          lookupPending = !(await retireOwnedPushToken(trpcClient.user, outcome.token));
         } catch {
           // Retryable failure keeps the lookup pending.
         }
@@ -261,8 +263,8 @@ async function reconcilePushUnregister(record: LogoutCleanupRecord): Promise<{
   const settled = await Promise.all(
     record.pushTokens.map(async token => {
       try {
-        await trpcClient.user.unregisterPushToken.mutate({ token });
-        return { token, ok: true };
+        const ok = await retireOwnedPushToken(trpcClient.user, token);
+        return { token, ok };
       } catch {
         return { token, ok: false };
       }
@@ -286,12 +288,8 @@ async function reconcileActivityUnregister(record: LogoutCleanupRecord): Promise
     return true;
   }
   try {
-    await Promise.all(
-      record.activityTokens.map(async token => {
-        await trpcClient.user.unregisterActivityToken.mutate({ token });
-      })
-    );
-    return true;
+    const kept = await retireOwnedActivityTokens(trpcClient.user, record.activityTokens);
+    return kept.size === 0;
   } catch {
     // Retryable failure keeps the part.
     return false;

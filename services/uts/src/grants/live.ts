@@ -1,0 +1,123 @@
+import {
+  GrantsLiveAnswerSchema,
+  GrantsLiveRequestSchema,
+  UTS_GRANTS_LIVE_PATH,
+  UTS_GRANTS_LIVE_SCOPE,
+  UTS_GRANTS_LIVE_WORKLOADS,
+  type GrantPair,
+} from '@kilocode/uts-contracts';
+import { z } from 'zod';
+import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
+import { jsonResponse } from '../responses';
+import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+
+/**
+ * `POST /internal/grants/live`, scope `uts:grants.live.read`: the positive check that a mobile
+ * delivery registration's grant is live, for the notifications Worker before it sends and the web
+ * app before a registration replaces another account's row. One call of
+ * `uts.live_mobile_grants` on the primary (migration 0044) answers the exact pairs asked; a store
+ * that cannot answer fails the route (503/500), never an empty answer. Nothing caches it.
+ */
+
+/** The live subset of `pairs`. */
+export type GrantsLiveRead = (pairs: readonly GrantPair[]) => Promise<GrantPair[]>;
+
+const LiveRowSchema = z.object({ account_id: z.string(), grant_id: z.string() });
+
+const LIVE_STATEMENT = 'SELECT account_id, grant_id FROM uts.live_mobile_grants($1, $2)';
+
+/** Seconds a caller waits after a retryable store failure. */
+const RETRY_AFTER_SECONDS = 2;
+
+/** Each call opens one primary connection for its statement and closes it in the background. */
+export function identityStoreGrantsLive(
+  connectionString: string,
+  context: WaitUntil
+): GrantsLiveRead {
+  return pairs =>
+    withIdentityStore(connectionString, context, async store => {
+      const rows = await store.rows(
+        {
+          text: LIVE_STATEMENT,
+          values: [pairs.map(pair => pair.user_id), pairs.map(pair => pair.sid)],
+        },
+        LiveRowSchema
+      );
+      return rows.map(row => ({ user_id: row.account_id, sid: row.grant_id }));
+    });
+}
+
+export type GrantsLiveDeps = {
+  serviceTokens: ServiceTokenVerifier;
+  /** Null until the environment binds the identity store. */
+  read: GrantsLiveRead | null;
+};
+
+function unavailable(retryAfterSeconds: number): Response {
+  return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
+    'Retry-After': String(retryAfterSeconds),
+  });
+}
+
+function refused(workload: string | null): Response {
+  console.warn(JSON.stringify({ event: 'uts.grants_live.workload_refused', workload }));
+  return jsonResponse({ error: 'insufficient_scope' }, 403);
+}
+
+/** Answers `POST /internal/grants/live`, or null when `pathname` is another route. */
+export async function handleGrantsLiveRequest(
+  request: Request,
+  pathname: string,
+  deps: GrantsLiveDeps
+): Promise<Response | null> {
+  if (pathname !== UTS_GRANTS_LIVE_PATH) return null;
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  const check = await deps.serviceTokens(
+    request.headers.get('Authorization'),
+    UTS_GRANTS_LIVE_SCOPE
+  );
+  switch (check.status) {
+    case 'missing':
+    case 'invalid':
+      return jsonResponse({ error: 'invalid_token' }, 401, {
+        'WWW-Authenticate': 'Bearer error="invalid_token"',
+      });
+    case 'insufficient_scope':
+      return jsonResponse({ error: 'insufficient_scope' }, 403, {
+        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_GRANTS_LIVE_SCOPE}"`,
+      });
+    case 'unavailable':
+      return unavailable(check.retryAfterSeconds);
+    case 'workload_refused':
+      return refused(check.workload);
+    case 'verified':
+      break;
+  }
+  if (!UTS_GRANTS_LIVE_WORKLOADS.some(workload => workload === check.workload)) {
+    return refused(check.workload);
+  }
+  if (deps.read === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
+  const body: unknown = await request.json().catch(() => undefined);
+  const parsed = GrantsLiveRequestSchema.safeParse(body);
+  if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
+  let live: GrantPair[];
+  try {
+    live = await deps.read(parsed.data.pairs);
+  } catch (error) {
+    if (!(error instanceof IdentityStoreError)) throw error;
+    // The log names the failure kind and the SQLSTATE, never an id.
+    console.error(
+      JSON.stringify({
+        event: 'uts.grants_live.failed',
+        failure: error.failure,
+        sqlState: error.sqlState,
+      })
+    );
+    return error.failure === 'retryable'
+      ? unavailable(RETRY_AFTER_SECONDS)
+      : jsonResponse({ error: 'server_error' }, 500);
+  }
+  return jsonResponse(GrantsLiveAnswerSchema.parse({ live }), 200);
+}

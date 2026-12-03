@@ -9,6 +9,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
 import { handleAccountCheckRequest, replicaAccountCheck } from './account/check';
+import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { isBrowserSessionPath } from './bff/routes';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest } from './account/routes';
@@ -281,6 +282,14 @@ export async function handleRequest(
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
   });
   if (accountCheck !== null) return accountCheck;
+  const grantsLive = await handleGrantsLiveRequest(request, pathname, {
+    serviceTokens: mint.serviceTokens,
+    read:
+      env.IDENTITY_STORE === undefined
+        ? null
+        : identityStoreGrantsLive(env.IDENTITY_STORE.connectionString, ctx),
+  });
+  if (grantsLive !== null) return grantsLive;
   if (pathname === UTS_BOT_TOKEN_PATH) {
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
   }

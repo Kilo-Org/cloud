@@ -818,6 +818,17 @@ export const STS_UTS_ACCOUNTS_READ = {
   scope: 'uts:accounts.read',
 } as const;
 
+/**
+ * The notifications Worker asks UTS which mobile delivery registrations' grants are live
+ * (`POST /internal/grants/live`) before it sends to one, and the web app asks before a
+ * registration replaces another account's row. Only the production `notifications` and `web`
+ * workloads are granted it; UTS checks the workload again.
+ */
+export const STS_UTS_GRANTS_LIVE_READ = {
+  audience: 'uts',
+  scope: 'uts:grants.live.read',
+} as const;
+
 export const STS_UTS_ACCOUNTS_GUIDED_START = {
   audience: 'uts',
   scope: 'uts:accounts.guided.start',
@@ -908,6 +919,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_ACCOUNTS_GUIDED_START.scope,
       STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
       STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
+      STS_UTS_GRANTS_LIVE_READ.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },

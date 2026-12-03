@@ -1,5 +1,6 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  type SandboxGrantEndRequest,
   SandboxGrantResponseSchema,
   SandboxTokenResponseSchema,
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
@@ -267,7 +268,7 @@ export async function retireSandboxGrants(input: {
         session_id: binding.sessionKey,
         authorization_id: binding.authorizationId,
         allocation_id: binding.allocationId,
-      },
+      } satisfies SandboxGrantEndRequest,
       input.ctx,
       'DELETE'
     );

@@ -555,7 +555,16 @@ describe('Session Ingest personal browser deletion', () => {
     const cloudAgentSessionId = `workspace_${crypto.randomUUID()}` as const;
     const sessionId = await seedSession(null, { cloud_agent_session_id: cloudAgentSessionId });
     const identity = { kiloUserId: userId, sessionId, cloudAgentSessionId, generation: null };
-    await prepareManagedPersonalSessionDelete(client.db, identity);
+    await expect(prepareManagedPersonalSessionDelete(client.db, identity)).resolves.toEqual({
+      generation: null,
+    });
+    const concreteReceipt = { ...identity, generation: crypto.randomUUID() };
+    await expect(prepareManagedPersonalSessionDelete(client.db, concreteReceipt)).resolves.toEqual({
+      generation: null,
+    });
+    await expect(confirmManagedPersonalSessionTeardown(client.db, concreteReceipt)).rejects.toThrow(
+      'workspace_identity_conflict'
+    );
     await client.db
       .delete(cli_sessions_v2)
       .where(

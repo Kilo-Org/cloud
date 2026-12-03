@@ -493,9 +493,8 @@ async function settleHostedWorkspaceDeletion(input: {
  *
  * The Session Ingest delete commits before the Session DO teardown, so a
  * teardown failure leaves no `cli_sessions_v2` row while the ledger is
- * `reconcile_pending`. Admission is still required here: it is what claims the
- * reconcile lease (which `markReconcilePending` makes claimable immediately),
- * so a retry can re-run the idempotent RPC, retry the teardown and settle.
+ * `reconcile_pending`. A recorded runtime can only resume from its original
+ * ledger row: verify and claim that row without expiry-based admission.
  */
 async function resumeMissingSessionDeletion(input: {
   db: WorkerDb;
@@ -506,8 +505,64 @@ async function resumeMissingSessionDeletion(input: {
   workspaceId: CloudAgentWorktreeId;
   sessionId: HostedWorkspaceSessionId;
   kiloSessionId: string;
-  generation?: string | null;
+  recorded?: { rowId: string; generation: string | null };
 }) {
+  const recorded = input.recorded;
+  if (recorded !== undefined) {
+    const state = await input.db.transaction(async tx => {
+      const ledger = operation_ledgers;
+      const [row] = await tx
+        .select()
+        .from(ledger)
+        .where(eq(ledger.id, recorded.rowId))
+        .for('update')
+        .limit(1);
+      if (!row || row.operation_key !== input.operationKey) {
+        throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+      }
+      assertSessionOperationIdentity(row, {
+        userId: input.userId,
+        intent: 'delete_workspace_session',
+        organizationId: input.organizationId,
+        resourceKey: input.workspaceId,
+      });
+      const progress = readDeletionProgress(row);
+      if (
+        progress?.generation !== recorded.generation ||
+        progress.kiloSessionId !== input.kiloSessionId ||
+        progress.cloudAgentSessionId !== input.sessionId
+      ) {
+        throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+      }
+      if (row.status === 'completed') return 'complete';
+      if (row.status !== 'admitted' && row.status !== 'reconcile_pending') {
+        throw deletionConflict(row.outcome_code);
+      }
+      const [claim] = await tx
+        .update(ledger)
+        .set({
+          lease_expires_at: sql`now() + make_interval(secs => ${DELETE_LEDGER_LEASE_SECONDS})`,
+        })
+        .where(and(eq(ledger.id, row.id), sql`${ledger.lease_expires_at} <= now()`))
+        .returning({ id: ledger.id });
+      if (!claim)
+        throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_in_progress' });
+      return 'claimed';
+    });
+    if (state === 'complete') {
+      return {
+        success: true as const,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cleanup: 'complete' as const,
+      };
+    }
+    return finishHostedWorkspaceDeletion({
+      ...input,
+      rowId: recorded.rowId,
+      generation: recorded.generation,
+    });
+  }
   const admission = await admitOperation(input.db, {
     userId: input.userId,
     orgId: input.organizationId ?? undefined,
@@ -527,15 +582,8 @@ async function resumeMissingSessionDeletion(input: {
     organizationId: input.organizationId ?? undefined,
     resourceKey: input.workspaceId,
   });
-  if (input.generation !== undefined) {
-    const recorded = readDeletionProgress(admission.row);
-    if (
-      recorded?.generation !== input.generation ||
-      recorded.kiloSessionId !== input.kiloSessionId ||
-      recorded.cloudAgentSessionId !== input.sessionId
-    ) {
-      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
-    }
+  if (readDeletionProgress(admission.row)?.generation !== undefined) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_in_progress' });
   }
   if (admission.admission === 'duplicate_settled') {
     if (admission.row.status === 'completed') {
@@ -558,7 +606,7 @@ async function resumeMissingSessionDeletion(input: {
   return finishHostedWorkspaceDeletion({
     ...input,
     rowId: admission.row.id,
-    generation: input.generation,
+    generation: undefined,
   });
 }
 
@@ -725,7 +773,7 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
           workspaceId: input.workspaceId,
           sessionId: input.sessionId,
           kiloSessionId: recorded.kiloSessionId,
-          generation: recorded.generation,
+          recorded: { rowId: existing.id, generation: recorded.generation },
         });
       }
     }
@@ -801,7 +849,10 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
         kiloSessionId: recorded.kiloSessionId,
-        generation: recorded.generation,
+        recorded:
+          recorded.generation === undefined
+            ? undefined
+            : { rowId: existing.id, generation: recorded.generation },
       });
     }
     if (row.worktreeId !== input.workspaceId || row.parentSessionId !== null) {

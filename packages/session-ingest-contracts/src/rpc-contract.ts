@@ -1624,7 +1624,7 @@ export type SessionIngestRpcMethods = {
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
   prepareManagedPersonalSessionDelete: (
     params: ManagedPersonalSessionDeleteParams
-  ) => Promise<void>;
+  ) => Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>>;
   confirmManagedPersonalSessionTeardown: (
     params: ManagedPersonalSessionDeleteParams
   ) => Promise<void>;

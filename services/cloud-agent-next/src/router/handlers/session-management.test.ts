@@ -110,7 +110,9 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
   const session = { idFromName: vi.fn(name => name), get: vi.fn(() => stub) };
   const ingest = {
     fetch: vi.fn(),
-    prepareManagedPersonalSessionDelete: vi.fn().mockResolvedValue(undefined),
+    prepareManagedPersonalSessionDelete: vi.fn(async (input: { generation: string | null }) => ({
+      generation: input.generation,
+    })),
     confirmManagedPersonalSessionTeardown: vi.fn().mockResolvedValue(undefined),
   };
   const context = {
@@ -204,7 +206,7 @@ describe('personal session deletion', () => {
     expect(access).toHaveBeenCalledWith(
       expect.objectContaining({ expectedKiloSessionId, expectedOrganizationId: null })
     );
-    expect(stub.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(receipt);
+    expect(stub.deletePersonalSessionIfCurrent.mock.calls).toEqual([[receipt], [receipt]]);
     const expected = {
       kiloUserId: userId,
       cloudAgentSessionId: sessionId,
@@ -229,6 +231,7 @@ describe('personal session deletion', () => {
       stub.preparePersonalSessionDeletion.mockResolvedValue({ kind: 'deleted', receipt });
       throw new Error('connection lost before reservation');
     });
+    stub.deletePersonalSessionIfCurrent.mockResolvedValue(true);
     const caller = router(createSessionManagementHandlers()).createCaller({
       ...context,
       authToken: '',
@@ -241,7 +244,36 @@ describe('personal session deletion', () => {
     await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
     expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenCalledTimes(2);
     expect(ingest.confirmManagedPersonalSessionTeardown).toHaveBeenCalledOnce();
-    expect(stub.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
+    expect(stub.deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith(receipt);
+  });
+
+  it('confirms the reserved absent generation after a concrete teardown receipt outlives a lost acknowledgment', async () => {
+    const { context, stub, ingest } = setup();
+    const absent = { ...receipt, generation: null };
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'absent', receipt: absent });
+    stub.preparePersonalSessionDeletion.mockResolvedValueOnce({ kind: 'deleted', receipt });
+    stub.deletePersonalSessionIfCurrent
+      .mockRejectedValueOnce(new Error('reply lost after teardown'))
+      .mockResolvedValueOnce(true);
+    ingest.prepareManagedPersonalSessionDelete.mockResolvedValue({ generation: null });
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionDeleteUserId: userId,
+    });
+    await expect(caller.deleteSession(deleteInput)).rejects.toThrow('reply lost after teardown');
+    expect(ingest.confirmManagedPersonalSessionTeardown).not.toHaveBeenCalled();
+    await expect(caller.deleteSession(deleteInput)).resolves.toEqual({ success: true });
+    expect(ingest.prepareManagedPersonalSessionDelete).toHaveBeenLastCalledWith(
+      expect.objectContaining({ generation: receipt.generation })
+    );
+    expect(stub.deletePersonalSessionIfCurrent.mock.calls).toEqual([[absent], [absent]]);
+    expect(ingest.confirmManagedPersonalSessionTeardown).toHaveBeenCalledExactlyOnceWith({
+      kiloUserId: userId,
+      sessionId: expectedKiloSessionId,
+      cloudAgentSessionId: sessionId,
+      generation: null,
+    });
   });
 });
 

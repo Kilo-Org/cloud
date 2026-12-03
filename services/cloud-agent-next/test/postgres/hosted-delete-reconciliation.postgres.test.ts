@@ -1,9 +1,11 @@
 import { createDrizzleClient } from '@kilocode/db/client';
 import { purgeExpired } from '@kilocode/db/analytics-outbox';
+import { admitOperation } from '@kilocode/db/operation-ledger';
 import { cli_session_retirements, operation_ledgers } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { getPgDb } from '../../src/db/pg.js';
+import { appRouter } from '../../src/router.js';
 import { reconcilePersonalSessionDeletes } from '../../src/router/handlers/hosted-workspace-mutations.js';
 import type { Env } from '../../src/types.js';
 
@@ -199,6 +201,108 @@ it('resumes an abandoned managed reservation from its exact receipt and never er
     expect(confirmManagedPersonalSessionTeardown).toHaveBeenCalledBefore(
       eraseManagedPersonalSession
     );
+  } finally {
+    await db.delete(operation_ledgers).where(eq(operation_ledgers.kilo_user_id, ownerId));
+    await db
+      .delete(cli_session_retirements)
+      .where(eq(cli_session_retirements.kilo_user_id, ownerId));
+    await pool.end();
+  }
+});
+
+it('foreground replay claims the original expired hosted journal without generic readmission', async () => {
+  const connectionString = process.env.POSTGRES_URL;
+  if (
+    !connectionString ||
+    !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(connectionString).hostname)
+  ) {
+    throw new Error('Set POSTGRES_URL to a migrated local database');
+  }
+  const { db, pool } = createDrizzleClient({ connectionString, ssl: false });
+  vi.mocked(getPgDb).mockReturnValue(db);
+  const ownerId = `fixture-${crypto.randomUUID()}`;
+  const workspaceId = `worktree_${crypto.randomUUID()}` as const;
+  const cloudAgentSessionId = `workspace_${crypto.randomUUID()}` as const;
+  const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+  const operationKey = crypto.randomUUID();
+  const generation = crypto.randomUUID();
+  const deadline = new Date(Date.now() - 30_000).toISOString();
+  const deleteHostedWorkspaceSession = vi.fn().mockResolvedValue({ success: true });
+  const deletePersonalSessionIfCurrent = vi.fn().mockResolvedValue(true);
+  const env = {
+    SESSION_INGEST: { deleteHostedWorkspaceSession },
+    SANDBOX_SESSION: {
+      idFromName: (name: string) => name,
+      get: () => ({ deletePersonalSessionIfCurrent }),
+    },
+  } as unknown as Env;
+  try {
+    const progress = { cloudAgentSessionId, kiloSessionId, generation };
+    const [original] = await db
+      .insert(operation_ledgers)
+      .values({
+        kilo_user_id: ownerId,
+        domain: 'session',
+        intent: 'delete_workspace_session',
+        operation_key: operationKey,
+        resource_key: workspaceId,
+        taxonomy: 'safe-retry',
+        status: 'reconcile_pending',
+        lease_expires_at: deadline,
+        expires_at: deadline,
+        canonical_result: progress,
+      })
+      .returning({ id: operation_ledgers.id });
+    if (!original) throw new Error('Hosted deletion journal was not seeded');
+    await db.insert(cli_session_retirements).values({
+      kilo_user_id: ownerId,
+      session_id: kiloSessionId,
+      erase_root_session_id: kiloSessionId,
+    });
+    await expect(
+      admitOperation(db, {
+        userId: ownerId,
+        orgId: crypto.randomUUID(),
+        domain: 'session',
+        intent: 'delete_workspace_session',
+        operationKey,
+        resourceKey: workspaceId,
+        taxonomy: 'safe-retry',
+        leaseSeconds: 120,
+      })
+    ).resolves.toMatchObject({ admission: 'organization_mismatch' });
+
+    const caller = appRouter.createCaller({
+      env,
+      userId: ownerId,
+      authToken: '',
+      utsHostedWorkspaceDeleteUserId: ownerId,
+      request: new Request('http://localhost/trpc/deleteHostedWorkspaceSession'),
+    });
+    await expect(
+      caller.deleteHostedWorkspaceSession({
+        workspaceId,
+        sessionId: cloudAgentSessionId,
+        kiloSessionId,
+        operationKey,
+      })
+    ).resolves.toMatchObject({ cleanup: 'complete' });
+    expect(deletePersonalSessionIfCurrent).toHaveBeenCalledExactlyOnceWith({
+      ownerId,
+      workspaceId,
+      cloudAgentSessionId,
+      kiloSessionId,
+      generation,
+    });
+    const [final] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.kilo_user_id, ownerId));
+    expect(final).toMatchObject({
+      id: original.id,
+      canonical_result: progress,
+      status: 'completed',
+    });
   } finally {
     await db.delete(operation_ledgers).where(eq(operation_ledgers.kilo_user_id, ownerId));
     await db

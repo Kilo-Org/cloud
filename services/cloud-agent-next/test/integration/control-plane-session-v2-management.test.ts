@@ -337,8 +337,17 @@ it('tears down a matching initial registration that wins the race with an absent
     sandboxSelection: { provider: 'cloudflare-containers' } as const,
   };
   expect(await stub.registerSessionFromMetadata(input)).toEqual({ success: true });
-  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
+  const competing = await stub.preparePersonalSessionDeletion(identity);
+  if (competing?.kind !== 'live' || competing.receipt.generation === null)
+    throw new Error('Expected a concrete runtime generation');
+  await stub.deletePersonalSessionIfCurrent(target.receipt);
   expect(release).toHaveBeenCalledOnce();
+  await evictAllDurableObjects();
+  expect(await stub.preparePersonalSessionDeletion(identity)).toEqual({
+    kind: 'deleted',
+    receipt: competing.receipt,
+  });
+  expect(await stub.deletePersonalSessionIfCurrent(target.receipt)).toBe(true);
   expect(await stub.registerSessionFromMetadata(input)).toMatchObject({
     success: false,
     code: 'NOT_FOUND',

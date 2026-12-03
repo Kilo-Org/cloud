@@ -708,15 +708,24 @@ const LIVE_LEDGER_ROW = {
 
 /** One DB double whose `limit()` calls resolve the supplied result rows in order. */
 function sequenceDb(...results: unknown[][]): WorkerDb {
-  return {
+  const limit = vi.fn(async () => results.shift() ?? []);
+  const db = {
     select: vi.fn(() => ({
       from: vi.fn(() => ({
         where: vi.fn(() => ({
-          limit: vi.fn(async () => results.shift() ?? []),
+          limit,
+          for: vi.fn(() => ({ limit })),
         })),
       })),
     })),
-  } as unknown as WorkerDb;
+    update: vi.fn(() => ({
+      set: vi.fn(() => ({
+        where: vi.fn(() => ({ returning: vi.fn(async () => [{ id: 'claim' }]) })),
+      })),
+    })),
+    transaction: vi.fn(async (run: (tx: unknown) => Promise<unknown>) => run(db)),
+  };
+  return db as unknown as WorkerDb;
 }
 
 function liveDeleteContext(
@@ -773,12 +782,8 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
       canonical_result: { cloudAgentSessionId, kiloSessionId, generation },
     };
     mocks.getOperation.mockResolvedValue(stored);
-    mocks.admitOperation.mockResolvedValue({
-      admission: 'duplicate_reconcile_pending',
-      row: stored,
-    });
+    mocks.getPgDb.mockReturnValue(sequenceDb([stored]));
     mocks.settleOperation.mockResolvedValue({ settled: true, row: stored });
-    mocks.getPgDb.mockReturnValue(sequenceDb());
     const ingest = vi.fn().mockResolvedValue({ deleted: false });
     const legacy = vi.fn();
     const scoped = {
@@ -804,7 +809,39 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
       workspaceId,
     });
     expect(scoped.preparePersonalSessionDeletion).not.toHaveBeenCalled();
+    expect(mocks.admitOperation).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('refuses to tear down a different incarnation found when locking the recorded row', async () => {
+    const stored = {
+      ...RECONCILE_READY_ROW,
+      canonical_result: { cloudAgentSessionId, kiloSessionId, generation: null },
+    };
+    mocks.getOperation.mockResolvedValue(stored);
+    mocks.getPgDb.mockReturnValue(
+      sequenceDb([
+        {
+          ...stored,
+          canonical_result: {
+            ...stored.canonical_result,
+            generation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          },
+        },
+      ])
+    );
+    const ingest = vi.fn();
+    const scoped = {
+      preparePersonalSessionDeletion: vi.fn(),
+      deletePersonalSessionIfCurrent: vi.fn(),
+    };
+    const caller = appRouter.createCaller(liveDeleteContext(ingest, vi.fn(), scoped));
+    await expect(
+      caller.deleteHostedWorkspaceSession({ ...liveDeleteInput, kiloSessionId })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mocks.admitOperation).not.toHaveBeenCalled();
+    expect(ingest).not.toHaveBeenCalled();
+    expect(scoped.deletePersonalSessionIfCurrent).not.toHaveBeenCalled();
   });
 
   it('refuses a scoped organization workspace before writing a journal or contacting a runtime', async () => {
@@ -862,7 +899,7 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
         canonical_result: { cloudAgentSessionId, kiloSessionId, generation: null },
       };
       mocks.getOperation.mockResolvedValue(row);
-      mocks.admitOperation.mockResolvedValue({ admission: 'duplicate_reconcile_pending', row });
+      mocks.getPgDb.mockReturnValue(sequenceDb([row]));
       mocks.settleOperation.mockResolvedValue({ settled: true, row });
       await expect(caller.deleteHostedWorkspaceSession(input)).resolves.toMatchObject({
         cleanup: 'complete',

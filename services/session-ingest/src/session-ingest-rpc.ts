@@ -1745,12 +1745,12 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
   async prepareManagedPersonalSessionDelete(
     params: ManagedPersonalSessionDeleteParams
-  ): Promise<void> {
+  ): Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>> {
     this.#authorize();
     const parsed = managedPersonalSessionDeleteSchema.parse(params);
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     try {
-      await prepareManagedPersonalSessionDelete(db, parsed);
+      return await prepareManagedPersonalSessionDelete(db, parsed);
     } catch (error) {
       if (error instanceof SessionDeleteRaceError || isRetryableDeleteConflict(error)) {
         throw new Error(SESSION_DELETE_RETRY);

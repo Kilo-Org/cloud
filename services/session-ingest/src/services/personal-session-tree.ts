@@ -114,19 +114,12 @@ export async function loadPersonalSessionTree(
 export async function prepareManagedPersonalSessionDelete(
   db: WorkerDb,
   { kiloUserId, sessionId, cloudAgentSessionId, generation }: ManagedPersonalSessionDeleteParams
-): Promise<void> {
-  await db.transaction(
+): Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>> {
+  return db.transaction(
     async tx => {
       const identity = { kiloUserId, sessionId, cloudAgentSessionId };
       const recorded = await findManagedDelete(tx, identity);
-      if (recorded !== undefined) {
-        if (
-          recorded.canonical_result?.generation === generation &&
-          ['admitted', 'reconcile_pending', 'completed'].includes(recorded.status)
-        )
-          return;
-        throw new Error(WORKSPACE_IDENTITY_CONFLICT);
-      }
+      if (recorded !== undefined) return pinnedManagedGeneration(recorded, generation);
       const tree = await loadPersonalSessionTree(
         tx,
         kiloUserId,
@@ -165,15 +158,25 @@ export async function prepareManagedPersonalSessionDelete(
         })
         .onConflictDoNothing();
       const saved = await findManagedDelete(tx, identity);
-      if (
-        saved?.canonical_result?.generation !== generation ||
-        (saved.status !== 'admitted' && saved.status !== 'reconcile_pending')
-      ) {
-        throw new Error(WORKSPACE_IDENTITY_CONFLICT);
-      }
+      return pinnedManagedGeneration(saved, generation);
     },
     { isolationLevel: 'read committed' }
   );
+}
+
+function pinnedManagedGeneration(
+  row: { canonical_result: Record<string, unknown> | null; status: string } | undefined,
+  offered: string | null
+) {
+  const pinned = row?.canonical_result?.generation;
+  if (
+    !row ||
+    (pinned !== null && pinned !== offered) ||
+    !['admitted', 'reconcile_pending', 'completed'].includes(row.status)
+  ) {
+    throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+  }
+  return { generation: pinned === null ? null : offered };
 }
 
 async function findManagedDelete(

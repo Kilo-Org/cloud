@@ -224,8 +224,10 @@ async function deletePersonalSession(
       expectedOrganizationId: null,
     });
   }
+  let generation: string | null;
   try {
-    await env.SESSION_INGEST.prepareManagedPersonalSessionDelete(expectedRuntime);
+    ({ generation } =
+      await env.SESSION_INGEST.prepareManagedPersonalSessionDelete(expectedRuntime));
   } catch (error) {
     const code = deletionErrorCode(error);
     if (code.includes(WORKSPACE_IDENTITY_CONFLICT)) {
@@ -234,16 +236,18 @@ async function deletePersonalSession(
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_deletion_unavailable' });
   }
   if (
-    target.kind !== 'deleted' &&
     !(await withDORetry(
       getStub,
-      stub => stub.deletePersonalSessionIfCurrent(target.receipt),
+      stub => stub.deletePersonalSessionIfCurrent({ ...target.receipt, generation }),
       'deletePersonalSessionIfCurrent'
     ))
   ) {
     throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
   }
-  await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown(expectedRuntime);
+  await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown({
+    ...expectedRuntime,
+    generation,
+  });
   return { success: true };
 }
 

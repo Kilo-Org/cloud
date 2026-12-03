@@ -49,6 +49,14 @@ async function read(organizationId: string | null) {
   return readLiveRoster(workerDb(), { kiloUserId: owner, organizationId });
 }
 
+/** End a live lease without an authorizing write, as a crashed socket would. */
+async function expireLease(sessionId: string) {
+  await client.db
+    .update(cli_sessions_v2)
+    .set({ live_roster_lease_expires_at: sql`now() - interval '1 second'` })
+    .where(eq(cli_sessions_v2.session_id, sessionId));
+}
+
 beforeAll(async () => {
   connectionString = process.env.POSTGRES_URL ?? '';
   if (
@@ -154,10 +162,13 @@ describe('live roster invalidation', () => {
     expect(afterFirst).not.toBeNull();
     expect(afterSecond).not.toBeNull();
     expect(afterSecond).not.toBe(afterFirst);
-    // The original personal claim recorded the first fence, so it is not live.
+    // The original personal claim recorded the first fence, so it is not live
+    // even though its lease has not expired.
     expect(await read(null)).toEqual([]);
 
-    // A fresh claim records the current fence and is live again.
+    // Once the old lease ends, a fresh claim records the current fence and is
+    // live again.
+    await expireLease(personalSession);
     expect((await claim([personalSession], null, 'conn-personal-2')).claimed).toEqual([
       personalSession,
     ]);
@@ -215,6 +226,13 @@ describe('live roster invalidation', () => {
     });
     expect(released).toBe(0);
     expect((await read(null)).map(row => row.connectionId)).toEqual(['conn-replacement']);
+
+    // A parked original heartbeat that resumes after the replacement cannot
+    // re-claim: the live lease belongs to the replacement incarnation.
+    expect((await claim([personalSession], null, 'conn-recreated')).refused).toEqual([
+      personalSession,
+    ]);
+    expect((await read(null)).map(row => row.connectionId)).toEqual(['conn-replacement']);
   });
 
   it('an expired un-renewed claim is not live', async () => {
@@ -227,6 +245,7 @@ describe('live roster invalidation', () => {
   });
 
   it('lost membership stops the read; clearing on removal prevents a re-add revival', async () => {
+    await expireLease(orgASession);
     expect((await claim([orgASession], organizationA, 'conn-membership')).claimed).toEqual([
       orgASession,
     ]);
@@ -253,12 +272,6 @@ describe('live roster invalidation', () => {
 
 describe('live roster correctness invariants', () => {
   it('never returns a claim whose recorded fence is NULL', async () => {
-    await client.db.insert(cli_sessions_v2).values({
-      session_id: orgBSession,
-      kilo_user_id: owner,
-      organization_id: organizationB,
-      title: 'Org B',
-    });
     await client.db
       .update(cli_sessions_v2)
       .set({

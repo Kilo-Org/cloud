@@ -29,6 +29,11 @@ export type ClaimLiveRosterParams = LiveRosterTenant & {
   /** Server-issued incarnation of the socket; never a client-supplied id. */
   incarnation: string;
   sessionIds: readonly string[];
+  /**
+   * The verified grant's expiry. The lease never outlives it, so a revoked or
+   * expired credential cannot keep ownership alive past its own bound.
+   */
+  leaseUntil?: Date;
 };
 
 export type ClaimLiveRosterResult = {
@@ -99,7 +104,10 @@ export async function claimLiveRoster(
       .set({
         live_roster_claim_incarnation: params.incarnation,
         live_roster_claim_fence: sql`${cli_sessions_v2.live_roster_fence}`,
-        live_roster_lease_expires_at: sql`now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond')`,
+        live_roster_lease_expires_at:
+          params.leaseUntil === undefined
+            ? sql`now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond')`
+            : sql`least(now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond'), ${params.leaseUntil})`,
       })
       .where(
         and(

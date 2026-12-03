@@ -273,6 +273,9 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
       return next();
     }
+    // A selected mutation arm accepts only the scoped UTS user bearer; a legacy user
+    // assertion never satisfies it, whatever else authenticated the request.
+    if (route === 'renameNotify') return refuseUtsBearer();
   }
   if (!token && websocketUpgrade) {
     token = c.req.query('token') ?? null;

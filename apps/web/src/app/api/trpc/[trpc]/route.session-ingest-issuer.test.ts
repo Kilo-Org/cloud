@@ -14,6 +14,7 @@ import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-brows
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { UTS_BROWSER_SESSION_TOKEN_PATH } from '@kilocode/uts-contracts';
 import { rootRouter } from '@/routers/root-router';
+import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import { GET, POST } from './route';
 
 const mockGetUserFromAuth = jest.fn();
@@ -36,10 +37,12 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 // The dual-credential assembly itself is proven in session-ingest-web-request.test.ts; this suite
 // isolates the router's commit/mint/notify ordering, so it stands in for the sender transport.
 const mockScopedRequests: Array<{ path: string; token: string }> = [];
-jest.mock('@/lib/session-ingest-web-request', async () => {
-  // A jest factory is hoisted above the module graph, so the real token signer cannot be a
-  // static import here; loading it inside the factory keeps the fixture token a real JWT.
-  const { generateBoundedInternalServiceToken } = await import('@/lib/auth/kilo-token-signing');
+jest.mock('@/lib/session-ingest-web-request', () => {
+  // A jest factory is hoisted above the module graph and must be synchronous, so the real token
+  // signer is required here; the fixture token stays a real JWT for the Worker-side decoding.
+  const { generateBoundedInternalServiceToken } = jest.requireActual<typeof KiloTokenSigning>(
+    '@/lib/auth/kilo-token-signing'
+  );
   return {
     sessionIngestWebRequest: async (path: string, userId: string) => ({
       url: `http://localhost:8821${path}`,

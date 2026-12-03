@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  cloudAgentWorktreeProvider,
   canDestroyCloudAgentWorktreeSandboxResultSchema,
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
@@ -37,7 +38,10 @@ export function sessionRuntimeLocator(metadata: SessionMetadata): SessionRuntime
     organizationId: metadata.identity.orgId ?? null,
     sessionId: metadata.auth.kiloSessionId ?? null,
     worktreeId: metadata.workspace.worktreeId ?? null,
-    location: { sandboxId: metadata.workspace.sandboxId, provider: getSandboxProvider(metadata) },
+    location: {
+      sandboxId: metadata.workspace.sandboxId,
+      provider: cloudAgentWorktreeProvider(getSandboxProvider(metadata)),
+    },
   });
 }
 

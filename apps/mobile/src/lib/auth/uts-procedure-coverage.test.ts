@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,8 +19,8 @@ import { describe, expect, it } from 'vitest';
  */
 
 const SOURCE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const COVERAGE_FILE = fileURLToPath(new URL('./uts-procedure-coverage.test.ts', import.meta.url));
-const RATCHET_FILE = fileURLToPath(new URL('./uts-procedure-gaps.json', import.meta.url));
+const COVERAGE_FILE = fileURLToPath(new URL('uts-procedure-coverage.test.ts', import.meta.url));
+const RATCHET_FILE = fileURLToPath(new URL('uts-procedure-gaps.json', import.meta.url));
 
 /** `trpc.<ns>.<proc>` and `utils.<ns>.<proc>`, namespaces included. */
 const CALL_SITE = /\b(?:trpc|utils)\.([A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+)/g;
@@ -38,49 +38,51 @@ const FILE_EXTENSIONS: Readonly<Record<string, true>> = {
   snap: true,
 };
 /** The client accessors that follow a procedure path, such as `.query()` or `.pathKey()`. */
-const CLIENT_ACCESSORS: Readonly<Record<string, true>> = {
-  query: true,
-  mutate: true,
-  queryKey: true,
-  queryOptions: true,
-  mutationKey: true,
-  mutationOptions: true,
-  infiniteQueryKey: true,
-  infiniteQueryOptions: true,
-  useQuery: true,
-  useMutation: true,
-  useInfiniteQuery: true,
-  useSuspenseQuery: true,
-  useQueries: true,
-  usePrefetchQuery: true,
-  useUtils: true,
-  useQueryClient: true,
-  prefetch: true,
-  prefetchQuery: true,
-  pathFilter: true,
-  pathKey: true,
-  queryFilter: true,
-  setData: true,
-  getData: true,
-  setQueryData: true,
-  getQueryData: true,
-  invalidate: true,
-  refetch: true,
-  cancel: true,
-  ensureData: true,
-  reset: true,
-  then: true,
-  catch: true,
-  finally: true,
-  mutateAsync: true,
-};
+const CLIENT_ACCESSORS: ReadonlySet<string> = new Set([
+  'query',
+  'mutate',
+  'queryKey',
+  'queryOptions',
+  'mutationKey',
+  'mutationOptions',
+  'infiniteQueryKey',
+  'infiniteQueryOptions',
+  'useQuery',
+  'useMutation',
+  'useInfiniteQuery',
+  'useSuspenseQuery',
+  'useQueries',
+  'usePrefetchQuery',
+  'useUtils',
+  'useQueryClient',
+  'prefetch',
+  'prefetchQuery',
+  'pathFilter',
+  'pathKey',
+  'queryFilter',
+  'setData',
+  'getData',
+  'setQueryData',
+  'getQueryData',
+  'invalidate',
+  'refetch',
+  'cancel',
+  'ensureData',
+  'reset',
+  'then',
+  'catch',
+  'finally',
+  'mutateAsync',
+]);
 
 function sourceFiles(directory: string): string[] {
   const files: string[] = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name !== 'node_modules') files.push(...sourceFiles(path));
+      if (entry.name !== 'node_modules') {
+        files.push(...sourceFiles(path));
+      }
     } else if (/\.(ts|tsx)$/.test(entry.name)) {
       files.push(path);
     }
@@ -98,7 +100,7 @@ function procedurePath(raw: string): string | null {
     return null;
   }
   let last = segments.at(-1);
-  while (segments.length > 1 && last !== undefined && CLIENT_ACCESSORS[last] === true) {
+  while (segments.length > 1 && last !== undefined && CLIENT_ACCESSORS.has(last)) {
     segments.pop();
     last = segments.at(-1);
   }
@@ -111,7 +113,7 @@ function calledProcedurePaths(): string[] {
   for (const file of sourceFiles(SOURCE_ROOT)) {
     if (file !== COVERAGE_FILE) {
       for (const match of readFileSync(file, 'utf8').matchAll(CALL_SITE)) {
-        const path = procedurePath(match[1]);
+        const path = procedurePath(match[1] ?? '');
         if (path !== null) {
           paths.add(path);
         }

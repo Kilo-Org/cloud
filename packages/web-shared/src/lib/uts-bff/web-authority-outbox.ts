@@ -95,12 +95,15 @@ export async function acquireWebAuthoritySenderFence(tx: DrizzleTransaction): Pr
   await tx.execute(sql`
     SELECT pg_sleep(greatest(0, least(16, extract(epoch FROM max(held_until) - clock_timestamp()))))
     FROM web_uts_authority.uts_web_authority_sender_fences
-    WHERE held_until > clock_timestamp()
+    HAVING max(held_until) > clock_timestamp()
   `);
 }
 
 /** Publishes one renewal's acceptance window before its heartbeat can leave. */
-export async function armWebAuthoritySenderFence(renewalId: string, untilMs: number): Promise<void> {
+export async function armWebAuthoritySenderFence(
+  renewalId: string,
+  untilMs: number
+): Promise<void> {
   await db.execute(sql`
     INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
     VALUES (${renewalId}::uuid, to_timestamp(${untilMs} / 1000.0))

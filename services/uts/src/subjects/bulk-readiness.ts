@@ -101,7 +101,8 @@ export function bulkReadinessDeps(
             StateRow
           )
         );
-        return committed?.fresh === true && String(committed.generation) === String(heartbeat.generation)
+        return committed?.fresh === true &&
+          String(committed.generation) === String(heartbeat.generation)
           ? 'accepted'
           : 'refused';
       } catch {

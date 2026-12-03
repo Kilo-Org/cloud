@@ -73,13 +73,12 @@ it('refuses a cutoff the database clock has already passed or cannot accept', as
 
 it('keeps the pinned read and retires only the legacy boolean writer', async () => {
   expect(
-    (
-      await app.query<{ ready: boolean }>("SELECT uts.bulk_import_ready('staging', false) AS ready")
-    ).rows[0]?.ready
+    (await app.query<{ ready: boolean }>("SELECT uts.bulk_import_ready('staging', false) AS ready"))
+      .rows[0]?.ready
   ).toBe(false);
-  await expect(
-    app.query("SELECT uts.bulk_import_ready('staging', true)")
-  ).rejects.toMatchObject({ code: '42501' });
+  await expect(app.query("SELECT uts.bulk_import_ready('staging', true)")).rejects.toMatchObject({
+    code: '42501',
+  });
   const generation = Number(
     (
       await owner.query<{ value: string }>(
@@ -89,9 +88,8 @@ it('keeps the pinned read and retires only the legacy boolean writer', async () 
   );
   expect(await renew(await cutoff(10_000), generation)).toMatchObject({ ready: true });
   expect(
-    (
-      await app.query<{ ready: boolean }>("SELECT uts.bulk_import_ready('staging', false) AS ready")
-    ).rows[0]?.ready
+    (await app.query<{ ready: boolean }>("SELECT uts.bulk_import_ready('staging', false) AS ready"))
+      .rows[0]?.ready
   ).toBe(true);
 });
 

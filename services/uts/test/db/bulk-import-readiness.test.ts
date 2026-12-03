@@ -20,6 +20,10 @@ import { handleInternalRequest } from '../../src/subjects/routes';
 import { TestDatabase } from './harness';
 
 let database: TestDatabase;
+let heartbeatGeneration = 0;
+function heartbeat() {
+  return { accept_by: Date.now() + 12_000, generation: ++heartbeatGeneration };
+}
 beforeAll(async () => {
   database = await TestDatabase.create();
 });
@@ -336,8 +340,7 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   // committed generation and cutoff, judged on the receiver's clock.
   const accepted = heartbeat();
   const echoed = await post(BULK_HEARTBEAT_PATH, accepted, syncScope);
-  expect(echoed.status).toBe(200);
-  expect(await echoed.json()).toEqual({ ready: true, ...accepted });
+  expect(echoed).toEqual({ status: 200, body: { ready: true, ...accepted } });
   const newer = heartbeat();
   expect((await post(BULK_HEARTBEAT_PATH, newer, syncScope)).status).toBe(200);
   expect(
@@ -348,11 +351,13 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     (await post(BULK_HEARTBEAT_PATH, { ...heartbeat(), accept_by: Date.now() - 1 }, syncScope))
       .status
   ).toBe(409);
-  expect((await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, { workload: 'o11y' })).status).toBe(
-    403
-  );
+  expect(
+    (await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, { workload: 'o11y' })).status
+  ).toBe(403);
   const committedBefore = (
-    await owner.query("SELECT fresh_until FROM uts.web_authority_readiness WHERE environment = 'production'")
+    await owner.query(
+      "SELECT fresh_until FROM uts.web_authority_readiness WHERE environment = 'production'"
+    )
   ).rows[0]?.fresh_until;
   // A check never renews, and a body it does not accept changes nothing.
   expect((await post(BULK_READINESS_PATH, { accept_by: 1, generation: 1 }, syncScope)).status).toBe(
@@ -367,8 +372,12 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   ).toEqual(committedBefore);
   // With the dormant selector off the receiver answers before it reaches the fence.
   expect(
-    (await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, { configured: null, bulkRequested: false }))
-      .status
+    (
+      await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, {
+        configured: null,
+        bulkRequested: false,
+      })
+    ).status
   ).toBe(503);
 });
 
@@ -431,7 +440,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
   ) {
     const bulk = bulkReadinessDeps(env, config, context, reader);
     if (bulk === null) throw new Error('bulk receiver was not admitted');
-    expect(await bulk.ready(true)).toBe(true);
+    expect(await bulk.renew(heartbeat())).toBe('accepted');
     const email = `bulk-continuity-${id}@example.test`;
     return await bulk.subjects.subjects(store =>
       store.importAccount({
@@ -526,7 +535,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
   async function importGitlab(qualified: boolean, gitlabSubject = String(randomUUID().length)) {
     const bulk = bulkReadinessDeps(env(qualified), config, context, continuity(qualified));
     if (bulk === null) throw new Error('bulk receiver was not admitted');
-    expect(await bulk.ready(true)).toBe(true);
+    expect(await bulk.renew(heartbeat())).toBe('accepted');
     const id = randomUUID();
     const email = `bulk-gitlab-${id}@example.test`;
     return await bulk.subjects.subjects(store =>
@@ -667,7 +676,7 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     return result;
   };
 
-  expect(await bulk.ready(true)).toBe(true);
+  expect(await bulk.renew(heartbeat())).toBe('accepted');
   expect({ result: await importTagged(), secretReads }).toEqual({
     result: { outcome: 'refused', error: 'unsupported_provider' },
     secretReads: 0,

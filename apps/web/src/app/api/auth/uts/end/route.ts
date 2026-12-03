@@ -184,11 +184,13 @@ export async function POST(request: Request): Promise<Response> {
     const { authority } = selected;
     originalBinding = authority.binding_hash;
     const reservation = browserReservation(authority);
+    // In production a sign-out everywhere that already rotated the account pepper has not been
+    // confirmed by UTS until it retires the browser, so any new sign-out here continues it as one.
+    // Outside production UTS cannot be asked by subject, so a new sign-out only ends this browser.
+    const rotatedAll = reservation.kind === 'end_all' && reservation.phase === 'retire';
+    const pendingAll = setup.environment === 'production' && rotatedAll;
     if (body.data.action === 'prepare') {
-      // A sign-out everywhere that already rotated the account pepper has not been confirmed by
-      // UTS until it retires the browser, so any new sign-out here continues it as one.
-      const pendingAll = reservation.kind === 'end_all' && reservation.phase === 'retire';
-      const revokeAll = body.data.revokeAllBrowsers || pendingAll;
+      const revokeAll = pendingAll || (body.data.revokeAllBrowsers && !rotatedAll);
       if (
         (selected.kind !== 'current' &&
           (selected.kind !== 'recoverable' || (revokeAll && !pendingAll))) ||
@@ -233,14 +235,14 @@ export async function POST(request: Request): Promise<Response> {
       const scope = scopeSchema.safeParse(proof.facts);
       if (!scope.success) return refused();
       action = scope.data;
+      if (action === 'end' && pendingAll) return settledAfterLoss(refused);
       if (!(await consumeBrowserContinuation(receipt, authority, 'sign_out', action)))
         return settledAfterLoss(refused);
     }
 
-    const rotatedEarlier = reservation.kind === 'end_all' && reservation.phase === 'retire';
-    if (action === 'end_all' && selected.kind !== 'current' && !rotatedEarlier)
+    if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
       return settledAfterLoss(refused);
-    if (action === 'end_all' && !rotatedEarlier) {
+    if (action === 'end_all' && !rotatedAll) {
       const auth = await getUserFromAuth({
         adminOnly: false,
         allowRefusedAccountSelfCleanup: true,
@@ -267,11 +269,13 @@ export async function POST(request: Request): Promise<Response> {
     // operation id for this authority generation, so a retry or a fresh sign-out everywhere
     // replays the same UTS batch until UTS confirms it. Outside production the Web workload has
     // no grant for that call, so a UTS browser ends the others through its own handle there.
+    // A bridge sign-out everywhere that already rotated the pepper still needs UTS to confirm
+    // it, even if UTS_BROWSER_SESSIONS was turned off since.
     let bySubject =
       action === 'end_all' &&
       (authority.family === 'uts'
         ? setup.environment === 'production' || selected.kind !== 'current'
-        : browserSessionSetup() !== null);
+        : browserSessionSetup() !== null || rotatedAll);
     if (authority.family === 'uts' && selected.kind === 'current' && !bySubject) {
       const outcome = await endBrowserSession(
         setup,

@@ -869,8 +869,6 @@ export async function reserveBrowserAuthority(
                 gt(web_browser_authorities.reservation_expires_at, sql`now()`)
               )
             ),
-        // Only an end-all may take over an end-all that rotated the pepper but never settled.
-        action === 'end' ? eq(web_browser_authorities.reservation_rotated, false) : undefined,
         gt(web_browser_authorities.binding_expires_at, sql`now()`)
       )
     )

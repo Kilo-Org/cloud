@@ -1057,17 +1057,17 @@ describe('UTS browser session routes', () => {
     );
   });
 
-  test('an unconfirmed sign out everywhere is never downgraded: after its reservation expires, a new one still ends the other browser', async () => {
-    const SUBJECT_END_PATH = '/internal/subjects/end-browser-sessions';
+  test('outside production a sign-out after a lost sign-out-everywhere reply completes for this browser', async () => {
+    const END_ALL_PATH = '/account/browser-sessions/end-all';
     const user = await insertTestUser();
-    // Browser Y: a UTS sign-in to the same account.
     await signIn(user.id);
-    const cookie = await scopedNextAuthSessionCookie(user);
-    browserSends(cookie);
+    const { cookie } = await signIn(user.id);
+    mockHeaders.mockResolvedValue(new Headers({ cookie }));
 
-    uts.failNext(SUBJECT_END_PATH, 503, { error: 'temporarily_unavailable' });
+    uts.failNext(END_ALL_PATH, 503, { error: 'temporarily_unavailable' });
     expect((await commitEnd(cookie, await prepareEnd(cookie, true))).status).toBe(503);
-    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([false]);
+    // UTS had ended every session of the account; only its reply was lost.
+    for (const value of uts.sessions.values()) value.ended = true;
     const selected = await readBrowserAuthority(cookie, false);
     if (selected.kind !== 'current') throw new Error('Expected the signed-in browser authority');
     await db
@@ -1075,13 +1075,13 @@ describe('UTS browser session routes', () => {
       .set({ reservation_expires_at: sql`clock_timestamp() - interval '1 second'` })
       .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
 
-    // Even a plain sign-out continues the unconfirmed sign out everywhere.
-    const again = await commitEnd(cookie, await prepareEnd(cookie, false));
-    expect(again.status).toBe(200);
-    expect(
-      uts.calls.filter(call => call.path === SUBJECT_END_PATH).map(call => call.status)
-    ).toEqual([503, 200]);
-    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([true]);
+    const ended = await commitEnd(cookie, await prepareEnd(cookie, false));
+    expect(ended.status).toBe(200);
+    expect(await ended.json()).toEqual({ status: 'ended' });
+    expect(uts.calls.filter(call => call.path === END_ALL_PATH)).toHaveLength(1);
+    expect(uts.calls.some(call => call.path === '/internal/subjects/end-browser-sessions')).toBe(
+      false
+    );
   });
 
   test('a retry after UTS committed a sign-out but could not publish it replays the same operation', async () => {

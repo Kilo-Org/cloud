@@ -27,6 +27,6 @@ export default defineConfig(async () => {
         },
       }),
     ],
-    test: { include: ['test/**/*.test.ts'] },
+    test: { include: ['test/**/*.test.ts'], exclude: ['test/postgres/**/*.test.ts'] },
   };
 });

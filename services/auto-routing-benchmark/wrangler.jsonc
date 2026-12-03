@@ -24,9 +24,6 @@
   // (services/sts/test/repo/worker-configs.ts).
   "observability": { "enabled": true, "traces": { "enabled": false } },
   "vars": {
-    "ADMIN_CREDENTIAL_ACCEPT": "legacy-and-sts",
-    "CASE_ADMIT_CREDENTIAL_ACCEPT": "legacy-and-sts",
-    "CLIENT_EVAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "BENCHMARK_SCHEDULER_CONFIG": "{}",
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers
@@ -37,9 +34,10 @@
     // send `INTERNAL_API_SECRET_PROD` as before. `"sts"` sends an STS service token instead, one
     // scope per route, over the `STS` binding; set it only once the Worker has that binding, STS
     // grants the scopes and the routes accept STS. Removing it is the rollback.
-    // BENCHMARK_BOT_TOKEN_SOURCE is unset (legacy). `uts` switches only the two catalog
-    // reads after the exact `auto-routing-benchmark` STS/UTS policy and Gateway catalog
-    // receiver are live. The proxy-less debug CLI continues to mint through Web.
+    // BENCHMARK_BOT_TOKEN_SOURCE=uts switches the catalog mints and is required by
+    // BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts. Split debug runs also need the inference and
+    // auto-routing read grants and corresponding UTS receivers. Restore Web minting before
+    // rolling either selector back; see the README for activation order.
     // BENCHMARK_BOT_MINT_SENDER_AUTH defaults to legacy and applies only to the Web mint.
     // Its `sts` mode uses the existing binding and never reads BOT_TOKEN_MINT_SECRET. Switch only
     // after Web admits the dedicated scope and every approved benchmark identity; unset to roll back.

@@ -28,6 +28,12 @@ export type KiloApiBearerAcceptMode = (typeof KILO_API_BEARER_ACCEPT_MODES)[numb
 
 export const KILO_API_BEARER_ACCEPT_ENV = 'KILO_API_BEARER_ACCEPT';
 
+export const PERMISSION_POLICY_UTS_AUTH_ENV = 'PERMISSION_POLICY_UTS_AUTH';
+
+export function permissionPolicyUtsAuthEnabled(): boolean {
+  return process.env[PERMISSION_POLICY_UTS_AUTH_ENV] === 'true';
+}
+
 export type KiloApiBearerAcceptance = {
   legacy: boolean;
   singleLegacyAudience: boolean;
@@ -67,6 +73,7 @@ export const KILO_API_UTS_SCOPES = {
   organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
   /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
   organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
+  permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
   /** `GET /api/auto-routing/mode`. */
   autoRoutingRead: `${KILO_API_AUDIENCE}:auto-routing.read`,
   /** `PUT /api/auto-routing/mode`. */
@@ -109,6 +116,8 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
+  benchmarkBotOnly?: true;
   /**
    * The client ids this receiver admits, enforced here after the UTS verification. The shared
    * verifier must not enforce a registry client list itself: the Gateway applies its own CI

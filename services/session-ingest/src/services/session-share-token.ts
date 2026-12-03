@@ -27,8 +27,7 @@ import { z } from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 import type { Env } from '../env';
-import { readSessionIngestSecret } from '../secrets';
-import { secretsComparison, type SecretsCompareEnv } from '../secrets-compare';
+import { readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secrets';
 
 export const SESSION_SHARE_TOKEN_ISSUER = 'kilo-session-ingest';
 export const SESSION_SHARE_TOKEN_AUDIENCE = 'kilo-session-share';
@@ -99,7 +98,7 @@ export type ResolvedSessionShare = {
   contentCutoffMs: number | null;
 };
 
-export type SessionShareTokenEnv = SecretsCompareEnv & {
+export type SessionShareTokenEnv = SessionIngestSecretsEnv & {
   SESSION_SHARE_TOKEN_MIN_IAT: string | undefined;
   HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
 };
@@ -164,11 +163,9 @@ export async function signSessionShareToken(
     ...(expiresAt === null ? {} : { exp: expiresAt }),
   });
 
-  const token = await new SignJWT(payload)
+  return new SignJWT(payload)
     .setProtectedHeader({ alg: 'HS256' })
     .sign(new TextEncoder().encode(secret));
-  secretsComparison.admitted(env, ctx, { route: 'session_share_sign', selected: secret });
-  return token;
 }
 
 export async function verifySessionShareToken(
@@ -202,8 +199,6 @@ export async function verifySessionShareToken(
   if (parsed.iat < minimumIat) {
     return null;
   }
-  // Only an accepted token reaches the comparison; it never changes this answer.
-  secretsComparison.admitted(env, ctx, { route: 'session_share_verify', selected: secret });
   return parsed;
 }
 

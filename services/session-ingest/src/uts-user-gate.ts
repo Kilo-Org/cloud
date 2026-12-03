@@ -1,5 +1,7 @@
-import { createUtsUserGate } from '@kilocode/worker-uts-auth';
+import { createUtsUserGate, type UtsUserGateConfig } from '@kilocode/worker-uts-auth';
 import {
+  developmentScopeEntry,
+  SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -19,13 +21,15 @@ import type { Env } from './env';
  * account-wide roster is explicit and revocable through the same `sid`, and no organization token
  * can act for it.
  */
-export type SessionIngestUtsRoute = 'read' | 'write' | 'share' | 'connect' | 'instances';
+export type SessionIngestUserRoute = 'read' | 'write' | 'share' | 'connect' | 'instances' | 'ingest';
+export type SessionIngestUtsRoute = SessionIngestUserRoute | 'dev-cli';
 
-export const userGate = createUtsUserGate<SessionIngestUtsRoute>({
+const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
   audience: 'session-ingest',
   routes: {
     read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
     write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
+    ingest: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'optional' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
     connect: {
       scope: SESSION_INGEST_LIVE_CONNECT_SCOPE,
@@ -38,6 +42,22 @@ export const userGate = createUtsUserGate<SessionIngestUtsRoute>({
       org: 'forbidden',
     },
   },
+};
+
+export const userGate = createUtsUserGate(userGateConfig);
+
+// The account-wide fixture socket has a separate scope issued only by local UTS.
+export const developmentUserGate = createUtsUserGate({
+  ...userGateConfig,
+  routes: {
+    ...userGateConfig.routes,
+    'dev-cli': {
+      scope: SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+  },
+  scopeRegistry: developmentScopeEntry,
 });
 
 export function userBearerEnv(env: Env) {

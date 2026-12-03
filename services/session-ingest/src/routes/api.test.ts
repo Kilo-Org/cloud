@@ -1,3 +1,4 @@
+import { testSts } from '../sts-test-fixture';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
@@ -79,7 +80,7 @@ type TestBindings = {
   };
   DIRECT_INGEST_PERCENT: string;
   DIRECT_INGEST_MAX_BYTES: string;
-  SESSION_SHARE_JWT_SECRET_PROD: { get(): Promise<string> };
+  STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
 };
 
@@ -101,9 +102,7 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
     },
     DIRECT_INGEST_PERCENT: '0',
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    SESSION_SHARE_JWT_SECRET_PROD: {
-      get: vi.fn(async () => 'session-share-secret-for-tests-32-bytes'),
-    },
+    STS: testSts({ SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes' }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     ...overrides,
   };
@@ -3737,11 +3736,7 @@ describe('api routes', () => {
         method: 'POST',
       }),
       makeTestEnv({
-        SESSION_SHARE_JWT_SECRET_PROD: {
-          get: vi.fn(async () => {
-            throw new Error('secret unavailable');
-          }),
-        },
+        STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
       })
     );
 

@@ -1,5 +1,7 @@
 import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 import { defineConfig } from 'vitest/config';
+import { testStsWorker } from '../sts/test/worker-bundle-fixture';
+import { scimTestSecrets } from './test/integration/secrets';
 
 // Integration tests - run in the Workers runtime via Miniflare, so the Durable
 // Object, its SQLite database and its alarms are the real ones.
@@ -9,6 +11,8 @@ export default defineConfig({
       wrangler: {
         configPath: './wrangler.test.jsonc',
       },
+      remoteBindings: false,
+      miniflare: testStsWorker('cloudflare-scim-sync', scimTestSecrets),
     }),
   ],
   test: {

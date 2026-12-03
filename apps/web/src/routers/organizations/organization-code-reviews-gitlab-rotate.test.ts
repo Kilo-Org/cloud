@@ -362,7 +362,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
         'gitlab-access-token',
-        result.webhookSecret,
+        { secret: result.webhookSecret, integrationId: expect.any(String) },
         [101, 202],
         [],
         configured,
@@ -421,7 +421,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(result.webhookSecret).toMatch(/^[0-9a-f]{64}$/);
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
         'gitlab-access-token',
-        result.webhookSecret,
+        { secret: result.webhookSecret, integrationId: expect.any(String) },
         [303],
         [],
         configured,
@@ -495,7 +495,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
         'gitlab-access-token',
-        result.webhookSecret,
+        { secret: result.webhookSecret, integrationId: expect.any(String) },
         [1],
         [],
         configuredA,
@@ -546,7 +546,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
     it('persists the NEW secret even when the access-token lookup throws', async () => {
       const { owner, organization } = await makeOrgAndOwner();
       const configured = {
-        '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z' },
+        '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z', signing_key_version: 'old' },
       };
       await seedGitLabIntegration(organization.id, {
         gitlab_instance_url: 'https://gitlab.example.com',
@@ -566,6 +566,12 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
       // Secret still persisted for recovery.
       expect(await readWebhookSecret(organization.id)).toBe(result.webhookSecret);
+      expect(await readMetadata(organization.id)).toMatchObject({
+        configured_webhooks: { '505': { hook_id: 9050 } },
+      });
+      expect(await readMetadata(organization.id)).not.toMatchObject({
+        configured_webhooks: { '505': { signing_key_version: 'old' } },
+      });
     });
   });
 });

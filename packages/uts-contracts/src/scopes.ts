@@ -13,6 +13,7 @@ export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
 export const KILO_API_AUDIENCE = 'kilo-api';
+export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
 export const THIRD_PARTY_CLIENTS = 'third_party';
@@ -303,6 +304,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,
   }),
+  'kilo-api:permission-policy.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
   // The browser extension's model picker: the user's last-selected model and favorites.
   'kilo-api:model-preferences.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
@@ -375,6 +380,25 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // One control scope per Cloud Agent operation. A request that names no organization mints a
+  // personal token; one that names its organization mints an organization-bound token, which the
+  // mint validates as a membership and the Worker route checks against the request.
+  'cloud-agent-next:sessions.write': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  'cloud-agent-next:sessions.terminal': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  'cloud-agent-next:sessions.preview': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // The caller's own personal environment's build status and logs.
+  'cloud-agent-next:environment-build.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
@@ -501,4 +525,38 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
 export function utsScopeEntry(scope: string): UtsScopeEntry | null {
   const entry = Object.hasOwn(UTS_SCOPE_REGISTRY, scope) ? UTS_SCOPE_REGISTRY[scope] : undefined;
   return entry !== undefined && entry.audience === audienceOfScope(scope) ? entry : null;
+}
+
+/**
+ * Extra first-party clients a development stack admits for one registered scope, for the local
+ * seed fixtures. A deployed entry never reads this table: the development overlay is passed only
+ * by `wrangler.dev.jsonc`'s entry and by a Worker running with `WORKER_ENV=development`.
+ */
+export const DEVELOPMENT_SCOPE_CLIENT_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
+  // The seed's shared-transcript fixture mints the share capability as the CLI after the local
+  // handoff signs in its synthetic account. Deployed sharing stays web-BFF-only.
+  'session-ingest:sessions.share': ['kilo-cli'],
+  'session-sync:grants.exchange': [BFF],
+};
+
+export const SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE = 'session-ingest:dev-connections.manage';
+
+const devFixturesScope = firstPartyScope(KILO_API_AUDIENCE, [BFF], { requiresSession: true });
+const devConnectionsScope = firstPartyScope('session-ingest', [CLI], { requiresSession: true });
+
+/** `utsScopeEntry` plus the development-only client additions; development entries only. */
+export function developmentScopeEntry(scope: string): UtsScopeEntry | null {
+  if (scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE) return devFixturesScope;
+  if (scope === SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE) return devConnectionsScope;
+  const entry = utsScopeEntry(scope);
+  if (entry === null) return null;
+  const additions = DEVELOPMENT_SCOPE_CLIENT_ADDITIONS[scope];
+  if (additions === undefined) return entry;
+  return {
+    ...entry,
+    allowedClients: [
+      ...entry.allowedClients,
+      ...additions.filter(client => !entry.allowedClients.includes(client)),
+    ],
+  };
 }

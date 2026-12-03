@@ -572,7 +572,13 @@ describe('BitbucketReviewConfigForm', () => {
   }
 
   function thinkingEffortOptions() {
-    return Array.from(dom.container.querySelectorAll('[role="option"]')).map(option => ({
+    // The form now carries a second Select (the target-branch repository picker), so scope the
+    // query to the thinking-effort select: it is the one offering the `__default__` option.
+    const thinkingSelect = Array.from(dom.container.querySelectorAll('[data-select-value]')).find(
+      node => node.querySelector('[role="option"][data-value="__default__"]') !== null
+    );
+    if (!thinkingSelect) throw new Error('Thinking effort select missing');
+    return Array.from(thinkingSelect.querySelectorAll('[role="option"]')).map(option => ({
       value: option.getAttribute('data-value') ?? '',
       label: option.textContent?.trim() ?? '',
       disabled: (option as HTMLButtonElement).disabled,

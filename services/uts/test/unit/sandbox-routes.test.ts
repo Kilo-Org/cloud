@@ -110,7 +110,7 @@ function deps(stub: Stub = {}) {
 
 const issueBody = {
   sub: ACCOUNT,
-  session_id: 'sess-1',
+  session_id: 'sess-1:0',
   authorization_id: 'auth-1',
   allocation_id: 'alloc-1',
   scopes: [PERSONAL, 'kilo-api:auto-routing.read'],
@@ -187,7 +187,7 @@ describe('the sandbox grant routes', () => {
       {
         accountId: ACCOUNT,
         orgId: null,
-        sessionId: 'sess-1',
+        sessionId: 'sess-1:0',
         authorizationId: 'auth-1',
         allocationId: 'alloc-1',
         scopes: ['kilo-api:auto-routing.read', PERSONAL],
@@ -230,6 +230,20 @@ describe('the sandbox grant routes', () => {
       { status: 'on', deps: value }
     );
     expect(malformed?.status).toBe(400);
+
+    const { value: bareValue, issues: bareIssues } = deps();
+    for (const session_id of ['sess-1', 'sess-1:', 'sess-1:01']) {
+      const bare = await handleSandboxRequest(
+        request(UTS_SANDBOX_GRANT_PATH, {
+          ...body({ ...issueBody, session_id }),
+          headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+        }),
+        UTS_SANDBOX_GRANT_PATH,
+        { status: 'on', deps: bareValue }
+      );
+      expect(bare?.status).toBe(400);
+    }
+    expect(bareIssues).toEqual([]);
 
     for (const outcome of ['account_inactive', 'membership_denied', 'session_conflict'] as const) {
       const denied = deps({ issue: { outcome } });

@@ -55,10 +55,17 @@ export const UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS = 300;
 /** An opaque service-object id: the session, authorization or allocation it binds. */
 const ResourceIdSchema = z.string().min(1).max(256);
 
+/**
+ * A reserved sandbox session key, `<sessionId>:<generation>`: the Cloud Agent routing session id
+ * and the decimal generation of the reservation. Every grant is issued under one, and a runtime
+ * handle reaches only a grant whose key carries the handle's own session id.
+ */
+export const SandboxSessionKeySchema = ResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/);
+
 export const SandboxGrantRequestSchema = z.strictObject({
   /** The account the sandbox acts for. */
   sub: SubjectSchema,
-  session_id: ResourceIdSchema,
+  session_id: SandboxSessionKeySchema,
   authorization_id: ResourceIdSchema,
   allocation_id: ResourceIdSchema,
   org: z.uuid().optional(),

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SandboxSessionKeySchema } from './sandbox';
 
 export const UTS_RUNTIME_HANDLE_PATH = '/internal/runtime-handles';
 export const UTS_RUNTIME_HANDLE_VERIFY_PATH = '/internal/runtime-handles/verify';
@@ -28,10 +29,11 @@ export const RuntimeHandleBindingSchema = z.strictObject({
   grantId: z.uuid(),
   sessionId: Id,
   /**
-   * The sandbox grant's reserved session key (`<session>:<generation>`). UTS issues a handle only
-   * for the grant with exactly this key, authorization and allocation; without it none matches.
+   * The sandbox grant's reserved session key, `<sessionId>:<generation>` with this binding's own
+   * `sessionId`. UTS issues a handle only for the grant with exactly this key, authorization and
+   * allocation; without it, or with another session's key, none matches.
    */
-  sandboxSessionKey: Id.optional(),
+  sandboxSessionKey: SandboxSessionKeySchema.optional(),
   authorizationId: z.uuid(),
   allocationId: Id,
   kiloSessionId: Id,

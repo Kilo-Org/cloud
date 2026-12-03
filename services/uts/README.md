@@ -808,7 +808,9 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
 - **Issue.** `{ "sub", "session_id", "authorization_id", "allocation_id", "org"?, "scopes",
   "ttl" }` with `Authorization: Bearer <STS token>` for `uts:sandbox-grant.issue`. The statement
   binds the grant to all five ids, the scopes and the organization; `ttl` is 60 seconds to 24
-  hours. The answer is `{ "grant_id", "expires_at" }`, the persisted expiry in epoch seconds; a
+  hours. `session_id` is the reserved key `<sessionId>:<generation>` (a decimal generation); any
+  other shape is `400 invalid_request`. A runtime handle reaches only the grant whose key is its own
+  routing `sessionId` with a generation suffix. The answer is `{ "grant_id", "expires_at" }`, the persisted expiry in epoch seconds; a
   repeated launch with the same live binding answers the same pair. A different, ended or expired
   binding for the session, or a retired session key, is `session_conflict`. Only approved
   sandbox destinations are eligible. Organization scopes also require a live membership and

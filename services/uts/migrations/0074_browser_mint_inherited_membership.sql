@@ -52,6 +52,20 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
+  IF uts.is_personal_runtime_control_scope(p_scope) THEN
+    IF p_org_id IS NOT NULL THEN
+      outcome := 'org_denied';
+      RETURN NEXT;
+      RETURN;
+    END IF;
+    IF 'legacy_session' = ANY (live.handle_amr) OR NOT (
+      live.handle_amr::text[] && ARRAY['oauth', 'sso', 'email_link', 'email_code', 'passkey', 'access_code']
+    ) THEN
+      outcome := 'invalid_session';
+      RETURN NEXT;
+      RETURN;
+    END IF;
+  END IF;
   IF p_inherited_role IS NOT NULL THEN
     IF p_org_id IS NULL OR p_inherited_role NOT IN ('owner', 'admin') THEN
       outcome := 'org_denied';

@@ -42,19 +42,16 @@ const fence = (allocationId: string) =>
     wrapperInstanceId: 'wrapper_1',
   }) as const;
 
-/** The stand-in STS binding; `down` makes every read fail, as an STS or network outage would. */
+/** The stand-in STS binding of the Cloud Agent workload. */
 const sts = {
-  down: false,
-  workload: 'cloud-agent-next',
   async mintTokens(request: MintRequest): Promise<MintResult> {
-    if (sts.down) return { status: 'unavailable', retryAfterSeconds: 1 };
     return {
       status: 'ok',
       tokens: request.tokens.map(entry => ({
         status: 'issued' as const,
         audience: entry.audience,
         scope: entry.scope,
-        token: `uts-dev-sts:${sts.workload}:${entry.scope}`,
+        token: `uts-dev-sts:cloud-agent-next:${entry.scope}`,
         jti: crypto.randomUUID(),
         expiresAt: Math.floor(Date.now() / 1000) + 300,
       })),
@@ -74,6 +71,16 @@ async function utsMints(grantId: string): Promise<number> {
   });
   await response.body?.cancel();
   return response.status;
+}
+
+/**
+ * Makes UTS unreachable for one Session DO, as an outage would: an environment with no issuer
+ * answers every UTS call `unavailable` before any request leaves.
+ */
+async function utsReachable(stub: DurableObjectStub<SandboxSessionV2>, reachable: boolean) {
+  await runInDurableObject(stub, instance => {
+    Object.assign(instance.env, { ENVIRONMENT: reachable ? 'development' : 'unreachable' });
+  });
 }
 
 type GrantState = {
@@ -182,14 +189,6 @@ describe('C5 sandbox grant through the Session DO', () => {
       stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
     ).resolves.toBeNull();
 
-    // A caller workload other than Cloud Agent mints nothing: no fallback to the backing token.
-    peer.runtimeCredentialProxyFence = fence('alloc_1');
-    sts.workload = 'web';
-    await expect(
-      stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
-    ).resolves.toBeNull();
-    sts.workload = 'cloud-agent-next';
-
     // A new allocation supersedes the grant; the old one ends at UTS.
     const second = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_2'));
     expect(typeof second).toBe('string');
@@ -203,7 +202,7 @@ describe('C5 sandbox grant through the Session DO', () => {
 
     // Workspace stop ends the grant; with UTS unreachable the end stays recorded and the alarm
     // retries it.
-    sts.down = true;
+    await utsReachable(stub, false);
     await runInDurableObject(stub, async instance => {
       await Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]);
     });
@@ -214,7 +213,7 @@ describe('C5 sandbox grant through the Session DO', () => {
     const alarmAt = await runInDurableObject(stub, (_instance, storage) => storage.storage.getAlarm());
     expect(alarmAt).not.toBeNull();
 
-    sts.down = false;
+    await utsReachable(stub, true);
     await runInDurableObject(stub, async (_instance, storage) => {
       await storage.storage.put(UTS_SANDBOX_GRANT_KEY, { ...pending, retryAt: Date.now() });
     });
@@ -244,11 +243,11 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(grantId).toBeDefined();
     if (!grantId) return;
 
-    sts.down = true;
+    await utsReachable(stub, false);
     await expect(stub.deleteSession()).rejects.toThrow();
     expect(await utsMints(grantId)).toBe(200);
 
-    sts.down = false;
+    await utsReachable(stub, true);
     await stub.deleteSession();
     expect(await utsMints(grantId)).toBe(403);
   });

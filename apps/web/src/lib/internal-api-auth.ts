@@ -271,6 +271,8 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  * - `switch`: when omitted the edge requires an STS token. If defined, an unset variable, an
  *   empty value or `legacy` keeps only the route's legacy check; `dual` also accepts an STS
  *   token; `sts` accepts only the token. Any other value refuses every request with 503.
+ * - `nonProductionSwitch`: the same switch contract outside production only; production
+ *   always requires an STS token.
  * - `legacyHeaders`: every header the route's legacy check reads.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
@@ -278,6 +280,7 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  */
 type ReceiverEdge = {
   switch?: string;
+  nonProductionSwitch?: string;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
   grants: readonly [ServiceGrant, ...ServiceGrant[]];
@@ -359,18 +362,18 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope, ...BENCHMARK }],
   },
   auto_routing_pool_pins: {
-    switch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
+    nonProductionSwitch: 'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_AUTO_ROUTING_POOL_PINS_WRITE, ...BENCHMARK }],
   },
   auto_routing_production_profile: {
-    switch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
+    nonProductionSwitch: 'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     grants: [{ scope: WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ, ...BENCHMARK }],
   },
   usage_receipts: {
-    switch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
+    nonProductionSwitch: 'USAGE_RECEIPTS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_USAGE_RECEIPTS_READ, ...BENCHMARK }],
   },
@@ -381,29 +384,29 @@ const RECEIVER_EDGES = {
     ],
   },
   byoc_credentials_read: {
-    switch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
+    nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
     grants: [{ scope: WEB_BYOC_CREDENTIALS_READ, ...CLOUD_AGENT_NEXT }],
   },
   byoc_credentials_write: {
-    switch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
+    nonProductionSwitch: 'BYOC_CREDENTIALS_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-api-key'],
     grants: [{ scope: WEB_BYOC_CREDENTIALS_WRITE, ...CLOUD_AGENT_NEXT }],
   },
   hosted_workspace_refresh: {
-    switch: 'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
+    nonProductionSwitch: 'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH, ...CLOUD_AGENT_NEXT }],
   },
   glanceable_snapshot: {
-    switch: 'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
+    nonProductionSwitch: 'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
     legacyHeaders: ['x-internal-secret'],
     grants: [
       { scope: WEB_GLANCEABLE_SNAPSHOT_READ, workload: 'notifications', caller: 'notifications' },
     ],
   },
   compute_balance_alert: {
-    switch: 'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
+    nonProductionSwitch: 'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -414,12 +417,12 @@ const RECEIVER_EDGES = {
     ],
   },
   scim_sync: {
-    switch: 'SCIM_SYNC_RECEIVER_AUTH',
+    nonProductionSwitch: 'SCIM_SYNC_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: WEB_SCIM_SYNC, workload: 'cloudflare-scim-sync', caller: 'scim-sync' }],
   },
   user_data_exports_ready: {
-    switch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
+    nonProductionSwitch: 'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -442,7 +445,7 @@ const RECEIVER_EDGES = {
     ],
   },
   security_notifications: {
-    switch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
+    nonProductionSwitch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
     legacyHeaders: SECRET_HEADERS,
     grants: [
       {
@@ -471,8 +474,11 @@ export const SECURITY_NOTIFICATIONS_SCOPES = {
 export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'sts'; scope: string };
 
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
-  if (edge.switch === undefined) return 'sts';
-  const value = process.env[edge.switch];
+  const production =
+    process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
+  const selector = edge.switch ?? (production ? undefined : edge.nonProductionSwitch);
+  if (selector === undefined) return 'sts';
+  const value = process.env[selector];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
 }

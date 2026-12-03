@@ -9,9 +9,9 @@ import { callbacks } from './routes/callbacks';
 import { handleWebhookDeliveryBatch } from './queue-consumer';
 import type { WebhookDeliveryMessage } from './util/queue';
 import { internalReceiver } from './util/auth';
-import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 
 export { TriggerDO };
+export { WebhookRuntimeAdmission } from './automation-runtime-admission';
 
 export type HonoContext = {
   Bindings: Env;
@@ -37,8 +37,11 @@ app.get('/health', c => {
 });
 
 app.get('/.well-known/oauth-protected-resource', c => {
-  const env: Env & InternalReceiverEnv = c.env;
-  return internalReceiver.protectedResourceMetadata(env) ?? c.json(resError('Not found'), 404);
+  const metadata =
+    c.env.ENVIRONMENT === 'development'
+      ? null
+      : internalReceiver.stsProtectedResourceMetadata(c.env);
+  return metadata ?? c.json(resError('Not found'), 404);
 });
 
 app.route('/inbound', inbound);

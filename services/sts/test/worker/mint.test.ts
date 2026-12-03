@@ -1603,6 +1603,7 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_WEB_BOT_SESSION_CALLBACK, 'cloud-agent-next'],
     [STS_WEB_SECURITY_ANALYSIS_CALLBACK, 'cloud-agent-next'],
     [STS_WEB_CODE_REVIEW_AGENT_CALLBACK, 'cloud-agent-next'],
+    [{ audience: 'web', scope: 'web:cloud-agent-automation.authorize' }, 'cloud-agent-next'],
     [STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK, 'cloud-agent-next'],
     [STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK, 'cloud-agent-next'],
     [STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK, 'cloud-agent-next'],

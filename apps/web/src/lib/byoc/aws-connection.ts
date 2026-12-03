@@ -5,7 +5,12 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { byoc_connections, type ByocConnection } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { AGENT_ENV_VARS_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
-import { encryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
+import {
+  encryptKeyedEnvelope,
+  encryptWithPublicKey,
+  parseKeyedEnvelope,
+} from '@kilocode/encryption';
+import type { AwsNetworkSecretStore } from '@kilocode/cloud-agent-profile';
 import {
   awsEc2ConfigurationEnvelope,
   awsEc2SetupEnvelope,
@@ -17,6 +22,8 @@ import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import {
   awsEnrollmentSchema,
   awsInstructionsSchema,
+  awsNetworkSecretDeleteSchema,
+  awsNetworkSecretPutSchema,
   awsPublicConfigurationSchema,
   awsSetupValidationSchema,
   awsVerificationSchema,
@@ -60,20 +67,24 @@ function changed(): never {
     message: 'AWS setup changed. Reload the page and try again.',
   });
 }
-function seal(value: unknown, scheme: string, aad: string) {
+function publicKey(): string {
   if (!AGENT_ENV_VARS_PUBLIC_KEY) {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
       message: 'AWS setup is unavailable. Try again later.',
     });
   }
+  return AGENT_ENV_VARS_PUBLIC_KEY;
+}
+function seal(value: unknown, scheme: string, aad: string) {
+  const key = publicKey();
   return parseKeyedEnvelope(
     encryptKeyedEnvelope(
       JSON.stringify(value),
       scheme,
       {
         keyId: AWS_BYOC_ENVELOPE_KEY_ID,
-        publicKeyPem: Buffer.from(AGENT_ENV_VARS_PUBLIC_KEY, 'base64'),
+        publicKeyPem: Buffer.from(key, 'base64'),
       },
       aad
     ),
@@ -183,11 +194,15 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
   const input = { ...binding(owner, row), envelope: row.credentials_encrypted, provider };
   const now = () => new Date().toISOString();
   if (row.setup_status === 'ready') {
-    const { roleArn } = awsPublicConfigurationSchema.parse(row.config);
-    await awsSetupRequest({ action: 'revalidate', ...input, roleArn }, awsVerificationSchema);
+    const config = awsPublicConfigurationSchema.parse(row.config);
+    const { egressIp } = await awsSetupRequest(
+      { action: 'revalidate', ...input, roleArn: config.roleArn },
+      awsVerificationSchema
+    );
     const updated = await db
       .update(byoc_connections)
       .set({
+        config: { ...config, egressIp },
         runtime: sql`${byoc_connections.runtime} || ${JSON.stringify({ last_verified_at: now() })}::jsonb`,
       })
       .where(
@@ -217,6 +232,7 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
         stackId: configuration.stackId,
         region: configuration.region,
         templateVersion: configuration.templateVersion,
+        egressIp: result.egressIp,
       },
       setup_status: 'ready',
       setup_completed_at: verifiedAt,
@@ -243,4 +259,48 @@ export async function discardAwsComputeDraft(owner: AwsSetupOwner, generation: s
     .returning({ id: byoc_connections.id });
   if (!removed[0]) changed();
   return { discarded: true };
+}
+
+/**
+ * The owner's stack SSM, as the store of its EC2 environments' network secrets. The connection
+ * loads on first use, so a save that writes no EC2 secret never reads it.
+ */
+export function awsNetworkSecretStore(owner: AwsSetupOwner): AwsNetworkSecretStore {
+  let connection: ReturnType<typeof load> | undefined;
+  async function load() {
+    const row = await find(owner);
+    if (!row || row.setup_status !== 'ready')
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'Connect AWS compute before you save network secrets for it.',
+      });
+    const { roleArn } = awsPublicConfigurationSchema.parse(row.config);
+    return { ...binding(owner, row), envelope: row.credentials_encrypted, roleArn, provider };
+  }
+  const ready = () => (connection ??= load());
+  return {
+    async put(value, previous) {
+      const sealed = encryptWithPublicKey(value, Buffer.from(publicKey(), 'base64'));
+      return awsSetupRequest(
+        {
+          action: 'put_secret',
+          ...(await ready()),
+          ...(previous ? { previous } : {}),
+          value: sealed,
+        },
+        awsNetworkSecretPutSchema
+      );
+    },
+    async remove(parameters) {
+      for (let start = 0; start < parameters.length; start += 40)
+        await awsSetupRequest(
+          {
+            action: 'delete_secrets',
+            ...(await ready()),
+            parameters: parameters.slice(start, start + 40),
+          },
+          awsNetworkSecretDeleteSchema
+        );
+    },
+  };
 }

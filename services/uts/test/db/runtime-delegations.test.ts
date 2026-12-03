@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   KILO_GATEWAY_AUDIENCE,
+  automationWorkspaceId,
+  AutomationRuntimeSourceSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
@@ -69,7 +71,7 @@ import { IdentityStore } from '../../src/db/client';
 import { serializeList } from '../../src/revocation/entries';
 import { readFeedEntries } from '../../src/revocation/store';
 import type { SignerAccess } from '../../src/token/mint';
-import type { UtsConfig } from '../../src/env';
+import { runtimeDelegationSurface, type UtsConfig } from '../../src/env';
 import type { UtsSecrets } from '../../src/secrets';
 import {
   TestDatabase,
@@ -847,6 +849,259 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
       [environment]
     );
   }
+});
+
+it.each(
+  [
+    {
+      actor: 'security-auto-analysis',
+      scope: 'cloud-agent-next:security-analysis.control',
+      purpose: 'security-auto-analysis',
+      audience: 'security-auto-analysis',
+      kind: 'run',
+      principal: 'security_actor',
+      root: true,
+      organization: false,
+    },
+    {
+      actor: 'kilo-code-review-worker',
+      scope: 'cloud-agent-next:review-session.start',
+      purpose: 'code-review',
+      audience: 'code-review',
+      kind: 'installation',
+      principal: 'session',
+      root: true,
+      organization: true,
+    },
+    {
+      actor: 'cloudflare-webhook-agent-ingest',
+      scope: 'cloud-agent-next:webhook.personal.execute',
+      purpose: 'webhook-trigger',
+      audience: 'webhook-agent-ingest',
+      kind: 'installation',
+      principal: 'session',
+      root: false,
+      organization: false,
+    },
+  ].flatMap(job => [
+    { ...job, stopDuringIssue: false },
+    { ...job, stopDuringIssue: true },
+  ])
+)('leases an exact $purpose workspace (Stop during issue: $stopDuringIssue)', async job => {
+  const account = await insertAccount(owner);
+  const browser = await insertBrowserSession(owner, account);
+  const hash = randomHash();
+  const org = job.organization ? randomUUID() : null;
+  if (org) {
+    await owner.query(
+      'INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)',
+      [org, account, 'owner']
+    );
+  }
+  await owner.query(
+    `UPDATE uts.browser_sessions SET handle_hash=$2, handle_issued_at=now(), handle_auth_time=now(),
+      handle_amr='{oauth}' WHERE id=$1`,
+    [browser, hash]
+  );
+  const app = await db.connect('uts_app_a');
+  const target =
+    job.kind === 'run'
+      ? `finding:${randomUUID()}:${'a'.repeat(64)}`
+      : job.root
+        ? `review-attempt:${randomUUID()}`
+        : `user/${account}/run-trigger`;
+  const rootTarget =
+    job.kind === 'run'
+      ? `security-config:${randomUUID()}`
+      : `review-installation:${randomUUID()}:1234`;
+  const enrolled = await app.query<{ grant_id: string }>(
+    `SELECT grant_id FROM uts.create_work_source($1, $2, $3, $4, now()+interval '1 minute',
+      $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [
+      environment,
+      hash,
+      randomHash(),
+      randomUUID(),
+      job.purpose,
+      job.actor,
+      [job.scope],
+      org,
+      job.root ? 'root' : job.kind,
+      job.audience,
+      job.root ? rootTarget : target,
+      job.principal,
+    ]
+  );
+  const enrollment = enrolled.rows[0]?.grant_id;
+  if (!enrollment) throw new Error('test consent refused');
+  const grant = job.root
+    ? (
+        await app.query<{ grant_id: string }>(
+          'SELECT uts.derive_work_source($1,$2,$3,$4,$5,$6,$7) AS grant_id',
+          [environment, enrollment, job.actor, job.purpose, job.scope, job.kind, target]
+        )
+      ).rows[0]?.grant_id
+    : enrollment;
+  if (!grant) throw new Error('test attempt refused');
+  const requestId = job.root ? undefined : randomUUID();
+  const binding = AutomationRuntimeSourceSchema.parse({
+    scope: job.scope,
+    grantId: grant,
+    subject: account,
+    organizationId: org,
+    target,
+    ...(job.root ? { rootGrantId: enrollment } : { requestId }),
+  });
+  const workspace = await automationWorkspaceId(binding);
+  const id = workspace.slice('workspace_'.length);
+  const store = botRuntimeDelegations(db.url('uts_app_a'), context, true);
+  let valid = true;
+  const admissionEntered = Promise.withResolvers<void>();
+  const releaseAdmission = Promise.withResolvers<void>();
+  const signRuntime = vi.fn(sign);
+  const publish = vi.fn<BotRuntime['publish']>().mockResolvedValue('published');
+  const botRuntime: BotRuntime = {
+    config,
+    sign: signRuntime,
+    publish,
+    store,
+    validateLink: async () => 'invalid',
+    validateAutomation: async (source, sessionId) => {
+      if (job.stopDuringIssue) {
+        admissionEntered.resolve();
+        await releaseAdmission.promise;
+      }
+      return valid &&
+        source.grantId === grant &&
+        source.target === target &&
+        source.subject === account &&
+        source.organizationId === org &&
+        sessionId === workspace
+        ? 'valid'
+        : 'invalid';
+    },
+  };
+  const cutoff = now + 900;
+  async function register(sessionId = workspace, sessionDeadline = cutoff) {
+    const launch = await new SignJWT({
+      iss: config.endpoints.issuer,
+      aud: 'cloud-agent-next',
+      sub: account,
+      sid: grant,
+      client_id: 'kilo-web',
+      jti: randomUUID(),
+      scope: job.scope,
+      target,
+      workflow_grant: true,
+      act: { sub: job.actor },
+      req: job.actor,
+      iat: now,
+      exp: now + 60,
+      env: environment,
+      ...(job.root ? { workflow_root: enrollment } : {}),
+      ...(org ? { org } : {}),
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+      .sign(keyPair.privateKey);
+    return issueBotRuntime(
+      new Request(`${config.endpoints.issuer}${UTS_BOT_RUNTIME_ISSUE_PATH}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer workspace.fixture' },
+        body: JSON.stringify({
+          launch_token: launch,
+          session_id: sessionId,
+          session_deadline: sessionDeadline,
+          ...(requestId ? { request_id: requestId } : {}),
+        }),
+      }),
+      botRuntime,
+      {
+        callers: async () => ({ status: 'verified', workload: actor }),
+        keys: async () => ({ status: 'found', key }),
+        pepper: delegationId => pepper(delegationId, cachedBundle),
+        windows: newExchangeWindows(),
+        now: () => now * 1000,
+        allowBot: false,
+      }
+    );
+  }
+  await invalidGrant(await register(`workspace_${randomUUID()}`));
+  const rolledBack = runtimeDelegationSurface(
+    { UTS_RUNTIME_DELEGATION_MODE: 'on', UTS_WORK_SOURCES: 'on' },
+    environment
+  );
+  const revokeAfterRollback = () =>
+    act(id, {
+      operation: 'revoke',
+      botRenewalEnabled: rolledBack.botIssue,
+      ...(rolledBack.workspaceRevoke
+        ? {
+            botRuntime: {
+              config,
+              sign: signRuntime,
+              publish,
+              store: botRuntimeDelegations(db.url('uts_app_a'), context),
+              validateLink: async () => 'invalid',
+            },
+          }
+        : {}),
+    });
+  if (job.stopDuringIssue) {
+    const pending = register();
+    await Promise.race([
+      admissionEntered.promise,
+      pending.then(() => {
+        throw new Error('registration finished before the admission fence');
+      }),
+    ]);
+    try {
+      expect((await revokeAfterRollback()).status).toBe(204);
+    } finally {
+      releaseAdmission.resolve();
+    }
+    await invalidGrant(await pending);
+    await invalidGrant(await register());
+    expect(publish).not.toHaveBeenCalled();
+    await invalidGrant(await act(id, { botRuntime }));
+    return;
+  }
+  const live = await register();
+  expect(live.status).toBe(200);
+  const delivery = TokenExchangeResponseSchema.parse(await live.json());
+  const claims = await verify(delivery.access_token, now);
+  expect(claims).toMatchObject({
+    sid: id,
+    target: workspace,
+    sub: account,
+    scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    workflow_root: enrollment,
+  });
+  expect(claims.org ?? null).toBe(org);
+  expect(claims.workflow_source).toBe(job.root ? grant : undefined);
+  expect((await register()).status).toBe(200);
+  await invalidGrant(await register(workspace, cutoff + 1));
+  valid = false;
+  await invalidGrant(await act(id, { botRuntime }));
+  valid = true;
+  expect((await act(id, { botRuntime })).status).toBe(200);
+  const disabledSigner = vi.fn(sign);
+  const disabledAutomation: BotRuntime = {
+    config,
+    sign: disabledSigner,
+    publish: botRuntime.publish,
+    store: botRuntimeDelegations(db.url('uts_app_a'), context),
+    validateLink: async () => 'valid',
+  };
+  await invalidGrant(await act(id, { botRuntime: disabledAutomation }));
+  expect(disabledSigner).not.toHaveBeenCalled();
+  signRuntime.mockClear();
+  expect((await revokeAfterRollback()).status).toBe(204);
+  expect(publish).toHaveBeenLastCalledWith([
+    expect.objectContaining({ kind: 'workflow_grant', id }),
+  ]);
+  await invalidGrant(await register());
+  await invalidGrant(await act(id, { botRuntime }));
+  expect(signRuntime).not.toHaveBeenCalled();
 });
 
 describe('Cloud Agent runtime delegation', () => {

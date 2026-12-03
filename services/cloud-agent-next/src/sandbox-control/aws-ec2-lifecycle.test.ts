@@ -3,8 +3,8 @@ import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { AWS_EC2_TAGS, awsEc2ByocConfigurationSchema } from '@kilocode/worker-utils/aws-ec2';
 import type {
   AwsEc2Client,
+  AwsEc2Image,
   AwsEc2Instance,
-  AwsEc2Snapshot,
 } from '@kilocode/worker-utils/aws-ec2-client';
 import {
   awsEc2LaunchKey,
@@ -13,6 +13,7 @@ import {
   type AwsEc2Workspace,
 } from './aws-ec2-lifecycle.js';
 import { createAwsEc2SnapshotCapture, type AwsEc2SnapshotOperation } from './aws-ec2-snapshot.js';
+import { ProviderStoppedError } from './provider.js';
 
 const config = awsEc2ByocConfigurationSchema.parse({
   region: 'us-east-1',
@@ -24,7 +25,6 @@ const config = awsEc2ByocConfigurationSchema.parse({
   subnetId: 'subnet-0123456789abcdef0',
   securityGroupId: 'sg-0123456789abcdef0',
   imageId: 'ami-0123456789abcdef0',
-  instanceProfileArn: 'arn:aws:iam::123456789012:instance-profile/host',
   launchTemplateId: 'lt-0123456789abcdef0',
   launchTemplateVersion: 4,
   installation: '52ba9247-26af-434a-8dd7-ae70cc4cac47',
@@ -32,9 +32,9 @@ const config = awsEc2ByocConfigurationSchema.parse({
 const firstAllocation = '1f9c29e6-4414-45b7-ae8f-2955a3557567';
 const nextAllocation = 'a1739729-dee2-44da-84cd-0f942626147c';
 const instanceId = 'i-0123456789abcdef0';
-const data = { id: 'vol-0123456789abcdef0', device: '/dev/sdf', deleteOnTermination: true };
-const root = { id: 'vol-0123456789abcdef1', device: '/dev/sda1', deleteOnTermination: true };
-const snapshot = 'snap-0123456789abcdef0';
+const root = { id: 'vol-0123456789abcdef1', device: '/dev/xvda', deleteOnTermination: true };
+const environmentImage = 'ami-0fedcba9876543210';
+const privateIp = '10.84.1.20';
 const startup = { command: { argv: ['start'] }, env: { GRANT: 'synthetic' } };
 
 function fixture(assertLaunchActive?: () => void) {
@@ -45,41 +45,48 @@ function fixture(assertLaunchActive?: () => void) {
   let volumesRemain = false;
   let encrypted = true;
   let now = 1000;
+  /** Revokes stay pending while the proxy still holds the grant. */
+  let proxyHolds = false;
   const describeVolume = vi.fn<AwsEc2Client['describeVolume']>(async id => {
     if (!vm || !volumesRemain) return null;
-    const device = id === data.id ? data : root;
     return {
       id,
       encrypted,
       state: 'in-use',
       tags: vm.tags,
-      attachments: [{ ...device, instanceId, state: 'attached' }],
+      attachments: [{ ...root, instanceId, state: 'attached' }],
     };
   });
   const ec2 = {
     describeInstance: vi.fn(async () => vm),
     findGeneration: vi.fn(async () => vm),
     generationVolumes: vi.fn<AwsEc2Client['generationVolumes']>(async () => {
-      const volume = await describeVolume(data.id);
+      const volume = await describeVolume(root.id);
       return volume ? [volume] : [];
     }),
     deleteVolume: vi.fn(async () => {}),
-    runInstance: vi.fn(async (_config: typeof config, generation: string, _snapshot?: string) => {
+    runInstance: vi.fn(async (_config: typeof config, generation: string, imageId?: string) => {
       events.push('run');
       vm = {
         accountId: '123456789012',
         id: instanceId,
         state: 'running',
         type: 'm7i.large',
-        imageId: config.imageId,
+        imageId: imageId ?? config.imageId,
         subnetId: config.subnetId,
         rootDevice: root.device,
-        volumes: [root, data],
+        privateIp,
+        volumes: [root],
         networkInterfaces: [{ id: 'eni-0123456789abcdef0', publicIp: false, hasIpv6: false }],
         publicIp: false,
         securityGroups: [config.securityGroupId],
-        profileArn: config.instanceProfileArn,
-        metadata: { tokens: 'required', hopLimit: '1', instanceTags: 'enabled' },
+        profileArn: undefined,
+        metadata: {
+          endpoint: 'disabled',
+          tokens: 'optional',
+          hopLimit: '1',
+          instanceTags: 'disabled',
+        },
         tags: new Map([
           [AWS_EC2_TAGS.installation, config.installation],
           [AWS_EC2_TAGS.generation, generation],
@@ -89,16 +96,24 @@ function fixture(assertLaunchActive?: () => void) {
       return vm;
     }),
     describeVolume,
-    setAllocation: vi.fn(async (_id: string, allocation: string) => {
-      events.push('tag');
-      vm?.tags.set(AWS_EC2_TAGS.allocation, allocation);
-    }),
     start: vi.fn(async () => {
       events.push('start');
       return 'pending' as const;
     }),
     stop: vi.fn(async () => 'stopping' as const),
-    terminate: vi.fn(async () => 'shutting-down' as const),
+    terminate: vi.fn(async () => {
+      events.push('terminate');
+      return 'shutting-down' as const;
+    }),
+  };
+  const egress = {
+    grant: vi.fn(async (granted: AwsEc2Workspace & { privateIp: string }) => {
+      events.push(`grant:${granted.privateIp}`);
+    }),
+    revoke: vi.fn(async () => {
+      events.push('revoke');
+      return proxyHolds ? ('pending' as const) : ('revoked' as const);
+    }),
   };
   const objects = {
     putLaunch: vi.fn(async (key: string, body: string) => {
@@ -126,22 +141,7 @@ function fixture(assertLaunchActive?: () => void) {
     },
     configuration: async () => config,
     runtime: async () => ({ ec2, objects }),
-    prepareHost: async (workspace: AwsEc2Workspace) => ({
-      instanceId,
-      dataVolumeId: data.id,
-      dataVolumeAction: 'initialize' as const,
-      allocationId: workspace.allocation.id,
-      sandboxId: 'sbx_test',
-      expiresAt: 60_000,
-      origin: 'https://agent.example.com',
-      identity: {
-        protocolVersion: 1 as const,
-        generation: workspace.generation,
-        stackId: config.stackId,
-        secret: 'a'.repeat(64),
-      },
-      token: 'signed-host-token',
-    }),
+    egress,
     now: () => now,
   };
   return {
@@ -150,6 +150,7 @@ function fixture(assertLaunchActive?: () => void) {
     workspace: () => awsEc2Workspace(),
     events,
     ec2,
+    egress,
     objects,
     documents,
     advanceTime: (ms: number) => {
@@ -164,6 +165,9 @@ function fixture(assertLaunchActive?: () => void) {
     },
     makeUnencrypted() {
       encrypted = false;
+    },
+    holdGrant(held: boolean) {
+      proxyHolds = held;
     },
   };
 
@@ -191,41 +195,75 @@ describe('EC2 retained workspace lifecycle', () => {
 
   it('resumes the retained disk after a confirmed idle stop and issues a fresh launch document', async () => {
     const f = fixture();
-    const ref = await f.controller.reserve(firstAllocation, snapshot);
+    const ref = await f.controller.reserve(firstAllocation, environmentImage);
     expect(await f.controller.launch(ref, startup, 5000)).toEqual({ startSource: 'repository' });
-    expect(f.events).toEqual(['run', 'upload', 'tag']);
-    expect(f.ec2.runInstance).toHaveBeenCalledWith(config, f.workspace().generation, snapshot);
+    expect(f.events).toEqual(['run', 'upload', `grant:${privateIp}`]);
+    expect(f.ec2.runInstance).toHaveBeenCalledWith(
+      config,
+      f.workspace().generation,
+      environmentImage
+    );
+    expect(f.workspace()).toMatchObject({ privateIp, rootVolume: root.id });
     const firstKey = awsEc2LaunchKey(f.workspace());
     const firstLaunch = JSON.parse(f.documents.get(firstKey) ?? 'null');
     expect(firstLaunch.env.PROVIDER_INSTANCE_ID).toBe(ref);
-    expect(firstLaunch.env).not.toHaveProperty('AWS_EGRESS_IDENTITY');
-    expect(f.workspace().allocation.egress?.identityHash).not.toBe(
-      firstLaunch.host.identity.secret
-    );
+    expect(firstLaunch).not.toHaveProperty('host');
     expect(f.workspace().allocation).not.toHaveProperty('env');
     await f.controller.validateAdmission(ref);
     await f.controller.confirmAdmission(ref);
     expect(f.documents.has(firstKey)).toBe(false);
     expect(await f.controller.stop(firstAllocation)).toBe('pending');
     await expect(f.controller.reserve(nextAllocation)).rejects.toMatchObject({ code: 'stopping' });
+    // The VM writes its clean stop through its grant, so the grant outlives the running VM.
+    expect(f.egress.revoke).not.toHaveBeenCalled();
     f.state('stopped');
     expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    expect(f.workspace().allocation.granted).toBeUndefined();
     const controller = f.restartController();
     expect(await controller.hasRetainedWorkspace()).toBe(true);
     const wakeRef = await controller.reserve(nextAllocation);
     await controller.launch(wakeRef, startup, 5000);
-    expect(f.events).toEqual(['run', 'upload', 'tag', 'upload', 'tag', 'start']);
+    expect(f.events).toEqual([
+      'run',
+      'upload',
+      `grant:${privateIp}`,
+      'revoke',
+      'upload',
+      `grant:${privateIp}`,
+      'start',
+    ]);
     expect(f.workspace().instanceId).toBe(instanceId);
     expect(awsEc2LaunchKey(f.workspace())).not.toBe(firstKey);
     expect(await controller.stop(firstAllocation)).toBe('ready');
     expect(f.ec2.stop).toHaveBeenCalledTimes(1);
   });
 
+  it('retains a stopped VM only after the stack proxy drops its grant', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    f.holdGrant(true);
+    expect(await f.controller.stop(firstAllocation)).toBe('pending');
+    expect(f.workspace()).toMatchObject({ phase: 'stopping', allocation: { granted: true } });
+    await expect(f.controller.reserve(nextAllocation)).rejects.toMatchObject({ code: 'stopping' });
+    f.holdGrant(false);
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    expect(f.workspace().phase).toBe('retained');
+  });
+
   it('deletes a failed first boot instead of resuming a disk the wrapper never admitted', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation);
     await f.controller.launch(ref, startup, 5000);
+    f.holdGrant(true);
     expect(await f.controller.retireAllocation(firstAllocation)).toBe('pending');
+    // A terminated VM's address can go to another sandbox, so the grant ends first.
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    f.holdGrant(false);
+    expect(await f.controller.retireAllocation(firstAllocation)).toBe('pending');
+    expect(f.events.slice(-2)).toEqual(['revoke', 'terminate']);
     expect(f.ec2.terminate).toHaveBeenCalledExactlyOnceWith(instanceId);
     expect(f.ec2.stop).not.toHaveBeenCalled();
     f.state('terminated');
@@ -251,18 +289,17 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.workspace().instanceMissingSince).toBeUndefined();
   });
 
-  it('waits for a second observation before treating a retained disk as lost', async () => {
+  it('does not destroy a retained disk on one missing observation', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation);
     await f.controller.launch(ref, startup, 5000);
     await f.controller.confirmAdmission(ref);
     f.state('stopped');
     await f.controller.retireAllocation(firstAllocation);
-    f.ec2.describeVolume.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    f.ec2.describeVolume.mockResolvedValueOnce(null);
     await expect(f.controller.hasRetainedWorkspace()).rejects.toMatchObject({ code: 'stopping' });
     expect(f.ec2.terminate).not.toHaveBeenCalled();
     expect(await f.controller.hasRetainedWorkspace()).toBe(true);
-    expect(f.workspace().dataMissingSince).toBeUndefined();
   });
 
   it('recovers a committed S3 write after the controller loses the response', async () => {
@@ -274,7 +311,7 @@ describe('EC2 retained workspace lifecycle', () => {
     });
     await expect(f.controller.launch(ref, startup, 5000)).rejects.toThrow('Synthetic transport');
     expect(f.workspace().allocation.document).toBe('pending');
-    expect(f.ec2.setAllocation).not.toHaveBeenCalled();
+    expect(f.egress.grant).not.toHaveBeenCalled();
     expect(await f.restartController().reconcileLaunch(ref)).toEqual({ startSource: 'image' });
     expect(f.objects.putLaunch).toHaveBeenCalledTimes(1);
     expect(f.ec2.runInstance).toHaveBeenCalledTimes(1);
@@ -299,7 +336,7 @@ describe('EC2 retained workspace lifecycle', () => {
     await expect(restarted.reserve(firstAllocation)).resolves.toBe(ref);
     await expect(restarted.launch(ref, startup, 5000)).resolves.toEqual({ startSource: 'image' });
     await expect(restarted.reserve(nextAllocation)).rejects.toMatchObject({ code: 'stopping' });
-    expect(f.events).toEqual(['run', 'upload', 'tag']);
+    expect(f.events).toEqual(['run', 'upload', `grant:${privateIp}`]);
   });
 
   it('keeps the destruction fence until the instance and its disks are gone', async () => {
@@ -325,13 +362,13 @@ describe('EC2 retained workspace lifecycle', () => {
     await f.controller.launch(ref, startup, 5000);
     f.state('terminated');
     const generation = f.workspace().generation;
-    const volume = await f.ec2.describeVolume(data.id);
+    const volume = await f.ec2.describeVolume(root.id);
     if (!volume) throw new Error('Test volume missing');
     f.ec2.generationVolumes.mockResolvedValueOnce([
       { ...volume, state: 'available', attachments: [] },
     ]);
     expect(await f.controller.destroy(generation)).toBe('pending');
-    expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(data.id);
+    expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(root.id);
     f.deleteTestVolumes();
     expect(await f.controller.destroy(generation)).toBe('ready');
   });
@@ -344,23 +381,32 @@ describe('EC2 retained workspace lifecycle', () => {
       code: 'invalid_configuration',
     });
     expect(f.objects.putLaunch).not.toHaveBeenCalled();
-    expect(f.ec2.setAllocation).not.toHaveBeenCalled();
+    expect(f.egress.grant).not.toHaveBeenCalled();
+  });
+
+  it('refuses admission once the grant is gone', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await expect(f.controller.validateAdmission(ref)).resolves.toBeUndefined();
+    f.workspace().allocation.granted = undefined;
+    await expect(f.controller.validateAdmission(ref)).rejects.toBeInstanceOf(ProviderStoppedError);
   });
 });
 
-describe('EC2 stopped-volume snapshots', () => {
+describe('EC2 environment images', () => {
   const generation = '76bf1701-e687-499f-9794-f8ee092ce438';
   const captureId = '66cbfa79-4c6e-48b9-bd61-58b132a345c8';
-  const source = { config, generation, volumeId: data.id, baseImage: 'synthetic-base' };
+  const source = { config, generation, instanceId, baseImage: 'synthetic-base' };
 
   function captureFixture() {
     const operations = new Map<string, AwsEc2SnapshotOperation>();
-    const observed: AwsEc2Snapshot = {
-      id: snapshot,
-      volumeId: data.id,
+    const observed: AwsEc2Image = {
+      id: environmentImage,
       accountId: '123456789012',
       state: 'pending',
-      encrypted: true,
+      rootDevice: '/dev/xvda',
+      snapshots: [{ id: 'snap-0123456789abcdef0', encrypted: true }],
       tags: new Map([
         [AWS_EC2_TAGS.installation, config.installation],
         [AWS_EC2_TAGS.generation, generation],
@@ -368,9 +414,9 @@ describe('EC2 stopped-volume snapshots', () => {
       ]),
     };
     const ec2 = {
-      createSnapshot: vi.fn(async () => observed),
-      findSnapshot: vi.fn(async () => observed),
-      deleteSnapshot: vi.fn(async () => {}),
+      createImage: vi.fn(async () => environmentImage),
+      findImage: vi.fn(async () => observed),
+      deregisterImage: vi.fn(async () => {}),
     };
     const controller = () =>
       createAwsEc2SnapshotCapture({
@@ -389,32 +435,37 @@ describe('EC2 stopped-volume snapshots', () => {
     return { controller, ec2, observed, operations };
   }
 
-  it('recovers by capture tag after a lost response and publishes only an encrypted, completed snapshot', async () => {
+  it('recovers by capture tag after a lost response and publishes only an available, encrypted image', async () => {
     const f = captureFixture();
-    f.ec2.createSnapshot.mockRejectedValueOnce(new AwsRequestError(0, 'TransportError'));
+    f.ec2.createImage.mockRejectedValueOnce(new AwsRequestError(0, 'TransportError'));
     expect(await f.controller().start(captureId, source)).toBe('uncertain');
-    expect(f.operations.get(captureId)?.snapshotId).toBeUndefined();
+    expect(f.operations.get(captureId)?.imageId).toBeUndefined();
     expect(await f.controller().start(captureId, source)).toBe('accepted');
-    expect(f.ec2.createSnapshot).toHaveBeenCalledTimes(1);
-    expect(f.ec2.findSnapshot).toHaveBeenCalledWith(config, { captureId });
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
+    expect(f.ec2.findImage).toHaveBeenCalledWith(config, { captureId });
     expect(await f.controller().poll(captureId)).toEqual({ status: 'in_progress' });
-    f.observed.state = 'completed';
+    f.observed.state = 'available';
     expect(await f.controller().poll(captureId)).toMatchObject({
       status: 'stored',
-      snapshotId: snapshot,
+      snapshotId: environmentImage,
+    });
+    f.observed.snapshots = [{ id: 'snap-0123456789abcdef0', encrypted: false }];
+    expect(await f.controller().poll(captureId)).toEqual({
+      status: 'failed',
+      reason: 'snapshot_failed',
     });
   });
 
-  it('verifies the captured volume generation before removing a superseded snapshot', async () => {
+  it('verifies the captured generation before deregistering a superseded image', async () => {
     const f = captureFixture();
     expect(await f.controller().start(captureId, source)).toBe('accepted');
     expect(await f.controller().discard(captureId)).toBe('pending');
-    expect(f.ec2.deleteSnapshot).not.toHaveBeenCalled();
-    f.observed.state = 'completed';
+    expect(f.ec2.deregisterImage).not.toHaveBeenCalled();
+    f.observed.state = 'available';
     f.observed.tags.delete(AWS_EC2_TAGS.generation);
     await expect(f.controller().discard(captureId)).rejects.toMatchObject({
-      code: 'Ec2SnapshotIdentityMismatch',
+      code: 'Ec2ImageIdentityMismatch',
     });
-    expect(f.ec2.deleteSnapshot).not.toHaveBeenCalled();
+    expect(f.ec2.deregisterImage).not.toHaveBeenCalled();
   });
 });

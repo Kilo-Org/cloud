@@ -22,13 +22,7 @@ import {
 const flagValue = jest.mocked(readFeatureFlagValue);
 const flagPayload = jest.mocked(readFeatureFlagPayload);
 
-const RUNTIME_KEYS = [
-  'UTS_BROWSER_SESSIONS',
-  'VERCEL',
-  'VERCEL_ENV',
-  'VERCEL_TARGET_ENV',
-  'NODE_ENV',
-] as const;
+const RUNTIME_KEYS = ['UTS_BROWSER_SESSIONS', 'VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 
 let saved: Record<string, string | undefined>;
 
@@ -38,7 +32,7 @@ beforeEach(() => {
   process.env.VERCEL_ENV = 'development';
   delete process.env.VERCEL;
   delete process.env.VERCEL_TARGET_ENV;
-  process.env.NODE_ENV = 'production';
+  jest.replaceProperty(process.env, 'NODE_ENV', 'production');
   flagValue.mockReset();
   flagPayload.mockReset();
   flagPayload.mockResolvedValue(undefined);
@@ -49,6 +43,7 @@ afterEach(() => {
     if (saved[key] === undefined) delete process.env[key];
     else process.env[key] = saved[key];
   }
+  jest.restoreAllMocks();
 });
 
 const user = (
@@ -68,7 +63,7 @@ describe('readBrowserSignInStage', () => {
   });
 
   test('local development is the internal stage', async () => {
-    process.env.NODE_ENV = 'development';
+    jest.replaceProperty(process.env, 'NODE_ENV', 'development');
     expect(await readBrowserSignInStage()).toEqual({ kind: 'internal' });
     expect(flagValue).not.toHaveBeenCalled();
   });

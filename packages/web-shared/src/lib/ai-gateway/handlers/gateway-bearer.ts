@@ -175,7 +175,7 @@ async function getGatewayUtsAccount(
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
     if (requireBot && !user.is_bot) {
-      return refuse({ status: 403, error: 'access_denied', reason: 'bot_account' });
+      return refuse({ status: 403, error: 'access_denied', reason: 'benchmark_account' });
     }
     if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({

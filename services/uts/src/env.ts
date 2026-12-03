@@ -201,6 +201,8 @@ export type Env = {
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
   UTS_AUTOMATION_RUNTIME_DELEGATIONS?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
+  UTS_WORKTREE_RUNTIME_GRANTS?: string;
+  UTS_WORKSPACE_SIDEBAR_GRANTS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   /** `on` serves the sandbox grant issue and broker mint routes; every other value keeps them 404. */
   UTS_SANDBOX_GRANT_ROUTES?: string;

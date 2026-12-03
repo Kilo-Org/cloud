@@ -17,6 +17,8 @@ import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
+import { mintWorkspaceBrowserAdmission } from '@/lib/cloud-agent-next/workspace-browser-admission';
+import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import {
   createNativeUtsSessionClient,
   readNativeUtsSession,
@@ -286,9 +288,16 @@ export const cloudAgentNextRouter = createTRPCRouter({
         user: ctx.user,
         modelId: input.model,
       });
+      const sidebarParentAdmission =
+        process.env.SIDEBAR_AUTHORITY_ISSUER === 'uts' &&
+        !ctx.cloudAgentAuthority &&
+        !ctx.headersList?.has('authorization')
+          ? await mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE)
+          : undefined;
       const client = createCloudAgentNextClientForModel(authToken, {
         ...eligibility,
         ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+        ...(sidebarParentAdmission === undefined ? {} : { sidebarParentAdmission }),
       });
 
       const {

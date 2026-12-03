@@ -750,7 +750,9 @@ describe('UTS grants of the shipped web policy', () => {
   const UTS_GRANTS = [
     { audience: 'uts-feed', scope: 'uts-feed:revocation.read' },
     { audience: 'uts', scope: 'uts:subjects.revoke' },
+    { audience: 'uts', scope: 'uts:authority.sync' },
     { audience: 'uts', scope: 'uts:browser-sessions.end' },
+    { audience: 'uts', scope: 'uts:device-sessions.end' },
     { audience: 'uts', scope: 'uts:accounts.guided.start' },
     { audience: 'uts', scope: 'uts:accounts.guided.claim' },
     { audience: 'uts', scope: 'uts:accounts.guided.resume' },
@@ -786,12 +788,16 @@ describe('UTS grants of the shipped web policy', () => {
         });
       }
       const production = await mintAsShipped('production', 'web', entry);
-      // Production grants the feed, the end of a user's own browser sessions and the guided
-      // migration calls; the fixture has no token signer, so a granted scope reaches the signer and
-      // answers unavailable.
+      // Production grants the feed, the end of a user's own browser sessions, the guided
+      // migration calls and the D206 authority lifecycle scopes; the fixture has no token signer,
+      // so a granted scope reaches the signer and answers unavailable.
       if (
         entry.audience === 'uts-feed' ||
         entry.scope === 'uts:browser-sessions.end' ||
+        entry.scope === 'uts:subjects.revoke' ||
+        entry.scope === 'uts:authority.sync' ||
+        entry.scope === 'uts:device-sessions.end' ||
+        entry.scope === 'uts:api-credentials.revoke' ||
         entry.scope.startsWith('uts:accounts.guided.')
       ) {
         expect(production).toEqual({

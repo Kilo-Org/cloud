@@ -1441,6 +1441,20 @@ export async function getUserFromAccountBearerOrUts(
   return getUserFromAccountBearer(headers, { singleLegacyAudience: resolved === 'legacy-and-uts' });
 }
 
+/** A route that admits only a Cloud Agent runtime's UTS token: no legacy bearer, no cookie. */
+export async function getUserFromRuntimeUtsBearer(
+  headers: Headers,
+  policy: KiloApiUtsRoute & { runtimeActor: 'cloud-agent-next' }
+): Promise<GetAuthResponse> {
+  const resolved = await resolveKiloApiBearer(
+    KILO_API_UTS_ACCOUNT_PERMISSIONS,
+    policy,
+    headers,
+    headers.get('Authorization')
+  );
+  return typeof resolved === 'string' ? authError(401, 'Unauthorized', '?') : resolved;
+}
+
 const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false };
 
 /**
@@ -1617,12 +1631,20 @@ async function resolveKiloApiBearer(
   }
   const { subject, org, actor, sessionId } = verified.caller;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
-  const actorAllowed = mcpRead
-    ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
-      actor.client_id === undefined &&
-      actor.act === undefined &&
-      verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
-    : actor === null;
+  const actorAllowed =
+    uts.runtimeActor !== undefined
+      ? actor?.sub === uts.runtimeActor &&
+        actor.act === undefined &&
+        verified.caller.clientId === uts.runtimeActor &&
+        verified.claims.req === uts.runtimeActor &&
+        verified.claims.workflow_grant === true &&
+        verified.claims.workflow_root !== undefined
+      : mcpRead
+        ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
+          actor.client_id === undefined &&
+          actor.act === undefined &&
+          verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+        : actor === null;
   if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }

@@ -14552,6 +14552,17 @@
     ],
     "searchBlob": "dolthub.verifyUpstream Verify that a DoltHub upstream repository (owner/repo) exists and is accessible. dolthub verifyupstream organizationid upstream organizationId upstream"
   },
+  "factory.uiAccess": {
+    "path": "factory.uiAccess",
+    "kind": "query",
+    "summary": "Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation.",
+    "inputSchema": {},
+    "tags": [
+      "factory",
+      "uiaccess"
+    ],
+    "searchBlob": "factory.uiAccess Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation. factory uiaccess"
+  },
   "feedback.submit": {
     "path": "feedback.submit",
     "kind": "mutation",

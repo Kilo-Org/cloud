@@ -1300,6 +1300,9 @@ importers:
       '@upstash/redis':
         specifier: 1.38.0
         version: 1.38.0
+      '@vercel/blob':
+        specifier: 2.9.0
+        version: 2.9.0
       '@vercel/firewall':
         specifier: 1.2.1
         version: 1.2.1
@@ -1435,6 +1438,9 @@ importers:
       p-limit:
         specifier: 'catalog:'
         version: 7.3.0
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
       posthog-js:
         specifier: 1.360.2
         version: 1.360.2
@@ -1574,6 +1580,9 @@ importers:
       dotenv:
         specifier: 'catalog:'
         version: 18.0.10
+      drizzle-kit:
+        specifier: 'catalog:'
+        version: 0.31.11
       graphql:
         specifier: 16.14.2
         version: 16.14.2
@@ -13195,6 +13204,10 @@ packages:
     resolution: {integrity: sha512-oYWiJbWRQ7gz9Mj0X/NHFJ3OcLMOBzq/2b3j6zeNrQmtFo6dHwU8FAwNpxVIYddVMd+g8eqEi7iRueYx8FtM0Q==}
     engines: {node: '>=20.0.0'}
 
+  '@vercel/blob@2.9.0':
+    resolution: {integrity: sha512-o+1CMRlT8/RvGo1aGkFv40F7v3MLdSOaVaIccepBXWrXgonKId3hHKSKGQ+iBDPoSe03crmHfhpHtTs0CCXiig==}
+    engines: {node: '>=20.0.0'}
+
   '@vercel/build-utils@13.22.0':
     resolution: {integrity: sha512-4DWbevInIV7ZqrPWZR58s6S9FtfpOBEJFKqXEm7bwiC8Hq8hKOk/igkDei3taja1bC6mfps44OEGlCH0cARSHw==}
 
@@ -13204,6 +13217,9 @@ packages:
 
   '@vercel/cli-config@0.1.1':
     resolution: {integrity: sha512-7bYfDRq6EYYbpkDTrbWCHowX3kVQWXluZBIRtqnPoaXcL9jNpwe3ps5qAaEYq24kICLxGDKu1Rmy1U7rBlUr9w==}
+
+  '@vercel/cli-config@0.3.1':
+    resolution: {integrity: sha512-sISbygqlFXYb8qfPu/+2Cf/A8IjrlAuZePdag3EDQr2PRA455s7UZtl9Ro674CWsB/saBRmz3jEkw0YsQs8OoQ==}
 
   '@vercel/cli-config@0.4.0':
     resolution: {integrity: sha512-7+DnWjfcHA/u2FjiPMknhlqZFmJZZq1qS5ziIxNH+3zNBo2U4NQjkJABKDGMZlLBlBLK94RXuA2dceC4SCFumA==}
@@ -13286,6 +13302,10 @@ packages:
 
   '@vercel/oidc@3.3.1':
     resolution: {integrity: sha512-ULe6UN+13OyNV+TsshKv/oloDlVGPwRO8HxzMnBV9DMp/RerklieVmbr1vkaGZzoyH0ImhsBe4DDjB7Cxs+0RA==}
+    engines: {node: '>= 20'}
+
+  '@vercel/oidc@3.8.10':
+    resolution: {integrity: sha512-sPw1kIfQEA6/2dB+zlAJHnhhNBRJ8t/t4HfFvKO+g0EPBA7NbCKyGovuhgAV6Mnl865ka7HqCEguIy596czdAw==}
     engines: {node: '>= 20'}
 
   '@vercel/oidc@4.0.9':
@@ -33023,6 +33043,15 @@ snapshots:
       throttleit: 2.1.0
       undici: 6.29.1
 
+  '@vercel/blob@2.9.0':
+    dependencies:
+      '@vercel/oidc': 3.8.10
+      async-retry: 1.3.3
+      is-buffer: 2.0.5
+      is-node-process: 1.2.0
+      throttleit: 2.1.0
+      undici: 6.29.1
+
   '@vercel/build-utils@13.22.0':
     dependencies:
       '@vercel/python-analysis': 0.11.1
@@ -33040,6 +33069,11 @@ snapshots:
       - supports-color
 
   '@vercel/cli-config@0.1.1':
+    dependencies:
+      xdg-app-paths: 5.5.1
+      zod: 4.6.7
+
+  '@vercel/cli-config@0.3.1':
     dependencies:
       xdg-app-paths: 5.5.1
       zod: 4.6.7
@@ -33243,6 +33277,12 @@ snapshots:
   '@vercel/oidc@3.2.0': {}
 
   '@vercel/oidc@3.3.1': {}
+
+  '@vercel/oidc@3.8.10':
+    dependencies:
+      '@vercel/cli-config': 0.3.1
+      '@vercel/cli-exec': 1.0.1
+      jose: 5.10.0
 
   '@vercel/oidc@4.0.9':
     dependencies:

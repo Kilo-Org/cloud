@@ -99,6 +99,10 @@ const FUNCTION_ONLY_TABLES = [
   'retired_sandbox_sessions',
   // Only the runtime Session Ingest functions reach it.
   'session_ingest_runtime_parents',
+  // Only the worktree runtime and workspace sidebar grant functions reach these.
+  'worktree_runtime_grants',
+  'worktree_runtime_grant_revocations',
+  'workspace_sidebar_grants',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */
@@ -857,6 +861,8 @@ describe('functions', () => {
       { routine: 'verify_preview_session', grantee: 'uts_app' },
       { routine: 'verify_runtime_handle', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
+      { routine: 'workspace_sidebar_grant', grantee: 'uts_app' },
+      { routine: 'worktree_runtime_grant', grantee: 'uts_app' },
     ]);
   });
 });

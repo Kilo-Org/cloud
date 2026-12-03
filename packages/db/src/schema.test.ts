@@ -1140,7 +1140,10 @@ describe('database schema', () => {
     // Generate migration diff
     const migrationStatements = await generateMigration(latestSnapshot, currentSchema);
 
-    const expect_unmigrated_changes = false;
+    // The personal-diff scope revision column ships ahead of its migration number:
+    // `migrations/pending/` holds the DDL until the release assigns the next free
+    // number and regenerates the snapshot.
+    const expect_unmigrated_changes = true;
     const has_unmigrated_changes = migrationStatements.length > 0;
     if (expect_unmigrated_changes !== has_unmigrated_changes) {
       if (expect_unmigrated_changes)

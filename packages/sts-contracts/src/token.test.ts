@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+  STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
@@ -11,7 +12,6 @@ import {
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
-  STS_BOUNCER_SIGNUP_HISTORY,
   STS_BOUNCER_USAGE_WRITE,
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
@@ -30,6 +30,7 @@ import {
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
+  STS_GIT_TOKEN_SERVICE_ROUTES,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
@@ -274,11 +275,15 @@ describe('STS scope registry', () => {
           'uts:api-credentials.revoke',
           'uts:token-exchange',
           'uts:bot-token.mint',
+          'uts:workflow-token.mint',
           'uts:accounts.import',
           'uts:accounts.read',
           'uts:accounts.guided.start',
           'uts:accounts.guided.claim',
           'uts:accounts.guided.resume',
+          'uts:grants.live.read',
+          'uts:sandbox-grant.issue',
+          'uts:sandbox-token.mint',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
@@ -298,12 +303,7 @@ describe('STS scope registry', () => {
         ],
       },
       bouncer: {
-        scopes: [
-          'bouncer:decide',
-          'bouncer:usage.write',
-          'bouncer:signup.decide',
-          'bouncer:signup.history',
-        ],
+        scopes: ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
       },
       'webhook-agent-ingest': {
         scopes: ['webhook-agent-ingest:execution.callback', 'webhook-agent-ingest:internal.call'],
@@ -326,9 +326,22 @@ describe('STS scope registry', () => {
       'user-data-export': {
         scopes: ['user-data-export:internal.dispatch', 'user-data-export:internal.download'],
       },
+      'git-token-service': {
+        scopes: [
+          'git-token-service:github-user-authorizations.disconnect',
+          'git-token-service:github-user-authorizations.token',
+          'git-token-service:gitlab-credentials.resolve',
+          'git-token-service:bitbucket.repositories.read',
+          'git-token-service:bitbucket.workspace-access-token',
+          'git-token-service:bitbucket.pull-request.read',
+          'git-token-service:bitbucket.webhooks.ensure',
+          'git-token-service:bitbucket.webhooks.delete',
+        ],
+      },
       'session-ingest': {
         scopes: [
           'session-ingest:session-access.invalidate',
+          'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
           'session-ingest:security-analysis.result.read',
@@ -343,7 +356,12 @@ describe('STS scope registry', () => {
       'auto-routing': {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },
-      'ai-gateway': { scopes: ['ai-gateway:auto-routing.denied-models.read'] },
+      'ai-gateway': {
+        scopes: [
+          'ai-gateway:auto-routing.denied-models.read',
+          'ai-gateway:benchmark-case.inference',
+        ],
+      },
       'auto-routing-benchmark': {
         scopes: [
           'auto-routing-benchmark:routing-tables.read',
@@ -440,7 +458,6 @@ describe('STS scope registry', () => {
     ['bouncer:decide', 'bouncer', STS_BOUNCER_DECIDE],
     ['bouncer:usage.write', 'bouncer', STS_BOUNCER_USAGE_WRITE],
     ['bouncer:signup.decide', 'bouncer', STS_BOUNCER_SIGNUP_DECIDE],
-    ['bouncer:signup.history', 'bouncer', STS_BOUNCER_SIGNUP_HISTORY],
     ['web:security-notifications.lifecycle', 'web', STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE],
     ['web:compute-balance-alert.send', 'web', STS_WEB_COMPUTE_BALANCE_ALERT],
     ['web:scim.sync', 'web', STS_WEB_SCIM_SYNC],
@@ -489,6 +506,46 @@ describe('STS scope registry', () => {
     ['code-review:review.retry-fresh', 'code-review', STS_CODE_REVIEW_RETRY_FRESH],
     ['user-data-export:internal.dispatch', 'user-data-export', STS_USER_DATA_EXPORT_DISPATCH],
     ['user-data-export:internal.download', 'user-data-export', STS_USER_DATA_EXPORT_DOWNLOAD],
+    [
+      'git-token-service:github-user-authorizations.disconnect',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/github-user-authorizations/disconnect'],
+    ],
+    [
+      'git-token-service:github-user-authorizations.token',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/github-user-authorizations/token'],
+    ],
+    [
+      'git-token-service:gitlab-credentials.resolve',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/gitlab/credentials'],
+    ],
+    [
+      'git-token-service:bitbucket.repositories.read',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/repositories'],
+    ],
+    [
+      'git-token-service:bitbucket.workspace-access-token',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/workspace-access-token'],
+    ],
+    [
+      'git-token-service:bitbucket.pull-request.read',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/code-review/pull-request'],
+    ],
+    [
+      'git-token-service:bitbucket.webhooks.ensure',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/code-review/webhooks/ensure'],
+    ],
+    [
+      'git-token-service:bitbucket.webhooks.delete',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/code-review/webhooks/delete'],
+    ],
     [
       'session-ingest:session-access.invalidate',
       'session-ingest',
@@ -552,6 +609,7 @@ describe('STS scope registry', () => {
       'ai-gateway',
       STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
     ],
+    ['ai-gateway:benchmark-case.inference', 'ai-gateway', STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE],
     [
       'auto-routing-benchmark:client-eval.execute',
       'auto-routing-benchmark',

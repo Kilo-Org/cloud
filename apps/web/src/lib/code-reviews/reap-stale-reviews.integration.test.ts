@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   analytics_event_outbox,
   cloud_agent_code_review_attempts,
   cloud_agent_code_reviews,
   operation_ledgers,
+  platform_integrations,
   type User,
 } from '@kilocode/db/schema';
 import { eq, inArray, sql } from 'drizzle-orm';
@@ -41,7 +43,10 @@ describe('reapStaleCodeReviews against the database', () => {
     await db.delete(operation_ledgers).where(sql`true`);
   });
 
-  async function insertReview(params: { status: string; hoursOld: number }): Promise<string> {
+  async function insertReview(
+    params: { status: string; hoursOld: number },
+    overrides: Partial<typeof cloud_agent_code_reviews.$inferInsert> = {}
+  ): Promise<string> {
     // Timestamps come from DB-side now() so they carry microsecond precision,
     // like every defaultNow()/`$onUpdateFn` row in production. App-side ISO
     // strings would only exercise the easy millisecond case.
@@ -62,6 +67,7 @@ describe('reapStaleCodeReviews against the database', () => {
         status: params.status,
         created_at: age as never,
         updated_at: age as never,
+        ...overrides,
       })
       .returning({ id: cloud_agent_code_reviews.id });
     createdReviewIds.push(row.id);
@@ -153,5 +159,61 @@ describe('reapStaleCodeReviews against the database', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.distinct_id).toBe(user.google_user_email);
     expect(rows[0]?.properties).toMatchObject({ outcome: 'failed' });
+  });
+
+  it('backfills only rows with corroborated original GitLab instance provenance', async () => {
+    const instance = 'https://gitlab.example.com/work';
+    const before = '2026-01-01T00:00:00.000Z';
+    const created = '2026-01-02T00:00:00.000Z';
+    const after = '2026-01-03T00:00:00.000Z';
+    const fixtures = await db
+      .insert(platform_integrations)
+      .values(
+        [before, after].map(updated_at => ({
+          owned_by_user_id: user.id,
+          platform: 'gitlab',
+          integration_type: 'pat',
+          platform_installation_id: `reap-${crypto.randomUUID()}`,
+          metadata: { gitlab_instance_url: instance },
+          updated_at,
+        }))
+      )
+      .returning({ id: platform_integrations.id });
+    const ids = await Promise.all(
+      [
+        { integration: fixtures[0], url: instance },
+        { integration: fixtures[1], url: instance },
+        { integration: fixtures[0], url: 'https://other.gitlab.example.com' },
+      ].map(({ integration, url }, index) =>
+        insertReview(
+          { status: 'failed', hoursOld: 1 },
+          {
+            platform: 'gitlab',
+            platform_integration_id: integration.id,
+            created_at: created,
+            pr_number: 321 + index,
+            pr_url: `${url}/${REPO}/-/merge_requests/${321 + index}`,
+          }
+        )
+      )
+    );
+    const migration = readFileSync(
+      '../../packages/db/src/migrations/0412_gitlab_publisher_instance.sql',
+      'utf8'
+    );
+    await db.transaction(async tx => {
+      for (const statement of migration.split('--> statement-breakpoint')) {
+        await tx.execute(sql.raw(statement));
+      }
+    });
+    const stored = await db
+      .select({
+        id: cloud_agent_code_reviews.id,
+        instance: cloud_agent_code_reviews.gitlab_instance_url,
+      })
+      .from(cloud_agent_code_reviews)
+      .where(inArray(cloud_agent_code_reviews.id, ids));
+    const byId = new Map(stored.map(row => [row.id, row.instance]));
+    expect(ids.map(id => byId.get(id))).toEqual([instance, instance, null]);
   });
 });

@@ -62,12 +62,36 @@ it('keeps a command-derived restart on the historical path without minting STS',
     fetchAnalysisResult(
       env,
       { ...target, claim: `manual-restart:${target.claim}` },
-      true,
+      false,
       readLegacy
     )
   ).resolves.toBe('Historical result');
   expect(mintTokens).not.toHaveBeenCalled();
   expect(fetchStub).not.toHaveBeenCalled();
+});
+
+it('refuses a command-derived restart marked for scoped reads without falling back', async () => {
+  const { env, readLegacy, fetchStub, mintTokens } = fixture(
+    Response.json({ text: 'Scoped result' })
+  );
+  await expect(
+    fetchAnalysisResult(
+      env,
+      { ...target, claim: `manual-restart:${target.claim}` },
+      true,
+      readLegacy
+    )
+  ).resolves.toEqual({ kind: 'refused' });
+  expect(readLegacy).not.toHaveBeenCalled();
+  expect(mintTokens).not.toHaveBeenCalled();
+  expect(fetchStub).not.toHaveBeenCalled();
+});
+
+it('keeps a scoped attempt on STS after disabling selection for new attempts', async () => {
+  const { env, readLegacy } = fixture(Response.json({ text: 'Scoped result' }));
+  env.SECURITY_ANALYSIS_RESULT_READ_AUTH = 'legacy';
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toBe('Scoped result');
+  expect(readLegacy).not.toHaveBeenCalled();
 });
 
 it('reads just the scoped result using the private proof at the registered receiver', async () => {
@@ -78,7 +102,25 @@ it('reads just the scoped result using the private proof at the registered recei
   expect(mintTokens).toHaveBeenCalledWith({ tokens: [scope] });
   expect(fetchStub).toHaveBeenCalledWith(
     `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
-    expect.objectContaining({ body: JSON.stringify(target), redirect: 'error' })
+    expect.objectContaining({ body: JSON.stringify(target), redirect: 'manual' })
+  );
+  expect(readLegacy).not.toHaveBeenCalled();
+});
+
+it('fails a scoped read on a redirect without requesting its target', async () => {
+  const { env, readLegacy, fetchStub } = fixture(
+    new Response(null, {
+      status: 307,
+      headers: { Location: 'https://elsewhere.test/security-result' },
+    })
+  );
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toThrow(
+    'Session ingest result read failed with 307'
+  );
+  expect(fetchStub).toHaveBeenCalledTimes(1);
+  expect(fetchStub).toHaveBeenCalledWith(
+    `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
+    expect.objectContaining({ redirect: 'manual' })
   );
   expect(readLegacy).not.toHaveBeenCalled();
 });

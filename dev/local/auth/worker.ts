@@ -12,10 +12,12 @@ import type workloads from './workloads.json';
 
 const root = resolve(import.meta.dirname, '../../..');
 const varsSchema = z.record(z.string(), z.unknown());
+const devPortSchema = z.looseObject({ port: z.number() });
+const servicePortConfigSchema = z.looseObject({ dev: devPortSchema.optional() });
 const configSchema = z.looseObject({
   main: z.string(),
   name: z.string(),
-  dev: z.looseObject({ port: z.number() }).optional(),
+  dev: devPortSchema.optional(),
   vars: varsSchema.optional(),
   env: z.record(z.string(), varsSchema).optional(),
   services: z.array(z.looseObject({ binding: z.string(), service: z.string() })).optional(),
@@ -45,6 +47,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       BENCHMARK_ROUTING_TABLES_SENDER_AUTH: 'sts',
       BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts',
+      AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
     },
   },
   'auto-routing-benchmark': {
@@ -58,7 +61,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   },
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
-    vars: { BACKEND_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: {
+      BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
+      CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
+    },
   },
   'event-service': { feed: true },
   'git-token-service': {
@@ -82,12 +88,13 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'security-auto-analysis': {
     caller: 'security-auto-analysis',
     profile: 'dev',
-    vars: { WEB_INTERNAL_AUTH: 'sts', INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
+  'model-eval-ingest': { profile: 'dev' },
   'security-sync': {
     caller: 'cloudflare-security-sync',
     profile: 'dev',
-    vars: { WEB_INTERNAL_AUTH: 'sts', INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
   'session-ingest': {
     caller: 'session-ingest',
@@ -96,6 +103,8 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
       SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
+      SESSION_INGEST_UTS_TITLE: 'legacy-and-uts',
+      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     },
   },
   'session-sync': {
@@ -181,7 +190,7 @@ export function renderLocalWorker(
   const localPort = isAuthWorker ? port : port + portOffset;
   const origin = `http://localhost:${localPort}`;
   const servicePort = (name: string) => {
-    const candidate = configSchema.parse(
+    const candidate = servicePortConfigSchema.parse(
       parseJsonc(readFileSync(join(root, 'services', name, 'wrangler.jsonc'), 'utf8'))
     );
     if (candidate.dev === undefined) throw new Error(`Missing dev.port for ${name}`);

@@ -29,11 +29,13 @@ function restoreEnv(key: string, value: string | undefined): void {
   }
 }
 
-const originalSecretSource = process.env.SECRETS_SOURCE;
+const originalVercel = process.env.VERCEL;
+const originalNextPhase = process.env.NEXT_PHASE;
 const originalExportUrl = process.env.DATA_EXPORT_POSTGRES_URL;
 
 afterEach(() => {
-  restoreEnv('SECRETS_SOURCE', originalSecretSource);
+  restoreEnv('VERCEL', originalVercel);
+  restoreEnv('NEXT_PHASE', originalNextPhase);
   restoreEnv('DATA_EXPORT_POSTGRES_URL', originalExportUrl);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -138,13 +140,13 @@ describe('pool sizing', () => {
 
 describe('when the app reads secrets from STS', () => {
   async function loadWithSts(read: ServerSecretRead): Promise<DataExportModule> {
-    process.env.SECRETS_SOURCE = 'sts';
+    process.env.VERCEL = '1';
     installServerSecretRead(read);
     return loadDataExportModule();
   }
 
-  it('reads the selected secret on first use', async () => {
-    // A usable environment value must not be used: under `sts` the environment is not a fallback.
+  it('reads the secret on first use', async () => {
+    // A usable environment value must not be used: a deployed runtime never falls back to it.
     process.env.DATA_EXPORT_POSTGRES_URL = VALID_EXPORT_URL;
     const read = jest.fn<Promise<string>, Parameters<ServerSecretRead>>(async () => '');
 
@@ -173,7 +175,7 @@ describe('when the app reads secrets from STS', () => {
   });
 
   it('never guesses the source before request instrumentation installs the reader', async () => {
-    process.env.SECRETS_SOURCE = 'sts';
+    process.env.VERCEL = '1';
     process.env.DATA_EXPORT_POSTGRES_URL = VALID_EXPORT_URL;
     const db = await loadDataExportModule();
 
@@ -238,10 +240,11 @@ describe('when the app reads secrets from STS', () => {
 
   it('waits for an in-flight initialization and closes its pool', async () => {
     const credential = Promise.withResolvers<string>();
-    process.env.SECRETS_SOURCE = 'sts';
+    process.env.VERCEL = '1';
     installServerSecretRead(() => credential.promise);
 
-    // The isolated module must capture the selector afresh and use the pool prototype we spy on.
+    // The isolated module must capture the deployment label afresh and use the pool prototype we
+    // spy on.
     await jest.isolateModulesAsync(async () => {
       const { pg } = await import('@kilocode/db/client');
       const end = jest.spyOn(pg.Pool.prototype, 'end');
@@ -268,7 +271,7 @@ describe('when the app reads secrets from STS', () => {
 
 describe('when the process reads its environment', () => {
   async function loadFromEnvironment(): Promise<DataExportModule> {
-    delete process.env.SECRETS_SOURCE;
+    delete process.env.VERCEL;
     globalThis.__kilocodeServerSecretRead = undefined;
     return loadDataExportModule();
   }
@@ -278,6 +281,17 @@ describe('when the process reads its environment', () => {
 
     const db = await loadFromEnvironment();
     process.env.DATA_EXPORT_POSTGRES_URL = 'not-a-url';
+
+    await expect(db.isDataExportDbConfigured()).resolves.toBe(true);
+  });
+
+  it('uses the environment URL during a Vercel build, when no reader is installed', async () => {
+    process.env.VERCEL = '1';
+    process.env.NEXT_PHASE = 'phase-production-build';
+    process.env.DATA_EXPORT_POSTGRES_URL = VALID_EXPORT_URL;
+    globalThis.__kilocodeServerSecretRead = undefined;
+
+    const db = await loadDataExportModule();
 
     await expect(db.isDataExportDbConfigured()).resolves.toBe(true);
   });

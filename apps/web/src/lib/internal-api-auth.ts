@@ -2,6 +2,8 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
+  STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
+  STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
   STS_WEB_MODELS_HEALTH_READ,
@@ -271,10 +273,6 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
- *
- * The code review status callback (`/api/internal/code-review-status/{reviewId}`) is not an edge:
- * its derived token binds the review and attempt, and a scope-only token would not. It moves with
- * the per-resource callback capability (M190).
  */
 type ReceiverEdge = {
   switch?: string;
@@ -299,8 +297,19 @@ const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-be
 const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
 
 const RECEIVER_EDGES = {
+  code_review_status: {
+    switch: 'CODE_REVIEW_STATUS_RECEIVER_AUTH',
+    legacyHeaders: ['x-callback-token'],
+    grants: [
+      {
+        scope: STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
+        workload: 'kilo-code-review-worker',
+        caller: 'kilo-code-review-worker',
+      },
+      { scope: STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope, ...CLOUD_AGENT_NEXT },
+    ],
+  },
   bouncer_watch_bot_mint: {
-    switch: 'WATCH_BOT_MINT_RECEIVER_AUTH',
     legacyHeaders: [],
     grants: [
       {

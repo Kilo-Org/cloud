@@ -18,6 +18,18 @@ const sessionWatermarkSchema = baseGetSessionNextOutputSchema.pick({
   userId: true,
   latestEventId: true,
 });
+const stackedWorkspaceSessionSchema = baseGetSessionNextOutputSchema.pick({
+  sessionId: true,
+  userId: true,
+  orgId: true,
+  branchName: true,
+  gitUrl: true,
+  platform: true,
+  githubRepo: true,
+  githubIntegrationId: true,
+  bitbucketWorkspaceUuid: true,
+  bitbucketRepositoryUuid: true,
+});
 
 export function usesPersonalUtsRuntimeRead(
   ctx: Pick<TRPCContext, 'scopedUtsBrowserSession'>,
@@ -26,6 +38,17 @@ export function usesPersonalUtsRuntimeRead(
   return (
     process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER === 'uts' &&
     organizationId === null &&
+    ctx.scopedUtsBrowserSession === true
+  );
+}
+
+/** Personal stacked-workspace source lookups use the same live browser session as runtime reads,
+ * but only when their own selector is on. */
+export function usesPersonalUtsStackedWorkspaceRead(
+  ctx: Pick<TRPCContext, 'scopedUtsBrowserSession'>
+): boolean {
+  return (
+    process.env.CLOUD_AGENT_STACKED_WORKSPACE_READ_TOKEN_ISSUER === 'uts' &&
     ctx.scopedUtsBrowserSession === true
   );
 }
@@ -79,6 +102,22 @@ export async function readPersonalUtsSessionParent(
     cloudAgentSessionId,
     ctx.user.id
   ).parentCloudAgentSessionId;
+}
+
+/** The source fields a stacked workspace reads from its parent session, never the full session. */
+export async function readPersonalUtsStackedWorkspaceSource(
+  ctx: BrowserReadContext,
+  cloudAgentSessionId: string
+) {
+  const read = await createScopedSessionQueries(ctx, cloudAgentSessionId, unavailable);
+  const session = parseSessionResult(
+    stackedWorkspaceSessionSchema,
+    await read.getSession(),
+    cloudAgentSessionId,
+    ctx.user.id
+  );
+  if (session.orgId !== undefined) throw unavailable();
+  return session;
 }
 
 export async function readUtsFirstPageStreamState(

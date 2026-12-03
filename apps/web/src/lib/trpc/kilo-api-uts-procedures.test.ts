@@ -126,9 +126,18 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
     '%s does not admit UTS for procedures without a matching receiver',
     prefix => {
-      expect(
-        kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))
-      ).toBeUndefined();
+      // The personal hydrator is admitted under its own scope (mobile); its organization route is not.
+      expect(kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))).toEqual(
+        {
+          scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+          allowedClients: ['kilo-mobile'],
+        }
+      );
+      if (prefix === 'organizations.cloudAgentNext') {
+        expect(
+          kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))
+        ).toBeUndefined();
+      }
       expect(
         kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getWorktreeChanges`))
       ).toBeUndefined();

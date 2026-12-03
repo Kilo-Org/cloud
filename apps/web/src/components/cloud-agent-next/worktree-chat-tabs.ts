@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import type { StoredSession } from './types';
 
+export const OPEN_CHAT_TAB_PAGE_SIZE = 50;
+
 export function getWorkspaceControlSession(
   worktreeId: string | null,
   chats: readonly StoredSession[],
@@ -363,6 +365,18 @@ export function getActiveChatSessionId(
   currentSessionId: string | null
 ): string | null {
   return pending ? pending.target : currentSessionId;
+}
+
+export function visibleChatTabIds(
+  openIds: readonly string[],
+  activeId: string | null,
+  limit = OPEN_CHAT_TAB_PAGE_SIZE
+): string[] {
+  const visible = openIds.slice(0, limit);
+  if (visible.length > 0 && activeId && !visible.includes(activeId) && openIds.includes(activeId)) {
+    visible[visible.length - 1] = activeId;
+  }
+  return visible;
 }
 
 export function getNextOpenChatSessionId(

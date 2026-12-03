@@ -400,27 +400,23 @@ function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: 
     INNER JOIN LATERAL (
       SELECT s.session_id, s.title
       FROM cli_sessions_v2 s
-      WHERE ${workspaceChatMembership}
+      WHERE ${visibleWorkspaceChat}
       ORDER BY s.created_at, s.session_id LIMIT 1
     ) root ON true
     LEFT JOIN LATERAL (
       SELECT s.session_id, s.cloud_agent_session_id FROM cli_sessions_v2 s
-      WHERE ${workspaceChatMembership} AND NOT (${chatIsClosed})
+      WHERE ${visibleWorkspaceChat} AND NOT (${chatIsClosed})
       ORDER BY coalesce(s.last_activity_at, s.created_at) DESC, s.session_id DESC LIMIT 1
     ) latest_open ON true
     CROSS JOIN LATERAL (
       SELECT count(*)::int AS "chatCount",
         count(*) FILTER (WHERE ${chatIsClosed})::int AS "closedChatCount"
-      FROM cli_sessions_v2 s WHERE ${workspaceChatMembership}
+      FROM cli_sessions_v2 s WHERE ${visibleWorkspaceChat}
     ) counts
     WHERE w.worktree_id = ANY(${sql.param(worktreeIds)}::text[])`;
 }
 
-const workspaceChatMembership = sql`s.kilo_user_id = w.kilo_user_id
-  AND s.cloud_agent_worktree_id = w.worktree_id
-  AND s.organization_id IS NOT DISTINCT FROM w.organization_id
-  AND s.parent_session_id IS NULL AND ${visibleChat}`;
-const chatIsClosed = sql`s.session_id = ANY(w.closed_session_ids)`;
+const chatIsClosed = sql`array_position(w.closed_session_ids, s.session_id) IS NOT NULL`;
 
 export async function hydrateWorkspaceSummaries(scope: WorkspaceReadScope, worktreeIds: string[]) {
   if (worktreeIds.length === 0) return [];
@@ -460,7 +456,7 @@ export async function readWorkspaceChatPage(
         ${position} AS position, s.created_at, s.session_id,
         to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorCreatedAt"
       FROM cli_sessions_v2 s
-      WHERE ${workspaceChatMembership}
+      WHERE ${visibleWorkspaceChat}
         AND ${tabState === 'closed' ? chatIsClosed : tabState === 'open' ? sql`NOT (${chatIsClosed})` : sql`true`}
         AND ${input.sessionId ? sql`s.session_id = ${input.sessionId}` : sql`true`}
         AND ${cursor ? sql`(${position}, s.created_at, s.session_id) > (${tabPosition(sql`${cursor.sessionId}::text`)}, ${cursor.createdAt}::timestamptz, ${cursor.sessionId})` : sql`true`}

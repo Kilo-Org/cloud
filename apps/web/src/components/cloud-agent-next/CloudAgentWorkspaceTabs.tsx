@@ -34,7 +34,8 @@ import { CHAT_TAB_ID, fileTabId, terminalTabId } from './workspace-tabs';
 import type { FileWorkspaceTab, TerminalWorkspaceTab, WorkspaceTabId } from './workspace-tabs';
 import type { StoredSession } from './types';
 import type { TerminalStatus } from './useCloudAgentTerminal';
-import { OPEN_CHAT_TAB_PAGE_SIZE, type ChatTabPages } from './hooks/useWorkspaceChats';
+import type { ChatTabPages } from './hooks/useWorkspaceChats';
+import { visibleChatTabIds } from './worktree-chat-tabs';
 
 type TerminalStatusSummary = {
   status: TerminalStatus;
@@ -154,17 +155,17 @@ export function CloudAgentWorkspaceTabs({
       : openChatSessionIds
           .map(sessionId => groupedSessionsById.get(sessionId))
           .filter(session => session !== undefined);
-  const visibleChatSessions = openChatSessions.slice(0, OPEN_CHAT_TAB_PAGE_SIZE);
-  const activeChat = openChatSessions.find(session => session.sessionId === currentSessionId);
-  if (activeChat && !visibleChatSessions.includes(activeChat)) {
-    visibleChatSessions[OPEN_CHAT_TAB_PAGE_SIZE - 1] = activeChat;
-  }
-  const visibleChatIds = new Set(visibleChatSessions.map(session => session.sessionId));
-  const visibleChatKey = JSON.stringify([...visibleChatIds]);
+  const openIds = openChatSessions.map(session => session.sessionId);
+  const visibleIds = visibleChatTabIds(openIds, currentSessionId);
+  const visibleChatSessions = visibleIds
+    .map(sessionId => groupedSessionsById.get(sessionId))
+    .filter(session => session !== undefined);
+  const visibleChatIds = new Set(visibleIds);
+  const visibleChatKey = JSON.stringify(visibleIds);
   const moreChatSessions = openChatSessions.filter(
     session => !visibleChatIds.has(session.sessionId)
   );
-  const openSessionIds = new Set(openChatSessions.map(session => session.sessionId));
+  const openSessionIds = new Set(openIds);
   const closedChatSessions = (
     closedChatSessionIds ?? groupedChatSessions.map(session => session.sessionId)
   ).flatMap(sessionId => {

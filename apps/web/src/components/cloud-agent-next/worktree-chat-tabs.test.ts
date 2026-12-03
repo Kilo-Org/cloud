@@ -14,6 +14,7 @@ import {
   parseWorktreeChatTabs,
   reduceWorktreeChatTabs,
   requestChatNavigation,
+  visibleChatTabIds,
   workspaceChatTabsState,
   type WorktreeChatTabsAction,
   type WorktreeChatTabsState,
@@ -410,6 +411,36 @@ describe('getClosedWorktreeChatSessionIds', () => {
       'session-b',
       'session-c',
     ]);
+  });
+});
+
+describe('visibleChatTabIds', () => {
+  const chatIds = Array.from({ length: 76 }, (_, index) => `chat-${index + 1}`);
+  const firstPage = chatIds.slice(0, 50);
+
+  it.each([
+    { pages: 'the first page and direct lookup', openIds: [...firstPage, 'chat-76'] },
+    { pages: 'all pages', openIds: chatIds },
+  ])('selects the same visible neighbor with $pages', ({ openIds }) => {
+    const visible = visibleChatTabIds(openIds, 'chat-76');
+
+    expect(visible).toEqual([...firstPage.slice(0, 49), 'chat-76']);
+    expect(getNextOpenChatSessionId(visible, 'chat-76')).toBe('chat-49');
+  });
+
+  it('keeps the first page in order when the active chat is already visible', () => {
+    const visible = visibleChatTabIds(chatIds, 'chat-50');
+
+    expect(visible).toEqual(firstPage);
+    expect(getNextOpenChatSessionId(visible, 'chat-50')).toBe('chat-49');
+  });
+
+  it('selects the next visible chat when the first closes', () => {
+    expect(getNextOpenChatSessionId(visibleChatTabIds(chatIds, 'chat-1'), 'chat-1')).toBe('chat-2');
+  });
+
+  it('returns null when the only visible chat closes', () => {
+    expect(getNextOpenChatSessionId(visibleChatTabIds(['chat-1'], 'chat-1'), 'chat-1')).toBeNull();
   });
 });
 

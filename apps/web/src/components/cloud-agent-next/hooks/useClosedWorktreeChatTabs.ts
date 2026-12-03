@@ -101,8 +101,8 @@ export function useClosedWorktreeChatTabs(
   const dispatched = useRef(new Set<number>());
   const appliedActions = useRef(new Map<string, Set<number>>());
   const writes = useRef(new Map<string, Promise<void>>());
-  const current = useRef({ workspaces, scopeKey });
-  current.current = { workspaces, scopeKey };
+  const current = useRef({ workspaces, onChanged, scopeKey });
+  current.current = { workspaces, onChanged, scopeKey };
   const [readyScopes, setReadyScopes] = useState<ReadonlySet<string>>(new Set());
   const importAttempts = useRef(new Set<string>());
   const imports = useRef(new Map<string, Promise<void>>());
@@ -147,8 +147,9 @@ export function useClosedWorktreeChatTabs(
           }
         }
       }
+      if (current.current.scopeKey === scopeKey) await current.current.onChanged?.(worktreeIds);
     },
-    [organizationId, queryClient, trpc]
+    [organizationId, queryClient, scopeKey, trpc]
   );
 
   const run = useCallback(

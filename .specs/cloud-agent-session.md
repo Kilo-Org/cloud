@@ -596,6 +596,9 @@ repository.
    progress, with only an **X** close action and no overflow menu. Double-clicking
    or double-tapping a tab MUST rename it inline; keyboard rename MUST remain
    available. Selecting a tab MUST open that chat's own address and transcript.
+   Closing the active tab MUST select the previous visible header tab, or the
+   next visible header tab if closing the first. If no open tab remains, the
+   worktree MUST be shown.
    The header MUST offer a split **+** / downward-chevron control: **+** opens a
    new chat, and the chevron offers **New chat** and eligible **New terminal**
    actions. Creation controls and the session list MUST remain accessible when

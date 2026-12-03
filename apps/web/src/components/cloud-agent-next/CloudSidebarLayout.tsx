@@ -82,6 +82,7 @@ import {
   getWorktreeBranch,
   isRestoredDocumentNavigation,
   requestChatNavigation,
+  visibleChatTabIds,
   type PendingChatNavigation,
 } from './worktree-chat-tabs';
 import type { ComposerFocusRequest } from './useSessionComposerFocus';
@@ -826,7 +827,10 @@ function CloudSidebarLayoutContent({
 
       // Replace, so going back does not land on, and reopen, the closed chat.
       const nextSessionId = getNextOpenChatSessionId(
-        openWorktreeChats.map(session => session.sessionId),
+        visibleChatTabIds(
+          openWorktreeChats.map(session => session.sessionId),
+          activeSessionId
+        ),
         sessionId
       );
       if (nextSessionId) {

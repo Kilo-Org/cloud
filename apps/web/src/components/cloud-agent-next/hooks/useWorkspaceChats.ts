@@ -4,10 +4,10 @@ import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { StoredSession } from '../types';
+import { OPEN_CHAT_TAB_PAGE_SIZE } from '../worktree-chat-tabs';
 import type { WorkspaceSummary } from './useWorkspaceSummaries';
 import { workspaceChatToStoredSession } from './sidebar-workspace-model';
 
-export const OPEN_CHAT_TAB_PAGE_SIZE = 50;
 export const CLOSED_CHAT_TAB_PAGE_SIZE = 20;
 
 export type ChatTabPages = {

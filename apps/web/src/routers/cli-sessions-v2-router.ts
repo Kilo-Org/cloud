@@ -2061,6 +2061,12 @@ export const cliSessionsV2Router = createTRPCRouter({
 
     const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
 
+    // A UTS bearer reads only the caller's personal sessions; an owned row that
+    // belongs to an organization is refused before any organization check.
+    if (session?.organization_id && ctx.userBearerFamily === 'uts') {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+
     if (!session) {
       throw new TRPCError(
         sessions.length > 0
@@ -2357,6 +2363,12 @@ export const cliSessionsV2Router = createTRPCRouter({
           )
         )
         .limit(1);
+
+      // The UTS grant is personal: refuse an owned organization row before any
+      // runtime-state read or organization check.
+      if (row?.session.organization_id && ctx.userBearerFamily === 'uts') {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+      }
 
       if (!row) {
         throw new TRPCError({

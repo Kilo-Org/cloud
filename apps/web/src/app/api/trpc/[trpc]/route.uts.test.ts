@@ -1358,9 +1358,37 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     );
     const [claimItem] = (await claim.json()) as BatchItem[];
     expect(claimItem?.error?.data?.code).toBe('CONFLICT');
+    const activityClaim = await mutate(
+      'user.registerActivityToken',
+      { token: activity, kind: 'ios_push_to_start', platform: 'ios', organizationId: null },
+      otherToken
+    );
+    const [activityClaimItem] = (await activityClaim.json()) as BatchItem[];
+    expect(activityClaimItem?.error?.data?.code).toBe('CONFLICT');
 
     expect(await pushOwners(push)).toEqual([{ userId: owner.id }]);
     expect(await activityOwners(activity)).toEqual([{ userId: owner.id }]);
+  });
+
+  test('a re-registration keeps one row and an account switch moves the token after release', async () => {
+    const first = await insertTestUser();
+    const second = await insertTestUser();
+    const firstToken = await mobileToken(first.id);
+    const secondToken = await mobileToken(second.id);
+    const push = `push-${crypto.randomUUID()}`;
+    const activity = `activity-${crypto.randomUUID()}`;
+
+    await registerBoth(firstToken, push, activity);
+    await registerBoth(firstToken, push, activity);
+    expect(await pushOwners(push)).toEqual([{ userId: first.id }]);
+    expect(await activityOwners(activity)).toEqual([{ userId: first.id }]);
+
+    await data(await mutate('user.unregisterPushToken', { token: push }, firstToken));
+    await data(await mutate('user.unregisterActivityToken', { token: activity }, firstToken));
+    await registerBoth(secondToken, push, activity);
+
+    expect(await pushOwners(push)).toEqual([{ userId: second.id }]);
+    expect(await activityOwners(activity)).toEqual([{ userId: second.id }]);
   });
 
   test.each([

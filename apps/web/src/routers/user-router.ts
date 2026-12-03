@@ -2391,7 +2391,10 @@ export const userRouter = createTRPCRouter({
           supersededTokens = superseded.map(row => row.token);
         }
 
-        await tx
+        // A token belongs to the account that registered it. A device that
+        // switches accounts releases it with unregisterActivityToken first, so
+        // another account's row is refused, never reassigned.
+        const registered = await tx
           .insert(user_activity_tokens)
           .values({
             user_id: ctx.user.id,
@@ -2404,7 +2407,6 @@ export const userRouter = createTRPCRouter({
           .onConflictDoUpdate({
             target: [user_activity_tokens.token, user_activity_tokens.session_id],
             set: {
-              user_id: ctx.user.id,
               kind: input.kind,
               platform: input.platform,
               organization_id: input.organizationId,
@@ -2414,7 +2416,15 @@ export const userRouter = createTRPCRouter({
               superseded_at: null,
               updated_at: sql`now()`,
             },
+            setWhere: eq(user_activity_tokens.user_id, ctx.user.id),
+          })
+          .returning({ id: user_activity_tokens.id });
+        if (registered.length === 0) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Activity token is registered to another account.',
           });
+        }
 
         return supersededTokens;
       });

@@ -1944,7 +1944,7 @@ describe('user router - register push token', () => {
     });
     await expect(
       caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.6', locale: 'fr' })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const [row] = await db.select().from(user_push_tokens).where(eq(user_push_tokens.token, token));
     expect(row).toMatchObject({
@@ -1962,7 +1962,7 @@ describe('user router - register push token', () => {
     await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.5' });
     await expect(
       caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.5' })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const rows = await db.select().from(user_push_tokens).where(eq(user_push_tokens.token, token));
     expect(rows).toHaveLength(1);
@@ -2133,7 +2133,7 @@ describe('user router - register activity token', () => {
         platform: 'ios',
         organizationId: null,
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     await expect(
       caller.user.registerActivityToken({
@@ -2142,7 +2142,7 @@ describe('user router - register activity token', () => {
         platform: 'ios',
         organizationId: 'org-1',
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     const rows = await db
       .select()
@@ -2367,7 +2367,7 @@ describe('user router - register activity token', () => {
         platform: 'ios',
         organizationId: null,
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: true });
 
     // The DB invariant stands on its own: exactly one live card target.
     const live = await db

@@ -37,7 +37,14 @@ describe('requestUtsLocalCredential', () => {
   it('confirms an end only with 204', async () => {
     answer(204);
     await expect(
-      requestUtsLocalCredential(env, '/internal/sandbox-grants', 'uts:sandbox-grant.issue', END, undefined, 'DELETE')
+      requestUtsLocalCredential(
+        env,
+        '/internal/sandbox-grants',
+        'uts:sandbox-grant.issue',
+        END,
+        undefined,
+        'DELETE'
+      )
     ).resolves.toEqual({ status: 'ok', body: null });
     for (const [status, body] of [
       [200, '{}'],
@@ -46,7 +53,14 @@ describe('requestUtsLocalCredential', () => {
     ] as const) {
       answer(status, body);
       await expect(
-        requestUtsLocalCredential(env, '/internal/sandbox-grants', 'uts:sandbox-grant.issue', END, undefined, 'DELETE')
+        requestUtsLocalCredential(
+          env,
+          '/internal/sandbox-grants',
+          'uts:sandbox-grant.issue',
+          END,
+          undefined,
+          'DELETE'
+        )
       ).resolves.toEqual({ status: 'unavailable', dispatched: true });
     }
   });

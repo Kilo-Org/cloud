@@ -146,7 +146,10 @@ describe('admitSandboxGrant', () => {
     expect(await admit(storage, 'alloc-1')).toEqual({ sessionKey: expect.any(String) });
     expect(request).toHaveBeenCalledTimes(1);
 
-    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: NEXT, expires_at: EXPIRES + 1800 } });
+    request.mockResolvedValueOnce({
+      status: 'ok',
+      body: { grant_id: NEXT, expires_at: EXPIRES + 1800 },
+    });
     expect(
       await admitSandboxGrant({
         env,
@@ -255,7 +258,6 @@ describe('admitSandboxGrant before an answer', () => {
       grantId: null,
     });
   });
-
 });
 
 describe('a lost issue answer', () => {

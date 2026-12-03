@@ -171,7 +171,8 @@ export async function admitSandboxGrant(input: {
     binding.authorizationId === authorization.id &&
     binding.allocationId === input.allocationId &&
     (binding.expiresAt === null || binding.expiresAt > now);
-  if (same && binding !== null && binding.grantId !== null) return { sessionKey: binding.sessionKey };
+  if (same && binding !== null && binding.grantId !== null)
+    return { sessionKey: binding.sessionKey };
   if (!same || binding === null) {
     // Reserve a fresh key, and keep any earlier grant for its end, before UTS is asked.
     const retiring = state.current === null ? state.retiring : [...state.retiring, state.current];

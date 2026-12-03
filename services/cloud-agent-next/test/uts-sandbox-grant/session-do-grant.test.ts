@@ -219,7 +219,9 @@ describe('C5 sandbox grant through the Session DO', () => {
     ).resolves.toBeNull();
 
     // A new allocation supersedes the grant; the old one ends at UTS.
-    const second = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_2'), { attemptId: 'attempt_2' });
+    const second = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_2'), {
+      attemptId: 'attempt_2',
+    });
     expect(typeof second).toBe('string');
     const superseded = await state();
     expect(superseded?.current?.grantId).not.toBe(first.grantId);
@@ -263,10 +265,12 @@ describe('C5 sandbox grant through the Session DO', () => {
 
   it('gives a blocked owner a terminal refusal and no handle', async () => {
     const { stub, state } = await launch(BLOCKED_OWNER);
-    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT)).resolves.toEqual({
-      type: 'denied',
-      reason: 'issuer_refused',
-    });
+    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT)).resolves.toEqual(
+      {
+        type: 'denied',
+        reason: 'issuer_refused',
+      }
+    );
     expect((await state())?.current ?? null).toBeNull();
   });
 
@@ -553,7 +557,8 @@ describe('C5 sandbox grant through the Session DO', () => {
     // Once the stop retires the key, a reissue for it is refused and never retried.
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
-        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+        () =>
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
       ])
     );
     peer.runtimeCredentialProxyFence = fence('alloc_1');
@@ -590,7 +595,8 @@ describe('C5 sandbox grant through the Session DO', () => {
     });
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
-        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+        () =>
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
       ])
     );
     const pending = await state();
@@ -654,7 +660,9 @@ describe('C5 sandbox grant through the Session DO', () => {
     const stopped = await runInDurableObject(stub, (_instance, storage) =>
       storage.storage.get<{ generation: number }>(UTS_SANDBOX_GRANT_KEY)
     );
-    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT)).resolves.toBeNull();
+    await expect(
+      stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT)
+    ).resolves.toBeNull();
     const after = await runInDurableObject(stub, (_instance, storage) =>
       storage.storage.get<{ generation: number }>(UTS_SANDBOX_GRANT_KEY)
     );
@@ -689,7 +697,11 @@ describe('C5 sandbox grant through the Session DO', () => {
 
       order.length = 0;
       peer.runtimeCredentialProxyFence = fence('alloc_1');
-      const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
+      const served = await stub.resolveRuntimeCredentialProxyGrant(
+        handle,
+        undefined,
+        'kilo-gateway'
+      );
       expect(served && 'token' in served).toBe(true);
     } finally {
       fetchSpy.mockRestore();

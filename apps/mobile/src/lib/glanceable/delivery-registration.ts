@@ -37,7 +37,6 @@ import {
   readSessionTokenIdentitiesForScope,
   rememberSessionTokenIdentity,
   retireSessionTokenIdentities,
-  type SessionTokenAccount,
 } from './session-token-identity';
 import {
   activityUpsertsPaused,
@@ -234,7 +233,8 @@ const delivery: GlanceableDelivery = {
     }
     // The account this teardown retires for, captured before any token or
     // identity read: the signed-in account, or a cold process's stored grant.
-    const ownerRead = backgroundDeliveryOwner();
+    // A reconnect retirement carries its own owner.
+    const ownerRead = reconnect === undefined ? backgroundDeliveryOwner() : Promise.resolve(null);
     const includeScope = lifetime !== 'activity';
     let instance = observation.binding?.instance ?? null;
     if (Platform.OS === 'ios' && instance === null && activityToken === undefined) {

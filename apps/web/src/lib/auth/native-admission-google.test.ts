@@ -46,6 +46,8 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS() {
     return mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS;
   },
+  isConfirmedProductionRuntime: () =>
+    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production',
 }));
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
@@ -131,10 +133,11 @@ describe('verifyPlayIntegrity without credentials', () => {
     );
   });
 
-  test('fails closed in exact Production without the STS reader, never the legacy key', async () => {
+  test('fails closed in exact Production without the STS reader, never either raw key', async () => {
     mockCaptureMessage.mockClear();
     mockGetEnvVariable.mockClear();
     mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = 'env-fixture';
+    process.env.WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = 'prefixed-env-fixture';
     globalThis.__kilocodeServerSecretRead = undefined;
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
@@ -145,9 +148,13 @@ describe('verifyPlayIntegrity without credentials', () => {
     } finally {
       delete process.env.VERCEL_ENV;
       delete process.env.VERCEL_TARGET_ENV;
+      delete process.env.WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY;
     }
     expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
       'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
+    );
+    expect(mockGetEnvVariable).not.toHaveBeenCalledWith(
+      'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
     );
     expect(mockCaptureMessage).toHaveBeenCalledWith('google_play_integrity_missing_credentials');
   });

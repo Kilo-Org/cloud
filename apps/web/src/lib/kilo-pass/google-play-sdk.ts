@@ -5,7 +5,8 @@ import type { JWTInput } from 'google-auth-library';
 import * as z from 'zod';
 
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 
 export const GOOGLE_PLAY_PACKAGE_NAME = 'com.kilocode.kiloapp';
 
@@ -15,11 +16,6 @@ const GOOGLE_PLAY_CREDENTIALS_INVALID = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_J
 
 const GOOGLE_PLAY_PUBLISHER_SECRET_NAME = 'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON';
 const GOOGLE_PLAY_PUBLISHER_ENV_NAME = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON';
-
-/** Exact Vercel Production, where the enrolled STS names are the only credential inputs. */
-function isExactProductionTarget(): boolean {
-  return process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-}
 
 const GooglePlayServiceAccountSchema = z.looseObject({
   client_email: z.string().min(1),
@@ -49,13 +45,19 @@ function parseGooglePlayServiceAccountCredentials(json: string): JWTInput {
 }
 
 export async function createGooglePlayAndroidPublisherClient(): Promise<androidpublisher_v3.Androidpublisher> {
-  const serviceAccountJson = requireEnv(
-    GOOGLE_PLAY_PUBLISHER_ENV_NAME,
-    await readServerSecret(
-      GOOGLE_PLAY_PUBLISHER_SECRET_NAME,
-      isExactProductionTarget() ? undefined : () => getEnvVariable(GOOGLE_PLAY_PUBLISHER_ENV_NAME)
-    )
-  );
+  let serviceAccountJson: string;
+  if (isConfirmedProductionRuntime()) {
+    // Production reads only the enrolled STS name; no environment value of either spelling may
+    // stand in for it.
+    serviceAccountJson = serverSecretFromSts(GOOGLE_PLAY_PUBLISHER_SECRET_NAME)
+      ? await readServerSecret(GOOGLE_PLAY_PUBLISHER_SECRET_NAME, () => '')
+      : '';
+  } else {
+    serviceAccountJson = await readServerSecret(GOOGLE_PLAY_PUBLISHER_SECRET_NAME, () =>
+      getEnvVariable(GOOGLE_PLAY_PUBLISHER_ENV_NAME)
+    );
+  }
+  requireEnv(GOOGLE_PLAY_PUBLISHER_ENV_NAME, serviceAccountJson);
   if (cachedPublisherClient?.key === serviceAccountJson) {
     return cachedPublisherClient.value;
   }

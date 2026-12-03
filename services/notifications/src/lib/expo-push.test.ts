@@ -241,7 +241,7 @@ describe('sendPushNotifications', () => {
           async pairs =>
             new Set(loggedOut ? [] : pairs.map(pair => pairKey(pair.user_id, pair.sid)))
         )
-      ).map(row => row.candidate)
+      ).rows.map(row => row.candidate)
     );
 
     const result = await sendPushNotifications(

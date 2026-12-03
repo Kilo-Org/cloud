@@ -76,6 +76,8 @@ const RL_PREFIX = 'rl:';
 const TOTAL_KEY = 'total';
 const IDEM_TTL_MS = 60 * 60 * 1000; // 1 hour
 const ACCEPTED_BOOKKEEPING_RETRY_DELAY_MS = 30_000;
+/** A retryable dispatch failure: UTS could not say whether a stamped token's grant is live. */
+const GRANTS_UNKNOWN_ERROR = 'Delivery grant liveness unavailable';
 
 export class NotificationChannelDO extends DurableObject<Env> {
   // In-flight claims by idempotency key. The DO serializes turns, but a turn
@@ -237,10 +239,15 @@ export class NotificationChannelDO extends DurableObject<Env> {
         .where(eq(user_push_tokens.user_id, input.userId))
     );
     const liveness = utsGrantLiveness(this.env, this.ctx);
-    const tokens = await deliverableRows(
+    const listed = await deliverableRows(
       tokenRows.map(row => ({ ...row, userId: input.userId })),
       liveness
     );
+    const tokens = listed.rows;
+    // Whether any check skipped a stamped token only because UTS could not
+    // answer. A dispatch that then sends nothing stays retryable: no terminal
+    // marker, so a replay after UTS recovers can still send it.
+    let grantsUnknown = listed.unknown;
 
     // Preview mode + notification kind routing. Resolved before the sink
     // branch so the sink log can record them (both are non-content). Fail
@@ -273,6 +280,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
     }
 
     if (tokens.length === 0) {
+      if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
       const ts = Date.now();
       await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
       await this.ensureCleanupAlarm(ts);
@@ -433,23 +441,22 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // through: one that ran and never did means every grant ended before sending.
     const admission = { ran: false, admitted: false };
     const admit = async (candidates: ExpoPushMessage[]) => {
-      const admitted = (
-        await deliverableRows(
-          candidates.map(message => {
-            const row = grantOf.get(String(message.to));
-            // Every message was built from a token row; one that was not is never sent.
-            return {
-              message,
-              userId: input.userId,
-              utsSid: row === undefined ? 'unlisted' : row.utsSid,
-            };
-          }),
-          liveness
-        )
-      ).map(row => row.message);
+      const checked = await deliverableRows(
+        candidates.map(message => {
+          const row = grantOf.get(String(message.to));
+          // Every message was built from a token row; one that was not is never sent.
+          return {
+            message,
+            userId: input.userId,
+            utsSid: row === undefined ? 'unlisted' : row.utsSid,
+          };
+        }),
+        liveness
+      );
+      if (checked.unknown) grantsUnknown = true;
       admission.ran = true;
-      if (admitted.length > 0) admission.admitted = true;
-      return admitted;
+      if (checked.rows.length > 0) admission.admitted = true;
+      return checked.rows.map(row => row.message);
     };
     let result: SendResult;
     try {
@@ -519,6 +526,10 @@ export class NotificationChannelDO extends DurableObject<Env> {
       );
     }
 
+    // Nothing was accepted, so a replay cannot repeat a push; a token skipped
+    // only because UTS could not answer may still be sent by it.
+    if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
+
     if (result.ticketErrors.length > 0) {
       const isTerminalFailure = result.ticketErrors.every(ticketError => !ticketError.retryable);
       if (isTerminalFailure) {
@@ -544,7 +555,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
     if (briefingSuppression) return briefingSuppression;
 
     if (admission.ran && !admission.admitted) {
-      // Every grant-stamped token's grant ended before its send.
+      // UTS answered completely: every grant-stamped token's grant ended before its send.
       const ts = Date.now();
       await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
       await this.ensureCleanupAlarm(ts);

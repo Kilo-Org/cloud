@@ -25,7 +25,8 @@ export type DeliveryGrantRow = { userId: string; utsSid: string | null };
 
 /**
  * The live subset of `pairs` as `pairKey`s, or null when UTS did not give a complete, well-formed
- * answer. Never throws.
+ * answer, which a later attempt may get. An environment that asks nowhere answers an empty set:
+ * none of its stamped rows can ever be sent to. Never throws.
  */
 export type GrantLiveness = (pairs: readonly GrantPair[]) => Promise<ReadonlySet<string> | null>;
 
@@ -37,7 +38,7 @@ export function pairKey(userId: string, sid: string): string {
 
 /**
  * The UTS custom domain a same-zone fetch reaches, for production and local development. Staging
- * and every other `WORKER_ENV` ask nowhere, so every stamped row is skipped there.
+ * and every other `WORKER_ENV` ask nowhere, so every stamped row is skipped there for good.
  */
 const PRODUCTION_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`;
 const DEVELOPMENT_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.development.issuer}${UTS_GRANTS_LIVE_PATH}`;
@@ -65,7 +66,7 @@ export function utsGrantLiveness(
           : undefined;
     if (url === undefined) {
       console.warn('delivery_grants_unavailable', { reason: 'environment' });
-      return null;
+      return new Set<string>();
     }
     try {
       const read = await readStsToken(env.STS, GRANTS_LIVE_READ, ctx);
@@ -111,12 +112,14 @@ export function utsGrantLiveness(
 /**
  * The rows that may be sent to: every row with `utsSid` null, and every stamped row whose exact
  * (userId, utsSid) pair UTS answers live. At most `UTS_GRANTS_LIVE_MAX_PAIRS` distinct pairs are
- * asked; a stamped row beyond them, or with a malformed sid, is skipped.
+ * asked; a stamped row beyond them, or with a malformed sid, is skipped. `unknown` is true when a
+ * stamped row was skipped only because UTS gave no complete answer, so a later attempt may send
+ * it; a complete answer that names nothing live leaves it false.
  */
 export async function deliverableRows<Row extends DeliveryGrantRow>(
   rows: readonly Row[],
   liveness: GrantLiveness
-): Promise<Row[]> {
+): Promise<{ rows: Row[]; unknown: boolean }> {
   const asked = new Map<string, GrantPair>();
   for (const row of rows) {
     if (row.utsSid === null || !SidSchema.safeParse(row.utsSid).success) continue;
@@ -126,7 +129,10 @@ export async function deliverableRows<Row extends DeliveryGrantRow>(
     }
   }
   const live = asked.size === 0 ? new Set<string>() : await liveness([...asked.values()]);
-  return rows.filter(
-    row => row.utsSid === null || live?.has(pairKey(row.userId, row.utsSid)) === true
-  );
+  return {
+    rows: rows.filter(
+      row => row.utsSid === null || live?.has(pairKey(row.userId, row.utsSid)) === true
+    ),
+    unknown: live === null,
+  };
 }

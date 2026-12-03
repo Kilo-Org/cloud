@@ -36,11 +36,12 @@ const target = {
 const authorization = new Headers({ authorization: 'Bearer fixture-user' });
 const originalEnv = process.env;
 const originalFetch = globalThis.fetch;
-const fetchMock = jest.fn<typeof fetch>();
+const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 
 beforeEach(() => {
   jest.resetAllMocks();
-  process.env = { ...originalEnv, NODE_ENV: 'development', VERCEL: '0' };
+  process.env = { ...originalEnv, NODE_ENV: 'development' };
+  delete process.env.VERCEL;
   globalThis.fetch = fetchMock;
   jest
     .mocked(stsServiceTokenFrom)

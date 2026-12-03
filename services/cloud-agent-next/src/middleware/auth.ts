@@ -361,7 +361,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           }
           c.set('userId', userId);
           c.set('utsSessionReaderUserId', userId);
-          c.set('utsSessionReaderOrganizationId', requestOrg);
+          c.set('utsOrgPendingInteractionsOrganizationId', requestOrg);
           return next();
         }
       }

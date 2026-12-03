@@ -88,6 +88,7 @@ app.use(
         userId: c.get('userId'),
         utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
         utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
+        utsOrgPendingInteractionsOrganizationId: c.get('utsOrgPendingInteractionsOrganizationId'),
         request: c.req.raw,
       };
     },
@@ -241,6 +242,7 @@ it('rechecks current direct membership before reading an unchanged grant', async
 
 it('does not widen the personal pending-interactions grant to an organization', async () => {
   const response = await read({
+    transport: null,
     claims: {
       aud: 'cloud-agent-next',
       scope: 'cloud-agent-next:pending-interactions.read',

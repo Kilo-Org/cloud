@@ -11,11 +11,6 @@ import {
   DEFAULT_GITLAB_INSTANCE_URL,
   parseGitLabCloneUrl,
 } from '@kilocode/worker-utils/gitlab-url';
-import {
-  gitLabConfiguredWebhookProjectIds,
-  readGitLabForgeGrantBinding,
-  type GitLabForgeGrantBinding,
-} from '@kilocode/worker-utils/gitlab-credential';
 
 export type GitLabLookupParams = {
   userId: string;
@@ -33,10 +28,6 @@ export type AuthorizedGitLabIntegration = {
   accountId: string | null;
   accountLogin: string | null;
   metadata: GitLabIntegrationMetadata;
-  /** The integration's stored `git-forge` workflow grant, if any. */
-  forgeGrant: GitLabForgeGrantBinding | null;
-  /** The projects with a Kilo-configured webhook: the projects a forge grant reaches. */
-  enabledProjectIds: ReadonlySet<string>;
 };
 
 export type GitLabLookupSuccess = AuthorizedGitLabIntegration & {
@@ -141,8 +132,6 @@ function parseAuthorizedGitLabIntegration(row: {
     accountId: row.platform_account_id,
     accountLogin: row.platform_account_login,
     metadata: GitLabMetadataSchema.parse(row.metadata ?? {}),
-    forgeGrant: readGitLabForgeGrantBinding(row.metadata),
-    enabledProjectIds: gitLabConfiguredWebhookProjectIds(row.metadata),
   };
 }
 

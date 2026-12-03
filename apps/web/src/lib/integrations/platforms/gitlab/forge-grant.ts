@@ -1,209 +1,197 @@
 import 'server-only';
 
+import { createHash } from 'node:crypto';
 import { headers } from 'next/headers';
-import { and, eq, sql } from 'drizzle-orm';
-import { platform_integrations } from '@kilocode/db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import {
+  agent_configs,
+  platform_access_token_credentials,
+  platform_integrations,
+  type PlatformIntegration,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   GITLAB_CREDENTIALS_READ_SCOPE,
   GITLAB_FORGE_GRANT_METADATA_KEY,
-  gitLabConfiguredWebhookProjectIds,
   readGitLabForgeGrantBinding,
   type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
-import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
+import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
+import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import { createGitForgeGrant, gitForgeIssuer, mintGitForgeToken } from '../git-forge-grants';
-import {
-  mutateGitLabMetadataInTransaction,
-  readGitLabMetadataInTransaction,
-} from './metadata-mutation';
+import type { GitLabCredentialActor } from './credential-broker-client';
 
-/**
- * `GITLAB_CREDENTIAL_TOKEN_ISSUER` selects how the web app authenticates a GitLab project-exact
- * credential read at the token service (`gitForgeIssuer` modes): unset or `legacy` keeps today's
- * request, `enroll` also records grants while users enable projects, `uts` sends a workflow token
- * minted from the integration's `git-forge` grant and never falls back.
- */
+const selectionSchema = z.looseObject({
+  repository_selection_mode: z.literal('selected'),
+  selected_repository_ids: z.array(z.number().int().positive()),
+});
+
 export function gitLabCredentialIssuer() {
   return gitForgeIssuer('GITLAB_CREDENTIAL_TOKEN_ISSUER');
 }
 
-export type GitLabForgeGrantEnrollment =
+type GitLabForgeGrantEnrollment =
   | 'off'
-  | 'current'
   | 'enrolled'
   | 'not_eligible'
   | 'denied'
-  | 'unavailable';
+  | 'unavailable'
+  | 'connection_changed';
 
-/**
- * Records the signed-in user's `git-forge` consent on a GitLab integration while they enable its
- * projects. The grant comes from the user's own live browser session, so neither a webhook nor a
- * stored actor id can create one. A personal integration accepts only its owner; an organization
- * integration accepts the member enabling it (UTS rechecks the membership at every mint). A new
- * grant replaces the stored one, which then authorizes nothing at the token service.
- */
 export async function enrollGitLabForgeGrant(
+  owner: AgentConfigOwner,
   userId: string,
-  integrationId: string
+  prepareProject: (integration: PlatformIntegration, projectId: string, actor: GitLabCredentialActor) => Promise<string>
 ): Promise<GitLabForgeGrantEnrollment> {
   if (gitLabCredentialIssuer() === 'legacy') return 'off';
-  const [integration] = await db
+  const organizationId = owner.type === 'org' ? owner.id : null;
+  if (owner.type === 'user' && owner.id !== userId) return 'denied';
+  const [snapshot, ambiguous] = await db
     .select({
-      status: platform_integrations.integration_status,
-      ownedByUserId: platform_integrations.owned_by_user_id,
-      ownedByOrganizationId: platform_integrations.owned_by_organization_id,
-      providerAccountId: platform_integrations.platform_account_id,
-      updatedAt: platform_integrations.updated_at,
-      rowVersion: sql<string>`${platform_integrations}.xmin::text`,
-      metadata: platform_integrations.metadata,
+      integration: platform_integrations,
+      connectionVersion: sql<string>`${platform_integrations}.xmin::text`,
+      config: agent_configs.config,
+      configId: agent_configs.id,
+      configRevision: agent_configs.config_revision,
     })
     .from(platform_integrations)
-    .where(
-      and(eq(platform_integrations.id, integrationId), eq(platform_integrations.platform, 'gitlab'))
+    .innerJoin(
+      agent_configs,
+      and(
+        owner.type === 'org'
+          ? eq(agent_configs.owned_by_organization_id, owner.id)
+          : eq(agent_configs.owned_by_user_id, owner.id),
+        eq(agent_configs.platform, 'gitlab'),
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.is_enabled, true)
+      )
     )
-    .limit(1);
-  if (
-    !integration ||
-    integration.status !== 'active' ||
-    !integration.providerAccountId ||
-    gitLabConfiguredWebhookProjectIds(integration.metadata).size === 0 ||
-    (integration.ownedByOrganizationId === null && integration.ownedByUserId !== userId)
-  ) {
-    return 'not_eligible';
-  }
-  const organizationId = integration.ownedByOrganizationId;
-  const providerAccountId = integration.providerAccountId;
-  const current = readGitLabForgeGrantBinding(integration.metadata);
-  if (
-    current?.subject_user_id === userId &&
-    current.organization_id === organizationId &&
-    current.provider_account_id === providerAccountId
-  ) {
-    return 'current';
-  }
+    .where(and(
+      eq(platform_integrations.platform, 'gitlab'),
+      eq(platform_integrations.integration_status, 'active'),
+      owner.type === 'org'
+        ? eq(platform_integrations.owned_by_organization_id, owner.id)
+        : eq(platform_integrations.owned_by_user_id, owner.id)
+    ))
+    .limit(2);
+  if (!snapshot?.integration.platform_account_id) return 'not_eligible';
+  if (ambiguous) return 'connection_changed';
+  const selection = selectionSchema.safeParse(snapshot.config);
+  if (!selection.success || selection.data.selected_repository_ids.length === 0) return 'not_eligible';
 
-  const created = await createGitForgeGrant(new Headers(await headers()), userId, {
+  const grant = await createGitForgeGrant(new Headers(await headers()), userId, {
     scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
-    ...(organizationId !== null ? { org: organizationId } : {}),
+    ...(organizationId === null ? {} : { org: organizationId }),
   });
-  if (created.kind !== 'created') {
-    logExceptInTest('[enrollGitLabForgeGrant] Grant not created', { outcome: created.kind });
-    return created.kind;
+  if (grant.kind !== 'created') return grant.kind;
+
+  const projectIds = [...new Set(selection.data.selected_repository_ids.map(String))];
+  const actor = { userId, ...(organizationId === null ? {} : { organizationId }) };
+  const digests = new Map<string, string>();
+  for (const projectId of projectIds) {
+    const token = await prepareProject(snapshot.integration, projectId, actor);
+    digests.set(projectId, createHash('sha256').update(token).digest('hex'));
   }
 
-  const binding: GitLabForgeGrantBinding = {
-    grant_id: created.grantId,
-    subject_user_id: userId,
-    organization_id: organizationId,
-    provider_account_id: providerAccountId,
-  };
   const stored = await db.transaction(async tx => {
-    await readGitLabMetadataInTransaction(tx, integrationId);
     const [live] = await tx
-      .select({
-        status: platform_integrations.integration_status,
-        ownedByOrganizationId: platform_integrations.owned_by_organization_id,
-        providerAccountId: platform_integrations.platform_account_id,
-        ownedByUserId: platform_integrations.owned_by_user_id,
-        updatedAt: platform_integrations.updated_at,
-        rowVersion: sql<string>`${platform_integrations}.xmin::text`,
-      })
+      .select({ version: sql<string>`${platform_integrations}.xmin::text` })
       .from(platform_integrations)
-      .where(eq(platform_integrations.id, integrationId))
-      .limit(1);
-    // The integration must still be the one the user consented for.
-    if (
-      live?.status !== 'active' ||
-      live.updatedAt !== integration.updatedAt ||
-      live.rowVersion !== integration.rowVersion ||
-      live.ownedByUserId !== integration.ownedByUserId ||
-      live.ownedByOrganizationId !== organizationId ||
-      live.providerAccountId !== providerAccountId
-    ) {
-      return false;
+      .where(and(
+        eq(platform_integrations.id, snapshot.integration.id),
+        eq(platform_integrations.integration_status, 'active'),
+        eq(platform_integrations.updated_at, snapshot.integration.updated_at)
+      ))
+      .for('update');
+    if (live?.version !== snapshot.connectionVersion) return false;
+    const [config] = await tx.select({id:agent_configs.id}).from(agent_configs).where(and(
+      eq(agent_configs.id,snapshot.configId),
+      eq(agent_configs.config_revision,snapshot.configRevision),
+      eq(agent_configs.is_enabled,true)
+    ));
+    if (!config) return false;
+    const rows = await tx.select({
+      id: platform_access_token_credentials.id,
+      version: platform_access_token_credentials.credential_version,
+      project: platform_access_token_credentials.provider_resource_id,
+    }).from(platform_access_token_credentials).where(and(
+      eq(platform_access_token_credentials.platform_integration_id,snapshot.integration.id),
+      eq(platform_access_token_credentials.provider_credential_type,'project_access_token'),
+      inArray(platform_access_token_credentials.provider_resource_id,projectIds)
+    ));
+    const projects: GitLabForgeGrantBinding['projects'] = {};
+    for (const row of rows) {
+      if (row.project === null) return false;
+      const tokenDigest = digests.get(row.project);
+      if (tokenDigest === undefined) return false;
+      projects[row.project] = { credential_id: row.id, credential_version: row.version, token_digest: tokenDigest };
     }
-    await mutateGitLabMetadataInTransaction(tx, integrationId, {
-      set: { [GITLAB_FORGE_GRANT_METADATA_KEY]: binding },
-    });
+    if (rows.length !== projectIds.length) return false;
+    await tx.update(platform_integrations).set({
+      metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || ${JSON.stringify({ [GITLAB_FORGE_GRANT_METADATA_KEY]: {
+        grant_id: grant.grantId,
+        subject_user_id: userId,
+        organization_id: organizationId,
+        provider_account_id: snapshot.integration.platform_account_id,
+        config_id: snapshot.configId,
+        config_revision: snapshot.configRevision,
+        projects,
+      } })}::jsonb`,
+    }).where(eq(platform_integrations.id,snapshot.integration.id));
     return true;
   });
-  return stored ? 'enrolled' : 'not_eligible';
+  return stored ? 'enrolled' : 'connection_changed';
 }
 
-export type GitLabForgeBearer =
-  | { kind: 'token'; token: string; actor: { userId: string; organizationId?: string } }
-  | { kind: 'refused' }
-  | { kind: 'unavailable' };
-
-/**
- * The workflow token for one project-exact credential read. The integration must carry a grant
- * for the calling tenant and its live GitLab account, the project must still be enabled, and a
- * personal integration's caller must be the grant's subject. The token acts as the subject.
- */
-export async function gitLabForgeBearer(
-  actor: { userId: string; organizationId?: string },
-  integrationId: string,
-  projectId: string
-): Promise<GitLabForgeBearer> {
-  let integration:
-    | {
-        status: string | null;
-        ownedByUserId: string | null;
-        ownedByOrganizationId: string | null;
-        providerAccountId: string | null;
-        metadata: unknown;
-      }
-    | undefined;
-  try {
-    [integration] = await db
-      .select({
-        status: platform_integrations.integration_status,
-        ownedByUserId: platform_integrations.owned_by_user_id,
-        ownedByOrganizationId: platform_integrations.owned_by_organization_id,
-        providerAccountId: platform_integrations.platform_account_id,
-        metadata: platform_integrations.metadata,
-      })
-      .from(platform_integrations)
-      .where(
-        and(
-          eq(platform_integrations.id, integrationId),
-          eq(platform_integrations.platform, 'gitlab')
-        )
-      )
-      .limit(1);
-  } catch {
-    return { kind: 'unavailable' };
-  }
-  if (!integration || integration.status !== 'active') return { kind: 'refused' };
-  const binding = readGitLabForgeGrantBinding(integration.metadata);
+export async function gitLabForgeBearer(actor: GitLabCredentialActor, integrationId: string, projectId: string) {
   const organizationId = actor.organizationId ?? null;
-  if (
-    !binding ||
+  const [integration] = await db.select({
+    account: platform_integrations.platform_account_id,
+    metadata: platform_integrations.metadata,
+    configId: agent_configs.id,
+    configRevision: agent_configs.config_revision,
+  }).from(platform_integrations).innerJoin(agent_configs,and(
+    organizationId === null
+      ? eq(agent_configs.owned_by_user_id,actor.userId)
+      : eq(agent_configs.owned_by_organization_id,organizationId),
+    eq(agent_configs.platform,'gitlab'),
+    eq(agent_configs.agent_type,'code_review'),
+    eq(agent_configs.is_enabled,true)
+  )).where(and(
+    eq(platform_integrations.id,integrationId),
+    eq(platform_integrations.platform,'gitlab'),
+    eq(platform_integrations.integration_status,'active'),
+    organizationId === null
+      ? eq(platform_integrations.owned_by_user_id,actor.userId)
+      : eq(platform_integrations.owned_by_organization_id,organizationId)
+  ));
+  if (!integration) return {kind:'refused'} as const;
+  const binding = readGitLabForgeGrantBinding(integration.metadata);
+  if (!binding ||
     binding.organization_id !== organizationId ||
-    integration.ownedByOrganizationId !== organizationId ||
-    (organizationId === null &&
-      (integration.ownedByUserId !== actor.userId || binding.subject_user_id !== actor.userId)) ||
-    binding.provider_account_id !== integration.providerAccountId ||
-    !gitLabConfiguredWebhookProjectIds(integration.metadata).has(projectId)
+    binding.provider_account_id !== integration.account ||
+    binding.config_id !== integration.configId ||
+    binding.config_revision !== integration.configRevision ||
+    !Object.hasOwn(binding.projects,projectId)
+  ) return {kind:'refused'} as const;
+  if (
+    binding.subject_user_id !== actor.userId &&
+    (organizationId === null ||
+      (await getUnblockedBotUserForOrg(organizationId, 'code-review'))?.id !== actor.userId)
   ) {
-    return { kind: 'refused' };
+    return { kind: 'refused' } as const;
   }
   const minted = await mintGitForgeToken({
     grantId: binding.grant_id,
     scope: GITLAB_CREDENTIALS_READ_SCOPE,
     userId: binding.subject_user_id,
-    org: binding.organization_id,
+    org: organizationId,
     destination: GIT_TOKEN_SERVICE_API_URL,
   });
-  if (minted.kind !== 'ok') return { kind: minted.kind };
-  return {
-    kind: 'token',
-    token: minted.token,
-    actor: {
-      userId: binding.subject_user_id,
-      ...(binding.organization_id !== null ? { organizationId: binding.organization_id } : {}),
-    },
-  };
+  return minted.kind === 'ok' ? {
+    kind:'token', token:minted.token,
+    actor:{ userId:binding.subject_user_id, ...(organizationId === null ? {} : {organizationId}) },
+  } as const : minted;
 }

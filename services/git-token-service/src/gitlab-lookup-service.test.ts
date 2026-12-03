@@ -19,8 +19,6 @@ function integration(
     accountId: '42',
     accountLogin: 'octocat',
     metadata: { gitlab_instance_url: instanceUrl },
-    forgeGrant: null,
-    enabledProjectIds: new Set(),
   };
 }
 

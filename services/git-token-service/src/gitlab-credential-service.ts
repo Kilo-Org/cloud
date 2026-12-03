@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -31,10 +32,7 @@ export type GitLabCredentialParent = {
   providerBaseUrl: string | null;
   providerSubjectId?: string | null;
   providerSubjectLogin?: string | null;
-  /** The integration's stored `git-forge` workflow grant, read with the integration row. */
   forgeGrant?: GitLabForgeGrantBinding | null;
-  /** The projects a forge grant reaches: those with a Kilo-configured webhook. */
-  enabledProjectIds?: ReadonlySet<string>;
 };
 
 export type GitLabCredentialFence = {
@@ -42,12 +40,14 @@ export type GitLabCredentialFence = {
   integrationId: string;
   credentialId: string;
   credentialVersion: number;
+  workflow?: { binding: GitLabForgeGrantBinding; ciphertext: string };
 };
 
 export type GitLabCredentialStore = {
   findCredential(input: {
     actor: GitLabCredentialActor;
     selector: GitLabCredentialSelector;
+    workflowGrantId?: string;
   }): Promise<{ parent: GitLabCredentialParent; credential: unknown } | null>;
   hasProjectCredentialCandidates(input: {
     actor: GitLabCredentialActor;
@@ -128,11 +128,6 @@ export class GitLabCredentialService {
     return this.store.hasProjectCredentialCandidates({ actor, integrationId });
   }
 
-  /**
-   * `workflowGrantId` is the `sid` of a verified workflow token. With it, the read succeeds only
-   * for a project-exact credential of an enabled project, when that grant is the one stored on
-   * the integration for this subject, tenant and the integration's live GitLab account.
-   */
   async getCredential(
     actor: GitLabCredentialActor,
     selector: GitLabCredentialSelector,
@@ -140,7 +135,7 @@ export class GitLabCredentialService {
   ): Promise<GitLabCredentialResult> {
     let loaded: Awaited<ReturnType<GitLabCredentialStore['findCredential']>>;
     try {
-      loaded = await this.store.findCredential({ actor, selector });
+      loaded = await this.store.findCredential({ actor, selector, workflowGrantId });
     } catch {
       return { status: 'temporarily_unavailable' };
     }
@@ -158,21 +153,20 @@ export class GitLabCredentialService {
     ) {
       return { status: 'reconnect_required' };
     }
-    if (workflowGrantId !== undefined) {
-      const grant = parent.forgeGrant;
-      if (
+    const grant = workflowGrantId === undefined ? null : parent.forgeGrant;
+    if (
+      workflowGrantId !== undefined &&
+      (
         selector.credential !== 'project-exact' ||
         !grant ||
         grant.grant_id !== workflowGrantId ||
         grant.subject_user_id !== actor.userId ||
         grant.organization_id !== (actor.orgId ?? null) ||
-        parent.providerSubjectId === null ||
-        parent.providerSubjectId === undefined ||
         grant.provider_account_id !== parent.providerSubjectId ||
-        !parent.enabledProjectIds?.has(selector.projectId)
-      ) {
-        return { status: 'reconnect_required' };
-      }
+        !Object.hasOwn(grant.projects, selector.projectId)
+      )
+    ) {
+      return { status: 'reconnect_required' };
     }
     if (loaded.credential === null || loaded.credential === undefined) {
       return { status: 'credential_absent' };
@@ -198,6 +192,13 @@ export class GitLabCredentialService {
       ) {
         return { status: 'reconnect_required' };
       }
+      const source = grant?.projects[selector.projectId];
+      if (source && (
+        source.credential_id !== credential.id ||
+        source.credential_version !== credential.credential_version
+      )) {
+        return { status: 'reconnect_required' };
+      }
 
       const decrypted = await this.crypto.decrypt({
         ciphertext: credential.token_encrypted,
@@ -213,12 +214,16 @@ export class GitLabCredentialService {
       });
       if (decrypted.status === 'temporarily_unavailable') return decrypted;
       if (decrypted.status === 'unreadable') return { status: 'reconnect_required' };
+      if (source && createHash('sha256').update(decrypted.token).digest('hex') !== source.token_digest) {
+        return { status: 'reconnect_required' };
+      }
 
-      const fence = {
+      const fence: GitLabCredentialFence = {
         credentialTable: 'access-token' as const,
         integrationId: parent.integrationId,
         credentialId: credential.id,
         credentialVersion: credential.credential_version,
+        ...(grant && { workflow: { binding: grant, ciphertext: credential.token_encrypted } }),
       };
       try {
         if (!(await this.store.markUsed(fence, new Date().toISOString()))) {

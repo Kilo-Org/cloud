@@ -21,8 +21,8 @@ import {
   syncWebhooksForRepositories,
   type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
-import { enrollGitLabForgeGrant } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
+  enrollSelectedGitLabProjects,
   getValidGitLabToken,
   isGitLabCredentialConnected,
 } from '@/lib/integrations/gitlab-service';
@@ -423,6 +423,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: true,
           createdBy: ctx.user.id,
         });
+        if (platform === PLATFORM.GITLAB) await enrollSelectedGitLabProjects(owner, ctx.user.id);
 
         // For GitLab: sync webhooks if auto-configure is enabled
         let webhookSyncResult = null;
@@ -471,10 +472,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
                   },
                   integration.id
                 );
-
-                const forgeGrant = await enrollGitLabForgeGrant(ctx.user.id, integration.id);
-                logExceptInTest('[saveReviewConfig] GitLab forge grant', { outcome: forgeGrant });
-
                 webhookSyncResult = {
                   created: result.created.length,
                   updated: result.updated.length,
@@ -666,6 +663,12 @@ export const personalReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: true,
           createdBy: ctx.user.id,
         });
+        if (
+          isGitLab &&
+          (input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined)
+        ) {
+          await enrollSelectedGitLabProjects(owner, ctx.user.id);
+        }
 
         // GitLab webhook sync runs ONLY when the patch actually carries
         // `selectedRepositoryIds` or `selectedRepositoryDelta`. A patch that
@@ -718,10 +721,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
                   },
                   integration.id
                 );
-
-                const forgeGrant = await enrollGitLabForgeGrant(ctx.user.id, integration.id);
-                logExceptInTest('[patchReviewConfig] GitLab forge grant', { outcome: forgeGrant });
-
                 webhookSyncResult = {
                   created: result.created.length,
                   updated: result.updated.length,

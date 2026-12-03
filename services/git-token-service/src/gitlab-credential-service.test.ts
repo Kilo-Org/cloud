@@ -1,5 +1,5 @@
 import { testSts } from './sts-test-fixture';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
@@ -8,6 +8,7 @@ import {
   buildGitLabOAuthCredentialAad,
   buildGitLabPersonalAccessTokenAad,
   buildGitLabProjectAccessTokenAad,
+  type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { describe, expect, it } from 'vitest';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
@@ -447,11 +448,19 @@ describe('GitLabCredentialService', () => {
 describe('GitLabCredentialService workflow grant reads', () => {
   const grantId = '0b6b2a43-4e55-4d9a-9d5e-9a0f4c7a1d11';
   const otherOrg = '6f1c1c9e-3b7a-4f7e-8a3c-1f2b3c4d5e6f';
+  const projectSource = {
+    credential_id: 'project-credential-1',
+    credential_version: 3,
+    token_digest: createHash('sha256').update('glpat-project-secret').digest('hex'),
+  };
   const grant = {
     grant_id: grantId,
     subject_user_id: 'user-1',
     organization_id: null,
     provider_account_id: '77',
+    config_id: '504d509d-6a5a-4819-b8fa-a970e47fe447',
+    config_revision: 1,
+    projects: { '42': projectSource },
   };
 
   function serviceFor(parent: Partial<Parameters<typeof parentWith>[0]> = {}) {
@@ -489,8 +498,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
   }
 
   function parentWith(overrides: {
-    forgeGrant?: typeof grant | null;
-    enabledProjectIds?: ReadonlySet<string>;
+    forgeGrant?: GitLabForgeGrantBinding | null;
     providerSubjectId?: string | null;
   }) {
     return {
@@ -503,7 +511,6 @@ describe('GitLabCredentialService workflow grant reads', () => {
       providerBaseUrl: 'https://gitlab.example.com',
       providerSubjectId: '77',
       forgeGrant: grant,
-      enabledProjectIds: new Set(['42']),
       ...overrides,
     };
   }
@@ -521,7 +528,21 @@ describe('GitLabCredentialService workflow grant reads', () => {
     ['no stored grant', { forgeGrant: null }, { userId: 'user-1' }, project, grantId],
     ['a subject that is not the grant subject', {}, { userId: 'user-2' }, project, grantId],
     ['another tenant', {}, { userId: 'user-1', orgId: otherOrg }, project, grantId],
-    ['a disabled project', { enabledProjectIds: new Set<string>() }, { userId: 'user-1' }, project, grantId],
+    ['a project outside the grant', { forgeGrant: { ...grant, projects: {} } }, { userId: 'user-1' }, project, grantId],
+    [
+      'a different source version',
+      { forgeGrant: { ...grant, projects: { '42': { ...projectSource, credential_version: 2 } } } },
+      { userId: 'user-1' },
+      project,
+      grantId,
+    ],
+    [
+      'a different token under the same source version',
+      { forgeGrant: { ...grant, projects: { '42': { ...projectSource, token_digest: '0'.repeat(64) } } } },
+      { userId: 'user-1' },
+      project,
+      grantId,
+    ],
     ['a replaced GitLab account', { providerSubjectId: '78' }, { userId: 'user-1' }, project, grantId],
     [
       'the integration credential',
@@ -538,7 +559,7 @@ describe('GitLabCredentialService workflow grant reads', () => {
 
   it('keeps the legacy read unchanged without a grant', async () => {
     await expect(
-      serviceFor({ forgeGrant: null, enabledProjectIds: new Set() }).getCredential(
+      serviceFor({ forgeGrant: null }).getCredential(
         { userId: 'user-1' },
         project
       )

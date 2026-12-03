@@ -250,6 +250,17 @@ export async function upsertAgentConfigForOwner(
     config: configForAtomicUpdate(config, data),
     updated_at: new Date().toISOString(),
     ...(data.isEnabled !== undefined ? { is_enabled: data.isEnabled } : {}),
+    ...(data.platform === 'gitlab' && data.agentType === 'code_review'
+      ? {
+          config_revision: sql`${agent_configs.config_revision} + CASE WHEN
+            (${agent_configs.config}->'selected_repository_ids') IS DISTINCT FROM
+              (EXCLUDED.config->'selected_repository_ids')
+            OR (${agent_configs.config}->'repository_selection_mode') IS DISTINCT FROM
+              (EXCLUDED.config->'repository_selection_mode')
+            ${data.isEnabled === undefined ? sql`` : sql`OR ${agent_configs.is_enabled} IS DISTINCT FROM EXCLUDED.is_enabled`}
+            THEN 1 ELSE 0 END`,
+        }
+      : {}),
   };
 
   const values = {
@@ -320,6 +331,11 @@ export async function createOrEnableAgentConfigForOwner(data: {
         target: agentConfigConflictTarget(data.owner),
         set: {
           is_enabled: true,
+          ...(data.platform === 'gitlab' && data.agentType === 'code_review'
+            ? {
+                config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} THEN 0 ELSE 1 END`,
+              }
+            : {}),
           updated_at: new Date().toISOString(),
         },
       });
@@ -368,6 +384,11 @@ export async function setAgentEnabledForOwner(
       .update(agent_configs)
       .set({
         is_enabled: isEnabled,
+        ...(platform === 'gitlab' && agentType === 'code_review'
+          ? {
+              config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} = ${isEnabled} THEN 0 ELSE 1 END`,
+            }
+          : {}),
         updated_at: new Date().toISOString(),
       })
       .where(and(...agentConfigOwnerConditions(owner, agentType, platform)));
@@ -397,6 +418,9 @@ export async function resetCodeReviewConfigForOwner(
         repository_selection_mode: repositoryModeForPlatform(platform, 'all'),
       }),
       is_enabled: false,
+      ...(platform === 'gitlab'
+        ? { config_revision: sql`${agent_configs.config_revision} + 1` }
+        : {}),
       updated_at: new Date().toISOString(),
     })
     .where(and(...agentConfigOwnerConditions(owner, 'code_review', platform)))

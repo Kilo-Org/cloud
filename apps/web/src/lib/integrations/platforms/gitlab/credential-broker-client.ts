@@ -93,7 +93,8 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 
 export async function fetchGitLabCredential(
   actor: GitLabCredentialActor,
-  selector: GitLabCredentialSelector
+  selector: GitLabCredentialSelector,
+  purpose: 'runtime' | 'enrollment' = 'runtime'
 ): Promise<GitLabCredentialBrokerResult> {
   const parsedSelector = GitLabCredentialSelectorSchema.safeParse(selector);
   if (!parsedSelector.success) return { status: 'invalid_request' };
@@ -101,24 +102,25 @@ export async function fetchGitLabCredential(
   const path = '/internal/gitlab/credentials';
   const body = JSON.stringify(parsedSelector.data);
 
-  // The UTS issuer covers the project-exact read only, and never falls back to the legacy
-  // request: a refused or unavailable grant is the answer.
-  let sender = actor;
-  let utsBearer: string | undefined;
-  if (parsedSelector.data.credential === 'project-exact' && gitLabCredentialIssuer() === 'uts') {
-    const bearer = await gitLabForgeBearer(
-      actor,
-      parsedSelector.data.integrationId,
-      parsedSelector.data.projectId
-    );
-    if (bearer.kind === 'refused') return { status: 'reconnect_required' };
-    if (bearer.kind === 'unavailable') return { status: 'temporarily_unavailable' };
-    sender = bearer.actor;
-    utsBearer = bearer.token;
-  }
-
   let response: Response;
+  let utsBearer: string | undefined;
   try {
+    let sender = actor;
+    if (
+      purpose === 'runtime' &&
+      parsedSelector.data.credential === 'project-exact' &&
+      gitLabCredentialIssuer() === 'uts'
+    ) {
+      const bearer = await gitLabForgeBearer(
+        actor,
+        parsedSelector.data.integrationId,
+        parsedSelector.data.projectId
+      );
+      if (bearer.kind === 'refused') return { status: 'reconnect_required' };
+      if (bearer.kind === 'unavailable') return { status: 'temporarily_unavailable' };
+      sender = bearer.actor;
+      utsBearer = bearer.token;
+    }
     const { headers } = await gitTokenServiceAuth(
       path,
       sender.userId,

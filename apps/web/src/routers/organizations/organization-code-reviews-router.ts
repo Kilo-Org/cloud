@@ -52,8 +52,8 @@ import {
   type ConfiguredWebhook,
 } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import { mutateGitLabMetadata } from '@/lib/integrations/platforms/gitlab/metadata-mutation';
-import { enrollGitLabForgeGrant } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import {
+  enrollSelectedGitLabProjects,
   getValidGitLabToken,
   isGitLabCredentialConnected,
 } from '@/lib/integrations/gitlab-service';
@@ -776,6 +776,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           isEnabled: isBitbucket && !previousConfig ? false : undefined,
           createdBy: ctx.user.id,
         });
+        if (platform === PLATFORM.GITLAB) {
+          await enrollSelectedGitLabProjects({ type: 'org', id: input.organizationId }, ctx.user.id);
+        }
 
         // For GitLab: sync webhooks if auto-configure is enabled
         let webhookSyncResult = null;
@@ -824,12 +827,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 await mutateGitLabMetadata(integration.id, {
                   set: { configured_webhooks: updatedWebhooks },
                 });
-
-                const forgeGrant = await enrollGitLabForgeGrant(ctx.user.id, integration.id);
-                logExceptInTest('[saveReviewConfig] GitLab forge grant for organization', {
-                  outcome: forgeGrant,
-                });
-
                 webhookSyncResult = {
                   created: result.created.length,
                   updated: result.updated.length,
@@ -1135,6 +1132,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,
         });
+        if (isGitLab && patchesSelection) {
+          await enrollSelectedGitLabProjects({ type: 'org', id: input.organizationId }, ctx.user.id);
+        }
 
         // GitLab webhook sync runs ONLY when the patch actually carries
         // `selectedRepositoryIds` or `selectedRepositoryDelta`. A patch that
@@ -1185,12 +1185,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 await mutateGitLabMetadata(integration.id, {
                   set: { configured_webhooks: updatedWebhooks },
                 });
-
-                const forgeGrant = await enrollGitLabForgeGrant(ctx.user.id, integration.id);
-                logExceptInTest('[patchReviewConfig] GitLab forge grant for organization', {
-                  outcome: forgeGrant,
-                });
-
                 webhookSyncResult = {
                   created: result.created.length,
                   updated: result.updated.length,

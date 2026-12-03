@@ -28,20 +28,12 @@ export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
  * grant bound to that organization, which this sign-in does not request.
  */
 export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
-/**
- * The ticket mapping entry whose one-use Cloud Agent stream tickets this grant mints at the
- * issuer's `POST /tickets`. It is not a bearer scope and the sign-in does not request it: the
- * grant mints while it holds `CLOUD_AGENT_SESSIONS_READ_SCOPE`.
- */
-export const STREAM_TICKET_SCOPE = 'cloud-agent-next:stream';
-export const CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.sessions.read';
 export const MOBILE_SCOPES: readonly string[] = [
   KILO_API_PROFILE_READ_SCOPE,
   ORGANIZATIONS_SCOPE,
   EVENT_SCOPE,
   GATEWAY_SCOPE,
   SESSION_SYNC_SCOPE,
-  CLOUD_AGENT_SESSIONS_READ_SCOPE,
 ];
 
 /**

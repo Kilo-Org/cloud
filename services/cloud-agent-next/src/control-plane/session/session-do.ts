@@ -1607,6 +1607,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     issuance?: RuntimeProxyIssuance
   ): Promise<RuntimeProxyGrantIssuance> {
     await this.initialized;
+    // A stop that settles while this call is in flight fences it even before its attempt is known.
+    const stopEpoch = this.workspaceStop.epoch;
     // Read the backing token first so metadata/authorization are read after it and
     // reflect the latest state at issuance time (parity with the legacy
     // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
@@ -1628,10 +1630,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const attemptId = issuance?.attemptId;
       if (attemptId === undefined) return null;
       const admission = await this.enqueue(async () => {
-        // The one fence, checked in the queue after any stop or delete queued ahead of this call:
-        // a route attempt a Stop retired admits nothing, even on an allocation a newer attempt of
-        // this session shares, and the state read below is the state after them.
-        if (this.registration === null || this.workspaceStop.attempts.includes(attemptId)) {
+        // Checked in the queue after any stop or delete queued ahead of this call: a stop that
+        // settled since the call began, or a route attempt a Stop retired (even on an allocation a
+        // newer attempt of this session shares), admits nothing. The state read below is the
+        // state after them. The retired-attempt history keeps the last eight attempts.
+        if (
+          this.registration === null ||
+          this.workspaceStop.epoch !== stopEpoch ||
+          this.workspaceStop.attempts.includes(attemptId)
+        ) {
           return 'unavailable' as const;
         }
         metadata = await this.getMetadata();

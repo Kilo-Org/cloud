@@ -260,6 +260,9 @@ function benchmarkCatalogScope(audience: string): UtsScopeEntry {
   };
 }
 
+/** The account-wide live relay ticket mint; its `sid` is the browser/device grant that minted it. */
+export const SESSION_INGEST_LIVE_CONNECT_SCOPE = 'session-ingest:live.connect';
+
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_GATEWAY_AUDIENCE),
   [KILO_API_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_API_AUDIENCE),
@@ -364,8 +367,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.write': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
-  'session-ingest:live.connect': firstPartyScope('session-ingest', [CLI, BFF], {
+  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
+    accountOnly: true,
   }),
   // The other half of the live picker: the account-wide roster, not one session. Only the web
   // BFF mints it; the token names its browser session in `sid`, which is what makes the

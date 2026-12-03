@@ -1399,7 +1399,6 @@
     },
     "scopeEntry": {
       "connectDescription": "ثبّت تطبيق Kilo على GitHub لمزامنة تنبيهات Dependabot تلقائيًا وإدارة النتائج الأمنية في مستودعاتك.",
-      "connectOwnerOnly": "اطلب من مالك المؤسسة أو المشرف ربط {{platform}}.",
       "connectTitle": "اربط GitHub للبدء",
       "couldNotLoad": "تعذّر تحميل وكيل الأمان.",
       "installApp": "تثبيت تطبيق GitHub",

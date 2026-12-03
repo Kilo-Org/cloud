@@ -5,6 +5,8 @@ const mockBrowserSessionSetup = jest.fn();
 const mockReadBrowserSession = jest.fn();
 const mockSsoDecision = jest.fn();
 const mockSetTag = jest.fn();
+const mockWidgetPrincipal = jest.fn();
+let mockDeadlineMs: number | undefined;
 /** Account ids whose read runs a real query that fails in the database. */
 const mockFailingAccountReads = new Set<string>();
 
@@ -40,6 +42,22 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSsoDecision: (...args: unknown[]) => mockSsoDecision(...args),
 }));
 
+// The widget credential's own checks are not under test; its route and the database are real.
+jest.mock('@/lib/auth/home-widget-credential', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/lib/auth/home-widget-credential'),
+  authenticateHomeWidget: () => mockWidgetPrincipal(),
+}));
+
+// A test may shorten request deadlines; the deadline logic itself is real.
+jest.mock('@kilocode/event-service', () => {
+  const actual = jest.requireActual<typeof EventService>('@kilocode/event-service');
+  return {
+    ...actual,
+    withDeadline: (...[ms, ...rest]: Parameters<typeof actual.withDeadline>) =>
+      actual.withDeadline(mockDeadlineMs ?? ms, ...rest),
+  };
+});
+
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
   setTag: (...args: unknown[]) => mockSetTag(...args),
@@ -73,6 +91,8 @@ import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
+import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
+import { lockActivityToken } from '@/lib/activity-token-lock';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_UTS_SCOPES,
@@ -88,12 +108,13 @@ import {
   type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import {
+  KILO_CLI_CLIENT_ID,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
+import { cli_sessions_v2, user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -103,6 +124,7 @@ import {
 import type { User } from '@kilocode/db/schema';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
+import type * as EventService from '@kilocode/event-service';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
@@ -232,6 +254,32 @@ type BatchItem = {
     };
   };
 };
+
+test('hosted organization inventory distinguishes a nonmember from an invalid sign-in', async () => {
+  useRegisteredPolicy();
+  const member = await insertTestUser();
+  const nonmember = await insertTestUser();
+  const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, member.id, 0);
+  const token = await policyFixture.token({
+    sub: nonmember.id,
+    client_id: KILO_CLI_CLIENT_ID,
+    sid: crypto.randomUUID(),
+    scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+  });
+  const url = new URL(
+    'http://localhost:3000/api/trpc/organizations.cloudAgentNext.listGitHubRepositories'
+  );
+  url.searchParams.set('input', JSON.stringify({ organizationId: organization.id }));
+
+  const request = (bearer: string) =>
+    trpcGet(new Request(url, { headers: { authorization: `Bearer ${bearer}` } }));
+  const denied = await request(token);
+  expect(denied.status).toBe(403);
+  await expect(denied.json()).resolves.toMatchObject({
+    error: { data: { code: 'FORBIDDEN' } },
+  });
+  expect((await request(`${token}x`)).status).toBe(401);
+});
 
 describe('/api/trpc with a UTS token', () => {
   test('an approved procedure answers for the token subject', async () => {
@@ -1455,6 +1503,201 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
     useRegisteredPolicy();
     expect((await mutate('user.registerPushToken', input, valid)).status).toBe(401);
     expect(await pushOwners(push)).toEqual([]);
+  });
+
+  async function ownSession(userId: string): Promise<string> {
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({ session_id: sessionId, kilo_user_id: userId });
+    return sessionId;
+  }
+  const sessionCard = (activity: string, sessionId: string) => ({
+    token: activity,
+    kind: 'android_session_ongoing',
+    platform: 'android',
+    organizationId: null,
+    sessionId,
+  });
+  const deviceCard = (activity: string) => ({
+    token: activity,
+    kind: 'android_ongoing',
+    platform: 'android',
+    organizationId: null,
+  });
+  const ownerIds = async (activity: string) =>
+    [...new Set((await activityOwners(activity)).map(row => row.userId))].sort();
+
+  test('refuses a token another account holds in a different session', async () => {
+    const owner = await insertTestUser();
+    const other = await insertTestUser();
+    const activity = `activity-${crypto.randomUUID()}`;
+    await data(
+      await mutate('user.registerActivityToken', deviceCard(activity), await mobileToken(owner.id))
+    );
+
+    const response = await mutate(
+      'user.registerActivityToken',
+      sessionCard(activity, await ownSession(other.id)),
+      await mobileToken(other.id)
+    );
+
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.code).toBe('CONFLICT');
+    expect(await activityOwners(activity)).toEqual([{ userId: owner.id }]);
+  });
+
+  test('one account registers its token for the device and several sessions', async () => {
+    const owner = await insertTestUser();
+    const token = await mobileToken(owner.id);
+    const activity = `activity-${crypto.randomUUID()}`;
+
+    await data(await mutate('user.registerActivityToken', deviceCard(activity), token));
+    for (const sessionId of [await ownSession(owner.id), await ownSession(owner.id)]) {
+      await data(
+        await mutate('user.registerActivityToken', sessionCard(activity, sessionId), token)
+      );
+    }
+
+    expect(await activityOwners(activity)).toEqual([
+      { userId: owner.id },
+      { userId: owner.id },
+      { userId: owner.id },
+    ]);
+  });
+
+  test('a legacy bearer still registers a token another account holds in a different session', async () => {
+    const first = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const second = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const activity = `activity-${crypto.randomUUID()}`;
+    const legacy = (user: typeof first) =>
+      generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+
+    await data(
+      await mutate('user.registerActivityToken', deviceCard(activity), await legacy(first))
+    );
+    await data(
+      await mutate(
+        'user.registerActivityToken',
+        sessionCard(activity, await ownSession(second.id)),
+        await legacy(second)
+      )
+    );
+
+    expect(await ownerIds(activity)).toEqual([first.id, second.id].sort());
+  });
+
+  test('two accounts racing a first registration in different sessions never both succeed', async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const first = await insertTestUser();
+      const second = await insertTestUser();
+      const activity = `activity-${crypto.randomUUID()}`;
+      const firstInput = deviceCard(activity);
+      const secondInput = sessionCard(activity, await ownSession(second.id));
+      const [firstToken, secondToken] = [await mobileToken(first.id), await mobileToken(second.id)];
+
+      const outcomes = await Promise.all(
+        [
+          mutate('user.registerActivityToken', firstInput, firstToken),
+          mutate('user.registerActivityToken', secondInput, secondToken),
+        ].map(async request => {
+          const [item] = (await (await request).json()) as BatchItem[];
+          return item?.error?.data?.code ?? 'OK';
+        })
+      );
+
+      expect(outcomes.sort()).toEqual(['CONFLICT', 'OK']);
+      expect(await ownerIds(activity)).toHaveLength(1);
+    }
+  });
+
+  describe('beside the home widget registration', () => {
+    const widgetRegister = (userId: string, widgetToken: string): Promise<Response> => {
+      mockWidgetPrincipal.mockResolvedValue({ userId, organizationId: null });
+      return widgetPushToken(
+        new NextRequest('http://localhost:3000/api/mobile/widgets/push-token', {
+          method: 'POST',
+          headers: { authorization: 'Bearer synthetic-widget-credential' },
+          body: JSON.stringify({ token: widgetToken, enabled: true }),
+        })
+      );
+    };
+    const hexToken = () => crypto.randomUUID().replaceAll('-', '');
+
+    test("a widget write refuses a token another account follows a session with, and the owner's renewal still succeeds", async () => {
+      const owner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      const ownerToken = await mobileToken(owner.id);
+      const card = sessionCard(activity, await ownSession(owner.id));
+      await data(await mutate('user.registerActivityToken', card, ownerToken));
+
+      expect((await widgetRegister(other.id, activity)).status).toBe(409);
+
+      expect(await ownerIds(activity)).toEqual([owner.id]);
+      await data(await mutate('user.registerActivityToken', card, ownerToken));
+    });
+
+    test("a scoped Live Activity registration refuses a token another account's widget holds", async () => {
+      const widgetOwner = await insertTestUser();
+      const other = await insertTestUser();
+      const activity = hexToken();
+      expect((await widgetRegister(widgetOwner.id, activity)).status).toBe(200);
+
+      const response = await mutate(
+        'user.registerActivityToken',
+        sessionCard(activity, await ownSession(other.id)),
+        await mobileToken(other.id)
+      );
+
+      const [item] = (await response.json()) as BatchItem[];
+      expect(item?.error?.data?.code).toBe('CONFLICT');
+      expect(await ownerIds(activity)).toEqual([widgetOwner.id]);
+      expect((await widgetRegister(widgetOwner.id, activity)).status).toBe(200);
+    });
+
+    test('a widget write that outlasts its deadline waiting for the token rebinds nothing', async () => {
+      const first = await insertTestUser();
+      const second = await insertTestUser();
+      const widgetToken = hexToken();
+      expect((await widgetRegister(first.id, widgetToken)).status).toBe(200);
+
+      let release!: () => void;
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let locked!: () => void;
+      const holding = new Promise<void>(resolve => {
+        locked = resolve;
+      });
+      const holder = db.transaction(async tx => {
+        await lockActivityToken(tx, widgetToken);
+        locked();
+        await released;
+      });
+      await holding;
+      mockDeadlineMs = 300;
+      try {
+        expect((await widgetRegister(second.id, widgetToken)).status).toBe(504);
+      } finally {
+        mockDeadlineMs = undefined;
+        release();
+      }
+      await holder;
+      // Queued behind the abandoned write, so it runs once that write has finished.
+      await db.transaction(tx => lockActivityToken(tx, widgetToken));
+
+      expect(await ownerIds(widgetToken)).toEqual([first.id]);
+    });
+
+    test('a widget token still moves to the account that now holds the widget', async () => {
+      const first = await insertTestUser();
+      const second = await insertTestUser();
+      const widgetToken = hexToken();
+
+      expect((await widgetRegister(first.id, widgetToken)).status).toBe(200);
+      expect((await widgetRegister(second.id, widgetToken)).status).toBe(200);
+
+      expect(await ownerIds(widgetToken)).toEqual([second.id]);
+    });
   });
 
   test("a legacy bearer still takes over another account's activity token", async () => {

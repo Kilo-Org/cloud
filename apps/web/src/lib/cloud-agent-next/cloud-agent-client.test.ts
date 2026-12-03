@@ -1191,6 +1191,7 @@ describe('CloudAgentNextClient.deleteSession visible failures', () => {
     'UNAUTHORIZED',
     'PRECONDITION_FAILED',
     'BAD_REQUEST',
+    'SERVICE_UNAVAILABLE',
   ])('rethrows the worker %s code so the caller can report it', async code => {
     const error = failure({ code });
     await expect(new CloudAgentNextClient('auth-token').deleteSession(sessionId)).rejects.toBe(
@@ -1207,7 +1208,7 @@ describe('CloudAgentNextClient.deleteSession visible failures', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it.each(['PAYMENT_REQUIRED', 'SERVICE_UNAVAILABLE', 'TOO_MANY_REQUESTS'])(
+  it.each(['PAYMENT_REQUIRED', 'TOO_MANY_REQUESTS'])(
     'swallows the worker %s code into an unsuccessful result',
     async code => {
       failure({ code });

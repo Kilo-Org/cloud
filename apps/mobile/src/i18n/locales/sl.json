@@ -2024,7 +2024,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Namesti aplikacijo Kilo za GitHub, da samodejno sinhroniziraš opozorila Dependabot in upravljaš varnostne ugotovitve v svojih skladiščih.",
-      "connectOwnerOnly": "Prosi lastnika organizacije ali skrbnika, da vzpostavi povezavo s {{platform}}.",
       "connectTitle": "Povezava s platformo GitHub",
       "couldNotLoad": "Varnostnega agenta ni bilo mogoče naložiti.",
       "installApp": "Namesti aplikacijo GitHub",

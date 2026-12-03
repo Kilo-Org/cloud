@@ -1,4 +1,8 @@
 import { randomUUID } from 'crypto';
+import {
+  resolveFindingRepository,
+  type FindingRepositoryResolution,
+} from './repository-identity.js';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { decideAutoAnalysisEligibility } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
@@ -266,32 +270,6 @@ async function releasePendingClaims(params: {
   }
 }
 
-async function resolveGitHubToken(params: {
-  env: CloudflareEnv;
-  owner: QueueOwner;
-  actorUserId: string;
-  githubRepo: string;
-  expectedIntegrationId: string | null;
-}): Promise<string | undefined> {
-  if (!params.expectedIntegrationId) return undefined;
-  const lookup = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
-    githubRepo: params.githubRepo,
-    userId: params.actorUserId,
-    orgId: params.owner.type === 'org' ? params.owner.id : undefined,
-    expectedIntegrationId: params.expectedIntegrationId,
-  });
-
-  if (!lookup.success) {
-    if (lookup.reason === 'database_not_configured') {
-      throw new Error('database_not_configured');
-    }
-
-    return undefined;
-  }
-
-  return lookup.token;
-}
-
 async function processOwnerMessage(params: {
   env: CloudflareEnv;
   owner: QueueOwner;
@@ -404,6 +382,25 @@ async function processOwnerMessage(params: {
         continue;
       }
 
+      // Analysis is bound to the immutable repository ID; a finding without one is refused.
+      if (!finding.provider_repository_id) {
+        await markQueuePendingState({
+          db,
+          rowId: row.id,
+          claimToken: row.claim_token,
+          status: 'completed',
+          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+          logContext: {
+            jobId,
+            owner: params.owner,
+            findingId: row.finding_id,
+            attemptCount: row.attempt_count,
+          },
+        });
+        counters.completed += 1;
+        continue;
+      }
+
       const launchOwner = ownerFromQueueRow(row);
       if (!launchOwner) {
         await markQueuePendingState({
@@ -466,13 +463,13 @@ async function processOwnerMessage(params: {
 
       await clearOwnerActorResolutionFailure(db, launchOwner);
 
-      let githubToken: string | undefined;
+      let repository: FindingRepositoryResolution;
       try {
-        githubToken = await resolveGitHubToken({
+        repository = await resolveFindingRepository({
           env: params.env,
-          owner: launchOwner,
-          actorUserId: actorResolution.user.id,
-          githubRepo: finding.repo_full_name,
+          providerRepositoryId: finding.provider_repository_id,
+          userId: actorResolution.user.id,
+          orgId: launchOwner.type === 'org' ? launchOwner.id : undefined,
           expectedIntegrationId: finding.platform_integration_id,
         });
       } catch (error) {
@@ -497,7 +494,7 @@ async function processOwnerMessage(params: {
         continue;
       }
 
-      if (!githubToken) {
+      if (repository.status === 'token_unavailable') {
         const nextAttemptCount = row.attempt_count + 1;
         const terminal = nextAttemptCount >= AUTO_ANALYSIS_MAX_ATTEMPTS;
         await markQueuePendingState({
@@ -524,6 +521,23 @@ async function processOwnerMessage(params: {
         }
         continue;
       }
+      if (repository.status === 'missing') {
+        await markQueuePendingState({
+          db,
+          rowId: row.id,
+          claimToken: row.claim_token,
+          status: 'completed',
+          failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE',
+          logContext: {
+            jobId,
+            owner: launchOwner,
+            findingId: row.finding_id,
+            attemptCount: row.attempt_count,
+          },
+        });
+        counters.completed += 1;
+        continue;
+      }
 
       const models = resolveSecurityAgentModels(claim.config);
       const startResult = await startSecurityAnalysis({
@@ -531,7 +545,8 @@ async function processOwnerMessage(params: {
         env: params.env,
         findingId: finding.id,
         actorUser: actorResolution.user,
-        githubToken,
+        githubToken: repository.token,
+        githubRepo: repository.fullName,
         triageModel: models.triageModel,
         analysisModel: models.analysisModel,
         analysisMode: claim.config.analysis_mode,

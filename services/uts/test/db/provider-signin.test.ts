@@ -4,7 +4,7 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import {
   type FlowIntent,
   type FlowProvider,
@@ -668,7 +668,25 @@ describe('WorkOS SSO', () => {
           { timeout: 2000, interval: 20 }
         );
         await writer.query('COMMIT');
-        expect((await callback).result.outcome).toBe('sso_refused');
+        // A commit releases the writer's row locks, which wakes the callback, before its
+        // transaction-level advisory locks. A callback that reaches the organization fence in
+        // between still finds the organization held and gets the fence's retryable 40001, with
+        // the flow left issued. Either way nothing is linked, and the flow is refused after.
+        const raced = await callback.then(
+          ({ result }) => result.outcome,
+          (error: unknown) => {
+            if (error instanceof IdentityStoreError && error.sqlState === '40001') {
+              return error.failure;
+            }
+            throw error;
+          }
+        );
+        expect(['sso_refused', 'retryable']).toContain(raced);
+        const settled =
+          raced === 'retryable'
+            ? (await complete(flow, { email, workosConnectionId: oldConnection })).result.outcome
+            : raced;
+        expect(settled).toBe('sso_refused');
         expect(
           (
             await owner.query('SELECT 1 FROM uts.sign_in_methods WHERE account_id = $1', [

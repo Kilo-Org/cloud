@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { STS_ISSUERS, serviceSubject } from '@kilocode/sts-contracts';
-import { type AccountImportRequest, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  type AccountImportRequest,
+  UTS_ENDPOINTS,
+  UTS_GUIDED_IMPORT_STATUS_PATH,
+} from '@kilocode/uts-contracts';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { Env, UtsConfig } from '../../src/env';
@@ -76,7 +80,14 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     path: string,
     body: object,
     scope: string,
-    { workload = 'web', serviceTokens = admit, configured = bulk } = {}
+    {
+      workload = 'web',
+      serviceTokens = admit,
+      configured = bulk,
+      guided = true,
+      bulkRequested = true,
+      authoritySyncEnabled = true,
+    } = {}
   ) {
     const jwt = await new SignJWT({ client_id: workload, req: workload, scope, env: 'production' })
       .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
@@ -93,10 +104,11 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
       body: JSON.stringify(body),
     });
     const response = await handleInternalRequest(request, path, {
-      authoritySyncEnabled: true,
+      authoritySyncEnabled,
       credentialRemovalEnabled: true,
       authorityHoldEnabled: true,
-      bulkRequested: true,
+      bulkRequested,
+      guidedReplayEnabled: guided,
       bulk: configured,
       serviceTokens,
       canary: { environment: 'production', appUserId: null },
@@ -130,6 +142,8 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
     source_version: 0,
   });
   const ordinary = fixture('ordinary@example.test');
+  const statusPath = UTS_GUIDED_IMPORT_STATUS_PATH;
+  const subject = { app_user_id: ordinary.app_user_id };
   const assertNoWrites = async () => {
     for (const table of ['accounts', 'sign_in_methods', 'audit_events'] as const) {
       const { rows } = await owner.query(`SELECT count(*)::int AS n FROM uts.${table}`);
@@ -138,6 +152,16 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   };
 
   expect(await post(importPath, ordinary, importScope)).toEqual(notReady);
+  expect(await post(statusPath, subject, importScope)).toEqual(notReady);
+  expect(await post(statusPath, subject, importScope, { configured: null })).toEqual(notReady);
+  expect((await post(statusPath, subject, importScope, { bulkRequested: false })).status).toBe(403);
+  expect((await post(statusPath, subject, importScope, { guided: false })).status).toBe(503);
+  expect(
+    (await post(statusPath, subject, importScope, { authoritySyncEnabled: false })).status
+  ).toBe(503);
+  expect((await post(statusPath, subject, 'uts:accounts.read')).status).toBe(403);
+  expect((await post(statusPath, subject, importScope, { workload: 'o11y' })).status).toBe(403);
+  expect((await post(statusPath, { ...subject, extra: true }, importScope)).status).toBe(400);
   expect(await post(BULK_HEARTBEAT_PATH, {}, syncScope, { configured: null })).toEqual(notReady);
   expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { serviceTokens: refuse })).status).toBe(
     403
@@ -155,6 +179,10 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect(await post(BULK_READINESS_PATH, {}, syncScope)).toEqual({
     status: 200,
     body: { outcome: 'ready' },
+  });
+  expect(await post(statusPath, subject, importScope)).toEqual({
+    status: 200,
+    body: { imported: false },
   });
   const unsupported = fixture('unsupported@example.test', 'apple');
   expect(await post(importPath, unsupported, importScope)).toEqual({
@@ -222,6 +250,10 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect(await post(importPath, ordinary, importScope)).toMatchObject({
     status: 200,
     body: { account_id: ordinary.app_user_id, outcome: 'imported' },
+  });
+  expect(await post(statusPath, subject, importScope)).toEqual({
+    status: 200,
+    body: { imported: true },
   });
   expect(await post(importPath, ordinary, importScope)).toMatchObject({
     status: 200,

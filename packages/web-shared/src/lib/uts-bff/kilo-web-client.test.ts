@@ -192,35 +192,36 @@ it('refuses the chat target where the environment table names no Kilo Chat origi
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
-describe.each(['session-ingest:sessions.read', 'session-ingest:sessions.share'] as const)(
-  'Session Ingest target %s',
-  scope => {
-    it.each([
-      ['production', 'https://ingest.kilosessions.ai'],
-      ['development', 'http://localhost:8821'],
-    ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
-      const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
-        const form = init.body;
-        if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
-        expect(form.get('scope')).toBe(scope);
-        expect(form.get('resource')).toBe(origin);
-        expect(form.has('org')).toBe(false);
-        return answer(scope);
-      });
-      await expect(
-        clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
-      ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+describe.each([
+  'session-ingest:sessions.read',
+  'session-ingest:sessions.share',
+  'session-ingest:sessions.delete-personal',
+] as const)('Session Ingest target %s', scope => {
+  it.each([
+    ['production', 'https://ingest.kilosessions.ai'],
+    ['development', 'http://localhost:8821'],
+  ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
+    const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+      const form = init.body;
+      if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
+      expect(form.get('scope')).toBe(scope);
+      expect(form.get('resource')).toBe(origin);
+      expect(form.has('org')).toBe(false);
+      return answer(scope);
     });
+    await expect(
+      clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  });
 
-    it('refuses before calling the issuer where no resource is registered', async () => {
-      const fetchImpl = jest.fn();
-      await expect(
-        clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-      ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
-      expect(fetchImpl).not.toHaveBeenCalled();
-    });
-  }
-);
+  it('refuses before calling the issuer where no resource is registered', async () => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
 
 it.each([
   ['production', 'https://user-data-export.kilosessions.ai', USER_DATA_EXPORT_DOWNLOAD_SCOPE],
@@ -323,4 +324,42 @@ it.each([
   await expect(
     clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope, org })
   ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+});
+
+function ticketAnswer(audience: string) {
+  return Response.json(
+    { ticket: 'ticket-value', expires_in: 60, purpose: 'stream', audience },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
+const TICKET_TARGET = {
+  scope: 'cloud-agent-next:stream',
+  purpose: 'stream' as const,
+  resource: 'cloud-agent-stream',
+  resource_id: 'stream:session-1',
+};
+
+describe('mintAccountTicket', () => {
+  it('accepts an answer for the requested purpose and audience', async () => {
+    const fetchImpl = jest.fn(async () => ticketAnswer('cloud-agent-stream'));
+    await expect(
+      clientWith('development', fetchImpl).mintAccountTicket(HANDLE, TICKET_TARGET)
+    ).resolves.toMatchObject({
+      kind: 'ok',
+      value: { ticket: 'ticket-value', purpose: 'stream', audience: 'cloud-agent-stream' },
+    });
+  });
+
+  it('refuses an answer whose audience is not the requested resource', async () => {
+    const fetchImpl = jest.fn(async () => ticketAnswer('cloud-agent-terminal'));
+    await expect(
+      clientWith('development', fetchImpl).mintAccountTicket(HANDLE, TICKET_TARGET)
+    ).resolves.toEqual({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+  });
 });

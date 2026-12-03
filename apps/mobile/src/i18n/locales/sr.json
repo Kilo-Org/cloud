@@ -1980,7 +1980,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instaliraj Kilo GitHub aplikaciju za automatsku sinhronizaciju Dependabot upozorenja i upravljanje bezbednosnim nalazima u svojim repozitorijumima.",
-      "connectOwnerOnly": "Zamoli vlasnika organizacije ili administratora da poveže {{platform}}.",
       "connectTitle": "Poveži GitHub za početak",
       "couldNotLoad": "Nije moguće učitati bezbednosnog agenta.",
       "installApp": "Instaliraj GitHub aplikaciju",

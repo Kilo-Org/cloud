@@ -142,6 +142,7 @@ import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocati
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
+import { lockActivityToken } from '@/lib/activity-token-lock';
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
@@ -2359,6 +2360,33 @@ export const userRouter = createTRPCRouter({
       }
 
       const retiredTokens = await db.transaction(async tx => {
+        // Every registration of one token takes this lock before any row
+        // changes, and before the scope lock below, so an owner check across
+        // all of the token's sessions cannot race another first write.
+        await lockActivityToken(tx, input.token);
+        // A legacy bearer keeps reassigning another account's row to the caller
+        // until legacy retires. A UTS delivery grant never crosses accounts, in
+        // any session: the device releases the token with the old account's
+        // grant first.
+        const crossAccountRefused = ctx.userBearerFamily === 'uts';
+        if (crossAccountRefused) {
+          const [foreign] = await tx
+            .select({ id: user_activity_tokens.id })
+            .from(user_activity_tokens)
+            .where(
+              and(
+                eq(user_activity_tokens.token, input.token),
+                ne(user_activity_tokens.user_id, ctx.user.id)
+              )
+            )
+            .limit(1);
+          if (foreign) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Activity token is registered to another account.',
+            });
+          }
+        }
         // Registration is a replace. An `ios_activity` token is the app adopting
         // its Lock Screen card, and only one card may be live per (user,
         // organization) scope. Retire the scope's previous live row in the same

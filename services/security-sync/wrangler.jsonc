@@ -44,11 +44,7 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://security-sync.kilosessions.ai",
     "BACKEND_API_URL": "https://app.kilo.ai",
-    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the notification dispatch to
-    // `/api/internal/security-agent/notifications` sends `INTERNAL_API_SECRET` as
-    // `X-Internal-Secret`. `"sts"` sends a `web:security-notifications.dispatch` STS service token
-    // over the `STS` binding instead; set it only once the Worker has that binding, STS grants the
-    // scope and the route accepts STS. Removing it is the rollback.
+    "WEB_INTERNAL_AUTH": "sts",
     "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
     "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
     // Where every internal API secret read goes (src/secrets.ts):

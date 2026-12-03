@@ -137,7 +137,7 @@ type StartSecurityAnalysisParams = {
   lifecycleClaim: AnalysisStartLifecycleClaim;
 };
 
-export function buildSecurityAnalysisCallbackTarget(
+export async function buildSecurityAnalysisCallbackTarget(
   env: Pick<
     CloudflareEnv,
     | 'SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE'
@@ -145,18 +145,28 @@ export function buildSecurityAnalysisCallbackTarget(
     | 'SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL'
   >,
   findingId: string,
-  callbackToken: string,
+  callbackTokenSecret: string,
   attemptToken: string
-): {
-  url: string;
-  headers: { 'X-Callback-Token': string };
-} {
+): Promise<{ url: string; headers: Record<string, string> }> {
+  const resourceParts = [findingId, attemptToken];
+  const headers: Record<string, string> = {
+    'X-Callback-Token': await deriveCallbackToken({
+      secret: callbackTokenSecret,
+      scope: 'security-analysis-callback',
+      resourceParts,
+    }),
+  };
   const encodedAttemptToken = encodeURIComponent(attemptToken);
   if (env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web') {
     const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL.replace(/\/$/, '');
+    headers['X-Security-Analysis-Attempt-Proof'] = await deriveCallbackToken({
+      secret: callbackTokenSecret,
+      scope: 'security-analysis-attempt-proof',
+      resourceParts,
+    });
     return {
       url: `${baseUrl}/api/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-      headers: { 'X-Callback-Token': callbackToken },
+      headers,
     };
   }
 
@@ -169,7 +179,7 @@ export function buildSecurityAnalysisCallbackTarget(
 
   return {
     url: `${baseUrl}/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-    headers: { 'X-Callback-Token': callbackToken },
+    headers,
   };
 }
 
@@ -360,16 +370,12 @@ export async function startSecurityAnalysis(
     const attemptToken = params.lifecycleClaim.claimToken;
     const callbackTarget =
       securityBindingTarget(params.env, 'analysis', params.findingId, attemptToken) ??
-      buildSecurityAnalysisCallbackTarget(
+      (await buildSecurityAnalysisCallbackTarget(
         params.env,
         params.findingId,
-        await deriveCallbackToken({
-          secret: params.callbackTokenSecret,
-          scope: 'security-analysis-callback',
-          resourceParts: [params.findingId, attemptToken],
-        }),
+        params.callbackTokenSecret,
         attemptToken
-      );
+      ));
 
     const prepareInput = {
       prompt: buildAnalysisPrompt(finding),

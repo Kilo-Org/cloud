@@ -100,7 +100,6 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
   getSessionIngestDO: (_env: unknown, params: { kiloUserId: string; sessionId: string }) => {
     const stream = () => new Response('{}').body;
     return {
-      isDeleted: () => false,
       getAllStream: stream,
       getLiveSharedSessionStream: stream,
       getSharedSessionStream: stream,

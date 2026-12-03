@@ -658,6 +658,60 @@ loaded, renewal returns `503` with `Retry-After`. Isolates with a mismatched gen
 create delegations until they read the active bundle. Never replace the pepper without
 incrementing its generation.
 
+## Work-source exchange
+
+A run, installation or sandbox has a revocable UTS grant for an exact resource. The Web backend
+enrolls it through `POST /account/workflow-grants` using a live browser session and its signed
+client assertion, the `purpose`, the requested `scope` values, the exact `target`, and the `org`
+when the resource belongs to an organization. Save the returned grant ID on the authorized
+resource and revoke it when that authorization ends. A replacement or resumed resource gets a
+new grant ID.
+
+Unattended Security Analysis and Code Review enroll a root on configuration or installation
+enablement. Security targets are `security-config:<config UUID>` →
+`finding:<finding UUID>:<attempt digest>`, with a lowercase SHA-256 hex digest of the current
+random queue claim. A retry changes the attempt target; never send the claim itself.
+Review targets are `review-installation:<integration UUID>` → `review-attempt:<attempt UUID>`.
+Each review child resolves its immutable repository identity from the persisted attempt. The enrolled root cannot mint. The exact workload sends
+`{grant_id,target,scope}` to `POST /internal/work-grants/derive` with `uts:work-grant.derive`;
+UTS checks the current Web job link and returns one revocable child ID for that job and scope.
+The child cannot derive another grant, and a receiver checks revocation of both its `sid` and
+`workflow_root`.
+
+The declared actor sends an STS bearer for audience `uts` and scope `uts:token-exchange` to
+`POST /token` with the RFC 8693 exchange grant type, the grant ID as `subject_token`,
+`subject_token_type=urn:kilocode:params:oauth:token-type:work-grant`, the exact `target`, one
+`scope`, and its destination `resource` origin. The signed access token binds the grant ID (`sid`),
+`target`, subject, organization, and actor (`act.sub`). Receivers must verify these against the
+actual resource and current execution. Neither an account ID nor a token issued by exchange is
+an eligible work source.
+
+`POST /internal/work-grants/revoke` accepts `{grant_id,target}` from the same actor with STS
+`uts:work-grant.revoke`. A matching revoke returns `204` after publication to the revocation feed.
+Web can also revoke a Security Analysis or Code Review root or a bot installation grant when Web
+has durably marked that exact grant and target for retirement. Web cannot revoke a job child on
+this route.
+A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
+use the existing device-revoke route. Enrollment, mint and this revoke route are off (`404`)
+until `UTS_WORK_SOURCES=on` in the deployed configuration; enable only after the migration, exact
+STS policies, and paired resource checks ship.
+Security Analysis grant issuance also requires `UTS_SECURITY_WORK_GRANTS=on`. Keep it off until
+the alert request itself supplies immutable repository origin evidence. A current installation
+lookup alone cannot identify the original repository of a historical finding.
+
+Bot launch grants are ingress credentials, not runtime tokens. Once Cloud Agent has durably
+reserved the workspace, it can issue a lease through `POST /internal/work-grants/runtime` with
+`uts:work-grant.runtime` and `{launch_token,session_id,session_deadline}`. The response follows
+the runtime delegation exchange contract and includes `delegation_id`. The only accepted workspace
+is `workspace_<launch jti>` with deadline `launch iat + 24 hours`. An exact reservation may retry;
+it cannot extend the deadline or mint for another workspace. The regular delegation renew/revoke
+routes apply. Renewal still checks the current Web installation link. Issuance and renewal need
+`UTS_BOT_RUNTIME_DELEGATIONS=on`, `UTS_WORK_SOURCES=on` and `UTS_RUNTIME_DELEGATION_MODE=on`.
+Session stop needs only `UTS_BOT_RUNTIME_DELEGATIONS=on`, including if stop arrives before the
+first mint. While it is off, an ordinary delegation revoke never reaches the bot lease tables, and
+the cron skips their cleanup. Enable it only after the paired Web and Cloud Agent/Gateway paths
+ship.
+
 ## CI token exchange
 
 A GitHub Actions job trades its GitHub OIDC token for one UTS access token at `POST /token`

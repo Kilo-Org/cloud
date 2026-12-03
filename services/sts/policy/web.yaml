@@ -46,7 +46,7 @@ scopes:
 # (auto-routing-benchmark), its posts into a user's bot conversation at Kilo Chat
 # (kilo-chat:messages.post-as-user), and its Cloud Agent Next calls (cloud-agent-next) are
 # production grants. Only the Code Review Worker holds the session.update scope.
-# D151: production grants the uts audience the one explicitly approved admin account import
+# D151: production grants the uts audience the explicitly approved admin account import
 # (uts:accounts.import, POST /internal/accounts/import), its existence read (uts:accounts.read,
 # POST /internal/accounts/check), the end of a user's own browser sessions when they sign out
 # everywhere (uts:browser-sessions.end, POST /internal/subjects/end-browser-sessions, reason
@@ -161,6 +161,7 @@ environmentGrants:
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read
+      - uts:work-grant.revoke
       - uts:grants.live.read
       - uts:browser-sessions.end
       - uts:accounts.guided.start

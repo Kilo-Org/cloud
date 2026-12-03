@@ -691,6 +691,23 @@ describe('UTS browser session routes', () => {
     expect(restartUrl.searchParams.get('state')).not.toBe(firstUrl.searchParams.get('state'));
   });
 
+  test('a start with an orphan authority cookie expires it and binds the browser', async () => {
+    const user = await insertTestUser();
+    const { authority: orphan } = await signIn(user.id);
+    // The browser still holds an authority cookie whose binding cookie is gone.
+    expect(await readBrowserAuthority(orphan, false)).toEqual({ kind: 'unbound' });
+    browserSends(orphan);
+    const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
+    const bound = await start(navigation(url, { cookie: orphan }));
+    expect(bound.status).toBe(303);
+    expect(bound.headers.get('location')).toBe(url);
+    const [expired, ...binding] = bound.headers.getSetCookie();
+    expect(expired).toBe(`${pairName(orphan)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
+    expect(binding).toHaveLength(1);
+    const next = await readBrowserAuthority(binding.map(firstPair).join('; '), false);
+    expect(next.kind).toBe('initial');
+  });
+
   test('the session route reports status without account or credential data', async () => {
     const user = await insertTestUser();
     const { cookie, authority } = await signIn(user.id);

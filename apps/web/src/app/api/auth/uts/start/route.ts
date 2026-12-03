@@ -57,6 +57,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         text: 'Could not check your sign-in. Your current session has not ended.',
       });
     }
+    // Computed once, before any early answer, so a stray authority cookie whose binding is
+    // gone is expired on every response, not only when a new binding is minted.
+    if (isAppOriginRequest(setup, request, new URL(request.url))) {
+      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
+    }
     if (
       reauth.length > 0 &&
       (reauth.length !== 1 ||
@@ -68,17 +73,17 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 409,
         text: 'Your sign-in has changed. Reload the account page.',
+        setCookies: expiryCookies,
       });
     }
     const recover =
       selected.kind === 'recoverable' ||
       (selected.kind === 'ended' && isBrowserStartRecovery(selected.authority));
-    expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
     if (selected.kind === 'unbound') {
       return browserSessionResponse({
         status: 303,
         location: `${setup.appOrigin}${request.nextUrl.pathname}${request.nextUrl.search}`,
-        setCookies: [await createBrowserBinding(secure)],
+        setCookies: [...expiryCookies, await createBrowserBinding(secure)],
       });
     }
     if (selected.kind === 'missing_credential') {

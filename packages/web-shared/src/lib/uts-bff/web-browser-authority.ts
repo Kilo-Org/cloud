@@ -308,7 +308,8 @@ async function selectBrowserAuthority(
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
   if (parsed === null) return { kind: 'unavailable' };
   const { bindings, credentials } = parsed;
-  if (bindings.size === 0) return { kind: credentials.size > 0 ? 'unavailable' : 'unbound' };
+  // An authority cookie whose binding cookie is gone can never be selected again: signed out.
+  if (bindings.size === 0) return { kind: 'unbound' };
 
   try {
     const query = (tx ?? db)
@@ -1211,7 +1212,6 @@ export function staleBrowserAuthorityCookies(
 ): readonly string[] {
   if (
     cookieHeader === null ||
-    selected.kind === 'unbound' ||
     selected.kind === 'unavailable' ||
     selected.kind === 'initial' ||
     !hasScopedBrowserAuthority(cookieHeader)
@@ -1219,7 +1219,11 @@ export function staleBrowserAuthorityCookies(
     return [];
   }
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (!parsed?.bindings.has(selected.authority.binding_hash)) return [];
+  if (parsed === null) return [];
+  if (selected.kind === 'unbound') {
+    return parsed.bindings.size === 0 ? observedPredecessors(parsed.credentials, secure) : [];
+  }
+  if (!parsed.bindings.has(selected.authority.binding_hash)) return [];
   if (selected.kind === 'ended' && parsed.credentials.has(selected.authority.generation)) return [];
   return observedPredecessors(parsed.credentials, secure, selected.authority.generation);
 }

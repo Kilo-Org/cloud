@@ -1,9 +1,16 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  hasNextAuthSessionCookie,
+  throwIfSessionCheckUnavailable,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { SignInForm } from '@/components/auth/SignInForm';
+import { UtsSignInButton } from '@/components/auth/UtsSignInButton';
+import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import { isAllowedAppShellSignInCallbackPath } from '@/lib/app-shell/shell-paths';
 import { ShellOutcome } from '../components/shell-outcome';
@@ -14,10 +21,12 @@ export const metadata: Metadata = {
 };
 
 /**
- * Device auth runs before the app has a session, so it cannot mint a hand-off
- * token. This is the one shell page that starts from an unauthenticated
- * browser: the SSO form, with no marketing aside and no link that leaves the
- * shell, and a callback path restricted to the shell and device auth.
+ * Device auth runs before the app has a session, so it cannot mint a hand-off token. This is the
+ * one shell page that starts from an unauthenticated browser, with a callback path restricted to
+ * the shell and device auth. Where `UTS_BROWSER_SESSIONS` does not select UTS it is the NextAuth
+ * SSO form, with no marketing aside and no link that leaves the shell, as before; where it does, a
+ * button navigates to the UTS sign-in start, which returns to that callback path. Like the SSO
+ * form, it renders no link.
  */
 type PageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -47,19 +56,37 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   const { user } = auth;
   if (user) redirect(callbackPath);
 
+  if (utsBrowserSessionEnvironment() === null) {
+    return (
+      <div className="flex flex-col items-center">
+        <SignInForm
+          searchParams={params}
+          error={params.error}
+          isSignUp={false}
+          allowFakeLogin={allow_fake_login}
+          title="Enterprise SSO"
+          subtitle="Enter your work email address to sign in with your organization's Single Sign-On"
+          ssoMode
+          emailOnly
+          shell
+        />
+      </div>
+    );
+  }
+
+  const reconnect = hasNextAuthSessionCookie((await headers()).get('cookie'));
+
   return (
-    <div className="flex flex-col items-center">
-      <SignInForm
-        searchParams={params}
-        error={params.error}
-        isSignUp={false}
-        allowFakeLogin={allow_fake_login}
-        title="Enterprise SSO"
-        subtitle="Enter your work email address to sign in with your organization's Single Sign-On"
-        ssoMode
-        emailOnly
-        shell
-      />
+    <div className="flex flex-col items-center gap-4 text-center">
+      <h1 className="text-2xl font-semibold">
+        {reconnect ? 'Reconnect to Kilo' : 'Enterprise SSO'}
+      </h1>
+      <p className="text-muted-foreground">Use your work email to sign in to Kilo.</p>
+      <UtsSignInButton
+        callbackPath={getSignInCallbackUrl({ ...params, callbackPath, signup: undefined })}
+      >
+        {reconnect ? 'Reconnect to Kilo' : 'Continue to Kilo'}
+      </UtsSignInButton>
     </div>
   );
 }

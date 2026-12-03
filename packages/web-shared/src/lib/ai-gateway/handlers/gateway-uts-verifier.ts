@@ -39,8 +39,10 @@ let state: Verifier<false> | null | undefined;
 export async function verifyGatewayUtsBearer(
   authorization: string,
   chat?: {
-    ci: boolean;
     requestedOrganizationId: string | null;
+    allowBot: boolean;
+    allowBotRuntime: boolean;
+    allowCi: boolean;
     bearer: string;
     proof: string | null;
   }
@@ -63,7 +65,9 @@ export async function verifyGatewayUtsBearer(
     { waitUntil },
     chat && {
       requestedOrganizationId: chat.requestedOrganizationId,
-      payer: chat.ci ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
+      allowBot: chat.allowBot,
+      allowBotRuntime: chat.allowBotRuntime,
+      payer: chat.allowCi ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
     },
     chat && process.env.KILO_GATEWAY_AUTOMATION_RUNTIME === 'on'
       ? {

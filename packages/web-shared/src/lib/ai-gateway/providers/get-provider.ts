@@ -85,6 +85,7 @@ import {
   type CustomPricingTiers,
 } from '@kilocode/db/schema-types';
 import {
+  allowsAnonymousCustomLlm,
   findPartnerCustomLlm,
   isPublicCustomLlm,
   type CustomLlm,
@@ -350,7 +351,9 @@ async function isEligibleForCustomLlm(
 ) {
   // An anonymous caller has no balance to bill.
   if (isAnonymousContext(user))
-    return isPublicCustomLlm(customLlm.definition) && (await isFreeModel(customLlm.public_id));
+    return (
+      allowsAnonymousCustomLlm(customLlm.definition) && (await isFreeModel(customLlm.public_id))
+    );
   if (isPublicCustomLlm(customLlm.definition)) return true;
   if (!organizationId) return false;
   return await userHasCustomLlmAccess(customLlm.definition, organizationId, user.id);

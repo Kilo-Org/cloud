@@ -85,6 +85,7 @@ async function testQueueRetryDelay(randomValue: number) {
         compatibility_flags: service.compatibility_flags,
         vars: {
           ...service.vars,
+          USAGE_WRITER_AUTH: 'legacy',
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
           USAGE_WRITER_SECRET: 'synthetic-writer-secret',
           USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass-secret',

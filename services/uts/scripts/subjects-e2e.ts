@@ -89,14 +89,14 @@ async function outbox(
   op: string,
   subject: string,
   reason: string,
-  options: { operationId?: string; sourceVersion?: number; retries?: number } = {}
+  options: { operationId?: string; sourceVersion?: number; retries?: number; actor?: string } = {}
 ): Promise<Answer[]> {
   version += 1;
   const body = {
     operation_id: options.operationId ?? randomUUID(),
     subject,
     reason,
-    actor: 'admin:e2e-staff',
+    actor: options.actor ?? 'admin:e2e-staff',
     source_version: options.sourceVersion ?? version,
   };
   const answers: Answer[] = [];
@@ -442,7 +442,10 @@ async function main() {
       [ACCOUNT, randomBytes(32)]
     )
   ).rows[0].id;
-  const browserEnd = await outbox('end-browser-sessions', ACCOUNT, 'staff_signout');
+  // The Web workload ends browser sessions only for a user's own sign out everywhere.
+  const browserEnd = await outbox('end-browser-sessions', ACCOUNT, 'sign_out', {
+    actor: `user:${ACCOUNT}`,
+  });
   const browserInFeed = await feedUntil(list => list.revoked_sids.includes(browser));
   const browserRow = await admin.query<{ status: string }>(
     'SELECT status::text FROM uts.browser_sessions WHERE id = $1',

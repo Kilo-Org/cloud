@@ -92,6 +92,8 @@ export const SESSION_INGEST_INVALIDATE_SCOPE = {
   scope: 'session-ingest:session-access.invalidate',
 } as const;
 
+const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
+
 /**
  * `SESSION_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of
  * web's service-only calls to Session Ingest: `legacy` sends the internal API
@@ -101,8 +103,13 @@ export const SESSION_INGEST_INVALIDATE_SCOPE = {
 const sessionIngestSender = resolveServiceSenderAuth({
   auth: SESSION_INGEST_SENDER_AUTH,
   url: SESSION_INGEST_WORKER_URL,
+  productionOrigin: SESSION_INGEST_PRODUCTION_ORIGIN,
   runtime: process.env,
 });
+const sessionIngestInvalidateBaseUrl =
+  sessionIngestSender.kind === 'sts' && sessionIngestSender.environment === 'production'
+    ? SESSION_INGEST_PRODUCTION_ORIGIN
+    : SESSION_INGEST_WORKER_URL;
 
 /**
  * Redact a request URL to an allow-listed route label for logging: the
@@ -856,7 +863,7 @@ export async function invalidateOrganizationSessionAccess(
   if (sessionIngestSender.kind === 'sts') init.redirect = 'error';
 
   const response = await fetchSessionIngest(
-    `${SESSION_INGEST_WORKER_URL}/internal/session-access/invalidate`,
+    `${sessionIngestInvalidateBaseUrl}/internal/session-access/invalidate`,
     init,
     Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt))
   );

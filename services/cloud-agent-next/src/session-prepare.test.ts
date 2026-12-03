@@ -1780,6 +1780,7 @@ describe('start endpoint', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     selectControlPlaneSandboxMock.mockReset();
+    getSandboxAllocationCandidatesMock.mockResolvedValue({});
     generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
     createCliSessionMock.mockResolvedValue({ created: true });
     deleteCliSessionMock.mockResolvedValue({ deleted: true });
@@ -2084,7 +2085,7 @@ describe('start endpoint', () => {
     ).rejects.toThrow('admission failed');
   });
 
-  it('preserves an unknown Durable Object outcome', async () => {
+  it('reports unconfirmed admission when the Durable Object outcome is unknown', async () => {
     const doStub = createMockDOStub({
       createSessionWithInitialAdmission: vi.fn().mockRejectedValue(new Error('rpc unavailable')),
     });
@@ -2096,7 +2097,11 @@ describe('start endpoint', () => {
         agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
         repository: { type: 'github', repo: 'acme/repo' },
       })
-    ).rejects.toThrow('rpc unavailable');
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+      cause: expect.objectContaining({ retryable: false }),
+    });
   });
 
   it('resolves organization profile defaults for an authorized member', async () => {
@@ -2417,8 +2422,9 @@ describe('start endpoint', () => {
         agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
         repository: { type: 'github', repo: 'acme/repo' },
       })
-    ).rejects.toThrow('rpc unavailable');
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
 
+    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 

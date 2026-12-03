@@ -1195,7 +1195,10 @@ describe('UTS kilo-api forwarded-grant admission', () => {
   });
 
   it('admits the personal history hydrator only under its own signed scope and switch', async () => {
-    const hydrate = await mint({ scope: 'kilo-api:cloud-agent.session-history.hydrate' });
+    const hydrate = await mint({
+      scope: 'kilo-api:cloud-agent.session-history.hydrate',
+      client_id: 'kilo-mobile',
+    });
     expect(
       (
         await request(hydrate, {
@@ -1222,6 +1225,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
   it('refuses an organization-bearing hydrate token', async () => {
     const hydrate = await mint({
       scope: 'kilo-api:cloud-agent.session-history.hydrate',
+      client_id: 'kilo-mobile',
       org: '22222222-2222-4222-8222-222222222222',
     });
     expect(

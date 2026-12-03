@@ -154,7 +154,7 @@ describe('native UTS runtime reads at the procedure boundary', () => {
       kilo_user_id: user.id,
       title: TITLE,
       created_on_platform: 'cli',
-      cloud_agent_session_id: 'agent_native_uts_runtime_01',
+      cloud_agent_session_id: 'workspace_00000000-0000-4000-8000-000000000001',
     });
   });
 

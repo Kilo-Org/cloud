@@ -81,8 +81,10 @@ export const listHostedWorkspaceProfiles = protectedProcedure
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Profile access denied' });
     }
 
+    // An organization-bound hosted CLI token sees no personal profiles or personal default.
+    const personal = !ctx.hostedTenant || ctx.hostedTenant.organizationId === null;
     const [personalProfiles, organizationProfiles] = await Promise.all([
-      listProfiles(db, { type: 'user', id: ctx.userId }),
+      personal ? listProfiles(db, { type: 'user', id: ctx.userId }) : Promise.resolve([]),
       organizationId === undefined
         ? Promise.resolve([])
         : listProfiles(db, { type: 'organization', id: organizationId }),

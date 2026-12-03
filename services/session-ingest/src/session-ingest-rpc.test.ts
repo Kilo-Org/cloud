@@ -170,9 +170,11 @@ describe('SessionIngestRPC caller authorization', () => {
         { props } as ExecutionContext,
         { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
       );
-      expect(methods).toHaveLength(22);
+      expect(methods).toHaveLength(26);
       for (const method of methods) {
-        await expect(rpc[method]({} as never)).rejects.toThrow('Session Ingest RPC caller refused');
+        await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
+          'Session Ingest RPC caller refused'
+        );
       }
     }
   );

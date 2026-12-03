@@ -6,7 +6,7 @@ import { readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from '../../constants.js';
 import { getPgDb } from '../../db/pg.js';
-import { assertHostedTenant } from '../../hosted-tenant.js';
+import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import { logger } from '../../logger.js';
 import {
   readWorkspacePullRequestSummaries,
@@ -60,7 +60,7 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
   .input(refreshHostedWorkspacePullRequestInput)
   .output(refreshHostedWorkspacePullRequestOutput)
   .mutation(async ({ input, ctx }) => {
-    const workspace = await ctx.env.SESSION_INGEST.getCloudAgentWorkspace({
+    const workspace = await getCloudAgentWorkspace(ctx, {
       kiloUserId: ctx.userId,
       workspaceId: input.workspaceId,
       sessionLimit: 1,
@@ -68,7 +68,6 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
     if (!workspace) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found' });
     }
-    assertHostedTenant(ctx.hostedTenant, workspace.organizationId);
     if (workspace.organizationId !== null) {
       const allowed = await hasOrganizationAccess(getPgDb(ctx.env), {
         kiloUserId: ctx.userId,

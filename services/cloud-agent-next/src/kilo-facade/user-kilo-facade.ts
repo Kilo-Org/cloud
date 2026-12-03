@@ -1029,11 +1029,13 @@ export async function defaultResolveRootSessionForKiloSession(params: {
   kiloSessionId: string;
   tenant?: HostedTenant;
 }): Promise<{ cloudAgentSessionId: string } | null> {
-  return params.env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession({
-    kiloUserId: params.userId,
-    kiloSessionId: params.kiloSessionId,
-    ...(params.tenant ? { organizationId: params.tenant.organizationId } : {}),
-  });
+  const lookup = { kiloUserId: params.userId, kiloSessionId: params.kiloSessionId };
+  return params.tenant
+    ? params.env.SESSION_INGEST.resolveTenantCloudAgentRootSession(
+        params.tenant.organizationId,
+        lookup
+      )
+    : params.env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession(lookup);
 }
 
 /**
@@ -1254,11 +1256,10 @@ export async function handleKiloFacadeRequest(params: {
     if (query instanceof Response) {
       return query;
     }
-    const sessions = await env.SESSION_INGEST.listCloudAgentRootSessions({
-      ...query,
-      kiloUserId: userId,
-      ...(tenant ? { organizationId: tenant.organizationId } : {}),
-    });
+    const listParams = { ...query, kiloUserId: userId };
+    const sessions = tenant
+      ? await env.SESSION_INGEST.listTenantCloudAgentRootSessions(tenant.organizationId, listParams)
+      : await env.SESSION_INGEST.listCloudAgentRootSessions(listParams);
     return Response.json(sessions.items.map(projectPublicListedSession));
   }
 

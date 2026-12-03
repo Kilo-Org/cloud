@@ -431,15 +431,16 @@ export type AssertHostedWorkspaceSessionDeletableResult = {
 };
 
 /**
- * The tenant a hosted caller is bound to: an organization, or `null` for the caller's personal
- * sessions only. Absent, a read spans every tenant the caller can access.
+ * The tenant a hosted CLI caller is bound to: an organization, or `null` for the caller's
+ * personal sessions only. The tenant-scoped RPC methods take it as their first argument, so a
+ * receiver without them fails the call instead of ignoring the tenant.
  */
-const tenantOrganizationIdSchema = z.uuid().nullable().optional();
+export const hostedTenantOrganizationIdSchema = z.uuid().nullable();
+export type HostedTenantOrganizationId = z.input<typeof hostedTenantOrganizationIdSchema>;
 
 export const resolveCloudAgentRootSessionSchema = z.object({
   kiloUserId: z.string().min(1),
   kiloSessionId: sessionIdSchema,
-  organizationId: tenantOrganizationIdSchema,
 });
 export type ResolveCloudAgentRootSessionForKiloSessionParams = z.input<
   typeof resolveCloudAgentRootSessionSchema
@@ -685,7 +686,6 @@ export const listCloudAgentRootSessionsSchema = z
   .object({
     kiloUserId: z.string().min(1),
     workspaceId: cloudAgentWorktreeIdSchema.optional(),
-    organizationId: tenantOrganizationIdSchema,
     limit: z.number().int().min(1).max(100).optional().default(100),
     cursor: z.string().min(1).max(256).optional(),
     start: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
@@ -724,7 +724,6 @@ export const listCloudAgentWorkspacesSchema = z
   .object({
     kiloUserId: z.string().min(1),
     workspaceId: cloudAgentWorktreeIdSchema.optional(),
-    organizationId: tenantOrganizationIdSchema,
     limit: z.number().int().min(1).max(50).optional().default(50),
     sessionLimit: z.number().int().min(1).max(100).optional().default(10),
     cursor: z.string().min(1).max(256).optional(),
@@ -1631,6 +1630,22 @@ export type SessionIngestRpcMethods = {
     params: ListCloudAgentWorkspacesParams
   ) => Promise<CloudAgentWorkspacesPage>;
   getCloudAgentWorkspace: (
+    params: GetCloudAgentWorkspaceParams
+  ) => Promise<GetCloudAgentWorkspaceResult>;
+  resolveTenantCloudAgentRootSession: (
+    organizationId: HostedTenantOrganizationId,
+    params: ResolveCloudAgentRootSessionForKiloSessionParams
+  ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
+  listTenantCloudAgentRootSessions: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentRootSessionsParams
+  ) => Promise<CloudAgentRootSessionsPage>;
+  listTenantCloudAgentWorkspaces: (
+    organizationId: HostedTenantOrganizationId,
+    params: ListCloudAgentWorkspacesParams
+  ) => Promise<CloudAgentWorkspacesPage>;
+  getTenantCloudAgentWorkspace: (
+    organizationId: HostedTenantOrganizationId,
     params: GetCloudAgentWorkspaceParams
   ) => Promise<GetCloudAgentWorkspaceResult>;
   getCloudAgentWorkspaceStatus: (

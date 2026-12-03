@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkerUtils from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as WorkspacePullRequest from './session/workspace-pull-request.js';
 import type { HonoContext } from './hono-context.js';
 import type { Env } from './types.js';
@@ -14,6 +15,20 @@ vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: v
 vi.mock('@kilocode/worker-utils', async importOriginal => ({
   ...(await importOriginal<typeof WorkerUtils>()),
   hasOrganizationAccess: vi.fn(async () => true),
+}));
+vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
+  ...(await importOriginal<typeof CloudAgentProfile>()),
+  listProfiles: vi.fn(async (_db: unknown, owner: { type: string }) => [
+    {
+      id:
+        owner.type === 'user'
+          ? '33333333-3333-4333-8333-333333333333'
+          : '44444444-4444-4444-8444-444444444444',
+      name: `${owner.type} profile`,
+      description: null,
+      isDefault: true,
+    },
+  ]),
 }));
 vi.mock('./session/workspace-pull-request.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspacePullRequest>()),
@@ -26,6 +41,7 @@ const { appRouter } = await import('./router.js');
 const { createTrpcContext } = await import('./trpc-context.js');
 const { handleKiloFacadeRequest } = await import('./kilo-facade/user-kilo-facade.js');
 const { hasOrganizationAccess } = await import('@kilocode/worker-utils');
+const { listProfiles } = await import('@kilocode/cloud-agent-profile');
 
 const fixture = createUtsFixture();
 const userId = 'user-in-two-organizations';
@@ -37,6 +53,7 @@ const workspaces = {
 } as const;
 const [workspaceA, workspaceB] = Object.keys(workspaces) as (keyof typeof workspaces)[];
 const rootB = 'ses_22222222222222222222222222';
+const organizationProfileId = '44444444-4444-4444-8444-444444444444';
 
 const mint = async (scope: 'read' | 'write' | 'delete', org?: string) =>
   (await fixture).mint({
@@ -49,18 +66,24 @@ const mint = async (scope: 'read' | 'write' | 'delete', org?: string) =>
 
 function sessionIngest() {
   return {
-    getCloudAgentWorkspace: vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
-      workspaceId,
-      userId,
-      organizationId: workspaces[workspaceId as keyof typeof workspaces],
+    // Session ingest narrows every tenant read in SQL; its PostgreSQL test proves those queries.
+    getTenantCloudAgentWorkspace: vi.fn(
+      async (organizationId: string | null, { workspaceId }: { workspaceId: string }) =>
+        workspaces[workspaceId as keyof typeof workspaces] === organizationId
+          ? { workspaceId, userId, organizationId }
+          : null
+    ),
+    listTenantCloudAgentWorkspaces: vi.fn(async (_org: string | null, _params: object) => ({
+      items: [],
+      nextCursor: null,
     })),
-    listCloudAgentWorkspaces: vi.fn(async (_params: object) => ({ items: [], nextCursor: null })),
-    listCloudAgentRootSessions: vi.fn(async (_params: object) => ({ items: [], nextCursor: null })),
-    // Session ingest narrows the lookup in SQL; its PostgreSQL test proves that query.
-    resolveCloudAgentRootSessionForKiloSession: vi.fn(
-      async (params: { kiloSessionId: string; organizationId?: string | null }) =>
-        params.kiloSessionId === rootB &&
-        (params.organizationId === undefined || params.organizationId === organizationB)
+    listTenantCloudAgentRootSessions: vi.fn(async (_org: string | null, _params: object) => ({
+      items: [],
+      nextCursor: null,
+    })),
+    resolveTenantCloudAgentRootSession: vi.fn(
+      async (organizationId: string | null, params: { kiloSessionId: string }) =>
+        params.kiloSessionId === rootB && organizationId === organizationB
           ? { cloudAgentSessionId: 'workspace_root_b' }
           : null
     ),
@@ -140,8 +163,9 @@ describe('hosted CLI tenant', () => {
     const refresh = (token: string, workspaceId: string, org?: string) =>
       call(token, '/trpc/refreshHostedWorkspacePullRequest', { org, body: { workspaceId } });
 
-    expect((await refresh(boundA, workspaceB, organizationA)).status).toBe(403);
-    expect((await refresh(await mint('write'), workspaceA)).status).toBe(403);
+    // Another tenant's workspace is as absent to the token as a missing one.
+    expect((await refresh(boundA, workspaceB, organizationA)).status).toBe(404);
+    expect((await refresh(await mint('write'), workspaceA)).status).toBe(404);
     expect(fetchSpy).not.toHaveBeenCalled();
 
     expect((await refresh(boundA, workspaceA, organizationA)).status).toBe(200);
@@ -197,20 +221,40 @@ describe('hosted CLI tenant', () => {
     expect((await call(await mint('read'), '/trpc/listHostedWorkspaces?input=%7B%7D')).status).toBe(
       200
     );
-    expect(ingest.listCloudAgentWorkspaces.mock.calls.map(([params]) => params)).toEqual([
-      expect.objectContaining({ kiloUserId: userId, organizationId: organizationA }),
-      expect.objectContaining({ kiloUserId: userId, organizationId: null }),
+    expect(ingest.listTenantCloudAgentWorkspaces.mock.calls.map(([org]) => org)).toEqual([
+      organizationA,
+      null,
     ]);
 
     expect((await call(boundA, '/kilo/session', { org: organizationA })).status).toBe(200);
-    expect(ingest.listCloudAgentRootSessions).toHaveBeenCalledWith(
-      expect.objectContaining({ kiloUserId: userId, organizationId: organizationA })
-    );
+    expect(ingest.listTenantCloudAgentRootSessions.mock.calls.map(([org]) => org)).toEqual([
+      organizationA,
+    ]);
     expect((await call(boundA, `/kilo/session/${rootB}`, { org: organizationA })).status).toBe(404);
-    expect(ingest.resolveCloudAgentRootSessionForKiloSession).toHaveBeenCalledWith({
+    expect(ingest.resolveTenantCloudAgentRootSession).toHaveBeenCalledWith(organizationA, {
       kiloUserId: userId,
       kiloSessionId: rootB,
-      organizationId: organizationA,
     });
+  });
+
+  it('shows an organization-bound token only organization profiles', async () => {
+    const { call } = await harness();
+    const response = await call(
+      await mint('read', organizationA),
+      `/trpc/listHostedWorkspaceProfiles?input=${encodeURIComponent(JSON.stringify({ kilocodeOrganizationId: organizationA }))}`,
+      { org: organizationA }
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      result: {
+        data: {
+          personalProfiles: [],
+          personalDefaultProfileId: null,
+          organizationProfiles: [expect.objectContaining({ id: organizationProfileId })],
+          effectiveDefaultProfileId: organizationProfileId,
+        },
+      },
+    });
+    expect(listProfiles).toHaveBeenCalledTimes(1);
   });
 });

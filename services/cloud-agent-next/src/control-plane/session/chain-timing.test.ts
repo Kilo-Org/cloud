@@ -1,0 +1,201 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class DurableObject {
+    ctx: unknown;
+    env: unknown;
+
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+import { logger } from '../../logger.js';
+import {
+  createSessionChainTiming,
+  SESSION_CHAIN_SLOW_MESSAGE,
+  type SessionChainTimingReport,
+} from './chain-timing.js';
+import { SandboxSessionV2 } from './session-do.js';
+
+const SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
+
+type ChainUnit = {
+  sessionId: string;
+  operations: { tail: Promise<unknown> };
+  chainTiming: { record: (operation: string, queueWaitMs: number, taskMs: number) => void };
+  armAlarm: () => Promise<void>;
+  enqueue: <T>(operation: string, task: () => Promise<T>) => Promise<T>;
+  emitChainTiming: (report: SessionChainTimingReport) => void;
+};
+
+/**
+ * The serialized chain is instance state. This seam drives the real `enqueue`
+ * without a Durable Object constructor: the queue, the timing and the
+ * diagnostic are the production code; only `armAlarm` is replaced.
+ */
+function chainUnit(
+  reports: SessionChainTimingReport[],
+  armAlarm: () => Promise<void> = async () => {}
+): ChainUnit {
+  const session = Object.create(SandboxSessionV2.prototype) as unknown as ChainUnit;
+  session.sessionId = SESSION_ID;
+  session.operations = { tail: Promise.resolve() };
+  session.chainTiming = createSessionChainTiming({ emit: report => reports.push(report) });
+  session.armAlarm = armAlarm;
+  return session;
+}
+
+function operationTotals(report: SessionChainTimingReport, operation: string) {
+  return report.operations.find(entry => entry.operation === operation);
+}
+
+describe('Session DO chain timing', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-03T00:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('separates a held operation from the call queued behind it', async () => {
+    const reports: SessionChainTimingReport[] = [];
+    const session = chainUnit(reports);
+    const startedAt = Date.now();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => {
+      release = resolve;
+    });
+
+    const holder = session.enqueue('alarm', async () => {
+      await held;
+    });
+    // The holder has the chain; the next call waits for it.
+    await Promise.resolve();
+    const victim = session.enqueue('onEvents', async () => undefined);
+
+    vi.setSystemTime(startedAt + 1_500);
+    release();
+    await holder;
+    await victim;
+
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      operation: 'alarm',
+      queueWaitMs: 0,
+      taskMs: 1_500,
+      thresholdMs: 1_000,
+    });
+    // The victim is throttled by the one-line cap, but its count is retained.
+    expect(operationTotals(reports[0]!, 'alarm')).toMatchObject({
+      count: 1,
+      slowWaits: 0,
+      slowHolds: 1,
+      maxTaskMs: 1_500,
+    });
+
+    // The next slow call after the interval reports both shapes, so the
+    // throttled victim is countable by operation and not erased.
+    vi.setSystemTime(startedAt + 11_500);
+    let releaseNext!: () => void;
+    const heldNext = new Promise<void>(resolve => {
+      releaseNext = resolve;
+    });
+    const next = session.enqueue('send', async () => {
+      await heldNext;
+    });
+    await Promise.resolve();
+    vi.setSystemTime(startedAt + 13_000);
+    releaseNext();
+    await next;
+
+    expect(reports).toHaveLength(2);
+    const report = reports[1]!;
+    expect(report).toMatchObject({ operation: 'send', taskMs: 1_500, windowMs: 11_500 });
+    // The throttled victim is carried into the next line; the holder was already
+    // reported by the first line and is not repeated.
+    expect(operationTotals(report, 'onEvents')).toMatchObject({
+      count: 1,
+      slowWaits: 1,
+      slowHolds: 0,
+      maxQueueWaitMs: 1_500,
+      maxTaskMs: 0,
+    });
+    expect(operationTotals(report, 'send')).toMatchObject({
+      count: 1,
+      slowWaits: 0,
+      slowHolds: 1,
+      maxTaskMs: 1_500,
+    });
+    expect(operationTotals(report, 'alarm')).toBeUndefined();
+  });
+
+  it('counts alarm finalization in the hold time', async () => {
+    const reports: SessionChainTimingReport[] = [];
+    const session = chainUnit(reports, async () => {
+      vi.setSystemTime(Date.now() + 1_200);
+    });
+
+    await session.enqueue('onEvents', async () => undefined);
+
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      operation: 'onEvents',
+      queueWaitMs: 0,
+      taskMs: 1_200,
+    });
+  });
+
+  it('stays silent while no call exceeds the threshold', async () => {
+    const reports: SessionChainTimingReport[] = [];
+    const session = chainUnit(reports);
+
+    await session.enqueue('onEvents', async () => undefined);
+    vi.setSystemTime(Date.now() + 1_000);
+    await session.enqueue('onRoute', async () => undefined);
+
+    expect(reports).toHaveLength(0);
+  });
+
+  it('writes the stable log line with the sample and per-operation counts', () => {
+    const session = chainUnit([]);
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+
+    session.emitChainTiming({
+      operation: 'alarm',
+      queueWaitMs: 900,
+      taskMs: 4_000,
+      thresholdMs: 1_000,
+      windowMs: 10_000,
+      operations: [
+        {
+          operation: 'alarm',
+          count: 1,
+          slowWaits: 0,
+          slowHolds: 1,
+          maxQueueWaitMs: 900,
+          maxTaskMs: 4_000,
+        },
+      ],
+    });
+
+    expect(withFields).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        logTag: 'session_chain_slow',
+        operation: 'alarm',
+        queueWaitMs: 900,
+        taskMs: 4_000,
+        thresholdMs: 1_000,
+        windowMs: 10_000,
+      })
+    );
+    expect(warn).toHaveBeenCalledWith(SESSION_CHAIN_SLOW_MESSAGE);
+  });
+});

@@ -79,6 +79,7 @@ import {
   workerPreviewOptionsSchema,
 } from '@/routers/cloud-agent-next-schemas';
 import {
+  SANDBOX_STATUS_DETAIL_MESSAGES,
   SandboxStatusSnapshotSchema,
   type SandboxStatusSnapshot,
 } from '@cloud-agent-shared/sandbox-status';
@@ -917,10 +918,19 @@ export class CloudAgentNextClient {
     try {
       return await operation();
     } catch (error) {
-      captureException(error, {
-        tags: { source: 'cloud-agent-next-client', endpoint },
-        ...(extra === undefined ? {} : { extra }),
-      });
+      const expectedTerminalSleep =
+        (endpoint === 'createTerminal' ||
+          endpoint === 'resizeTerminal' ||
+          endpoint === 'closeTerminal') &&
+        error instanceof TRPCClientError &&
+        readCloudAgentErrorFields(error).code === 'PRECONDITION_FAILED' &&
+        error.message === SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped;
+      if (!expectedTerminalSleep) {
+        captureException(error, {
+          tags: { source: 'cloud-agent-next-client', endpoint },
+          ...(extra === undefined ? {} : { extra }),
+        });
+      }
       throw error;
     }
   }

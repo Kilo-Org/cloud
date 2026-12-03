@@ -1513,7 +1513,12 @@ describe('workspace DO history and mutation cursors', () => {
     }
   });
 
-  it('asks ingest only for the canonical owner and root, and imports nothing for another session', async () => {
+  it.each([
+    ['a transcript', true],
+    ['no transcript', false],
+  ])(
+    'asks ingest only for the canonical owner and root, and applies nothing when it answers %s for another session',
+    async (_kind, withTranscript) => {
     const { stub, sessionId, kiloSessionId } = await fixture();
     await runInDurableObject(stub, async (instance, state) => {
       state.storage.kv.delete('client_history_hydration');
@@ -1522,11 +1527,13 @@ describe('workspace DO history and mutation cursors', () => {
       const messages = vi.fn().mockResolvedValue({
         kiloSessionId,
         cloudAgentSessionId: 'workspace_99999999-9999-4999-8999-999999999999',
-        history: {
-          messages: [{ info: message(kiloSessionId, 'msg_foreign', 1), parts: [] }],
-          nextCursor: null,
-          omittedItemCount: 0,
-        },
+        history: withTranscript
+          ? {
+              messages: [{ info: message(kiloSessionId, 'msg_foreign', 1), parts: [] }],
+              nextCursor: null,
+              omittedItemCount: 0,
+            }
+          : null,
       });
       instance.env.SESSION_INGEST = {
         getCloudAgentRootSessionSnapshot: snapshotRead,
@@ -1552,7 +1559,8 @@ describe('workspace DO history and mutation cursors', () => {
       expect(queries.findByEntityId('message/msg_foreign')).toBeNull();
       expect(readHistoryHydration(state.storage)?.phase).not.toBe('complete');
     });
-  });
+    }
+  );
 
   it('connects the stream when history hydration fails', async () => {
     const { stub } = await fixture();

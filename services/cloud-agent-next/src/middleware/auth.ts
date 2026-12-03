@@ -545,6 +545,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
 
     c.set('userId', result.userId);
     c.set('authToken', result.token);
+    if (result.organizationId !== undefined) {
+      c.set('legacyTokenOrganizationId', result.organizationId);
+    }
     if (result.cloudAgentAuthority) c.set('cloudAgentAuthority', result.cloudAgentAuthority);
     if (result.botId) {
       c.set('botId', result.botId);

@@ -64,8 +64,13 @@ async function mintScoped(scope = 'cloud-agent-next:session-history.hydrate') {
   });
 }
 
-function request(token: string, input: object, headers: Record<string, string> = {}) {
-  const url = new URL('https://worker.test/trpc/getSessionMessagesPage');
+function request(
+  token: string,
+  input: object,
+  headers: Record<string, string> = {},
+  procedure = 'getSessionMessagesPage'
+) {
+  const url = new URL(`https://worker.test/trpc/${procedure}`);
   url.searchParams.set('input', JSON.stringify(input));
   return new Request(url, {
     method: 'GET',
@@ -87,6 +92,7 @@ async function app() {
         codeReviewBindingAction: c.get('codeReviewBindingAction'),
         userId: c.get('userId'),
         authToken: c.get('authToken'),
+        legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
         cloudAgentAuthority: c.get('cloudAgentAuthority'),
         utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
         utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
@@ -114,7 +120,7 @@ async function env(overrides: Partial<Env> = {}) {
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => name),
-      get: vi.fn(() => ({ getSessionMessagesPage: pageStub })),
+      get: vi.fn(() => ({ getSessionMessagesPage: pageStub, getSessionToolPartDetail: pageStub })),
     },
     ...overrides,
   } as unknown as Env;
@@ -227,4 +233,54 @@ describe('scoped personal history hydration over the real Worker HTTP route', ()
       expect(pageStub).not.toHaveBeenCalled();
     }
   );
+
+  it('refuses a descendant session id: the scoped read is root-only', async () => {
+    const res = await (
+      await app()
+    ).fetch(
+      request(await mintScoped(), { sessionId, kiloSessionId: 'ses_32345678901234567890123456' }),
+      await env()
+    );
+    expect(res.status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+});
+
+describe('legacy bearers bound to an organization', () => {
+  const tokenOrg = '33333333-3333-4333-8333-333333333333';
+  const detail = { sessionId, messageId: 'msg_1', partId: 'prt_1' };
+  beforeEach(() => {
+    validateKiloTokenMock.mockResolvedValue({
+      success: true,
+      userId: subject,
+      token: 'legacy',
+      organizationId: tokenOrg,
+    });
+  });
+
+  it.each([
+    ['history page', 'getSessionMessagesPage', { sessionId }],
+    ['tool detail', 'getSessionToolPartDetail', detail],
+  ])('cannot import the %s of a personal session', async (_kind, procedure, input) => {
+    const res = await (await app()).fetch(request('legacy', input, {}, procedure), await env());
+    expect(res.status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+
+  it('cannot name another organization, and reads a session of its own', async () => {
+    const otherOrg = { sessionId, organizationId: '44444444-4444-4444-8444-444444444444' };
+    const named = await (await app()).fetch(request('legacy', otherOrg), await env());
+    expect(named.status).toBe(403);
+    sessions.set(sessionId, {
+      kiloUserId: subject,
+      kiloSessionId: rootKiloSessionId,
+      organizationId: tokenOrg,
+    });
+    const own = await (await app()).fetch(request('legacy', { sessionId }), await env());
+    expect(own.status).toBe(200);
+    expect(sessionAccess).toHaveBeenLastCalledWith(
+      expect.objectContaining({ expectedOrganizationId: tokenOrg })
+    );
+    expect(pageStub).toHaveBeenCalledTimes(1);
+  });
 });

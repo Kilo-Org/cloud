@@ -1075,6 +1075,7 @@ app.use(
       codeReviewBindingAction: c.get('codeReviewBindingAction'),
       userId: c.get('userId'),
       authToken: c.get('authToken'),
+      legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
       cloudAgentAuthority: c.get('cloudAgentAuthority'),
       utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
       utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),

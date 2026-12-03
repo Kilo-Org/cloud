@@ -748,6 +748,8 @@ export type TRPCContext = {
   userId: string;
   request: Request;
   authToken: string;
+  /** The organization a verified legacy Kilo bearer is bound to; absent for a personal one. */
+  legacyTokenOrganizationId?: string;
   botId?: string;
   validatedSessionAccess?: ValidatedSessionAccess;
   /**

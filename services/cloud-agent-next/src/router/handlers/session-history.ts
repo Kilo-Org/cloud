@@ -12,6 +12,25 @@ import {
   toolPartDetailInputSchema,
   type ToolPartDetail,
 } from '../../control-plane/session/tool-detail.js';
+import type { TRPCContext } from '../../types.js';
+
+/**
+ * The tenant a history read must match. A legacy bearer bound to an organization must not name
+ * another one, and reaches only sessions of its own organization.
+ */
+function historyTenant(
+  ctx: Pick<TRPCContext, 'legacyTokenOrganizationId'>,
+  requestedOrganizationId: string | undefined,
+  scopedPersonal: boolean
+): { expectedOrganizationId?: string | null } {
+  if (scopedPersonal) return { expectedOrganizationId: null };
+  const tokenOrganizationId = ctx.legacyTokenOrganizationId;
+  if (tokenOrganizationId === undefined) return {};
+  if (requestedOrganizationId !== undefined && requestedOrganizationId !== tokenOrganizationId) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
+  return { expectedOrganizationId: tokenOrganizationId };
+}
 
 export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
   .input(
@@ -21,8 +40,9 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
     })
   )
   .query(async ({ input, ctx }) => {
-    // A scoped personal caller names no organization: the session must belong to the verified
-    // subject and carry none, checked before the session may import its stored history.
+    // Both reads may import stored history, so the session must match the caller's tenant: a
+    // scoped personal caller names none, and a legacy bearer bound to an organization only reaches
+    // that organization's sessions. A scoped personal caller reads the root session only.
     const scopedPersonal = ctx.utsSessionReaderUserId !== undefined;
     if (scopedPersonal && input.organizationId !== undefined) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
@@ -32,8 +52,15 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
       kiloUserId: ctx.userId,
       cloudAgentSessionId: input.sessionId,
       validatedSessionAccess: ctx.validatedSessionAccess,
-      ...(scopedPersonal ? { expectedOrganizationId: null } : {}),
+      ...historyTenant(ctx, input.organizationId, scopedPersonal),
     });
+    if (
+      scopedPersonal &&
+      input.kiloSessionId !== undefined &&
+      input.kiloSessionId !== access.kiloSessionId
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
     if (input.cursor !== undefined) {
       let cursor: ReturnType<typeof decodeSessionHistoryCursor>;
       try {
@@ -91,6 +118,7 @@ export const getSessionToolPartDetail = cloudAgentManagedProcedure
       kiloUserId: ctx.userId,
       cloudAgentSessionId: input.sessionId,
       validatedSessionAccess: ctx.validatedSessionAccess,
+      ...historyTenant(ctx, input.organizationId, false),
     });
     let detail: ToolPartDetail | null;
     try {

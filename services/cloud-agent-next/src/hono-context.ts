@@ -16,6 +16,8 @@ export type HonoContext = {
     utsSoleWorktreeDeleteUserId?: string;
     userId?: string;
     authToken?: string;
+    /** The organization a verified legacy Kilo bearer is bound to; absent for a personal one. */
+    legacyTokenOrganizationId?: string;
     botId?: string;
     validatedSessionAccess?: ValidatedSessionAccess;
     codeReviewBindingAction?: 'prepareSession' | 'updateSession';

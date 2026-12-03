@@ -4,6 +4,9 @@
 -- mapping's `grant` entry lists, and this function requires the grant to hold that entry's
 -- ordinary registered scope (`p_scope`), which already reads the object the ticket opens.
 --
+-- * The statement admits exactly one tuple, whatever the caller passes: the `kilo-mobile` client,
+--   the `cloud-agent-stream` audience with the `stream` purpose, and the
+--   `kilo-api:cloud-agent.sessions.read` scope. Any other answers `invalid_target` before a read.
 -- * The grant, its device session and the account must be live, the DPoP key must be the grant's
 --   and the proof's `jti` new, exactly as in `uts.issue_ticket`. A widget grant mints nothing.
 -- * `p_scope` must be one of the grant's own scopes.
@@ -49,8 +52,14 @@ BEGIN
       AND p_ticket_hash IS NOT NULL AND p_purpose IS NOT NULL AND p_audience IS NOT NULL
       AND p_scope IS NOT NULL
   );
-  IF p_purpose = 'sign_in' THEN
-    RAISE EXCEPTION 'a sign-in ticket is not minted from a grant' USING ERRCODE = '22023';
+  IF p_client_id IS DISTINCT FROM 'kilo-mobile'
+    OR p_audience IS DISTINCT FROM 'cloud-agent-stream'
+    OR p_purpose IS DISTINCT FROM 'stream'
+    OR p_scope IS DISTINCT FROM 'kilo-api:cloud-agent.sessions.read'
+  THEN
+    outcome := 'invalid_target';
+    RETURN NEXT;
+    RETURN;
   END IF;
   SELECT * INTO grant_row FROM uts.read_refresh_grant(p_token_hash);
   IF NOT FOUND

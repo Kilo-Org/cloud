@@ -1262,6 +1262,12 @@ describe('one-time tickets', () => {
     }
     expect(none.calls).toEqual([]);
 
+    // Staging runs no Cloud Agent Next: refused before the statement, and not as an ended grant.
+    const staging = { ...none.deps, config: { ...none.deps.config, environment: 'staging' as const } };
+    const absent = await handleTicketIssue(await issueRequest(stream), staging);
+    expect([absent.status, await errorOf(absent)]).toEqual([400, 'invalid_request']);
+    expect(none.calls).toEqual([]);
+
     const elapsed = fakeTickets({
       issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
     });

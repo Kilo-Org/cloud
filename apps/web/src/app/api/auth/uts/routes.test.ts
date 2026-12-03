@@ -33,6 +33,7 @@ import {
   createBrowserBinding,
   publishBrowserAuthority,
   readBrowserAuthority,
+  readBrowserContinuation,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { publishLegacyBrowserSignIn } from '@/tests/helpers/legacy-browser-publication.fixture';

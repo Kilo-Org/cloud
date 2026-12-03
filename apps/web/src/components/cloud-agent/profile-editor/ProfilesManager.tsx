@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { toast } from 'sonner';
 import { Star, Plus, Loader2, AlertCircle, Building, User } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -325,20 +325,25 @@ function NewProfilePane({
   onCancel,
   isSaving,
 }: NewProfilePaneProps) {
+  const formId = useId();
+  const permissionId = `${formId}-organization-profile-permission`;
+  const nameId = `${formId}-new-profile-name`;
+  const descriptionId = `${formId}-new-profile-desc`;
   return (
     <div className="space-y-4 p-4">
       <h3 className="text-sm font-semibold">New Profile</h3>
 
       {organizationPermissionMessage && (
-        <p id="organization-profile-permission" className="text-muted-foreground text-xs">
+        <p id={permissionId} className="text-muted-foreground text-xs">
           {organizationPermissionMessage}
         </p>
       )}
 
       <div className="grid gap-2">
-        <Label htmlFor="new-profile-name">Name</Label>
+        <Label htmlFor={nameId}>Name</Label>
         <Input
-          id="new-profile-name"
+          id={nameId}
+          type="text"
           value={name}
           onChange={e => onNameChange(e.target.value)}
           placeholder="e.g. Backend debugging"
@@ -347,9 +352,9 @@ function NewProfilePane({
         />
       </div>
       <div className="grid gap-2">
-        <Label htmlFor="new-profile-desc">Description</Label>
+        <Label htmlFor={descriptionId}>Description</Label>
         <Textarea
-          id="new-profile-desc"
+          id={descriptionId}
           value={description}
           onChange={e => onDescriptionChange(e.target.value)}
           placeholder="Optional description"
@@ -364,7 +369,7 @@ function NewProfilePane({
           size="sm"
           onClick={onSave}
           disabled={isSaving || isCreationBlocked || !name.trim()}
-          aria-describedby={isCreationBlocked ? 'organization-profile-permission' : undefined}
+          aria-describedby={isCreationBlocked ? permissionId : undefined}
         >
           {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Create'}
         </Button>

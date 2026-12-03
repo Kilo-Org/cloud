@@ -104,8 +104,9 @@ function CloudAgentSettings({
   const resolvedInitialSection =
     initialSection === 'personal-profiles' && !organizationId ? 'profiles' : initialSection;
   const [section, setSection] = useState(resolvedInitialSection);
-  const [environmentsVisited, setEnvironmentsVisited] = useState(initialSection === 'environments');
+  const [visitedSections, setVisitedSections] = useState(() => new Set([resolvedInitialSection]));
   const changeSection = (next: SettingsSection) => {
+    setVisitedSections(visited => (visited.has(next) ? visited : new Set([...visited, next])));
     setSection(next);
     onSectionChange?.(next);
   };
@@ -167,7 +168,6 @@ function CloudAgentSettings({
             value === 'preferences' ||
             (value === 'compute' && canManageCompute)
           ) {
-            if (value === 'environments') setEnvironmentsVisited(true);
             changeSection(value);
           }
         }}
@@ -303,7 +303,7 @@ function CloudAgentSettings({
           forceMount
           className="mt-0 flex min-h-0 min-w-0 flex-1 flex-col data-[state=inactive]:hidden"
         >
-          {environmentsVisited && (
+          {visitedSections.has('environments') && (
             <EnvironmentsSection
               organizationId={organizationId}
               canManage={canManage}
@@ -314,6 +314,8 @@ function CloudAgentSettings({
         </TabsContent>
         <TabsContent
           value="profiles"
+          forceMount={visitedSections.has('profiles') || undefined}
+          hidden={activeSection !== 'profiles'}
           className="mt-0 flex min-h-0 min-w-0 flex-1 flex-col data-[state=inactive]:hidden"
         >
           <ProfilesManager
@@ -329,6 +331,8 @@ function CloudAgentSettings({
         {organizationId && (
           <TabsContent
             value="personal-profiles"
+            forceMount={visitedSections.has('personal-profiles') || undefined}
+            hidden={activeSection !== 'personal-profiles'}
             className="mt-0 flex min-h-0 min-w-0 flex-1 flex-col data-[state=inactive]:hidden"
           >
             <ProfilesManager

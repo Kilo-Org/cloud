@@ -15,6 +15,7 @@ AS $$
         'git-token-service:github-user-authorizations.read',
         'pages-dev:tools.use',
         'kilo-api:mcp.read',
+        'kilo-api:mcp.call',
         'cloud-agent-next:review-session.start',
         'cloud-agent-next:review-session.resume',
         'cloud-agent-next:security-analysis.control',

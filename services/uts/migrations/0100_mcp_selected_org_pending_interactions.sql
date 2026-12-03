@@ -145,7 +145,7 @@ BEGIN
     AND consent.status = 'active' AND consent.account_id = p_subject
     AND consent.client_id = p_client_id AND consent.org_id = p_org
     AND consent.scopes = ARRAY[consent_scope]
-  FOR SHARE OF family, consent, client;
+  FOR SHARE OF family, client;
   IF NOT FOUND THEN
     RETURN false;
   END IF;

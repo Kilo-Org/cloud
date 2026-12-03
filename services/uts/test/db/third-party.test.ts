@@ -815,6 +815,114 @@ describe('selected organization MCP delegation', () => {
       throw new Error('fresh SSO must allow explicit consent');
     expect(freshConsent.consentId).not.toBe(exactConsent.consentId);
     await expect(thirdParty.findConsent(freshLookup)).resolves.toBe(freshConsent.consentId);
+
+    const freshCode = sha256(token());
+    const freshGrantId = randomUUID();
+    const freshRefresh = sha256(token());
+    await expect(
+      grants.issueCode({
+        ...issue,
+        codeHash: freshCode,
+        client: { ...issue.client, consentId: freshConsent.consentId },
+        browserSessionId: freshBrowserId,
+        authTime: freshAuthTime,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    await expect(
+      grants.exchangeCode({
+        environment,
+        codeHash: freshCode,
+        clientId,
+        redirectUri,
+        codeChallenge,
+        binding: { kind: 'third_party' },
+        grantId: freshGrantId,
+        refreshTokenHash: freshRefresh,
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued', orgId });
+
+    // Withdrawal locks the consent before the families. A refresh that already holds the family
+    // must not wait on the consent, or the two deadlock.
+    const refresher = await db.connect('uts_app_b');
+    const withdrawer = await db.connectAsOwner();
+    const pidOf = async (connection: pg.Client) =>
+      z.number().parse((await connection.query('SELECT pg_backend_pid() AS pid')).rows[0]?.pid);
+    const blockedBy = async (waiter: number, holder: number) => {
+      for (let attempt = 0; attempt < 2000; attempt += 1) {
+        const waiting = await owner.query(
+          'SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND $2 = ANY(pg_blocking_pids(pid))',
+          [waiter, holder]
+        );
+        if (waiting.rowCount === 1) return true;
+      }
+      return false;
+    };
+    const rotated = token();
+    let refreshing: Promise<unknown> = Promise.resolve();
+    try {
+      const [refresherPid, withdrawerPid] = [await pidOf(refresher), await pidOf(withdrawer)];
+      await withdrawer.query('BEGIN');
+      await withdrawer.query('SELECT 1 FROM uts.third_party_consents WHERE id = $1 FOR UPDATE', [
+        freshConsent.consentId,
+      ]);
+      await refresher.query('BEGIN');
+      let refreshed: unknown;
+      let refreshSettled = false;
+      refreshing = identityStoreGrants(new IdentityStore(refresher))
+        .refreshThirdParty({
+          environment,
+          tokenHash: freshRefresh,
+          clientId,
+          newTokenHash: sha256(rotated),
+          selectedMcpEnabled: true,
+          scopes: null,
+          resources: null,
+        })
+        .then(result => {
+          refreshed = result;
+        })
+        .finally(() => {
+          refreshSettled = true;
+        });
+      let refreshWaited = false;
+      for (let attempt = 0; attempt < 2000 && !refreshSettled && !refreshWaited; attempt += 1) {
+        refreshWaited = await blockedBy(refresherPid, withdrawerPid);
+      }
+      expect(refreshWaited).toBe(false);
+      await refreshing;
+      expect(refreshed).toMatchObject({ outcome: 'issued', familyId: freshGrantId });
+
+      const withdrawing = withdrawer.query(
+        'SELECT * FROM uts.withdraw_third_party_consent($1, $2, $3)',
+        [environment, freshBrowserToken, freshConsent.consentId]
+      );
+      expect(await blockedBy(withdrawerPid, refresherPid)).toBe(true);
+      await refresher.query('COMMIT');
+      expect((await withdrawing).rows).toEqual([{ outcome: 'withdrawn', ended_families: 1 }]);
+      await withdrawer.query('COMMIT');
+    } finally {
+      await withdrawer.query('ROLLBACK');
+      await refreshing.catch(() => undefined);
+      await refresher.query('ROLLBACK');
+      await Promise.all([refresher.end(), withdrawer.end()]);
+    }
+
+    await expect(
+      owner.query('SELECT status FROM uts.third_party_grant_families WHERE id = $1', [freshGrantId])
+    ).resolves.toMatchObject({ rows: [{ status: 'revoked' }] });
+    await expect(
+      grants.refreshThirdParty({
+        environment,
+        tokenHash: sha256(rotated),
+        clientId,
+        newTokenHash: sha256(token()),
+        selectedMcpEnabled: true,
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'invalid_grant' });
   });
 });
 

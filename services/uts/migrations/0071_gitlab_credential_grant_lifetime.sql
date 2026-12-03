@@ -26,6 +26,7 @@ AS $$
         'pages-dev:tools.use',
         'kilo-api:mcp.read',
         'kilo-api:mcp.call',
+        'kilo-api:mcp.cloud-agent.pending-interactions.read',
         'cloud-agent-next:review-session.start',
         'cloud-agent-next:review-session.resume',
         'cloud-agent-next:security-analysis.control',

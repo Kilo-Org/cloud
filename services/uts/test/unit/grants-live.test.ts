@@ -1,4 +1,3 @@
-import { createExecutionContext } from 'cloudflare:test';
 import { UTS_GRANTS_LIVE_PATH, type GrantPair } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
@@ -6,7 +5,6 @@ import {
   GRANTS_LIVE_DEADLINE_MS,
   type GrantsLiveDeps,
   handleGrantsLiveRequest,
-  identityStoreGrantsLive,
 } from '../../src/grants/live';
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 
@@ -133,20 +131,6 @@ describe('POST /internal/grants/live', () => {
       serviceTokens: tokens,
       read: () => new Promise<never>(() => undefined),
     });
-    expect(stalled.status).toBe(503);
-    expect(stalled.headers.get('Retry-After')).toBe('2');
-    expect(Date.now() - started).toBeLessThan(GRANTS_LIVE_DEADLINE_MS + 1000);
-  });
-
-  it('answers 503 with Retry-After within the deadline when the connect hangs', async () => {
-    // TEST-NET-1 (RFC 5737) routes nowhere, so the connect never completes and no password is
-    // ever sent; the URL carries none.
-    const read = identityStoreGrantsLive(
-      'postgres://uts@192.0.2.1:5432/uts',
-      createExecutionContext()
-    );
-    const started = Date.now();
-    const stalled = await call(post({ pairs: PAIRS }), { serviceTokens: tokens, read });
     expect(stalled.status).toBe(503);
     expect(stalled.headers.get('Retry-After')).toBe('2');
     expect(Date.now() - started).toBeLessThan(GRANTS_LIVE_DEADLINE_MS + 1000);

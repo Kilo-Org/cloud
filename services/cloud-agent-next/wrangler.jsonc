@@ -182,7 +182,7 @@
       "props": { "caller": "cloud-agent-next" },
     },
     {
-      "binding": "PREVIEW_TICKET_REDEEMER",
+      "binding": "UTS_TICKET_REDEEMER",
       "service": "uts",
       "entrypoint": "TicketRedeemer",
       "props": { "caller": "cloud-agent-next" },

@@ -531,7 +531,7 @@ export type Env = {
   STS?: BundleBinding & MintBinding;
   RUNTIME_HANDLE_ISSUER?: string;
   PREVIEW_SESSION_ISSUER?: string;
-  PREVIEW_TICKET_REDEEMER?: PreviewTicketRedeemer;
+  UTS_TICKET_REDEEMER?: PreviewTicketRedeemer;
   /**
    * Sentry DSN, a client-side public key. Its consumers are synchronous (the Sentry SDK's
    * options callbacks and the egress envelope hostname check), so it stays on `secrets-store` and

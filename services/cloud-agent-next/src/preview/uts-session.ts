@@ -35,11 +35,11 @@ export async function redeemUtsPreviewEntry(
 ): Promise<Answer<PreviewEntryClaims>> {
   const targetId = previewTargetId(match);
   if (targetId === null) return { status: 'denied' };
-  if (!env.PREVIEW_TICKET_REDEEMER) return { status: 'unavailable' };
+  if (!env.UTS_TICKET_REDEEMER) return { status: 'unavailable' };
   const resource = previewTicketResource({ targetId, port: match.port });
   let reply: unknown;
   try {
-    reply = await env.PREVIEW_TICKET_REDEEMER.redeem(ticket, UTS_PREVIEW_TICKET_AUDIENCE, 'preview', resource);
+    reply = await env.UTS_TICKET_REDEEMER.redeem(ticket, UTS_PREVIEW_TICKET_AUDIENCE, 'preview', resource);
   } catch {
     return { status: 'unavailable' };
   }
@@ -56,7 +56,7 @@ export async function redeemUtsPreviewEntry(
   return {
     status: 'ok',
     value: {
-      ...('worktreeId' in match ? { worktreeId: match.worktreeId } : { cloudAgentSessionId: match.cloudAgentSessionId }),
+      ...(match.worktreeId !== undefined ? { worktreeId: match.worktreeId } : { cloudAgentSessionId: match.cloudAgentSessionId }),
       port: match.port,
       userId: redeemed.sub,
       ...(redeemed.org === undefined ? {} : { organizationId: redeemed.org }),
@@ -103,7 +103,7 @@ export async function verifyUtsPreviewSession(
   return {
     status: 'ok',
     value: {
-      ...('worktreeId' in match ? { worktreeId: match.worktreeId } : { cloudAgentSessionId: match.cloudAgentSessionId }),
+      ...(match.worktreeId !== undefined ? { worktreeId: match.worktreeId } : { cloudAgentSessionId: match.cloudAgentSessionId }),
       userId,
       ...(organizationId === undefined ? {} : { organizationId }),
       port,

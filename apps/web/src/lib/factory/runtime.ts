@@ -15,21 +15,39 @@ function factoryEnabled() {
   );
 }
 
-let database: Promise<FactoryDatabase> | undefined;
+type FactoryDatabasePool = ReturnType<typeof openFactoryDatabase> & {
+  connectionString: string;
+  activeOperations: number;
+};
 
-export function getFactoryDatabase(): Promise<FactoryDatabase> {
+let database: FactoryDatabasePool | undefined;
+
+function closeRetiredPool(retired: FactoryDatabasePool) {
+  if (retired === database || retired.activeOperations > 0) return;
+  void retired.pool
+    .end()
+    .catch(() => console.warn('Could not close retired Factory database pool'));
+}
+
+async function withFactoryDatabase<T>(operation: (db: FactoryDatabase) => Promise<T>): Promise<T> {
   if (!factoryEnabled()) throw new Error('Factory is disabled');
-  database ??= readServerSecret('FACTORY_DATABASE_URL')
-    .then(connectionString => {
-      const { db, pool } = openFactoryDatabase(connectionString);
-      if (process.env.VERCEL === '1') attachDatabasePool(pool);
-      return db;
-    })
-    .catch((error: unknown) => {
-      database = undefined;
-      throw error;
-    });
-  return database;
+  const connectionString = await readServerSecret('FACTORY_DATABASE_URL');
+  if (database?.connectionString !== connectionString) {
+    const previous = database;
+    const { db, pool } = openFactoryDatabase(connectionString);
+    if (process.env.VERCEL === '1') attachDatabasePool(pool);
+    database = { db, pool, connectionString, activeOperations: 0 };
+    if (previous) closeRetiredPool(previous);
+  }
+
+  const current = database;
+  current.activeOperations++;
+  try {
+    return await operation(current.db);
+  } finally {
+    current.activeOperations--;
+    closeRetiredPool(current);
+  }
 }
 
 export async function getFactoryAccess(
@@ -37,8 +55,7 @@ export async function getFactoryAccess(
 ): Promise<'allowed' | 'denied' | 'unavailable'> {
   if (!factoryEnabled()) return 'denied';
   try {
-    const db = await getFactoryDatabase();
-    if (!(await hasFactoryGrant(db, userId))) return 'denied';
+    if (!(await withFactoryDatabase(db => hasFactoryGrant(db, userId)))) return 'denied';
     await factoryBlobStore();
     return 'allowed';
   } catch {
@@ -47,7 +64,8 @@ export async function getFactoryAccess(
   }
 }
 
-export async function downloadFactoryInstruction(versionId: string) {
-  const db = await getFactoryDatabase();
-  return readFactoryInstructions(db, await factoryBlobStore(), versionId);
+export function downloadFactoryInstruction(versionId: string) {
+  return withFactoryDatabase(async db =>
+    readFactoryInstructions(db, await factoryBlobStore(), versionId)
+  );
 }

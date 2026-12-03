@@ -892,54 +892,85 @@ describe('UTS kilo-api forwarded-grant admission', () => {
   });
 });
 
-it('closes an admitted hosted event stream when its session is revoked', async () => {
-  vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
-  const fixture = await utsFixture;
-  const sid = 'hosted-stream-fixture';
-  const token = await fixture.mint({
-    aud: 'cloud-agent-next',
-    scope: 'cloud-agent-next:sessions.read',
-    sid,
-  });
-  const cancelled = vi.fn();
-  const upstream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode('data: connected\n\n'));
-    },
-    cancel: cancelled,
-  });
-  const app = new Hono<HonoContext>();
-  app.get('/kilo/event', async c => {
-    const hosted = await hostedCliAuth(c, new URL(c.req.url));
-    if (hosted instanceof Response) return hosted;
-    if (!hosted?.bindStream) return c.notFound();
-    return hosted.bindStream(
-      new Response(upstream, { headers: { 'Content-Type': 'text/event-stream' } })
+describe('hosted event stream', () => {
+  async function openStream(sid: string, frames: string[]) {
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    const fixture = await utsFixture;
+    const token = await fixture.mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sid,
+    });
+    const cancelled = vi.fn();
+    const upstream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const frame of frames) controller.enqueue(new TextEncoder().encode(frame));
+      },
+      cancel: cancelled,
+    });
+    const app = new Hono<HonoContext>();
+    app.get('/kilo/event', async c => {
+      const hosted = await hostedCliAuth(c, new URL(c.req.url));
+      if (hosted instanceof Response) return hosted;
+      if (!hosted?.bindStream) return c.notFound();
+      return hosted.bindStream(
+        new Response(upstream, { headers: { 'Content-Type': 'text/event-stream' } })
+      );
+    });
+    const response = await app.request(
+      '/kilo/event',
+      { headers: { Authorization: `Bearer ${token}` } },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        USER_BEARER_ACCEPT: 'uts-only',
+        ENVIRONMENT: 'development',
+        UTS_FEED: fixture.feed,
+      } as Env
     );
-  });
-  const response = await app.request(
-    '/kilo/event',
-    { headers: { Authorization: `Bearer ${token}` } },
-    {
-      NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
-      HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'uts-only',
-      ENVIRONMENT: 'development',
-      UTS_FEED: fixture.feed,
-    } as Env
-  );
-  expect(response.status).toBe(200);
-  if (!response.body) throw new Error('Expected a stream');
-  const reader = response.body.getReader();
-  try {
-    expect(await reader.read()).toMatchObject({ done: false });
-    await fixture.revokeSession(sid);
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(Date.now() + 31_000);
-    expect(await reader.read()).toMatchObject({ done: true });
-    expect(cancelled).toHaveBeenCalledOnce();
-  } finally {
-    vi.useRealTimers();
-    await reader.cancel();
+    expect(response.status).toBe(200);
+    if (!response.body) throw new Error('Expected a stream');
+    return { fixture, cancelled, reader: response.body.getReader() };
   }
+
+  it('closes when its session is revoked', async () => {
+    const sid = crypto.randomUUID();
+    const { fixture, cancelled, reader } = await openStream(sid, ['data: connected\n\n']);
+    try {
+      expect(await reader.read()).toMatchObject({ done: false });
+      await fixture.revokeSession(sid);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 31_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(cancelled).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await reader.cancel();
+    }
+  });
+
+  it('delivers no frame once the revocation feed is unreachable for over 60 seconds', async () => {
+    const { fixture, cancelled, reader } = await openStream(crypto.randomUUID(), [
+      'data: connected\n\n',
+      'data: refreshed\n\n',
+      'data: stale\n\n',
+    ]);
+    const decoder = new TextDecoder();
+    const start = Date.now();
+    try {
+      expect(decoder.decode((await reader.read()).value)).toBe('data: connected\n\n');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // Well inside the token lifetime: a reachable feed refreshes and the stream continues.
+      vi.setSystemTime(start + 120_000);
+      expect(decoder.decode((await reader.read()).value)).toBe('data: refreshed\n\n');
+      fixture.setAvailable(false);
+      vi.setSystemTime(start + 181_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(cancelled).toHaveBeenCalledOnce();
+    } finally {
+      fixture.setAvailable(true);
+      vi.useRealTimers();
+      await reader.cancel();
+    }
+  });
 });

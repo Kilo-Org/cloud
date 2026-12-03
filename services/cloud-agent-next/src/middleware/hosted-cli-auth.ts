@@ -1,5 +1,5 @@
 import type { Context } from 'hono';
-import { decodeJwt } from 'jose';
+import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { extractBearerToken } from '@kilocode/worker-utils';
@@ -96,14 +96,9 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   if (!route) return refusal(403, 'Credential does not permit this hosted operation');
   const ctx = requestContext(c);
   try {
-    const verify = () =>
-      gate.decide(
-        token,
-        { mode, environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED },
-        route,
-        promise => ctx?.waitUntil(promise)
-      );
-    const decision = await verify();
+    const feedEnv = { mode, environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED };
+    const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
+    const decision = await gate.decide(token, feedEnv, route, waitUntil);
     if (decision.kind === 'refused') return decision.response;
     if (decision.kind !== 'uts' || decision.caller.clientId !== CLI_CLIENT) {
       return refusal(403, 'Credential does not permit this hosted operation');
@@ -146,17 +141,26 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       },
     });
     const stream = url.pathname === '/kilo/event' || url.pathname === '/kilo/cloud-agent/event';
+    if (!stream) return { userId, token: control.token, bindStream: undefined };
+    // The stream outlives this admission: recheck the verified token against the revocation feed,
+    // which must stay fresh within 60 s, without verifying the bearer again.
+    const { kid } = decodeProtectedHeader(token);
+    if (typeof kid !== 'string') return refusal(401, 'Invalid or expired token');
+    const record = {
+      sub: userId,
+      sid: decision.caller.sessionId,
+      issuedAt: decision.claims.iat,
+      kid,
+    };
     return {
       userId,
       token: control.token,
-      bindStream: stream
-        ? (response: Response) =>
-            bindStream(
-              response,
-              decision.claims.exp * 1000,
-              async () => (await verify()).kind === 'uts'
-            )
-        : undefined,
+      bindStream: (response: Response) =>
+        bindStream(
+          response,
+          decision.claims.exp * 1000,
+          async () => (await gate.checkAdmitted(record, feedEnv, waitUntil)).ok
+        ),
     };
   } catch {
     return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');

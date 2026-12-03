@@ -13,7 +13,9 @@ import {
   PAT_PREFIX,
   createVerifier,
   failureResponse,
+  type RecordCheckResult,
   type UtsScopeRegistry,
+  type UtsTokenRecord,
   type Verifier,
   type VerifySuccess,
   type WaitUntil,
@@ -169,6 +171,16 @@ export type UtsUserGate<Route extends string> = {
     waitUntil: WaitUntil,
     requestOrg?: string
   ): Promise<UserBearerDecision>;
+  /**
+   * Rechecks a token this gate admitted against the held revocation feed, with the 60 s head-age
+   * limit of a long-lived credential and no signature work. `record` comes from that admission
+   * only; a deployment without UTS configuration answers 503.
+   */
+  checkAdmitted(
+    record: UtsTokenRecord,
+    env: UserBearerEnv,
+    waitUntil: WaitUntil
+  ): Promise<RecordCheckResult>;
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;
 };
@@ -393,6 +405,13 @@ export function createUtsUserGate<Route extends string>(
         };
       }
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
+    },
+
+    async checkAdmitted(record, env, waitUntil) {
+      const configured = utsConfig(env);
+      if ('error' in configured)
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
+      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
     },
 
     metadata(env) {

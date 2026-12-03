@@ -132,38 +132,48 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
     }
   );
 
-  it('defaults to the legacy credential and publishes no STS discovery when both selectors are absent', async () => {
+  it('requires STS on the Web route and publishes its discovery when both selectors are absent', async () => {
     const defaults = stsEnv({
       INTERNAL_CREDENTIAL_ACCEPT: undefined,
       LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: undefined,
     });
-    expect(await metadata(defaults)).toMatchObject({ status: 404 });
+    expect(await metadata(defaults)).toMatchObject({
+      status: 200,
+      body: { resource: `${ORIGIN}/internal`, scopes_supported: [INTERNAL_CALL_SCOPE] },
+    });
 
+    // The production Web profile admits the Web workload's own STS token and dispatches.
+    expect(
+      await send(defaults, {
+        body: LOW_BALANCE_BODY,
+        credentials: { authorization: `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}` },
+      })
+    ).toMatchObject({ status: 200 });
+    expect(dispatchCore).toHaveBeenCalledOnce();
+
+    // The Gateway's own scope is not the Web route's contract: it is a wrong scope, not a 401.
+    expect(
+      await send(defaults, {
+        body: LOW_BALANCE_BODY,
+        credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
+      })
+    ).toEqual({
+      status: 403,
+      body: { error: 'insufficient_scope', scope: INTERNAL_CALL_SCOPE },
+    });
+
+    // The shared secret is refused in the production Web profile.
     vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
-    for (const [workload, scope] of [
-      ['ai-gateway', LOW_BALANCE_SCOPE],
-      ['web', INTERNAL_CALL_SCOPE],
-    ] as const) {
-      expect(
-        await send(defaults, {
-          body: LOW_BALANCE_BODY,
-          credentials: { authorization: `Bearer ${await bearer(workload, scope)}` },
-        })
-      ).toMatchObject({ status: 401 });
-    }
-    expect(dispatchCore).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
-
     expect(
       await send(defaults, {
         body: LOW_BALANCE_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
-    ).toMatchObject({ status: 200 });
+    ).toMatchObject({ status: 401 });
     expect(dispatchCore).toHaveBeenCalledOnce();
   });
 
-  it("keeps the web app's every-kind STS dispatch and the legacy secret", async () => {
+  it("keeps the web app's every-kind STS dispatch and refuses its legacy secret", async () => {
     const web = stsEnv();
     const webBearer = { authorization: `Bearer ${await bearer('web', INTERNAL_CALL_SCOPE)}` };
 
@@ -180,14 +190,14 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
         body: LOW_BALANCE_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
-    ).toMatchObject({ status: 200 });
+    ).toMatchObject({ status: 401 });
     expect(
       await send(web, {
         body: OTHER_KIND_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
-    ).toMatchObject({ status: 200 });
-    expect(dispatchCore).toHaveBeenCalledTimes(4);
+    ).toMatchObject({ status: 401 });
+    expect(dispatchCore).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -278,9 +288,12 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
     expect(dispatchCore.mock.calls[0]?.[0]).toMatchObject({ kind: 'low_balance' });
   });
 
-  it.each(['legacy-only', 'disabled'])(
-    'keeps Gateway admission and discovery with Web %s',
-    async mode => {
+  it.each([
+    ['legacy-only', 200, 2, [INTERNAL_CALL_SCOPE, LOW_BALANCE_SCOPE]],
+    ['disabled', 401, 1, [LOW_BALANCE_SCOPE]],
+  ] as const)(
+    'applies the production Web profile with Web switch %s',
+    async (mode, webStatus, calls, scopes) => {
       const vars = stsEnv({ ...LOW_BALANCE_DUAL, INTERNAL_CREDENTIAL_ACCEPT: mode });
       const readLegacy = vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
       const gatewayBearer = `bEaReR  ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}`;
@@ -293,18 +306,18 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
 
       expect(
         await send(vars, { body: LOW_BALANCE_BODY, credentials: { authorization: webBearer } })
-      ).toMatchObject({ status: 401 });
+      ).toMatchObject({ status: webStatus });
       expect(
         await send(vars, {
           body: LOW_BALANCE_BODY,
           credentials: { 'X-Internal-Secret': LEGACY_SECRET },
         })
-      ).toMatchObject({ status: mode === 'legacy-only' ? 200 : 401 });
-      expect(dispatchCore).toHaveBeenCalledTimes(mode === 'legacy-only' ? 2 : 1);
+      ).toMatchObject({ status: 401 });
+      expect(dispatchCore).toHaveBeenCalledTimes(calls);
 
       expect(await metadata(vars)).toMatchObject({
         status: 200,
-        body: { resource: `${ORIGIN}/internal`, scopes_supported: [LOW_BALANCE_SCOPE] },
+        body: { resource: `${ORIGIN}/internal`, scopes_supported: scopes },
       });
     }
   );
@@ -446,7 +459,7 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
     expect(dispatchCore).not.toHaveBeenCalled();
   });
 
-  it('keeps the legacy shared secret for both callers', async () => {
+  it('refuses the legacy shared secret to the web caller in production', async () => {
     vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
     const web = dual();
 
@@ -455,14 +468,27 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
         body: LOW_BALANCE_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
-    ).toMatchObject({ status: 200 });
+    ).toMatchObject({ status: 401 });
     expect(
       await send(web, {
         body: OTHER_KIND_BODY,
         credentials: { 'X-Internal-Secret': LEGACY_SECRET },
       })
+    ).toMatchObject({ status: 401 });
+    expect(dispatchCore).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy shared secret on the staging profile', async () => {
+    vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    const web = { ...dual(), STS_ENVIRONMENT: 'staging' };
+
+    expect(
+      await send(web, {
+        body: LOW_BALANCE_BODY,
+        credentials: { 'X-Internal-Secret': LEGACY_SECRET },
+      })
     ).toMatchObject({ status: 200 });
-    expect(dispatchCore).toHaveBeenCalledTimes(2);
+    expect(dispatchCore).toHaveBeenCalledTimes(1);
   });
 
   it('advertises both dispatch scopes in the resource metadata', async () => {

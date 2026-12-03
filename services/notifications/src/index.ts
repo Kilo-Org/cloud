@@ -260,6 +260,19 @@ function gatewayReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv 
   };
 }
 
+/**
+ * The Web routes require STS in production without a selector; staging keeps the shared-secret
+ * profile behind its own switch. The Gateway low-balance overlay keeps its independent switch.
+ */
+function webReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv {
+  const mode = env.INTERNAL_CREDENTIAL_ACCEPT;
+  const admitsLegacy =
+    mode === undefined || mode === '' || mode === 'legacy-only' || mode === 'legacy-and-sts';
+  return env.STS_ENVIRONMENT === 'production' && admitsLegacy
+    ? { ...env, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
+    : env;
+}
+
 async function internalAdmission(
   c: {
     req: { raw: Request; header(name: string): string | undefined };
@@ -293,9 +306,10 @@ async function internalAdmission(
 app.get(internalReceiver.metadataPath, c => {
   const gatewayEnv = gatewayReceiverEnv(c.env);
   if (gatewayEnv === null) {
-    return internalReceiver.protectedResourceMetadata(c.env) ?? c.notFound();
+    return internalReceiver.protectedResourceMetadata(webReceiverEnv(c.env)) ?? c.notFound();
   }
-  const webSts = internalCredentialAcceptance(c.env.INTERNAL_CREDENTIAL_ACCEPT)?.sts === true;
+  const webSts =
+    internalCredentialAcceptance(webReceiverEnv(c.env).INTERNAL_CREDENTIAL_ACCEPT)?.sts === true;
   const discovery = webSts ? combinedDiscovery : gatewayDiscovery;
   return discovery.protectedResourceMetadata(gatewayEnv) ?? c.notFound();
 });
@@ -313,7 +327,12 @@ app.post('/internal/v1/dispatch', async c => {
     ? await internalAdmission(c, LOW_BALANCE_DISPATCH_ROUTE, gatewayEnv, inspection, workload => {
         gatewayWorkload = workload;
       })
-    : await internalAdmission(c, WEB_ROUTES.dispatch, c.env, inspection ?? undefined);
+    : await internalAdmission(
+        c,
+        WEB_ROUTES.dispatch,
+        webReceiverEnv(c.env),
+        inspection ?? undefined
+      );
   if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
@@ -386,7 +405,7 @@ app.post('/internal/v1/dispatch', async c => {
 // internal-secret auth as the dispatch route; the DO owns the rate limit, so a
 // refresh inside the delivery window is deferred rather than dropped.
 app.post('/internal/v1/glanceable-refresh', async c => {
-  const refusal = await internalAdmission(c, WEB_ROUTES.glanceableRefresh);
+  const refusal = await internalAdmission(c, WEB_ROUTES.glanceableRefresh, webReceiverEnv(c.env));
   if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);

@@ -4,7 +4,6 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it } from 'vitest';
 import migrations from '../../drizzle/migrations';
 import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { requests } from '../../src/db/sqlite-schema';
 
 const legacyTriggerConfig = sqliteTable('trigger_config', {
   trigger_id: text('trigger_id'),
@@ -18,8 +17,17 @@ const legacyTriggerConfig = sqliteTable('trigger_config', {
   model: text('model'),
 });
 
+const legacyRequests = sqliteTable('requests', {
+  id: text('id'),
+  timestamp: text('timestamp'),
+  method: text('method'),
+  path: text('path'),
+  headers: text('headers'),
+  body: text('body'),
+});
+
 describe('trigger config migrations', () => {
-  it('preserves saved configuration and requests and defaults validation and environment selection off', async () => {
+  it('preserves saved configuration and requests and defaults new settings off', async () => {
     const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/migration/preservation'));
     await runInDurableObject(stub, async (instance, state) => {
       await state.storage.deleteAll();
@@ -44,7 +52,7 @@ describe('trigger config migrations', () => {
           model: 'model',
         })
         .run();
-      db.insert(requests)
+      db.insert(legacyRequests)
         .values({
           id: 'saved-request',
           timestamp: '2026-10-22T12:00:00Z',
@@ -61,6 +69,7 @@ describe('trigger config migrations', () => {
         bodySchema: null,
         environmentId: null,
         githubRepo: 'owner/repo',
+        skipIfRunning: false,
       });
       expect(await instance.getRequest('saved-request')).toMatchObject({
         body: ' preserved body ',

@@ -27,6 +27,10 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import type { SessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 import type { ControlPlaneProgress } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  readSessionDeleteAttemptKey,
+  SESSION_DELETE_ATTEMPT_ID_HEADER,
+} from '@kilocode/worker-utils/session-delete-attempt';
 import type { User } from '@kilocode/db/schema';
 import {
   kiloSdkMessageHistorySchema,
@@ -175,14 +179,17 @@ async function fetchSessionIngest(
     return await fetchWithinBudget(requestUrl, init, budgetMs === undefined ? {} : { budgetMs });
   } catch (error) {
     if (error instanceof ServiceFetchTimeoutError) {
+      const durationMs = Date.now() - startedAt;
+      const deleteAttemptKey = await readSessionDeleteAttemptKey(new Headers(init.headers));
       console.log(
         JSON.stringify({
           type: 'session_ingest_timeout',
           route: redactedRouteForLog(requestUrl),
           stage: error.stage,
           budget: 'control_plane_upstream',
-          durationMs: Date.now() - startedAt,
+          durationMs,
           outcome: 'timeout',
+          ...(deleteAttemptKey === undefined ? {} : { deleteAttemptKey }),
         })
       );
     }
@@ -904,7 +911,10 @@ export async function deleteSession(
 
   const response = await fetchSessionIngest(url, {
     method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      [SESSION_DELETE_ATTEMPT_ID_HEADER]: crypto.randomUUID(),
+    },
     ...transport,
     ...(options === undefined ? {} : { redirect: 'error' as const }),
   });

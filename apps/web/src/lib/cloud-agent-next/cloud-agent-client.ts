@@ -880,7 +880,12 @@ export class CloudAgentNextClient {
               options.delegatedAuthority === true
             )),
           }),
-          fetch: (input, init) => cloudAgentTrpcFetch(CLOUD_AGENT_NEXT_API_URL, input, init),
+          fetch: (input, init) =>
+            cloudAgentTrpcFetch(
+              CLOUD_AGENT_NEXT_API_URL,
+              input,
+              admission === undefined ? init : { ...init, redirect: 'error' }
+            ),
         }),
       ],
     }) as unknown as CloudAgentNextTRPCClient;

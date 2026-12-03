@@ -181,6 +181,7 @@ export type Env = {
   UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
+  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   UTS_WORK_SOURCES?: string;
   UTS_SECURITY_WORK_GRANTS?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;

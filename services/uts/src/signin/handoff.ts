@@ -1,8 +1,12 @@
 import type { ConsentStep } from '../third-party/consent';
-import { UTS_BROWSER_REAUTH_MAX_AGE_SECONDS } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+} from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
-import { sha256 } from '../token/credentials';
+import { readBoundedText } from '../request-body';
+import { base64url, sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
 import { returnPathOf, signInChoices } from './flows';
 import { confirmAppPage, messagePage, signInPage, unavailablePage } from './pages';
@@ -13,12 +17,17 @@ import type { BrowserSession } from './store';
 /** The browser session the request's cookie names, or null. */
 export async function requestSession(
   request: Request,
-  deps: SignInDeps
+  deps: SignInDeps,
+  selectedOrganizationId?: string
 ): Promise<BrowserSession | null> {
   const value = sessionCookieValue(request);
   if (value === null) return null;
   const tokenHash = await sha256(value);
-  return await deps.signIn(store => store.readSession(tokenHash));
+  return await deps.signIn(store =>
+    selectedOrganizationId === undefined
+      ? store.readSession(tokenHash)
+      : store.readSession(tokenHash, selectedOrganizationId)
+  );
 }
 
 /**
@@ -41,8 +50,13 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
   return async (request, pending) => {
     if (pending.client.kind === 'third_party' && consent === null) return { status: 'denied' };
     let session: BrowserSession | null;
+    const selectedOrganization = pending.scopes.includes(
+      KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+    )
+      ? pending.orgHint
+      : null;
     try {
-      session = await requestSession(request, deps);
+      session = await requestSession(request, deps, selectedOrganization ?? undefined);
     } catch (error) {
       return {
         status: 'interaction',
@@ -87,11 +101,28 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     } as const;
     // The web BFF's exact HTTPS callback identifies it; it never shows the confirm page.
     if (pending.client.kind === 'confidential_web') return { status: 'approved', approval };
+    const selected =
+      selectedOrganization === null
+        ? undefined
+        : {
+            organizationId: selectedOrganization,
+            binding: base64url(await sha256(JSON.stringify([session.sessionId, request.url]))),
+          };
     if (!isSameOriginPost(request)) {
       return {
         status: 'interaction',
-        response: confirmAppPage(pending.client.name, pending.redirectUri, pending.scopes),
+        response: confirmAppPage(
+          pending.client.name,
+          pending.redirectUri,
+          pending.scopes,
+          selected
+        ),
       };
+    }
+    if (selected !== undefined) {
+      const body = await readBoundedText(request.body, 128);
+      const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
+      if (values.length !== 1 || values[0] !== selected.binding) return { status: 'denied' };
     }
     return { status: 'approved', approval };
   };

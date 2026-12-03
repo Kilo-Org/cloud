@@ -6,7 +6,7 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 
 it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 with the hedge consumer and 525 with the tagged consumer', () => {
   const production = unstable_readConfig({ config });
-  // The only service binding is the STS canary's, which makes no writer call.
+  // The queue writer reuses the canary's STS binding; it still makes one writer call per delivery.
   expect(production.services).toEqual([
     {
       binding: 'STS',

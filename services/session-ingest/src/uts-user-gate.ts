@@ -1,6 +1,7 @@
 import { createUtsUserGate, type UtsUserGateConfig } from '@kilocode/worker-uts-auth';
 import {
   developmentScopeEntry,
+  SESSION_INGEST_DELETE_SCOPE,
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
@@ -25,6 +26,7 @@ export type SessionIngestUserRoute =
   | 'read'
   | 'write'
   | 'share'
+  | 'delete'
   | 'connect'
   | 'instances'
   | 'ingest'
@@ -41,6 +43,7 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
     // ingest already titles. The handler restricts a UTS bearer to personal rows.
     title: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
+    delete: { scope: SESSION_INGEST_DELETE_SCOPE, requiresSession: true, org: 'forbidden' },
     connect: {
       scope: SESSION_INGEST_LIVE_CONNECT_SCOPE,
       requiresSession: true,

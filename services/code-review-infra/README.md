@@ -67,11 +67,10 @@ The review Durable Object writes `running` and failure status to the web app's
   (`props.caller` `kilo-code-review-worker`) and the private review-attempt proof.
   The request never follows redirects or falls back to the legacy credential.
 
-Deploy the Web dual receiver and this Worker before enabling either sender. Cloud Agent Next has
-its own `CALLBACK_SENDER_AUTH_CODE_REVIEW` switch; do not enable it until callbacks registered
-before the attempt proof was introduced have drained. The status sender uses
-`CODE_REVIEW_STATUS_CALLBACK_AUTH`. Both selectors stay unset by default. Restore dual on the
-receiver before returning a sender to legacy.
+The production Web receiver requires STS and the persisted attempt proof for either sender.
+Cloud Agent Next uses `CALLBACK_SENDER_AUTH_CODE_REVIEW=sts` and registers no legacy
+credential on new targets. The status sender's production selector must already be `sts`
+before the Web receiver removes legacy acceptance.
 
 ### Review route credentials
 

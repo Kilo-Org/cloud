@@ -23,7 +23,6 @@ import {
   updateCodeReviewStatusIfNonTerminal,
   backfillCodeReviewUsage,
   getCodeReviewById,
-  getCodeReviewAttemptForReview,
   getSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback,
   getLatestCodeReviewAttempt,
@@ -64,9 +63,7 @@ import {
   reviewOwnerScope,
 } from '@/lib/code-reviews/provider-integration';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
-import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import { authorizeCodeReviewCallback } from './callback-auth';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { appendPreviousReviewSummaryHistory } from '@/lib/code-reviews/summary/history';
 import {
@@ -1286,54 +1283,9 @@ export async function POST(
 ) {
   try {
     const { reviewId } = await params;
-    const callbackAttemptId = req.nextUrl.searchParams.get('attemptId') ?? '';
-    const admission = await authorizeInternalServiceRequest(
-      req,
-      'code_review_status',
-      'code_review_status',
-      async () => {
-        const callbackToken = req.headers.get('X-Callback-Token');
-        const secret = callbackToken
-          ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
-          : '';
-        const valid =
-          !!secret &&
-          (await verifyCallbackToken({
-            token: callbackToken,
-            secret,
-            scope: 'code-review-status-callback',
-            resourceParts: [reviewId, callbackAttemptId],
-            observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },
-          }));
-        return valid ? null : NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      }
-    );
-    if (admission instanceof NextResponse) return admission;
-    if (admission.credential === 'sts') {
-      const token = req.headers.get('X-Code-Review-Attempt-Proof');
-      if (
-        !token ||
-        !z.uuid().safeParse(reviewId).success ||
-        !z.uuidv4().safeParse(callbackAttemptId).success
-      ) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      }
-      const secret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
-      if (!secret) {
-        return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 });
-      }
-      if (
-        !(await verifyCallbackToken({
-          token,
-          secret,
-          scope: 'code-review-attempt-proof',
-          resourceParts: [reviewId, callbackAttemptId],
-        })) ||
-        !(await getCodeReviewAttemptForReview(reviewId, callbackAttemptId))
-      ) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-      }
-    }
+    const callbackAttemptId = req.nextUrl.searchParams.get('attemptId');
+    const refusal = await authorizeCodeReviewCallback(req, reviewId, callbackAttemptId);
+    if (refusal) return refusal;
 
     const rawBody: unknown = await req.json();
     const parsedPayload = StatusUpdatePayloadSchema.safeParse(rawBody);

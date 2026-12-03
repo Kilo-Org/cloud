@@ -203,6 +203,7 @@ export function buildControlPlaneSessionRegistration(
   runtimeConfiguration?: {
     containmentEnabled: boolean;
     workerUrl: string | undefined;
+    utsRuntime?: boolean;
   }
 ): ControlPlaneSessionRegistration {
   const kiloSessionId = metadata.auth.kiloSessionId;
@@ -270,7 +271,9 @@ export function buildControlPlaneSessionRegistration(
   }
   const containment = getWorktreeCredentialContainment();
   if (!hasModernRuntimeAuthorization(metadata)) {
-    throw new SessionCredentialUpgradeRequiredError();
+    if (!runtimeConfiguration?.utsRuntime) {
+      throw new SessionCredentialUpgradeRequiredError();
+    }
   }
   if (
     runtimeConfiguration &&
@@ -383,6 +386,7 @@ export function buildControlPlaneSessionRegistration(
       { sessionId: metadata.identity.sessionId, kiloSessionId },
       Object.keys(permission).length > 0 ||
         hasModernRuntimeAuthorization(metadata) ||
+        runtimeConfiguration?.utsRuntime === true ||
         hasEncryptedSecrets ||
         Object.keys(payload.env ?? {}).some(key => key !== 'KILOCODE_TOKEN') ||
         Object.keys(runtimeProfile).length > 0
@@ -407,7 +411,11 @@ export function buildControlPlaneSessionRegistration(
   // read-only Bitbucket review, so the encrypted snapshot is gated on it too.
   const encryptedMcpServers = payload.mcp === undefined ? undefined : metadata.profile?.mcpServers;
   const credentials: ControlPlaneCredentialSource = {
-    ...credentialSourceFromMetadata(metadata),
+    ...credentialSourceFromMetadata(
+      runtimeConfiguration?.utsRuntime
+        ? { ...metadata, auth: { ...metadata.auth, runtimeCredentialKind: 'uts-inference' } }
+        : metadata
+    ),
     scopeId: metadata.workspace?.worktreeId ?? metadata.identity.sessionId,
     ...(metadata.allowSubagentSessions === true ? { allowSubagentSessions: true } : {}),
     ...(encryptedMcpServers === undefined ? {} : { mcpServers: encryptedMcpServers }),

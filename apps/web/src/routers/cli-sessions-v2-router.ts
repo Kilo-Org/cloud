@@ -156,7 +156,7 @@ function isParentLookupUnavailableError(err: unknown): boolean {
   return sessionTrpcErrorCode(err) === 'FORBIDDEN' || isSessionNotFoundError(err);
 }
 
-async function readLegacyRuntimeSession(
+async function readRuntimeSessionFromWorker(
   ctx: TRPCContext,
   organizationId: string | null,
   cloudAgentSessionId: string
@@ -166,7 +166,10 @@ async function readLegacyRuntimeSession(
     organizationId: organizationId ?? undefined,
     tokenSource: 'cloud-agent',
   });
-  return createCloudAgentNextClient(token).getSession(cloudAgentSessionId);
+  const client = createCloudAgentNextClient(token);
+  return organizationId === null
+    ? client.getSession(cloudAgentSessionId)
+    : client.getSession(cloudAgentSessionId, organizationId);
 }
 
 const privateTranscriptPathFields = new Set([
@@ -1151,7 +1154,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     try {
       parentCloudAgentSessionId = useUts
         ? await readPersonalUtsSessionParent(ctx, anchorSessionId)
-        : (await readLegacyRuntimeSession(ctx, input.organizationId, anchorSessionId))
+        : (await readRuntimeSessionFromWorker(ctx, input.organizationId, anchorSessionId))
             .parentCloudAgentSessionId;
     } catch (error) {
       if (
@@ -1841,7 +1844,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       .orderBy(desc(orderColumn))
       .limit(effectiveLimit + 1);
 
-    if (input.fetchReviewDecision) {
+    // A UTS read grant lists only. The caller-controlled refresh claims tenant rows, calls GitHub
+    // and writes the results, so it needs its own authorization; it never runs under this scope.
+    if (input.fetchReviewDecision && ctx.userBearerFamily !== 'uts') {
       const hasPendingPrRows = rawResults.some(r => r.review_decision_pending === true);
       after(() =>
         triggerBatchReviewDecisionFetchIfNeeded(hasPendingPrRows, {
@@ -2406,7 +2411,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             ? await readNativeUtsSession(ctx, session.cloud_agent_session_id)
             : useUts
               ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
-              : await readLegacyRuntimeSession(
+              : await readRuntimeSessionFromWorker(
                   ctx,
                   session.organization_id,
                   session.cloud_agent_session_id

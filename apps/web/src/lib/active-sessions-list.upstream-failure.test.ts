@@ -18,13 +18,14 @@ const nonOkResponse = {
   text: bodyText,
 };
 const mockFetchWithinBudget = jest.fn<Promise<unknown>, []>(async () => nonOkResponse);
+const mockBoundedToken = jest.fn<Promise<string>, []>(async () => 'test-token');
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://session-ingest.test',
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateBoundedInternalServiceToken: () => 'test-token',
+  generateBoundedInternalServiceToken: () => mockBoundedToken(),
 }));
 
 jest.mock('@/lib/bounded-service-fetch', () => ({
@@ -61,6 +62,8 @@ beforeEach(() => {
   cancelBody.mockClear();
   mockFetchWithinBudget.mockClear();
   mockFetchWithinBudget.mockImplementation(async () => nonOkResponse);
+  mockBoundedToken.mockClear();
+  mockBoundedToken.mockImplementation(async () => 'test-token');
 });
 
 describe('listActiveSessions upstream failure', () => {
@@ -121,6 +124,25 @@ describe('listActiveSessions upstream failure', () => {
       code: 'SERVICE_UNAVAILABLE',
       failure: { reason: 'read_deadline', stage: 'fetch_headers' },
     });
+  });
+
+  it('blames the operation, not the fetch, when the credential spends the whole budget', async () => {
+    jest.useFakeTimers();
+    try {
+      // The credential resolves, but the read deadline has already passed: no
+      // fetch is dispatched, so the timeout belongs to the operation.
+      mockBoundedToken.mockImplementationOnce(async () => {
+        jest.setSystemTime(Date.now() + 5000);
+        return 'test-token';
+      });
+      await expect(listActiveSessions(completeRead)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        failure: { reason: 'read_deadline', stage: 'operation' },
+      });
+      expect(mockFetchWithinBudget).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('keeps a stalled response body retryable at the existing deadline', async () => {

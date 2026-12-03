@@ -779,6 +779,35 @@ describe('explicit sandbox session creation', () => {
     expect(doStub.recordChild).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['authorization_invalid', 'FORBIDDEN'],
+    ['authorization_revoked', 'FORBIDDEN'],
+    ['authorization_unavailable', 'INTERNAL_SERVER_ERROR'],
+  ] as const)(
+    'answers a %s registration rejection with %s and rolls back the empty session',
+    async (rejectionReason, code) => {
+      const doStub = makeDoStub({
+        registerSessionFromMetadata: vi.fn().mockResolvedValue({
+          success: false,
+          code: 'BAD_REQUEST',
+          error: 'Runtime delegation refused',
+          failureBoundary: 'registration',
+          rejectionReason,
+        }),
+      });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: 'uts-prepare-bearer' };
+
+      await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+        code,
+        message: 'Runtime delegation refused',
+      });
+
+      expect(deleteCliSessionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ kiloUserId: USER_ID, onlyIfEmpty: true })
+      );
+    }
+  );
+
   it.each(['vercel-small', 'cloudflare-shared'] as const)(
     'rejects an unsupported saved %s policy allocation',
     async savedSandboxAllocation => {
@@ -5397,6 +5426,83 @@ describe('createSessionWithLedger takeover reconciliation ladder', () => {
     // Double-execution protection stays intact: no ownership delete, no fresh create.
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+
+  describe('UTS runtime create', () => {
+    const BEARER = 'uts-prepare-bearer';
+
+    async function utsRow(ageSeconds: number) {
+      return makeLedgerRow({
+        canonical_result: {
+          ...canonicalIds,
+          sandboxId: 'ses-0123456789abcdef',
+          sandboxProvider: 'cloudflare',
+          [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(
+            makeRequest({ options: { operationKey: OPERATION_KEY } }),
+            true
+          ),
+        },
+        admitted_at: new Date(Date.now() - ageSeconds * 1000).toISOString(),
+      });
+    }
+
+    it('resumes the recorded allocation in the same DO while the row is younger than the abandonment age', async () => {
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'takeover',
+        row: await utsRow(SESSION_CREATE_ABANDON_AFTER_SECONDS - 60),
+      });
+      getPgDbMock.mockReturnValue(makeDb([[{ sessionId: KILO_SESSION_ID }]]));
+      const doStub = makeDoStub({
+        getMetadata: vi.fn().mockResolvedValue(null),
+        // The DO refuses to exchange again after an ambiguous outcome.
+        createSessionWithInitialAdmission: vi
+          .fn()
+          .mockRejectedValue(new Error('Runtime delegation exchange outcome unavailable')),
+      });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: BEARER };
+
+      // A thrown DO outcome is unconfirmed: the admission helper answers its 503 contract.
+      await expect(runCreate(ctx)).rejects.toThrow(
+        'Initial session admission could not be confirmed'
+      );
+
+      expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(doStub.createSessionWithInitialAdmission.mock.calls[0]?.[1]).toBe(BEARER);
+      expect(createdRpcInput(doStub).metadata?.identity).toMatchObject({
+        sessionId: SANDBOX_SESSION_ID,
+      });
+      expect(settleOperationMock).not.toHaveBeenCalled();
+    });
+
+    it('settles failed past the abandonment age without reaching the DO reservation again', async () => {
+      admitOperationMock.mockResolvedValueOnce({
+        admission: 'takeover',
+        row: await utsRow(SESSION_CREATE_ABANDON_AFTER_SECONDS + 60),
+      });
+      getPgDbMock.mockReturnValue(
+        makeDb([[{ sessionId: KILO_SESSION_ID }], [{ email: 'test@example.com' }]])
+      );
+      const doStub = makeDoStub({ getMetadata: vi.fn().mockResolvedValue(null) });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: BEARER };
+
+      await expect(runCreate(ctx)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'session_creation_failed',
+      });
+
+      expect(doStub.getMetadata).toHaveBeenCalledTimes(2);
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+      expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+      expect(settleOperationMock).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({
+          rowId: ROW_ID,
+          status: 'failed',
+          outcomeCode: SESSION_CREATE_ABANDONED_OUTCOME_CODE,
+        })
+      );
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    });
   });
 
   it('(d) settles and replays when metadata exists and the initial message is admitted', async () => {

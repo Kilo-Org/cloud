@@ -1,6 +1,6 @@
 {
-  "id": "7d98e696-1369-4889-81d8-8a8923a9532d",
-  "prevId": "b6abedbe-0716-4149-8651-10cc4fc9f797",
+  "id": "7373cc54-2d70-4473-85a8-13566f125117",
+  "prevId": "78125abe-93ab-4323-ba24-34292ab3c2e4",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -5425,6 +5425,115 @@
           "columns": [
             "session_id",
             "kilo_user_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.cli_session_retirements": {
+      "name": "cli_session_retirements",
+      "schema": "",
+      "columns": {
+        "kilo_user_id": {
+          "name": "kilo_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "retired_at": {
+          "name": "retired_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "erase_root_session_id": {
+          "name": "erase_root_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "erase_after": {
+          "name": "erase_after",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "cli_session_retirements_pending_tree": {
+          "name": "cli_session_retirements_pending_tree",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "erase_root_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cli_session_retirements\".\"erase_after\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "cli_session_retirements_pending_due": {
+          "name": "cli_session_retirements_pending_due",
+          "columns": [
+            {
+              "expression": "erase_after",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"cli_session_retirements\".\"erase_after\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "cli_session_retirements_kilo_user_id_session_id_pk": {
+          "name": "cli_session_retirements_kilo_user_id_session_id_pk",
+          "columns": [
+            "kilo_user_id",
+            "session_id"
           ]
         }
       },

@@ -47,8 +47,9 @@ as `caller`.
 
 For `pnpm --filter auto-routing replay`, provide `AUTO_ROUTING_DECIDE_STS_TOKEN`: an STS service
 token issued to the `ai-gateway` workload for `auto-routing:decide`. Replay accepts only
-`https://auto-routing.kiloapps.io` or an explicit loopback origin. A 401 or 403 stops the run and
-no report is written.
+`https://auto-routing.kiloapps.io` or a numeric loopback origin (`127.0.0.1` or `[::1]`).
+For loopback, unset `NODE_USE_ENV_PROXY` and the HTTP, HTTPS, and all-proxy environment variables
+(including lowercase forms). A 401 or 403 stops the run and no report is written.
 
 The decision ID HMAC (`AUTO_ROUTING_DECISION_SECRET`) is separate and unchanged.
 

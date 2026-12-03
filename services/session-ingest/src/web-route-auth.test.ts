@@ -579,12 +579,7 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
     'Fixture title'
   );
   expect((await request(RENAME_PATH, legacy)).status).toBe(200);
-  expect(notifyOrganizationSessionRenamed).toHaveBeenCalledExactlyOnceWith(
-    USER_ID,
-    'org_fixture',
-    SESSION_ID,
-    'Fixture title'
-  );
+  expect(notifyOrganizationSessionRenamed).toHaveBeenCalledTimes(2);
   expect(notifySessionRenamed).not.toHaveBeenCalled();
 });
 

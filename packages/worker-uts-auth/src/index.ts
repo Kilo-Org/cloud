@@ -140,6 +140,7 @@ export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
   org: 'forbidden' | 'required' | 'optional';
+  feed?: 'refresh';
   runtimeActor?: string;
   /**
    * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
@@ -339,6 +340,7 @@ export function createUtsUserGate<Route extends string>(
         issuer: 'uts',
         scope: route.scope,
         requiresSession: route.requiresSession,
+        ...(route.feed === 'refresh' && { feed: route.feed }),
         ...(requestOrg !== undefined && { org: requestOrg }),
       },
       { waitUntil }

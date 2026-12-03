@@ -1,5 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -48,7 +48,12 @@ function configFor(environment: UtsEnvironment): UtsConfig {
 async function stsToken(
   workload: string,
   scope: string,
-  options: { environment?: StsEnvironment; audience?: string; foreignKey?: boolean } = {}
+  options: {
+    environment?: StsEnvironment;
+    issuer?: string;
+    audience?: string;
+    foreignKey?: boolean;
+  } = {}
 ): Promise<string> {
   const environment = options.environment ?? 'staging';
   const key = options.foreignKey
@@ -57,7 +62,7 @@ async function stsToken(
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: environment })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-    .setIssuer(STS_ISSUERS[environment])
+    .setIssuer(options.issuer ?? STS_ISSUERS[environment])
     .setAudience(options.audience ?? 'uts')
     .setSubject(`service:${workload}`)
     .setJti(crypto.randomUUID())
@@ -254,9 +259,11 @@ describe('deployed STS callers', () => {
     'admits Cloud Agent exchange and renewal without admitting its other internal calls in %s',
     async environment => {
       const stsEnv = environment === 'development' ? 'staging' : environment;
+      const issuer = environment === 'development' ? LOCAL_STS_ISSUER : STS_ISSUERS[environment];
       const checks = callers(environment);
       const exchange = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
         environment: stsEnv,
+        issuer,
       });
       expect(await exchangeOf(checks)(exchange)).toEqual({
         status: 'verified',
@@ -264,12 +271,14 @@ describe('deployed STS callers', () => {
       });
       const renew = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
         environment: stsEnv,
+        issuer,
       });
       expect(
         await checks.runtimeDelegationCallers(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
       ).toEqual({ status: 'verified', workload: UTS_RUNTIME_DELEGATION_ACTOR });
       const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
         environment: stsEnv,
+        issuer,
       });
       expect(
         await checks.runtimeDelegationCallers(`Bearer ${broker}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)

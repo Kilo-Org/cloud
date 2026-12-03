@@ -1062,16 +1062,17 @@ describe('C5 sandbox grant through the Session DO', () => {
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     let announced = 0;
     const announce = SandboxSessionV2.prototype.onRestartedAttempt;
-    vi.spyOn(SandboxSessionV2.prototype, 'onRestartedAttempt').mockImplementation(
-      async function (this: SandboxSessionV2, input) {
-        await held;
-        try {
-          return await announce.call(this, input);
-        } finally {
-          announced += 1;
-        }
+    vi.spyOn(SandboxSessionV2.prototype, 'onRestartedAttempt').mockImplementation(async function (
+      this: SandboxSessionV2,
+      input
+    ) {
+      await held;
+      try {
+        return await announce.call(this, input);
+      } finally {
+        announced += 1;
       }
-    );
+    });
     first.close();
     const restarted = await FakeWrapper.connect({ sandboxId, credential });
     await restarted.hello({ wrapperId: 'wr_c5_restarted', allocationId });
@@ -1126,7 +1127,8 @@ describe('C5 sandbox grant through the Session DO', () => {
     await utsReachable(stub, false);
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
-        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+        () =>
+          Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
       ])
     );
     const after = await runInDurableObject(stub, (_instance, storage) =>

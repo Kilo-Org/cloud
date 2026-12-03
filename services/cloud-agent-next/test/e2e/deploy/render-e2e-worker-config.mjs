@@ -366,6 +366,7 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   // Production service bindings are not copied, so the E2E Worker has no UTS feed.
   delete vars.USER_BEARER_ACCEPT;
   delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
+  delete vars.CALLBACK_SENDER_AUTH_CODE_REVIEW;
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];

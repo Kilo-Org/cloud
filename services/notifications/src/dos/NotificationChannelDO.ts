@@ -429,7 +429,9 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // chunk's first and every Expo retry: a grant ended since the token read
     // above must not receive this push.
     const grantOf = new Map(tokens.map(row => [row.token, row]));
-    let admittedAny = false;
+    // Whether any submission's admission ran, and whether any let a message
+    // through: one that ran and never did means every grant ended before sending.
+    const admission = { ran: false, admitted: false };
     const admit = async (candidates: ExpoPushMessage[]) => {
       const admitted = (
         await deliverableRows(
@@ -445,7 +447,8 @@ export class NotificationChannelDO extends DurableObject<Env> {
           liveness
         )
       ).map(row => row.message);
-      if (admitted.length > 0) admittedAny = true;
+      admission.ran = true;
+      if (admitted.length > 0) admission.admitted = true;
       return admitted;
     };
     let result: SendResult;
@@ -540,7 +543,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
 
     if (briefingSuppression) return briefingSuppression;
 
-    if (!admittedAny) {
+    if (admission.ran && !admission.admitted) {
       // Every grant-stamped token's grant ended before its send.
       const ts = Date.now();
       await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });

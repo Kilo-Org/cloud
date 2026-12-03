@@ -2,7 +2,6 @@ import 'server-only';
 
 import {
   kilo_pass_audit_log,
-  kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
@@ -10,14 +9,13 @@ import {
 import {
   KiloPassAuditLogResult,
   KiloPassCadence,
-  KiloPassIssuanceItemKind,
   KiloPassIssuanceSource,
   KiloPassAuditLogAction,
   KiloPassPaymentProvider,
   type KiloPassTier,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
-import { and, desc, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import {
   appendKiloPassAuditLog,
@@ -61,102 +59,84 @@ type DueSubscription = {
   nextYearlyIssueAt: string | null;
 };
 
-const UNPAID_TIER_CHANGE_HOLD_REASONS = ['row_tier_not_paid', 'scheduled_change_not_paid'] as const;
+const UNPAID_YEARLY_UPGRADE_REASON = 'yearly_upgrade_not_paid';
 const UNPAID_TIER_CHANGE_HOLD_ALERT_AFTER_HOURS = 24;
 
-type UnpaidTierChangeHoldReason = (typeof UNPAID_TIER_CHANGE_HOLD_REASONS)[number];
-
 type UnpaidTierChangeHold = {
-  reason: UnpaidTierChangeHoldReason;
+  reason: typeof UNPAID_YEARLY_UPGRADE_REASON;
   issueMonth: string;
   dueAt: string;
-  rowTier: KiloPassTier;
-  rowTierBaseAmountUsd: number;
-  paidBaseAmountUsd: number | null;
-  pendingScheduledChangeId: string | null;
-  pendingScheduledChangeToTier: KiloPassTier | null;
-  pendingScheduledChangeEffectiveAt: string | null;
+  upgradeId: string;
+  upgradeToTier: KiloPassTier;
+  upgradeEffectiveAt: string;
+  upgradeIssueMonth: string;
 };
 
-/**
- * A yearly tier change resets the prepaid year in Stripe and must be paid before the cron
- * issues at it. When the paid upgrade invoice arrives it owns this month's issuance header,
- * so the step holds without creating a header or advancing the cursor.
- */
-async function findUnpaidTierChangeHold(
+async function findUnpaidYearlyUpgradeHold(
   tx: DrizzleTransaction,
-  params: { subscriptionId: string; tier: KiloPassTier; dueAt: string }
+  params: { subscription: DueSubscription; dueAt: string }
 ): Promise<UnpaidTierChangeHold | null> {
-  const { subscriptionId, tier, dueAt } = params;
+  const { subscription, dueAt } = params;
+  if (!subscription.stripeSubscriptionId) return null;
 
-  const [lastPaidIssuance] = await tx
-    .select({ baseAmountUsd: kilo_pass_issuance_items.amount_usd })
-    .from(kilo_pass_issuances)
-    .leftJoin(
-      kilo_pass_issuance_items,
-      and(
-        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id),
-        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base)
-      )
-    )
-    .where(
-      and(
-        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
-        eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice)
-      )
-    )
-    .orderBy(desc(kilo_pass_issuances.issue_month))
-    .limit(1);
-
-  const [pendingScheduledChange] = await tx
+  const effectiveChanges = await tx
     .select({
       id: kilo_pass_scheduled_changes.id,
+      fromTier: kilo_pass_scheduled_changes.from_tier,
       toTier: kilo_pass_scheduled_changes.to_tier,
       effectiveAt: kilo_pass_scheduled_changes.effective_at,
     })
     .from(kilo_pass_scheduled_changes)
-    .innerJoin(
-      kilo_pass_subscriptions,
-      eq(
-        kilo_pass_subscriptions.stripe_subscription_id,
-        kilo_pass_scheduled_changes.stripe_subscription_id
-      )
-    )
     .where(
       and(
-        eq(kilo_pass_subscriptions.id, subscriptionId),
-        isNull(kilo_pass_scheduled_changes.deleted_at),
-        lte(kilo_pass_scheduled_changes.effective_at, dueAt)
+        eq(kilo_pass_scheduled_changes.stripe_subscription_id, subscription.stripeSubscriptionId),
+        eq(kilo_pass_scheduled_changes.from_cadence, KiloPassCadence.Yearly),
+        eq(kilo_pass_scheduled_changes.to_cadence, KiloPassCadence.Yearly),
+        lte(kilo_pass_scheduled_changes.effective_at, dueAt),
+        // Stripe can complete or release a schedule after applying its phase but before payment.
+        or(
+          isNull(kilo_pass_scheduled_changes.deleted_at),
+          gte(kilo_pass_scheduled_changes.deleted_at, kilo_pass_scheduled_changes.effective_at)
+        )
+      )
+    )
+    .orderBy(desc(kilo_pass_scheduled_changes.effective_at));
+  const upgrade = effectiveChanges.find(
+    change =>
+      KILO_PASS_TIER_CONFIG[change.toTier].monthlyPriceUsd >
+      KILO_PASS_TIER_CONFIG[change.fromTier].monthlyPriceUsd
+  );
+  if (!upgrade) return null;
+
+  const upgradeEffectiveAt = dayjs(upgrade.effectiveAt).utc();
+  const upgradeIssueMonth = computeIssueMonth(upgradeEffectiveAt);
+  const [paidIssuance] = await tx
+    .select({ id: kilo_pass_issuances.id })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.subscriptionId),
+        eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+        gte(kilo_pass_issuances.issue_month, upgradeIssueMonth)
       )
     )
     .limit(1);
+  if (paidIssuance) return null;
 
-  const paidBaseAmountUsd = lastPaidIssuance?.baseAmountUsd ?? null;
-  const rowTierBaseAmountUsd = KILO_PASS_TIER_CONFIG[tier].monthlyPriceUsd;
-  const rowTierIsNotPaid = paidBaseAmountUsd !== null && paidBaseAmountUsd !== rowTierBaseAmountUsd;
-  if (!rowTierIsNotPaid && !pendingScheduledChange) return null;
-
+  const dueAtUtc = dayjs(dueAt).utc();
   return {
-    reason: rowTierIsNotPaid ? 'row_tier_not_paid' : 'scheduled_change_not_paid',
-    issueMonth: computeIssueMonth(dayjs(dueAt).utc()),
-    dueAt: dayjs(dueAt).utc().toISOString(),
-    rowTier: tier,
-    rowTierBaseAmountUsd,
-    paidBaseAmountUsd,
-    pendingScheduledChangeId: pendingScheduledChange?.id ?? null,
-    pendingScheduledChangeToTier: pendingScheduledChange?.toTier ?? null,
-    pendingScheduledChangeEffectiveAt: pendingScheduledChange
-      ? dayjs(pendingScheduledChange.effectiveAt).utc().toISOString()
-      : null,
+    reason: UNPAID_YEARLY_UPGRADE_REASON,
+    issueMonth: computeIssueMonth(dueAtUtc),
+    dueAt: dueAtUtc.toISOString(),
+    upgradeId: upgrade.id,
+    upgradeToTier: upgrade.toTier,
+    upgradeEffectiveAt: upgradeEffectiveAt.toISOString(),
+    upgradeIssueMonth,
   };
 }
 
-function unpaidTierChangeHoldAuditKey(
-  subscriptionId: string,
-  issueMonth: string,
-  reason: UnpaidTierChangeHoldReason
-): string {
-  return `yearly_monthly_base_hold:${subscriptionId}:${issueMonth}:${reason}`;
+function unpaidTierChangeHoldAuditKey(subscriptionId: string, issueMonth: string): string {
+  return `yearly_monthly_base_hold:${subscriptionId}:${issueMonth}:${UNPAID_YEARLY_UPGRADE_REASON}`;
 }
 
 function longUnpaidTierChangeHoldAuditKey(holdAuditKey: string): string {
@@ -168,14 +148,8 @@ async function findUnpaidTierChangeHoldAudits(
   db: Db,
   params: { subscriptionId: string; issueMonth: string }
 ): Promise<Map<string, string>> {
-  const keys = UNPAID_TIER_CHANGE_HOLD_REASONS.flatMap(reason => {
-    const holdAuditKey = unpaidTierChangeHoldAuditKey(
-      params.subscriptionId,
-      params.issueMonth,
-      reason
-    );
-    return [holdAuditKey, longUnpaidTierChangeHoldAuditKey(holdAuditKey)];
-  });
+  const holdAuditKey = unpaidTierChangeHoldAuditKey(params.subscriptionId, params.issueMonth);
+  const keys = [holdAuditKey, longUnpaidTierChangeHoldAuditKey(holdAuditKey)];
 
   const rows = await db
     .select({
@@ -194,10 +168,6 @@ async function findUnpaidTierChangeHoldAudits(
   return new Map(rows.flatMap(row => (row.key ? [[row.key, row.createdAt] as const] : [])));
 }
 
-/**
- * A held step stays due, so the cron sees it every run. Record the hold once per month and
- * reason, and alert once when it outlasts the alert threshold.
- */
 async function recordUnpaidTierChangeHold(
   db: Db,
   params: {
@@ -209,11 +179,7 @@ async function recordUnpaidTierChangeHold(
   }
 ): Promise<void> {
   const { subscription, runId, now, hold, priorHoldAudits } = params;
-  const holdAuditKey = unpaidTierChangeHoldAuditKey(
-    subscription.subscriptionId,
-    hold.issueMonth,
-    hold.reason
-  );
+  const holdAuditKey = unpaidTierChangeHoldAuditKey(subscription.subscriptionId, hold.issueMonth);
   const audit = {
     action: KiloPassAuditLogAction.BaseCreditsIssued,
     result: KiloPassAuditLogResult.SkippedIdempotent,
@@ -227,12 +193,11 @@ async function recordUnpaidTierChangeHold(
     runId,
     issueMonth: hold.issueMonth,
     nextYearlyIssueAt: hold.dueAt,
-    rowTier: hold.rowTier,
-    rowTierBaseAmountUsd: hold.rowTierBaseAmountUsd,
-    paidBaseAmountUsd: hold.paidBaseAmountUsd,
-    pendingScheduledChangeId: hold.pendingScheduledChangeId,
-    pendingScheduledChangeToTier: hold.pendingScheduledChangeToTier,
-    pendingScheduledChangeEffectiveAt: hold.pendingScheduledChangeEffectiveAt,
+    rowTier: subscription.tier,
+    upgradeId: hold.upgradeId,
+    upgradeToTier: hold.upgradeToTier,
+    upgradeEffectiveAt: hold.upgradeEffectiveAt,
+    upgradeIssueMonth: hold.upgradeIssueMonth,
   };
 
   const heldSince = priorHoldAudits.get(holdAuditKey);
@@ -466,11 +431,7 @@ export async function runKiloPassYearlyMonthlyBaseCron(
         while (dueAt <= nowIso && stepsForSubscription < MAX_CATCHUP_STEPS_PER_SUBSCRIPTION) {
           failedDueAt = dueAt;
 
-          const hold = await findUnpaidTierChangeHold(tx, {
-            subscriptionId: subscription.subscriptionId,
-            tier: subscription.tier,
-            dueAt,
-          });
+          const hold = await findUnpaidYearlyUpgradeHold(tx, { subscription, dueAt });
           if (hold) return { steps, hold };
 
           const step = await issueYearlyCadenceMonthlyBaseOnce(tx, {
@@ -507,6 +468,16 @@ export async function runKiloPassYearlyMonthlyBaseCron(
 
     if (unpaidTierChangeHold) {
       baseHeldForUnpaidTierChangeCount += 1;
+      console.info(
+        JSON.stringify({
+          event: 'kilo_pass_yearly_base_held',
+          kiloPassSubscriptionId: subscription.subscriptionId,
+          runId,
+          reason: unpaidTierChangeHold.reason,
+          issueMonth: unpaidTierChangeHold.issueMonth,
+          upgradeIssueMonth: unpaidTierChangeHold.upgradeIssueMonth,
+        })
+      );
       await recordUnpaidTierChangeHold(db, {
         subscription,
         runId,

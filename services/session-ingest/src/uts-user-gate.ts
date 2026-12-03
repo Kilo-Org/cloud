@@ -21,7 +21,13 @@ import type { Env } from './env';
  * account-wide roster is explicit and revocable through the same `sid`, and no organization token
  * can act for it.
  */
-export type SessionIngestUserRoute = 'read' | 'write' | 'share' | 'connect' | 'instances' | 'ingest';
+export type SessionIngestUserRoute =
+  | 'read'
+  | 'write'
+  | 'share'
+  | 'connect'
+  | 'instances'
+  | 'ingest';
 export type SessionIngestUtsRoute = SessionIngestUserRoute | 'dev-cli';
 
 const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {

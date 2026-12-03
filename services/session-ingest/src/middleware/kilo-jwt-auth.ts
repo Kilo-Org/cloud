@@ -52,7 +52,6 @@ export type KiloJwtAuthVariables = {
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
 
-
 export function userBearerMetadata(env: Env): Response | null {
   if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return null;
   const gate = env.WORKER_ENV === 'development' ? developmentUserGate : userGate;

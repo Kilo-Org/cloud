@@ -13,7 +13,8 @@ const mockGetSessionMessagesPage =
   jest.fn<CloudAgentClientModule.CloudAgentNextClient['getSessionMessagesPage']>();
 const mockQueryScopedSessionMessagesPage =
   jest.fn<typeof ScopedBrowserReadModule.queryScopedSessionMessagesPage>();
-const mockVerifyUserOwnsSessionV2ByCloudAgentId = jest.fn();
+const mockVerifyUserOwnsSessionV2ByCloudAgentId =
+  jest.fn<(...args: unknown[]) => Promise<{ kiloSessionId: string } | null>>();
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'legacy-control-token' })),
@@ -171,13 +172,15 @@ describe('cloudAgentNextRouter.getMessageResult request controls', () => {
     expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the legacy token for a delegated-authority caller', async () => {
-    await createCaller({
-      ...legacyContext(),
-      cloudAgentAuthority: worktreeAuthority,
-    }).getMessageResult({ cloudAgentSessionId: sessionId, messageId });
+  it('keeps the delegated-authority policy: denied before any credential', async () => {
+    await expect(
+      createCaller({
+        ...legacyContext(),
+        cloudAgentAuthority: worktreeAuthority,
+      }).getMessageResult({ cloudAgentSessionId: sessionId, messageId })
+    ).rejects.toBeInstanceOf(TRPCError);
     expect(mockQueryScopedMessageResult).not.toHaveBeenCalled();
-    expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
+    expect(mockCreateCloudAgentControlToken).not.toHaveBeenCalled();
   });
 
   it('requires the worktree binding before choosing any credential', async () => {
@@ -212,7 +215,7 @@ describe('cloudAgentNextRouter.getMessageResult request controls', () => {
 describe('cloudAgentNextRouter.getSessionMessagesPage hydration controls', () => {
   const HISTORY_FLAG = 'CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER';
   const originalHistoryFlag = process.env[HISTORY_FLAG];
-  const page = { items: [], nextCursor: null };
+  const page = null;
   const input = { sessionId };
 
   beforeEach(() => {

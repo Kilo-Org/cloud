@@ -37,6 +37,7 @@ type BrowserReadProcedures = {
     | 'getEnvironmentBuildStatus'
     | 'getEnvironmentBuildLogs';
   'cloud-agent-next:message-result.read': 'getMessageResult';
+  'cloud-agent-next:session-history.hydrate': 'getSessionMessagesPage';
 };
 
 type OrgReadScope =

@@ -876,9 +876,10 @@ export function getCommandGuardPermissions(
             // Kilo v1 resolves a path outside the worktree to its worktree-relative
             // spelling; Kilo v2 resolves it to its absolute spelling. Allow the one
             // per-review scratch directory in both forms, so either harness can write
-            // the JSON without pinning a single file name. The relative form is
-            // exposed to the CLI's backslash normalization; the CLI owns that path
-            // authorization. Do not add relative rules outside this scratch directory.
+            // the JSON without pinning a single file name. Both forms are exposed to
+            // the CLI's backslash normalization: a worktree file name can start with a
+            // backslash and normalize into either form. The CLI owns that path
+            // authorization. Do not add more scratch rules here.
             [`${relative(workspacePath, bitbucketReviewScratchDirectory(bitbucketReviewId))}/*`]:
               'allow',
             [`${bitbucketReviewScratchDirectory(bitbucketReviewId)}/*`]: 'allow',

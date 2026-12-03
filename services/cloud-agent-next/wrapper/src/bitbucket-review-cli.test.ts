@@ -707,10 +707,10 @@ describe('bb', () => {
     ]);
   });
 
-  it('replaces a conflicting binary filter on a diff redirect', async () => {
+  it('replaces conflicting binary filters on a diff redirect', async () => {
     const requests: RecordedRequest[] = [];
-    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=true`;
-    const binaryExcluded = redirect.replace('binary=true', 'binary=false');
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=true&binary=false`;
+    const binaryExcluded = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=false`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
       if (url === `${pullRequestUrl}/diff?binary=false`) {
@@ -893,11 +893,11 @@ describe('bb', () => {
   });
 
   it('maps a Bitbucket too-large diff response after a redirect', async () => {
+    const requests: string[] = [];
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true`;
-    let calls = 0;
-    const result = await execute(['pr', 'diff', '42'], async () => {
-      calls += 1;
-      if (calls === 1) {
+    const result = await execute(['pr', 'diff', '42'], async url => {
+      requests.push(url);
+      if (requests.length === 1) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
       return new Response(null, { status: 555 });
@@ -906,6 +906,7 @@ describe('bb', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe('');
     expect(result.stderr).toBe('bb: provider_response_too_large\n');
+    expect(requests).toEqual([`${pullRequestUrl}/diff?binary=false`, `${redirect}&binary=false`]);
   });
 
   it('creates a comment after one immediate open and non-draft PR reread', async () => {

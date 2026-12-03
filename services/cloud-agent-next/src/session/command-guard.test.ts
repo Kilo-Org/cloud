@@ -1,5 +1,3 @@
-import { relative } from 'node:path';
-
 import { describe, expect, it } from 'vitest';
 import {
   bitbucketReviewInputPath,
@@ -444,18 +442,22 @@ describe('code-review command guard policy', () => {
       expect(resolveCommandGuardBashPermission(permissions, command), command).toBe('allow');
     }
 
-    const editPermissions = getCommandGuardPermissions(policy, '/tmp/worktree', reviewId)
+    const editPermissions = getCommandGuardPermissions(policy, '/workspace/app', reviewId)
       .edit as Record<string, 'allow' | 'deny'>;
     const scratchDirectory = bitbucketReviewScratchDirectory(reviewId);
     expect(editPermissions).toEqual({
       '*': 'deny',
-      [`${relative('/tmp/worktree', scratchDirectory)}/*`]: 'allow',
+      [`../../tmp/bb-${reviewId}/*`]: 'allow',
       [`${scratchDirectory}/*`]: 'allow',
     });
     expect(effectiveEditDecision(editPermissions, inputPath)).toBe('allow');
+    expect(effectiveEditDecision(editPermissions, `../../tmp/bb-${reviewId}/input.json`)).toBe(
+      'allow'
+    );
     expect(effectiveEditDecision(editPermissions, `${scratchDirectory}/probe.json`)).toBe('allow');
-    expect(effectiveEditDecision(editPermissions, '/tmp/worktree/src/widget.ts')).toBe('deny');
-    expect(effectiveEditDecision(editPermissions, '/tmp/bb-other/input.json')).toBe('deny');
+    expect(effectiveEditDecision(editPermissions, 'src/widget.ts')).toBe('deny');
+    expect(effectiveEditDecision(editPermissions, '.git/config')).toBe('deny');
+    expect(effectiveEditDecision(editPermissions, '../../tmp/bb-other/input.json')).toBe('deny');
 
     for (const command of [
       'env',

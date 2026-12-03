@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, access, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { createMaintenanceGit } from './maintenance-git.js';
 import { createMaintenanceExecution } from './maintenance-execution.js';
@@ -9,6 +9,7 @@ import { createMaintenanceRebase } from './maintenance-rebase.js';
 import { git as runGit } from '../utils.js';
 import {
   MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE,
   MAINTENANCE_PUBLICATION_EVENT,
   type MaintenanceChat,
   type MaintenanceOutcome,
@@ -108,8 +109,18 @@ afterEach(async () => {
   );
 });
 
+const maintenanceTerminationPaths = [
+  'stop',
+  'failure',
+  'completion',
+  'release',
+  'shutdown',
+  'stale_head',
+  'head_unavailable',
+] as const;
+
 describe('connected maintenance turn behavior', () => {
-  it.each(['stop', 'failure', 'completion', 'release', 'shutdown', 'stale_head'] as const)(
+  it.each(maintenanceTerminationPaths)(
     'protects stale prompts and sibling edits: %s',
     async terminalPath => {
       const value = await fixture();
@@ -172,11 +183,13 @@ describe('connected maintenance turn behavior', () => {
         expect(predicate()).toBe(true);
       };
       try {
-        if (terminalPath === 'stale_head') {
+        if (terminalPath === 'stale_head' || terminalPath === 'head_unavailable') {
           await writeFile(path.join(value.seed, 'advanced.txt'), 'New remote work\n');
           git(value.seed, 'add', 'advanced.txt');
           git(value.seed, 'commit', '-m', 'advance remote after assessment');
           git(value.seed, 'push', 'origin', 'feature/fix');
+          if (terminalPath === 'head_unavailable')
+            await rename(value.remote, `${value.remote}-offline`);
         }
         turns.registerRoute(spec);
         turns.submit(spec.sessionId, {
@@ -185,12 +198,17 @@ describe('connected maintenance turn behavior', () => {
           agent: { mode: 'code', model: 'test/model' },
           finalization: { autoCommit: true },
         });
-        if (terminalPath === 'stale_head') {
-          await waitUntil(() => frames.some(frame => frame.type === 'session.outcome'));
+        if (terminalPath === 'stale_head' || terminalPath === 'head_unavailable') {
+          await waitUntil(
+            () => prompts.length > 0 || frames.some(frame => frame.type === 'session.outcome')
+          );
           expect(prompts).toEqual([]);
           expect(frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
             status: 'failed',
-            reason: MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+            reason:
+              terminalPath === 'stale_head'
+                ? MAINTENANCE_ASSESSMENT_HEAD_CHANGED
+                : MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE,
           });
           return;
         }

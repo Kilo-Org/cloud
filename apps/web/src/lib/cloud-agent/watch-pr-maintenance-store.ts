@@ -15,6 +15,7 @@ import {
 import {
   watchPrLiveAttemptStatuses,
   MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE,
   MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH,
   type WatchPrMaintenancePolicy,
   type WatchPrMaintenanceResult,
@@ -408,10 +409,16 @@ export async function finishMaintenanceAttempt(
         reason: result.publication.reason,
       });
     }
-    const reassessHead = leaseFailure || reason === MAINTENANCE_ASSESSMENT_HEAD_CHANGED;
+    const rejectedAssessment =
+      reason === MAINTENANCE_ASSESSMENT_HEAD_CHANGED ||
+      reason === MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE;
+    const reassessHead = leaseFailure || rejectedAssessment;
     const checkoutNeedsAttention = reason === MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH;
-    if (reason === MAINTENANCE_ASSESSMENT_HEAD_CHANGED || checkoutNeedsAttention)
-      warnExceptInTest('pr_maintenance_preflight_rejected', { reason });
+    if (rejectedAssessment || checkoutNeedsAttention)
+      warnExceptInTest('PR maintenance preflight rejected', {
+        event: 'pr_maintenance_preflight_rejected',
+        reason,
+      });
     const publicationPause = publicationBlocked && !reassessHead;
     const verificationIncomplete =
       result?.publication.status === 'published' &&

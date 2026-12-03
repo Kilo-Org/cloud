@@ -13,6 +13,7 @@ export {
 };
 export {
   MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE,
   MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH,
 } from './pr-maintenance-contracts.js';
 export type {

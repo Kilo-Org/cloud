@@ -13,6 +13,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE,
   watchPrMaintenancePolicySchema,
   watchPrPolicyV1Schema,
   type WatchPrMaintenanceResult,
@@ -568,7 +569,12 @@ it.each([
   expect(Date.parse(current?.next_run_at ?? '')).toBeGreaterThan(Date.now());
 });
 
-it('invalidates assessment when the wrapper refuses the stale first prompt', async () => {
+const headAssessmentFailures = [
+  MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE,
+];
+
+it.each(headAssessmentFailures)('reassesses after first-prompt rejection: %s', async reason => {
   await dispatchDue();
   const attempt = await currentAttempt();
   jest.mocked(maintenanceChatStatus).mockResolvedValue(
@@ -576,14 +582,15 @@ it('invalidates assessment when the wrapper refuses the stale first prompt', asy
       message: {
         messageId: attempt.message_id,
         status: 'failed',
-        failureCode: MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+        failureCode: reason,
       },
     })
   );
+  jest.mocked(scheduleWatchPr).mockClear();
   await dispatchDue();
   expect(await currentAttempt()).toMatchObject({
     status: 'failed',
-    reason: MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+    reason,
   });
   expect(
     await db.query.cloud_agent_pr_watches.findFirst({

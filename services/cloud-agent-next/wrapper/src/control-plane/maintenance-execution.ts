@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import {
   MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE,
   MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH,
   watchPrMaintenanceResultSchema,
   type MaintenanceChat,
@@ -195,14 +196,10 @@ export function createMaintenanceExecution(
         receivedMessages.delete(receivedMessages.keys().next().value ?? '');
       preparing ??= prepare();
       const instructions = await preparing;
-      if (
-        messageId === input.chat.initialMessageId &&
-        observedHeadSha !== undefined &&
-        observedHeadSha !== input.chat.publication.observedHeadSha
-      ) {
-        throw new Error(MAINTENANCE_ASSESSMENT_HEAD_CHANGED);
-      }
       if (messageId === input.chat.initialMessageId) {
+        if (observedHeadSha === undefined) throw new Error(MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE);
+        if (observedHeadSha !== input.chat.publication.observedHeadSha)
+          throw new Error(MAINTENANCE_ASSESSMENT_HEAD_CHANGED);
         const branch = await commands.exec(
           ['symbolic-ref', '--quiet', '--short', 'HEAD'],
           abort.signal

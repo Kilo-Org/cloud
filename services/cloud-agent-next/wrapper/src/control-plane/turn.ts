@@ -59,6 +59,7 @@ import { createMaintenanceExecution, type MaintenanceExecution } from './mainten
 import { createMaintenanceGit } from './maintenance-git.js';
 import {
   MAINTENANCE_ASSESSMENT_HEAD_CHANGED,
+  MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE,
   MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH,
   MAINTENANCE_PUBLICATION_EVENT,
   type MaintenanceOutcome,
@@ -809,6 +810,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
             turn,
             'failed',
             message === MAINTENANCE_ASSESSMENT_HEAD_CHANGED ||
+              message === MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE ||
               message === MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH
               ? message
               : 'prompt_failed'

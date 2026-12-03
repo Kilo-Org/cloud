@@ -2,6 +2,7 @@ import * as z from 'zod';
 
 export const watchPrMaintenanceReplyMarker = '<!-- kilo-pr-maintenance -->';
 export const MAINTENANCE_ASSESSMENT_HEAD_CHANGED = 'maintenance_assessment_head_changed';
+export const MAINTENANCE_ASSESSMENT_HEAD_UNAVAILABLE = 'maintenance_assessment_head_unavailable';
 export const MAINTENANCE_CHECKOUT_NOT_ON_PR_BRANCH = 'maintenance_checkout_not_on_pr_branch';
 
 export const watchPrMaintenanceDefaults = {

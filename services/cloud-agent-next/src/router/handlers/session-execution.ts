@@ -124,7 +124,7 @@ export function createSessionExecutionV2Handlers() {
           });
           const botMetadata = await authorizeBotExecution(ctx, sessionId, 'initiate');
           const admissionInput = { cloudAgentSessionId: input.cloudAgentSessionId };
-          const admissionContext: QueueMessageContext = {
+          const admissionContext = {
             env: ctx.env,
             executionCtx: ctx.executionCtx,
             userId: ctx.userId,
@@ -132,7 +132,7 @@ export function createSessionExecutionV2Handlers() {
             authToken: ctx.authToken,
             replayBudget: createDOReplayBudget(signal),
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
-          };
+          } satisfies QueueMessageContext;
           let discordRunStreamReference: string | undefined;
           if (input.discordRunStream && grant) {
             const initialMessageId = botMetadata?.initialMessage?.id;

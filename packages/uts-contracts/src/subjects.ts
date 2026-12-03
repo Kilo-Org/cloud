@@ -294,6 +294,21 @@ export const AccountImportRequestSchema = z
   );
 export type AccountImportRequest = z.infer<typeof AccountImportRequestSchema>;
 
+export const UTS_WEB_MIRROR_PASSKEY_LIMIT = 18;
+export const WebMirrorImportRequestSchema = z.union([
+  AccountImportRequestSchema.safeExtend({
+    mode: z.literal('web_mirror'),
+    passkeys: z.array(ImportedPasskeySchema).max(UTS_WEB_MIRROR_PASSKEY_LIMIT),
+  }),
+  z.strictObject({
+    mode: z.literal('web_mirror'),
+    app_user_id: AccountImportRequestSchema.shape.app_user_id,
+    status: z.literal('deleted'),
+    source_version: SourceVersionSchema,
+  }),
+]);
+export type WebMirrorImportRequest = z.infer<typeof WebMirrorImportRequestSchema>;
+
 export function canAttestPortableImport(snapshot: AccountImportRequest): boolean {
   return (
     snapshot.status === 'active' &&
@@ -320,11 +335,13 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('imported'),
     account_id: SubjectSchema,
+    source_version: SourceVersionSchema.optional(),
     replay_attestation: z.literal(UTS_EXACT_MAILBOX_REPLAY).optional(),
   }),
   z.strictObject({
     outcome: z.literal('already_imported'),
     account_id: SubjectSchema,
+    source_version: SourceVersionSchema.optional(),
     replay_attestation: z
       .enum([UTS_EXACT_IMPORT_REPLAY, UTS_EXACT_MAILBOX_REPLAY, UTS_EXACT_PORTABLE_REPLAY])
       .optional(),

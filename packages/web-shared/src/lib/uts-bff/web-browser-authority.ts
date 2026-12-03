@@ -9,7 +9,10 @@ import {
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  isWebSessionCurrent,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   db,
   type DrizzleConnection,
@@ -288,6 +291,14 @@ export async function readBrowserAuthority(
   cookieHeader: string | null,
   secure: boolean
 ): Promise<BrowserAuthorityRead> {
+  return selectBrowserAuthority(cookieHeader, secure);
+}
+
+async function selectBrowserAuthority(
+  cookieHeader: string | null,
+  secure: boolean,
+  tx?: DrizzleTransaction
+): Promise<BrowserAuthorityRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
   if (parsed === null) return { kind: 'unavailable' };
@@ -295,11 +306,13 @@ export async function readBrowserAuthority(
   if (bindings.size === 0) return { kind: credentials.size > 0 ? 'unavailable' : 'unbound' };
 
   try {
-    const authorities = await db
+    const query = (tx ?? db)
       .select()
       .from(web_browser_authorities)
-      .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))
-      .limit(bindings.size);
+      .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]));
+    const authorities = await (tx
+      ? query.orderBy(web_browser_authorities.binding_hash).for('update')
+      : query.limit(bindings.size));
     if (authorities.length !== bindings.size) return { kind: 'unavailable' };
     const now = Date.now();
     let established: BrowserAuthority | undefined;
@@ -360,6 +373,37 @@ export async function readBrowserAuthority(
   } catch {
     return { kind: 'unavailable' };
   }
+}
+
+export async function endInitialBrowserSession(
+  cookieHeader: string | null,
+  secure: boolean,
+  expected: BrowserAuthority,
+  userId: string,
+  pepper: string | null,
+  revokeAll: boolean
+): Promise<boolean> {
+  return db.transaction(async tx => {
+    // Publication takes the account lock before the authority lock. Recheck both
+    // snapshots under those locks before rotating the account pepper.
+    const [user] = await tx
+      .select({ web_session_pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('update');
+    if (!user || !isWebSessionCurrent(pepper, user)) return false;
+    const selected = await selectBrowserAuthority(cookieHeader, secure, tx);
+    if (
+      selected.kind !== 'initial' ||
+      selected.authority.binding_hash !== expected.binding_hash ||
+      selected.authority.generation !== expected.generation ||
+      browserReservation(selected.authority).kind !== 'idle'
+    ) {
+      return false;
+    }
+    if (revokeAll) await revokeWebSessions(userId, tx);
+    return true;
+  });
 }
 
 export async function storeBrowserContinuation(

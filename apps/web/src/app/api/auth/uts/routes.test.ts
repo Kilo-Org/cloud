@@ -10,7 +10,10 @@ jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
 }));
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { eq, sql } from 'drizzle-orm';
+import { kilocode_users } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { cookies } from 'next/headers';
 import { NextRequest } from 'next/server';
@@ -21,6 +24,7 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   createBrowserBinding,
+  publishBrowserAuthority,
   readBrowserAuthority,
   readBrowserContinuation,
   reserveBrowserAuthority,
@@ -42,6 +46,7 @@ import { GET as callback } from './callback/route';
 import { GET as cohortStart } from './cohort-start/route';
 import { GET as session } from './session/route';
 import { POST as end } from './end/route';
+import { POST as revokeLegacy } from '../revoke-web-session/route';
 import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route';
 
 const APP = 'http://localhost:3000';
@@ -170,6 +175,183 @@ function commitEnd(cookie: string, receipt: string) {
     })
   );
 }
+
+function rollbackAction(path: 'revoke' | 'end', cookie: string) {
+  browserSends(cookie);
+  const headers = { cookie, origin: APP, 'content-type': 'application/json' };
+  return path === 'revoke'
+    ? revokeLegacy(new Request(`${APP}/api/auth/revoke-web-session`, { method: 'POST', headers }))
+    : end(
+        new Request(`${APP}/api/auth/uts/end`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true }),
+        })
+      );
+}
+
+async function unscopedBrowserCookie(userId: string) {
+  const token = await encode({
+    token: {
+      sub: userId,
+      kiloUserId: userId,
+      webSessionPepper: await readWebSessionPepper(userId),
+    },
+    secret: getEnvVariable('NEXTAUTH_SECRET'),
+  });
+  return `next-auth.session-token=${token}`;
+}
+
+describe('initial binding after issuer rollback', () => {
+  test.each(['revoke', 'end'] as const)(
+    '%s revokes the old session and allows fresh reauthentication',
+    async path => {
+      const user = await insertTestUser();
+      const { binding } = await startWithBinding();
+      const legacy = await unscopedBrowserCookie(user.id);
+      const oldCookie = `${binding}; ${legacy}`;
+      const oldPepper = await readWebSessionPepper(user.id);
+      if (path === 'revoke') {
+        expect((await rollbackAction(path, oldCookie)).status).toBe(409);
+        expect((await readWebSessionPepper(user.id)) === oldPepper).toBe(true);
+      }
+      process.env.UTS_BROWSER_SESSIONS = 'off';
+      browserSends(oldCookie);
+      expect(
+        (await session(navigation(`${APP}/api/auth/uts/session`, { cookie: oldCookie }))).status
+      ).toBe(200);
+
+      const response = await rollbackAction(path, oldCookie);
+      expect(response.status).toBe(200);
+      if (path === 'end') {
+        expect(await response.json()).toEqual({ status: 'ended' });
+        expect(response.headers.getSetCookie().map(firstPair)).toEqual([
+          'next-auth.session-token=',
+        ]);
+      } else {
+        expect(response.headers.getSetCookie()).toEqual([]);
+      }
+      expect((await readWebSessionPepper(user.id)) === oldPepper).toBe(false);
+      expect(
+        (await session(navigation(`${APP}/api/auth/uts/session`, { cookie: oldCookie }))).status
+      ).toBe(401);
+
+      const freshCookie = `${binding}; ${await unscopedBrowserCookie(user.id)}`;
+      browserSends(freshCookie);
+      expect(
+        (await session(navigation(`${APP}/api/auth/uts/session`, { cookie: freshCookie }))).status
+      ).toBe(200);
+      expect(uts.calls).toEqual([]);
+    }
+  );
+
+  test('rollback refuses ambiguous, invalid, tagged and established legacy fallback without rotation', async () => {
+    const user = await insertTestUser();
+    const legacy = await unscopedBrowserCookie(user.id);
+    const oldPepper = await readWebSessionPepper(user.id);
+    const binding = firstPair(await createBrowserBinding(false));
+    const other = firstPair(await createBrowserBinding(false));
+    const scoped = await signIn(user.id);
+    process.env.UTS_BROWSER_SESSIONS = 'off';
+    for (const [candidate, endStatus] of [
+      [`${binding}; ${other}`, 503],
+      [`${binding}x`, 503],
+      [`${scoped.binding}`, 409],
+      [scoped.cookie, 200],
+    ] as const) {
+      const cookie = `${candidate}; ${legacy}`;
+      const refused = await rollbackAction('revoke', cookie);
+      expect(refused.status).toBe(409);
+      expect(refused.headers.getSetCookie()).toEqual([]);
+      const preparation = await rollbackAction('end', cookie);
+      expect(preparation.status).toBe(endStatus);
+      if (endStatus === 200) expect(await preparation.json()).toMatchObject({ status: 'prepared' });
+      expect(preparation.headers.getSetCookie()).toEqual([]);
+      expect((await readWebSessionPepper(user.id)) === oldPepper).toBe(true);
+    }
+  });
+
+  test.each(['issuance', 'reauthentication'] as const)(
+    'revoke cannot reuse authority after queued %s',
+    async winner => {
+      const user = await insertTestUser();
+      const binding = firstPair(await createBrowserBinding(false));
+      const initial = await readBrowserAuthority(binding, false);
+      if (initial.kind !== 'initial') throw new Error('Expected initial browser binding');
+      const originalPepper = await readWebSessionPepper(user.id);
+      const oldCookie = `${binding}; ${await unscopedBrowserCookie(user.id)}`;
+      const replacement = winner === 'issuance' ? await insertTestUser() : null;
+      let winningPepper = originalPepper;
+      process.env.UTS_BROWSER_SESSIONS = 'off';
+
+      const locked = Promise.withResolvers<number>();
+      const release = Promise.withResolvers<void>();
+      const holder = db.transaction(async tx => {
+        await tx
+          .select({ id: kilocode_users.id })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, user.id))
+          .for('update');
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        locked.resolve(rows[0].pid);
+        await release.promise;
+        if (replacement) {
+          const { binding_hash, generation } = initial.authority;
+          const operation = 'concurrent-issue';
+          expect(await reserveBrowserAuthority(binding_hash, generation, operation, 'issue')).toBe(
+            true
+          );
+          const published = await publishBrowserAuthority(
+            initial.authority,
+            operation,
+            {
+              generation: randomUUID(),
+              family: 'nextauth',
+              userId: replacement.id,
+              credential: 'concurrent-session',
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            },
+            false,
+            binding
+          );
+          expect(published).not.toBeNull();
+        } else {
+          await revokeWebSessions(user.id, tx);
+          const [row] = await tx
+            .select({ pepper: kilocode_users.web_session_pepper })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, user.id));
+          if (!row) throw new Error('Expected the reauthenticating account');
+          winningPepper = row.pepper;
+        }
+      });
+      const holderPid = await Promise.race([
+        locked.promise,
+        holder.then(() => {
+          throw new Error('Missing lock');
+        }),
+      ]);
+      const attempt = rollbackAction('revoke', oldCookie);
+      try {
+        let waiting = false;
+        for (let poll = 0; poll < 2000 && !waiting; poll++) {
+          const { rows } = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+          AND wait_event_type = 'Lock' AND ${holderPid} = ANY(pg_blocking_pids(pid))`);
+          waiting = rows.length > 0;
+        }
+        expect(waiting).toBe(true);
+      } finally {
+        release.resolve();
+        await holder;
+      }
+      const response = await attempt;
+      expect(response.status).toBe(409);
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect((await readWebSessionPepper(user.id)) === winningPepper).toBe(true);
+    }
+  );
+});
 
 describe('UTS browser session routes', () => {
   test('every route is absent while the switch is off', async () => {

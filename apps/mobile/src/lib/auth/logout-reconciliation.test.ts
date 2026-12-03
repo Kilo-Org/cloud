@@ -48,7 +48,10 @@ const notificationsMock = vi.hoisted(() => ({
   getDevicePushTokenOutcome: vi.fn(),
 }));
 
-const journalMock = vi.hoisted(() => ({ journalDeliveryVersions: vi.fn() }));
+const journalMock = vi.hoisted(() => ({
+  journalDeliveryVersions: vi.fn(),
+  settleDeliveryVersions: vi.fn(),
+}));
 
 /* eslint-disable import/first */
 vi.mock('@/lib/auth/logout-cleanup', () => cleanupMock);
@@ -95,8 +98,9 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.corrupt = false;
     cleanupMock.readLogoutCleanupStore.mockImplementation(cleanupMock.defaultStoreRead);
     cleanupMock.writeLogoutCleanupRecords.mockResolvedValue(undefined);
-    // No journal holds a version here, so a failed retire stays owed by the record.
-    journalMock.journalDeliveryVersions.mockResolvedValue(false);
+    // No journal can hold a version here, so nothing is sent and the record stays owed.
+    journalMock.journalDeliveryVersions.mockRejectedValue(new Error('journal unavailable'));
+    journalMock.settleDeliveryVersions.mockResolvedValue(undefined);
     setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     // Each token names one owned row, observed at version 1.
     trpcMock.lookupDeliveryRegistrations.query.mockImplementation(
@@ -594,7 +598,8 @@ describe('attemptLogoutReconciliation version guards', () => {
       success: true,
       pendingRegistrationIds: [],
     });
-    journalMock.journalDeliveryVersions.mockResolvedValue(true);
+    journalMock.journalDeliveryVersions.mockResolvedValue(undefined);
+    journalMock.settleDeliveryVersions.mockResolvedValue(undefined);
     setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
   });
 
@@ -653,7 +658,7 @@ describe('attemptLogoutReconciliation version guards', () => {
     });
   });
 
-  it('journals the observed versions a newer registration kept and clears the record', async () => {
+  it('journals each observed version before its retire and keeps the ones a newer registration kept', async () => {
     const record = makeRecord({
       pushTokens: ['push-stored'],
       pushLookupPending: false,
@@ -678,11 +683,22 @@ describe('attemptLogoutReconciliation version guards', () => {
 
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: true });
     expect(journalMock.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
-      expo: { id: 'p1', updatedAt: '4.5' },
+      expo: [{ id: 'p1', updatedAt: '4.5' }],
     });
     expect(journalMock.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
       activity: [{ id: 'a1', updatedAt: '7.5', token: 'activity-1', sessionId: null }],
     });
+    const [journaled] = journalMock.journalDeliveryVersions.mock.invocationCallOrder;
+    expect(journaled).toBeLessThan(
+      Math.min(
+        ...trpcMock.unregisterPushToken.mutate.mock.invocationCallOrder,
+        ...trpcMock.unregisterActivityToken.mutate.mock.invocationCallOrder
+      )
+    );
+    expect(journalMock.settleDeliveryVersions).not.toHaveBeenCalledWith('u1', {
+      expo: [{ id: 'p1', updatedAt: '4.5' }],
+    });
+    expect(journalMock.settleDeliveryVersions).toHaveBeenCalledWith('u1', { activity: [] });
   });
 
   it('keeps the obligation when the journal cannot hold the observed versions', async () => {
@@ -699,12 +715,14 @@ describe('attemptLogoutReconciliation version guards', () => {
     });
     trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('network'));
     trpcMock.unregisterActivityToken.mutate.mockRejectedValue(new Error('network'));
-    journalMock.journalDeliveryVersions.mockResolvedValue(false);
+    journalMock.journalDeliveryVersions.mockRejectedValue(new Error('keychain locked'));
 
     const outcome = await attemptLogoutReconciliation('u1');
 
     expect(outcome).toEqual({ kind: 'attempted', tombstoneDeleted: false });
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([record]);
+    expect(trpcMock.unregisterPushToken.mutate).not.toHaveBeenCalled();
+    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
   });
 
   it('sends nothing while another account owns the managed session', async () => {

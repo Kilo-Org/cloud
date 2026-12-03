@@ -1,18 +1,23 @@
 import { pauseActivityUpserts } from '@/lib/glanceable/token-mutation-queue';
 import { type ReconnectActivityRetirement } from '@/lib/glanceable/sink-registry';
-import { chainSave } from '@/lib/hooks/save-chain';
 import { isCurrentAuthEpoch } from './auth-epoch';
-import { DELIVERY_JOURNAL_QUEUE } from './delivery-journal';
+import { readDeliveryJournal } from './delivery-journal';
 import { retireManagedDelivery } from './managed-delivery-retirement';
 import { MobileUtsError } from './uts-error';
-import { readRecord, writeRecord } from './uts-grant-store';
 
 type DeliveryRecovery = { restore?: Parameters<ReconnectActivityRetirement['restoreUsing']>[0] };
 
+/**
+ * Retries what the signed-in account's delivery journal owes, with that
+ * account's credential. Another account's entry is never touched. `lookups`
+ * is set only where the account has not registered again yet (a start), so a
+ * lookup cannot observe this session's own rows.
+ */
 export async function resumeDeliveryCleanup(owner: {
   epoch: number;
   userId: string;
   getToken: () => Promise<string>;
+  lookups: boolean;
 }): Promise<void> {
   const assertCurrent = () => {
     if (!isCurrentAuthEpoch(owner.epoch)) {
@@ -22,11 +27,10 @@ export async function resumeDeliveryCleanup(owner: {
   const recovery: DeliveryRecovery = {};
   let unpause: (() => void) | undefined = undefined;
   try {
-    const record = await readRecord();
+    const journal = await readDeliveryJournal(owner.userId);
     if (
-      record?.kind !== 'grant' ||
-      record.boundUserId !== owner.userId ||
-      record.deliveryCleanup === undefined
+      journal === undefined ||
+      (!owner.lookups && journal.expo.length === 0 && journal.activity.length === 0)
     ) {
       return;
     }
@@ -41,32 +45,11 @@ export async function resumeDeliveryCleanup(owner: {
       restoreUsing: restore => {
         recovery.restore = restore;
       },
-      journal: {
-        state: record.deliveryCleanup,
-        async save(update) {
-          await chainSave(DELIVERY_JOURNAL_QUEUE, async () => {
-            const stored = await readRecord();
-            assertCurrent();
-            if (
-              stored?.kind !== 'grant' ||
-              stored.refreshToken !== record.refreshToken ||
-              stored.deliveryCleanup === undefined
-            ) {
-              return;
-            }
-            const deliveryCleanup = { ...stored.deliveryCleanup, ...update };
-            if (deliveryCleanup.expo === null && deliveryCleanup.activity?.length === 0) {
-              const { deliveryCleanup: _, ...done } = stored;
-              await writeRecord(done);
-            } else {
-              await writeRecord({ ...stored, deliveryCleanup });
-            }
-          });
-        },
-      },
+      journal,
+      lookups: owner.lookups,
     });
   } catch {
-    // A failed lookup or retirement stays pending on the verified grant.
+    // Whatever did not complete stays owed in the journal.
   } finally {
     unpause?.();
     await recovery.restore?.(assertCurrent).catch(() => undefined);

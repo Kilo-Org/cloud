@@ -43,7 +43,8 @@ vi.mock('@/lib/trpc', async () => {
   };
 });
 vi.mock('@/lib/auth/delivery-journal', () => ({
-  journalDeliveryVersions: () => Promise.resolve(false),
+  journalDeliveryVersions: () => Promise.resolve(),
+  settleDeliveryVersions: () => Promise.resolve(),
 }));
 
 vi.mock('@/lib/auth/logout-reconciliation', () => ({

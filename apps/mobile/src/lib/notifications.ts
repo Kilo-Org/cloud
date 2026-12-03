@@ -33,6 +33,7 @@ import {
   SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
 } from '@/lib/android-notification-channels';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { backgroundDeliveryOwner } from '@/lib/auth/delivery-versions';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { releaseAndroidSessionToken } from '@/lib/glanceable/session-activity-tokens-android';
 import {
@@ -504,8 +505,11 @@ async function handleBackgroundNotificationTask(
     // An unreadable keychain leaves the set empty without meaning "unfollowed",
     // so the row stays until a read can tell.
     if (!applied && followsKnown && !isSessionFollowed(pushData.content.sessionId)) {
-      // Awaited: the headless task ends with this promise.
-      await releaseAndroidSessionToken(pushData.content.sessionId);
+      // Awaited: the headless task ends with this promise. A cold process has
+      // no signed-in owner: the stored grant's account retires the row, and
+      // with none loadable the session's identity stays for the next retry.
+      const owner = await backgroundDeliveryOwner();
+      await releaseAndroidSessionToken(pushData.content.sessionId, owner);
     }
     return applied
       ? Notifications.BackgroundNotificationTaskResult.NewData

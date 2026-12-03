@@ -4,9 +4,13 @@ const mocks = vi.hoisted(() => ({
   lookup: vi.fn(),
   unregister: vi.fn(),
   journal: vi.fn(),
+  settle: vi.fn(),
 }));
 
-vi.mock('@/lib/auth/delivery-journal', () => ({ journalDeliveryVersions: mocks.journal }));
+vi.mock('@/lib/auth/delivery-journal', () => ({
+  journalDeliveryVersions: mocks.journal,
+  settleDeliveryVersions: mocks.settle,
+}));
 
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
@@ -19,6 +23,7 @@ vi.mock('@/lib/trpc', () => ({
 
 /* eslint-disable import/first */
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { currentDeliveryOwner } from '@/lib/auth/delivery-versions';
 import { setManagedAuthOwner } from '@/lib/auth/managed-owner';
 import { deleteActivityTokens } from './unregister-session';
 /* eslint-enable import/first */
@@ -36,13 +41,19 @@ describe('deleteActivityTokens with a managed session', () => {
     setManagedAuthOwner({ kind: 'account', userId: 'u1', epoch: currentAuthEpoch() });
     mocks.lookup.mockResolvedValue({ expo: null, activity: rows });
     mocks.unregister.mockResolvedValue({ success: true, pendingRegistrationIds: [] });
-    mocks.journal.mockResolvedValue(true);
+    mocks.journal.mockResolvedValue(undefined);
+    mocks.settle.mockResolvedValue(undefined);
   });
 
   it('retires one session row at its observed version and never sends a token-only delete', async () => {
     const record = new Set(['device']);
 
-    const failed = await deleteActivityTokens(['device'], [record], 'session-a');
+    const failed = await deleteActivityTokens(
+      ['device'],
+      [record],
+      currentDeliveryOwner(),
+      'session-a'
+    );
 
     expect(failed).toEqual([]);
     expect(record.size).toBe(0);
@@ -58,7 +69,9 @@ describe('deleteActivityTokens with a managed session', () => {
   it('without a session retires every observed row of the token', async () => {
     const record = new Set(['device']);
 
-    await expect(deleteActivityTokens(['device'], [record])).resolves.toEqual([]);
+    await expect(
+      deleteActivityTokens(['device'], [record], currentDeliveryOwner())
+    ).resolves.toEqual([]);
 
     expect(mocks.unregister).toHaveBeenCalledWith(
       {
@@ -72,41 +85,54 @@ describe('deleteActivityTokens with a managed session', () => {
     );
   });
 
-  it('journals the observed version of a row a newer registration kept', async () => {
+  it('settles the token once its observed version is journaled, even when a newer registration kept the row', async () => {
     mocks.unregister.mockResolvedValue({ success: false, pendingRegistrationIds: ['follow-a'] });
     const record = new Set(['device']);
 
-    await expect(deleteActivityTokens(['device'], [record], 'session-a')).resolves.toEqual([]);
+    await expect(
+      deleteActivityTokens(['device'], [record], currentDeliveryOwner(), 'session-a')
+    ).resolves.toEqual([]);
     expect(mocks.journal).toHaveBeenCalledWith('u1', { activity: [rows[1]] });
+    expect(mocks.settle).toHaveBeenCalledWith('u1', { activity: [] });
     expect(record.size).toBe(0);
   });
 
-  it('keeps the token recorded when its observed version cannot be journaled', async () => {
-    mocks.unregister.mockRejectedValue(new Error('network'));
-    mocks.journal.mockResolvedValue(false);
+  it('sends nothing and keeps the token when the journal cannot hold its version', async () => {
+    mocks.journal.mockRejectedValue(new Error('keychain locked'));
     const record = new Set(['device']);
 
-    await expect(deleteActivityTokens(['device'], [record], 'session-a')).resolves.toEqual([
-      'device',
-    ]);
+    await expect(
+      deleteActivityTokens(['device'], [record], currentDeliveryOwner(), 'session-a')
+    ).resolves.toEqual(['device']);
     expect(record).toEqual(new Set(['device']));
+    expect(mocks.unregister).not.toHaveBeenCalled();
   });
 
   it('keeps every token recorded when the owned lookup fails', async () => {
     mocks.lookup.mockRejectedValue(new Error('network'));
     const record = new Set(['device']);
 
-    await expect(deleteActivityTokens(['device'], [record])).resolves.toEqual(['device']);
+    await expect(
+      deleteActivityTokens(['device'], [record], currentDeliveryOwner())
+    ).resolves.toEqual(['device']);
     expect(record).toEqual(new Set(['device']));
     expect(mocks.unregister).not.toHaveBeenCalled();
   });
 
-  it('sends nothing once the account owner is gone', async () => {
-    setManagedAuthOwner({ kind: 'signedOut' });
-
-    await expect(deleteActivityTokens(['device'], [new Set(['device'])])).resolves.toEqual([
+  it('sends nothing without an owner', async () => {
+    await expect(deleteActivityTokens(['device'], [new Set(['device'])], null)).resolves.toEqual([
       'device',
     ]);
+    expect(mocks.lookup).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing once the owner captured at the start has signed out', async () => {
+    const owner = currentDeliveryOwner();
+    setManagedAuthOwner({ kind: 'signedOut' });
+
+    await expect(deleteActivityTokens(['device'], [new Set(['device'])], owner)).resolves.toEqual(
+      ['device']
+    );
     expect(mocks.lookup).not.toHaveBeenCalled();
   });
 });

@@ -5,7 +5,7 @@ import { addPushToStartTokenListener } from 'expo-widgets';
 
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { getManagedAuthOwner } from '@/lib/auth/managed-owner';
+import { currentDeliveryOwner, type DeliveryOwner } from '@/lib/auth/delivery-versions';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import {
   attemptLogoutReconciliation,
@@ -198,11 +198,6 @@ async function registerAndroidToken(target: Registration): Promise<void> {
   }
 }
 
-function retiringAccountFromSession(): SessionTokenAccount | null {
-  const owner = getManagedAuthOwner();
-  return owner.kind === 'account' ? { userId: owner.userId } : null;
-}
-
 const delivery: GlanceableDelivery = {
   registerScopeTokens(organizationId, userId) {
     if (activityUpsertsPaused(currentAuthEpoch())) {
@@ -233,6 +228,8 @@ const delivery: GlanceableDelivery = {
 
   async unregisterTokens(lifetime, activityToken, reconnect) {
     const authEpoch = currentAuthEpoch();
+    // The account this teardown retires for, before any token or identity read.
+    const owner = currentDeliveryOwner();
     if (lifetime === 'session') {
       // A session card end retires its own token only; the aggregate card keeps its registration.
       return unregisterSessionActivityToken(activityToken);
@@ -293,7 +290,9 @@ const delivery: GlanceableDelivery = {
          deleted with this account's credentials, and its identities must stay
          able to name them. An account the keychain cannot name leaves every
          identity alone, for a teardown that can. */
-      const retiringAccount = includeScope ? (reconnect ?? retiringAccountFromSession()) : null;
+      const retiringAccount = includeScope
+        ? (reconnect ?? (owner === null ? null : { userId: owner.userId }))
+        : null;
       const recorded =
         retiringAccount === null ? [] : await readSessionTokenIdentitiesForScope(retiringAccount);
       const tokens = unionTokens(
@@ -308,7 +307,7 @@ const delivery: GlanceableDelivery = {
       if (!isCurrentAuthEpoch(authEpoch)) {
         return { ok: true, tokens: [] };
       }
-      const failed = await deleteActivityTokens(tokens, records);
+      const failed = await deleteActivityTokens(tokens, records, owner);
       if (retiringAccount !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */

@@ -1,9 +1,9 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
-import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
+import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
-import { journalDeliveryVersions } from './delivery-journal';
-import { getManagedAuthOwner } from './managed-owner';
+import { journalDeliveryVersions, settleDeliveryVersions } from './delivery-journal';
+import { getManagedAuthOwner, type ManagedAuthOwner } from './managed-owner';
 import { MobileUtsError } from './uts-error';
 import { type DeliveryRetirementClient } from './uts-reconnect';
 
@@ -61,89 +61,119 @@ export async function retireActivityRegistrations<
 }
 
 /**
- * Who a delivery retire runs for, fenced to the auth epoch it started in. A
- * null `userId` is the account of the stored grant: a process with no signed-in
- * owner yet (a cold background task) retires with that grant's credential.
+ * The account a delivery retire runs for, captured once with its auth epoch
+ * when the work starts. `assertCurrent` throws once that account no longer
+ * owns this process: a sign-out, a sign-in, or another account.
  */
-export type DeliveryOwner = { userId: string | null; assertCurrent: () => void };
+export type DeliveryOwner = { userId: string; assertCurrent: () => void };
 
-/** The retiring owner, or null when no account may retire now. */
-export function currentDeliveryOwner(): DeliveryOwner | null {
-  const owner = getManagedAuthOwner();
-  if (owner.kind === 'signedOut' || isSignOutTeardownActive()) {
-    return null;
-  }
-  const epoch = currentAuthEpoch();
+function fencedOwner(
+  userId: string,
+  epoch: number,
+  owns: (current: ManagedAuthOwner) => boolean
+): DeliveryOwner {
   return {
-    userId: owner.kind === 'account' ? owner.userId : null,
+    userId,
     assertCurrent() {
-      const current = getManagedAuthOwner();
-      if (
-        !isCurrentAuthEpoch(epoch) ||
-        isSignOutTeardownActive() ||
-        current.kind !== owner.kind ||
-        (owner.kind === 'account' && current.kind === 'account' && current.userId !== owner.userId)
-      ) {
+      if (!isCurrentAuthEpoch(epoch) || isSignOutTeardownActive() || !owns(getManagedAuthOwner())) {
         throw new MobileUtsError('superseded');
       }
     },
   };
 }
 
+/** The signed-in account, captured now, or null when no account may retire. */
+export function currentDeliveryOwner(): DeliveryOwner | null {
+  const owner = getManagedAuthOwner();
+  if (owner.kind !== 'account' || isSignOutTeardownActive()) {
+    return null;
+  }
+  return fencedOwner(
+    owner.userId,
+    owner.epoch,
+    current => current.kind === 'account' && current.userId === owner.userId
+  );
+}
+
+/**
+ * The owner a background task retires for: the signed-in account, or in a
+ * process where none resolved yet (a cold notification task) the account of
+ * the stored bound grant, loaded into this process. Null when neither can
+ * retire now; the caller keeps its retry record.
+ */
+export async function backgroundDeliveryOwner(): Promise<DeliveryOwner | null> {
+  const signedIn = currentDeliveryOwner();
+  if (signedIn !== null || getManagedAuthOwner().kind !== 'unresolved') {
+    return signedIn;
+  }
+  // A cold task loads the grant store only when it has a row to retire.
+  const { loadStoredGrantOwner } = await import('./uts-session');
+  const loaded = await loadStoredGrantOwner().catch(() => null);
+  return loaded === null
+    ? null
+    : fencedOwner(
+        loaded.userId,
+        loaded.epoch,
+        current =>
+          current.kind === 'unresolved' ||
+          (current.kind === 'account' && current.userId === loaded.userId)
+      );
+}
+
 /**
  * Retires the owner's rows for each token, or only `sessionId`'s rows when
- * given, at the versions one owned lookup observed. A row the retire left (a
- * newer registration kept it, or the call failed) is journaled at its observed
- * version, so a retry never resolves a fresher one. Answers the tokens still
- * owed with no journaled version. Throws when the lookup fails or the owner
- * changed before the retire.
+ * given, at the versions one owned lookup observed. The versions are journaled
+ * for the owner before the retire is sent, and only the ones it completed are
+ * dropped, so a retry replays exactly these versions and never a fresher one.
+ * Rejects, having sent nothing, when the owner changed, the lookup failed, or
+ * the journal cannot hold the versions.
  */
 export async function retireOwnedActivityTokens(
   client: DeliveryRetirementClient,
   owner: DeliveryOwner,
   selection: { tokens: readonly string[]; sessionId?: string }
-): Promise<Set<string>> {
+): Promise<void> {
   const { tokens, sessionId } = selection;
+  owner.assertCurrent();
   const rows = await readActivityRegistrations(client, tokens);
   const selected = sessionId === undefined ? rows : rows.filter(row => row.sessionId === sessionId);
   if (selected.length === 0) {
-    return new Set();
+    return;
   }
+  owner.assertCurrent();
+  await journalDeliveryVersions(owner.userId, { activity: selected });
   owner.assertCurrent();
   // A retried version that already landed answers success, so a failed call owes every row.
   const left = await retireActivityRegistrations(client, selected).catch(() => selected);
-  if (left.length === 0) {
-    return new Set();
-  }
-  const journaled = await journalDeliveryVersions(owner.userId, { activity: left }).catch(
-    () => false
-  );
-  return journaled ? new Set() : new Set(left.map(row => row.token));
+  await settleDeliveryVersions(owner.userId, {
+    activity: selected.filter(row => !left.includes(row)),
+  }).catch(() => undefined);
 }
 
 /**
  * Retires the owner's push row for `token` at the version one owned lookup
- * observed; a row the retire left is journaled at that version. Answers
- * whether nothing is owed without a journaled version. Throws when the lookup
- * fails or the owner changed before the retire.
+ * observed, journaled before the retire is sent and dropped once it lands.
+ * Rejects, having sent nothing, when the owner changed, the lookup failed, or
+ * the journal cannot hold the version.
  */
 export async function retireOwnedPushToken(
   client: DeliveryRetirementClient,
   owner: DeliveryOwner,
   token: string
-): Promise<boolean> {
+): Promise<void> {
+  owner.assertCurrent();
   const { expo } = await client.lookupDeliveryRegistrations.query({ expoToken: token });
   if (expo === null) {
-    return true;
+    return;
   }
+  owner.assertCurrent();
+  await journalDeliveryVersions(owner.userId, { expo: [expo] });
   owner.assertCurrent();
   const retired = await client.unregisterPushToken
     .mutate({ registration: expo })
     .then(({ success }) => success)
     .catch(() => false);
   if (retired) {
-    return true;
+    await settleDeliveryVersions(owner.userId, { expo: [expo] }).catch(() => undefined);
   }
-  const journaled = await journalDeliveryVersions(owner.userId, { expo }).catch(() => false);
-  return journaled;
 }

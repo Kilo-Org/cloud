@@ -1,4 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { currentDeliveryOwner } from '@/lib/auth/delivery-versions';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -259,6 +260,8 @@ export async function unregisterSessionActivityToken(
   activityToken?: Promise<string | null>
 ): Promise<{ ok: boolean; tokens: string[] }> {
   const authEpoch = currentAuthEpoch();
+  // The account this end retires for, before the native token read.
+  const owner = currentDeliveryOwner();
   const result = await enqueueTokenMutation(async () => {
     let token: string | null = null;
     try {
@@ -270,7 +273,7 @@ export async function unregisterSessionActivityToken(
       return { ok: true, tokens: [] };
     }
     sessionActivityTokens.add(token);
-    const failed = await deleteActivityTokens([token], [sessionActivityTokens]);
+    const failed = await deleteActivityTokens([token], [sessionActivityTokens], owner);
     return { ok: failed.length === 0, tokens: failed };
   });
   return result;

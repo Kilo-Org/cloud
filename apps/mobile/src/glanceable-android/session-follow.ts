@@ -17,6 +17,7 @@ import {
   registerAndroidSessionToken,
   releaseAndroidSessionToken,
   retryAndroidSessionTokens,
+  retryUnfollowedSessionReleases,
   setAndroidSessionScope,
 } from '@/lib/glanceable/session-activity-tokens-android';
 
@@ -196,6 +197,10 @@ export function restoreFollowedSessionCards(
   for (const sessionId of kept.keys()) {
     void registerAndroidSessionToken({ sessionId, ...ctx });
   }
+  // A release that could not authorize then (a cold notification task) retries here.
+  void retryUnfollowedSessionReleases(ctx, sessionId => followed.has(sessionId)).catch(
+    () => undefined
+  );
 }
 
 /** Follow one session from the row the session screen shows. */

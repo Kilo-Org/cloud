@@ -1,4 +1,4 @@
-import { currentDeliveryOwner, retireOwnedActivityTokens } from '@/lib/auth/delivery-versions';
+import { type DeliveryOwner, retireOwnedActivityTokens } from '@/lib/auth/delivery-versions';
 import { trpcClient } from '@/lib/trpc';
 
 /**
@@ -20,39 +20,32 @@ export function unionTokens(records: readonly Set<string>[]): string[] {
 }
 
 /**
- * Retire the signed-in account's rows for each token, only `sessionId`'s rows
- * when given, at the versions an owned lookup observed, and drop every settled
- * token from the given record sets. A row the retire left is journaled at its
- * observed version for the next delivery cleanup. Returns the tokens still
- * owed, so the caller keeps them for a later cleanup.
+ * Retire, as the `owner` the caller captured when the work started, that
+ * account's rows for each token (only `sessionId`'s rows when given) at the
+ * versions an owned lookup observed, journaled before the retire is sent, and
+ * drop every settled token from the given record sets. With no owner, or once
+ * that owner is gone, nothing is sent. Returns the tokens still owed, so the
+ * caller keeps them for a later cleanup.
  */
 export async function deleteActivityTokens(
   tokens: readonly string[],
   records: readonly Set<string>[],
+  owner: DeliveryOwner | null,
   sessionId?: string
 ): Promise<string[]> {
-  if (tokens.length === 0) {
-    return [];
-  }
-  const owner = currentDeliveryOwner();
-  if (owner === null) {
+  if (tokens.length === 0 || owner === null) {
     return [...tokens];
   }
-  // A refused credential is renewed by the managed link on the next attempt;
-  // every token stays recorded.
-  const owed = await retireOwnedActivityTokens(trpcClient.user, owner, {
-    tokens,
-    sessionId,
-  }).catch(() => null);
-  if (owed === null) {
+  try {
+    await retireOwnedActivityTokens(trpcClient.user, owner, { tokens, sessionId });
+  } catch {
+    // Nothing was sent; every token stays recorded for the next cleanup.
     return [...tokens];
   }
-  for (const token of tokens) {
-    if (!owed.has(token)) {
-      for (const record of records) {
-        record.delete(token);
-      }
+  for (const record of records) {
+    for (const token of tokens) {
+      record.delete(token);
     }
   }
-  return tokens.filter(token => owed.has(token));
+  return [];
 }

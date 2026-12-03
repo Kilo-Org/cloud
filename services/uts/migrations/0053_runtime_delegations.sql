@@ -77,7 +77,8 @@ CREATE FUNCTION uts.create_runtime_delegation(
   p_environment text, p_account_id text, p_client_id text, p_grant_id uuid, p_org_id uuid,
   p_subject_scope text, p_subject_issued_at timestamptz, p_subject_token_id uuid,
   p_subject_kid text, p_scope text, p_actor text, p_lifetime_seconds integer,
-  p_id uuid, p_deadline timestamptz, p_pepper_generation integer, p_pepper_tag bytea
+  p_id uuid, p_deadline timestamptz, p_pepper_generation integer, p_pepper_tag bytea,
+  p_token_expires_at timestamptz
 ) RETURNS TABLE (outcome text, token_id uuid)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -111,7 +112,8 @@ BEGIN
     AND grant_row.status = 'active' AND grant_row.expires_at > now()
     AND grant_row.idle_expires_at > now() AND session.status = 'active';
   IF effective_deadline IS NULL
-    OR effective_deadline < clock_timestamp() + make_interval(secs => p_lifetime_seconds)
+    OR p_token_expires_at > effective_deadline
+    OR p_token_expires_at <= clock_timestamp()
     OR uts.subject_revoked_since(p_account_id, p_subject_issued_at)
     OR EXISTS (SELECT 1 FROM uts.runtime_delegation_revoked_keys WHERE kid = p_subject_kid)
   THEN
@@ -231,12 +233,12 @@ AS $$
 $$;
 
 REVOKE ALL ON FUNCTION
-  uts.create_runtime_delegation(text, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer, uuid, timestamptz, integer, bytea),
+  uts.create_runtime_delegation(text, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer, uuid, timestamptz, integer, bytea, timestamptz),
   uts.renew_runtime_delegation(text, text, uuid, integer, bytea, timestamptz, integer),
   uts.revoke_runtime_delegation(text, text, uuid)
 FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
-  uts.create_runtime_delegation(text, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer, uuid, timestamptz, integer, bytea),
+  uts.create_runtime_delegation(text, text, text, uuid, uuid, text, timestamptz, uuid, text, text, text, integer, uuid, timestamptz, integer, bytea, timestamptz),
   uts.renew_runtime_delegation(text, text, uuid, integer, bytea, timestamptz, integer),
   uts.revoke_runtime_delegation(text, text, uuid)
 TO uts_app;

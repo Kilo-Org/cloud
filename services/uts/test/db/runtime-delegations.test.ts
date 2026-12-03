@@ -519,6 +519,16 @@ describe('Cloud Agent runtime delegation', () => {
       ]);
     });
 
+    it('accepts a session_deadline exactly equal to the first token exp', async () => {
+      const exact = await exchange(subjectScope, undefined, kid, cachedBundle, true, {
+        sessionDeadline: now + 60,
+      });
+      expect(exact.response.status).toBe(200);
+      const issued = TokenExchangeResponseSchema.parse(await exact.response.json());
+      expect((await verify(issued.access_token, now)).exp).toBe(now + 60);
+      expect(await storedDeadline(exact.accountId)).toEqual([now + 60]);
+    });
+
     it.each([
       ['ends before the first token would', "now() + interval '5 seconds'", 'active', 'active'],
       ['has expired', "now() - interval '1 second'", 'active', 'active'],
@@ -567,6 +577,7 @@ describe('Cloud Agent runtime delegation', () => {
           id: randomUUID(),
           deadline: new Date((now + 3600) * 1000),
           pepper: proof,
+          tokenExpiresAt: new Date(Date.now() + 60_000),
         })
       ).toEqual({ outcome: 'invalid_grant' });
       expect(await storedDeadline(accountId)).toEqual([]);

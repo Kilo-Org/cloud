@@ -284,6 +284,8 @@ export async function handleTokenExchange(
     remaining,
     (deadline ?? claims.exp) - nowSeconds
   );
+  // The one `exp` of the issued token: stored-deadline check and signer both use it.
+  const expiresAt = nowSeconds + lifetime;
 
   // 6. The statement.
   const input: DelegatedExchangeInput = {
@@ -317,6 +319,7 @@ export async function handleTokenExchange(
         id: delegationId,
         deadline: new Date(deadline * 1000),
         pepper,
+        tokenExpiresAt: new Date(expiresAt * 1000),
       });
     }
   } catch (error) {
@@ -332,7 +335,7 @@ export async function handleTokenExchange(
   // 7. The signer call.
   const issued = UtsAccessTokenClaimsSchema.parse({
     iss: config.endpoints.issuer,
-    exp: nowSeconds + lifetime,
+    exp: expiresAt,
     aud: audienceOfScope(scope),
     sub: claims.sub,
     client_id: claims.client_id,

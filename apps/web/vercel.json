@@ -243,7 +243,7 @@
       "requestMethod": "GET"
     },
     "usage-hourly-rollup": {
-      "schedule": "2-59/5 * * * *",
+      "schedule": "7,22,37,52 * * * *",
       "path": "/api/cron/usage-hourly-rollup",
       "requestMethod": "GET"
     },

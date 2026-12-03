@@ -403,6 +403,9 @@ export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AU
 // Session ingest worker (public share proxy)
 export const SESSION_INGEST_WORKER_URL = getEnvVariable('SESSION_INGEST_WORKER_URL') || '';
 export const SESSION_INGEST_SENDER_AUTH = getEnvVariable('SESSION_INGEST_SENDER_AUTH');
+export const SESSION_INGEST_WEB_ROUTES_SENDER_AUTH = getEnvVariable(
+  'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH'
+);
 
 // Push-notifications worker (internal dispatch)
 export const NOTIFICATIONS_WORKER_URL = getEnvVariable('NOTIFICATIONS_WORKER_URL') || '';
@@ -458,9 +461,8 @@ export const SECURE_PROXY_SENDER_AUTH = getEnvVariable('SECURE_PROXY_SENDER_AUTH
 // KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN. Unset or another origin refuses the forward before any
 // token read.
 export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');
-// The credential the AI Gateway's US-region senders present to the web app's own /api/internal/*
-// routes (web-internal-sts.ts): absent, empty or `legacy` sends the internal secret; `sts` an STS
-// service token.
+// The credential for AI Gateway's US-region usage handoffs: unset, empty or `legacy`
+// sends the internal secret; `sts` sends a service token.
 export const WEB_INTERNAL_SENDER_AUTH = getEnvVariable('WEB_INTERNAL_SENDER_AUTH');
 
 /**

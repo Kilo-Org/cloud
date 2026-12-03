@@ -26,7 +26,10 @@ import {
 import { WrapperBootstrapError } from '../bootstrap-error.js';
 import { createSecretRedactor } from '../redact-output.js';
 import type { ExecResult, ProcessOptions } from '../utils.js';
-import type { RepositoryPreparation } from '../control-plane/repository-preparation.js';
+import {
+  LOCAL_GIT_TIMEOUT_MS,
+  type RepositoryPreparation,
+} from '../control-plane/repository-preparation.js';
 import type { WorkspaceStamp } from '../control-plane/workspace-stamp.js';
 import { directoryHome } from '../control-plane/workspace-home.js';
 import type { CleanupInput } from './cleanup.js';
@@ -241,7 +244,7 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
           reporter.line(detail ?? `Cloning ${target.repoFullName ?? 'the default branch'}`),
       });
       signal.throwIfAborted();
-      const commit = await repository.headCommit(target.directory, env);
+      const commit = await repository.headCommit(target.directory, env, signal);
       const branchResult = await deps.runGit(['rev-parse', '--abbrev-ref', 'HEAD'], {
         cwd: target.directory,
         env,
@@ -284,7 +287,13 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
     await deps.stopProcesses();
     for (const target of targets) {
       const cleanupFailure = await deps.cleanup({
-        git: args => deps.runGit(args, { cwd: target.directory, env, inheritEnv: false }),
+        git: args =>
+          deps.runGit(args, {
+            cwd: target.directory,
+            env,
+            inheritEnv: false,
+            timeoutMs: LOCAL_GIT_TIMEOUT_MS,
+          }),
         directory: target.directory,
         home,
         bareUrl: credentialFreeGitUrl(target.url),

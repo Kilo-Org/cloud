@@ -10,8 +10,8 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
  * These senders run only in the US region, where only `kilocode-ai-gateway` is deployed; the
  * Frankfurt `kilocode-app` writes and reads its primary directly.
  *
- * `WEB_INTERNAL_SENDER_AUTH`, the senders' switch and their rollback (decision D59), set per
- * Vercel project:
+ * `WEB_INTERNAL_SENDER_AUTH` is the rollback switch for usage handoffs only, set per
+ * Vercel project. Claude payer-state reads always use STS.
  * - absent, empty or `legacy`: the route's legacy `x-internal-api-key`, exactly as before this
  *   switch existed. The switch to `sts` is a later config change, once the receiver accepts both.
  * - `sts`: an STS service token minted from this deployment's own STS environment
@@ -96,9 +96,15 @@ export async function webInternalSenderCredential(
       ? { kind: 'ready', header: 'x-internal-api-key', value: secret }
       : unavailable(target, 'secret_missing');
   }
+  return webInternalStsCredential(target, options.tokenWait);
+}
+
+/** The STS credential for a route that doesn't accept a shared key. */
+export async function webInternalStsCredential(
+  target: ServiceTokenRequest,
+  tokenWait: WebInternalSenderOptions['tokenWait']
+): Promise<WebInternalSenderCredential> {
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable(target, 'not_ai_gateway');
-  // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the
-  // secrets transport or the Vercel OIDC exchange.
   const { stsEnvironmentOfDeployment } =
     await import('@kilocode/web-shared/lib/sts-secret-transport');
   let environment: StsEnvironment;
@@ -109,7 +115,6 @@ export async function webInternalSenderCredential(
   }
   const { stsServiceToken, stsServiceTokenIfHeld, stsTokenFailure } =
     await import('@kilocode/web-shared/lib/sts-service-tokens');
-  const { tokenWait } = options;
   if (tokenWait === 'held') {
     const read = await stsServiceTokenIfHeld(environment, target);
     if (read.kind === 'token') {

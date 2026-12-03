@@ -48,7 +48,6 @@ import {
   assertAllocationOffered,
   loadSandboxCapabilities,
 } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
-import type { User } from '@kilocode/db/schema';
 import {
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
@@ -186,14 +185,13 @@ const DUPLICATE_ENVIRONMENT_MESSAGE = 'This repository already has an environmen
  * stale, and sessions skip it, so it must not block an unrelated edit.
  */
 async function assertEnvironmentAllocationOffered(
-  user: User,
-  headersList: Headers | undefined,
+  ctx: Parameters<typeof loadSandboxCapabilities>[0],
   organizationId: string | undefined,
   platforms: EnvironmentPlatform[],
   allocation: string
 ): Promise<void> {
   for (const platform of platforms) {
-    const capabilities = await loadSandboxCapabilities(user, headersList, organizationId, platform);
+    const capabilities = await loadSandboxCapabilities(ctx, organizationId, platform);
     assertAllocationOffered(capabilities, allocation, platform);
   }
 }
@@ -320,8 +318,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       );
       if (input.sandboxAllocation) {
         await assertEnvironmentAllocationOffered(
-          ctx.user,
-          ctx.headersList,
+          ctx,
           input.organizationId,
           [...new Set(entries.map(entry => entry.platform))],
           input.sandboxAllocation
@@ -402,8 +399,7 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
             repository => repository.platform
           );
           await assertEnvironmentAllocationOffered(
-            ctx.user,
-            ctx.headersList,
+            ctx,
             input.organizationId,
             [...new Set(platforms)],
             input.sandboxAllocation
@@ -466,7 +462,8 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const builds = await environmentBuildClientFor(
         ctx.user,
         ctx.headersList,
-        input.organizationId
+        input.organizationId,
+        ctx
       );
       return builds.status({
         environmentId: input.environmentId,
@@ -518,7 +515,8 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const builds = await environmentBuildClientFor(
         ctx.user,
         ctx.headersList,
-        input.organizationId
+        input.organizationId,
+        ctx
       );
       return builds.logs({
         environmentId: input.environmentId,

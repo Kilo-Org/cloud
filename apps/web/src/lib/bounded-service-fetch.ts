@@ -57,6 +57,22 @@ export async function withinBudget<T>(work: Promise<T>, budgetMs: number): Promi
   }
 }
 
+export async function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+  reason: () => unknown = () => signal.reason
+): Promise<T> {
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(reason());
+  signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  try {
+    return await Promise.race([work, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export type FetchWithinBudgetDeps = {
   /** Injectable for tests; defaults to the ambient `fetch`. */
   fetch?: typeof fetch;

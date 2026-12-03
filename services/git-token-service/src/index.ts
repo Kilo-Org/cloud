@@ -21,9 +21,11 @@ import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { extractBearerToken, verifyKiloToken } from '@kilocode/worker-utils';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
-import type {
-  GitHubBrokerRejectionProvenance,
-  GitHubRepositoryAuthorizationFailureReason,
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  type GitHubBrokerRejectionProvenance,
+  type GitHubRepositoryAuthorizationFailureReason,
+  type GitHubRepositoryAuthorizationResult,
 } from '@kilocode/worker-utils/github-authorization';
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
@@ -41,6 +43,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { DrizzleQueryError } from 'drizzle-orm';
 import {
+  GitHubInstallationLoginRepairIncompleteError,
   GitHubRepositoryPermissionsUnavailableError,
   GitHubTokenGenerationError,
   GitHubTokenService,
@@ -55,7 +58,7 @@ import {
 } from './gitlab-runtime-token-resolver.js';
 import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
-import { readGitTokenServiceSecret, secretsComparison } from './secrets';
+import { readGitTokenServiceSecret } from './secrets';
 import { isGitHubDisconnectAssertion } from './github-disconnect-assertion.js';
 import {
   GitLabSessionCapabilityCodec,
@@ -622,7 +625,6 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     this.gitlabLookupService = new GitLabLookupService(env);
     this.gitlabCredentialResolver = createGitLabCredentialBroker(env, ctx);
     this.githubUserAuthorizationService = new GitHubUserAuthorizationService(env, ctx);
-    secretsComparison.admitted(env, ctx, 'rpc');
   }
 
   private async refreshGitHubInstallationLogins(
@@ -784,10 +786,11 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 
   async authorizeCloudAgentGitHubRepo(
     params: GetCloudAgentAuthForRepoParams
-  ): Promise<{ success: true } | GetTokenForRepoFailure> {
+  ): Promise<GitHubRepositoryAuthorizationResult> {
     return guardRpc('authorizeCloudAgentGitHubRepo', async () => {
-      const installation = await this.findManagedInstallationWithLoginRepair(params);
-      if (!installation.success) {
+      try {
+        const installation = await this.findManagedInstallationWithLoginRepair(params);
+        if (installation.success) return { success: true };
         return {
           success: false,
           reason:
@@ -795,8 +798,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               ? 'no_installation_found'
               : installation.reason,
         };
+      } catch (error) {
+        if (!(error instanceof GitHubInstallationLoginRepairIncompleteError)) throw error;
+        return { success: false, reason: GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE };
       }
-      return { success: true };
     });
   }
 
@@ -1620,7 +1625,6 @@ export default {
           { status: 401, headers: privateNoStoreHeaders }
         );
       }
-      secretsComparison.admitted(env, ctx, 'http');
     }
     const readRequest = () =>
       readBoundedInternalJsonRequest(

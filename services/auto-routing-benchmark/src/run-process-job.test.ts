@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TAXONOMY_ROUTE_KEYS, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
 import {
+  LOCAL_STS_ISSUER,
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
+import { createVerifier } from '@kilocode/verify';
+import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -14,6 +21,7 @@ import type * as ConfigModule from './config';
 import type * as SchedulerModule from './scheduler';
 import type * as SubscriptionsModule from './subscriptions';
 import type * as EligibilityModule from './probe/eligibility';
+import { serviceClaims, signToken, testSigner } from './test-support/sts-token-fixture';
 
 vi.mock('./subscriptions', () => ({
   PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
@@ -736,6 +744,127 @@ describe('processJob — scheduler-owned execution', () => {
       audience: KILO_GATEWAY_AUDIENCE,
     });
   });
+
+  it.each([true, false])(
+    'uses only the frozen pair when Web approval for it is %s',
+    async frozenApproved => {
+      const snapshot = await getRunWithModels(env.BENCH_DB, runId);
+      const current = await getBenchmarkConfig(env.BENCH_DB, 'efficient');
+      if (!snapshot || !current) throw new Error('Missing benchmark fixture');
+      const frozen = {
+        userId: 'bot-internal-fixture-frozen',
+        organizationId: '00000000-0000-4000-8000-000000000011',
+      };
+      const changed = {
+        userId: 'bot-internal-fixture-current',
+        organizationId: '00000000-0000-4000-8000-000000000012',
+      };
+      vi.mocked(getRunWithModels).mockResolvedValue({
+        ...snapshot,
+        run: {
+          ...snapshot.run,
+          benchmark_user_id: frozen.userId,
+          benchmark_org_id: frozen.organizationId,
+        },
+      });
+      vi.mocked(getBenchmarkConfig).mockResolvedValue({
+        ...current,
+        benchmarkUserId: changed.userId,
+        benchmarkOrgId: changed.organizationId,
+      });
+
+      const signer = await testSigner();
+      const target = STS_WEB_BENCHMARK_BOT_TOKEN_MINT;
+      const token = await signToken(
+        signer,
+        serviceClaims({
+          ...target,
+          issuer: LOCAL_STS_ISSUER,
+          workload: 'auto-routing-benchmark',
+          environment: 'staging',
+        })
+      );
+      const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => {
+        expect(request).toEqual({ tokens: [target] });
+        return {
+          status: 'ok',
+          tokens: [
+            {
+              ...target,
+              status: 'issued',
+              token,
+              jti: 'fixture',
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            },
+          ],
+        };
+      });
+      const verify = createVerifier({
+        audience: target.audience,
+        environment: 'staging',
+        resourceMetadataUrl:
+          'http://127.0.0.1:3000/.well-known/oauth-protected-resource/api/internal',
+        sts: {
+          issuer: LOCAL_STS_ISSUER,
+          jwks: async () => ({ body: signer.jwks, age: null, oldestAge: null }),
+        },
+      });
+      const legacyGet = vi.fn(async () => 'fixture-legacy-key');
+      const queueEnv = {
+        ...env,
+        BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts',
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
+        BOT_TOKEN_MINT_SECRET: { get: legacyGet },
+        STS: { mintTokens },
+      };
+      const approved = frozenApproved ? frozen : changed;
+      const observed: unknown[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn<typeof fetch>(async (input, init) => {
+          const request = new Request(input, init);
+          expect(request.url).toBe('https://app.kilo.ai/api/internal/bot-token');
+          expect(request.headers.get('x-kilo-caller')).toBe('auto-routing-benchmark');
+          const result = await verify.verify(
+            request,
+            { issuer: 'sts', scope: target.scope },
+            { waitUntil: () => undefined }
+          );
+          expect(result).toMatchObject({
+            ok: true,
+            caller: { kind: 'service', workload: 'auto-routing-benchmark' },
+          });
+          const body = (await request.json()) as { userId: string; organizationId: string };
+          observed.push(body);
+          if (body.userId !== approved.userId || body.organizationId !== approved.organizationId) {
+            return new Response(null, { status: 403 });
+          }
+          return Response.json({
+            token: 'fixture-frozen-user-token',
+            expiresAt: '2026-06-16T01:00:00.000Z',
+          });
+        })
+      );
+      mockClaim();
+      await processJob(queueEnv, deciderMessage());
+
+      expect(observed).toEqual([{ ...frozen, audience: KILO_GATEWAY_AUDIENCE }]);
+      expect(legacyGet).not.toHaveBeenCalled();
+      expect(mintTokens).toHaveBeenCalledTimes(1);
+      if (frozenApproved) {
+        expect(warmUpCliContainer).toHaveBeenCalledWith(
+          queueEnv,
+          expect.objectContaining({
+            orgId: frozen.organizationId,
+            kiloToken: 'fixture-frozen-user-token',
+          })
+        );
+      } else {
+        expect(warmUpCliContainer).not.toHaveBeenCalled();
+        expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
+      }
+    }
+  );
 
   it('gives the CLI container only the kilo-gateway token', async () => {
     mockClaim();

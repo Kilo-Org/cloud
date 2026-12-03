@@ -1,7 +1,7 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { createPatString } from '@kilocode/verify';
 import { kiloApiBearerAcceptance } from './kilo-api-bearer';
-import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-uts-transport';
+import { kiloApiBearerFamily, prewarmsFeedToken } from './kilo-api-bearer-family';
 
 function compact(header: Record<string, unknown>, payload: unknown = { sub: 'user' }): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -12,12 +12,13 @@ const ACCESS_TOKEN_HEADER = { alg: 'EdDSA', typ: 'at+jwt', kid: 'k' };
 
 describe('kiloApiBearerAcceptance', () => {
   test.each([
-    [undefined, { legacy: true, uts: false }],
-    ['', { legacy: true, uts: false }],
-    ['disabled', { legacy: false, uts: false }],
-    ['legacy-only', { legacy: true, uts: false }],
-    ['legacy-and-uts', { legacy: true, uts: true }],
-    ['uts-only', { legacy: false, uts: true }],
+    [undefined, { legacy: true, singleLegacyAudience: false, uts: false }],
+    ['', { legacy: true, singleLegacyAudience: false, uts: false }],
+    ['disabled', { legacy: false, singleLegacyAudience: false, uts: false }],
+    ['legacy-only', { legacy: true, singleLegacyAudience: false, uts: false }],
+    ['legacy-and-uts', { legacy: true, singleLegacyAudience: true, uts: true }],
+    ['legacy-and-uts-additive', { legacy: true, singleLegacyAudience: false, uts: true }],
+    ['uts-only', { legacy: false, singleLegacyAudience: false, uts: true }],
   ])('%p admits %p', (value, expected) => {
     expect(kiloApiBearerAcceptance(value)).toEqual(expected);
   });
@@ -42,7 +43,11 @@ describe('kiloApiBearerAcceptance', () => {
         });
       }
       const policy = await import('./kilo-api-bearer');
-      expect(policy.kiloApiBearerAcceptance(undefined)).toEqual({ legacy: true, uts: false });
+      expect(policy.kiloApiBearerAcceptance(undefined)).toEqual({
+        legacy: true,
+        singleLegacyAudience: false,
+        uts: false,
+      });
     });
   });
 });
@@ -61,6 +66,11 @@ describe('kiloApiBearerFamily', () => {
     expect(kiloApiBearerFamily(`${header}.`)).toBe('uts');
   });
 
+  test('a delimiter-less access token is UTS, so no dual mode falls back to legacy', () => {
+    const header = compact({ alg: 'EdDSA', typ: 'at+jwt' }).split('.')[0];
+    expect(kiloApiBearerFamily(header)).toBe('uts');
+  });
+
   test.each([
     ['HS256 legacy token', compact({ alg: 'HS256', typ: 'JWT' })],
     ['EdDSA without the access-token type', compact({ alg: 'EdDSA', typ: 'JWT' })],
@@ -74,6 +84,17 @@ describe('kiloApiBearerFamily', () => {
     ['an opaque string', 'opaque-token'],
   ])('%s is legacy', (_label, token) => {
     expect(kiloApiBearerFamily(token)).toBe('legacy');
+  });
+
+  test('classifying a bearer loads no verifier', async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/verify', () => {
+        throw new Error('verifier loaded');
+      });
+      const family = await import('./kilo-api-bearer-family');
+      expect(family.kiloApiBearerFamily(createPatString())).toBe('uts');
+      expect(family.kiloApiBearerFamily('opaque-token')).toBe('legacy');
+    });
   });
 });
 

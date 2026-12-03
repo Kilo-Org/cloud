@@ -626,7 +626,7 @@ describe('previewByokRouting', () => {
           providerId: 'zai-coding',
         });
       } else {
-        await expect(routed).rejects.toThrow();
+        await expect(routed).resolves.toEqual({ kind: 'byok-key-unreadable' });
       }
       error.mockRestore();
     }
@@ -930,7 +930,7 @@ describe('getProvider with an organization provider allow-list', () => {
           getAllowedProviders: async () => new Set(['moonshotai']),
         })
       )
-    ).rejects.toThrow();
+    ).resolves.toEqual({ kind: 'byok-key-unreadable' });
   });
 
   test('uses the next key in order when the allow-list rejects the first one', async () => {

@@ -45,6 +45,10 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
     throw new TypeError('private-async-rpc-failure');
   }
 
+  rpcRejectsUndefined(): Promise<void> {
+    return Promise.reject();
+  }
+
   async heldFailure(kind: 'type' | 'range' | 'syntax'): Promise<void> {
     await new Promise<void>(resolve => {
       this.#releaseFailure = resolve;

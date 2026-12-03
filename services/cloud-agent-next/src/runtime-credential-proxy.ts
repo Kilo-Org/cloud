@@ -167,7 +167,18 @@ export async function issueRuntimeCredentialProxyHandle(
 export async function verifyRuntimeCredentialProxyHandle(
   env: CloudAgentNextSecretsEnv,
   value: string,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  onSecretReadStart?: () => void
+): Promise<RuntimeProxyHandleClaims | null> {
+  return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () => {
+    onSecretReadStart?.();
+    return readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
+  });
+}
+
+export async function verifyRuntimeCredentialProxyHandleWithSecretReader(
+  value: string,
+  readSecret: () => Promise<string | null>
 ): Promise<RuntimeProxyHandleClaims | null> {
   if (value.length > 4096) return null;
   try {
@@ -176,10 +187,7 @@ export async function verifyRuntimeCredentialProxyHandle(
   } catch {
     return null;
   }
-  return verifyRuntimeCredentialProxyHandleWithSecret(
-    await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
-    value
-  );
+  return verifyRuntimeCredentialProxyHandleWithSecret(await readSecret(), value);
 }
 
 export function verifyRuntimeCredentialProxyHandleWithSecret(

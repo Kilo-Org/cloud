@@ -17,7 +17,6 @@ import {
   providerPreferencesSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import {
   responseUsageContext,
   rewriteBilledResponse_UsageEndpoint,
@@ -193,7 +192,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       response,
       body: accounting.bodyPromise,
       billed: accounting.pricedStatsPromise,
-      usageContext: responseUsageContext(usageContext, await getCustomPricingConfig()),
+      usageContext: responseUsageContext(usageContext),
       vercelRequestId: upstream.vercelRequestId,
     });
   },

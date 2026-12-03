@@ -11,6 +11,7 @@ import {
   UTS_FEED_HEAD_PATH,
   UTS_FEED_READ_SCOPE,
   UTS_JWKS_PATH,
+  KILO_EXTENSION_CLIENT_ID,
   utsScopeEntry,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -99,16 +100,25 @@ describe('UTS deployment selection', () => {
     expect(kiloApiUtsTransport(config, 'not an origin').status).toBe('unconfigured');
   });
 
-  test('does not configure Web for a feed whose owner allowlist omits it', () => {
+  test('configures the production Web resource without minting a workload token', () => {
     const production = utsEnvironmentTransportFor('production', STS_ISSUERS.production);
-    expect(kiloApiUtsTransport(production, 'https://app.kilo.ai').status).toBe('unconfigured');
+    expect(kiloApiUtsTransport(production, 'https://app.kilo.ai')).toMatchObject({
+      status: 'configured',
+      transport: { resource: 'https://app.kilo.ai', issuer: UTS_ENDPOINTS.production.issuer },
+    });
     expect(readToken).not.toHaveBeenCalled();
+    expect(readTokenFrom).not.toHaveBeenCalled();
   });
 
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {
     const entry = utsScopeEntry(scope);
     expect(entry?.audience).toBe('kilo-api');
-    expect(entry?.allowedClients).toContain('kilo-cli');
+    // The CLI and the browser extension each hold Web-app scopes; no third-party client can.
+    expect(
+      entry?.allowedClients.some(
+        client => client === 'kilo-cli' || client === KILO_EXTENSION_CLIENT_ID
+      )
+    ).toBe(true);
     expect(entry?.delegable).toBe(false);
     const transport = environmentTransport('development');
     expect(transport.scopeRegistry('kilo-api', scope)).toEqual({
@@ -117,12 +127,21 @@ describe('UTS deployment selection', () => {
     });
     expect(transport.scopeRegistry('kilo-web', scope)).toBeNull();
   });
+
+  test('an extension-less Web scope stays closed to the extension', () => {
+    // The widened owner check above must not admit the extension anywhere its registry entry does
+    // not name it. `kilo-api:notifications.read` is a CLI-only scope.
+    expect(utsScopeEntry(KILO_API_UTS_SCOPES.notificationsRead)?.allowedClients).toEqual([
+      'kilo-cli',
+    ]);
+  });
 });
 
 describe('authenticated feed transport', () => {
   test.each([
     ['development', 'staging'],
     ['staging', 'staging'],
+    ['production', 'production'],
   ] as const)('%s uses the owner workload token minted from %s', async (env, stsEnvironment) => {
     readToken.mockResolvedValue(FEED_TOKEN);
     const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('signed-head'));

@@ -46,7 +46,7 @@ import {
   type CloudAgentChildSessionLineage,
   type CloudAgentWorktreeLocation,
 } from '@kilocode/session-ingest-contracts';
-import { asc } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -68,11 +68,18 @@ import {
   type SessionMetadata,
 } from '../../persistence/session-metadata.js';
 import {
+  confirmRuntimeProxyAuthorizationDenial,
   issuePersistedRuntimeProxyGrant,
   resolvePersistedRuntimeProxyCredential,
+  runtimeProxyAuthorizationDenial,
+  type RuntimeProxyAuthorizationDenial,
+  type RuntimeProxyCredential,
+  type RuntimeProxyGrantIssuance,
+  type RuntimeProxyGrantResolution,
 } from '../../runtime-credential-proxy-rpc.js';
 import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
 import type { ScopeHandleResolution } from '../sandbox/accepted-handles.js';
+import type { AllocationView } from '../sandbox/allocation.js';
 import {
   getRuntimeAuthorizationRecoveryState as readRuntimeAuthorizationRecoveryState,
   issuedRuntimeTokenAuth,
@@ -105,6 +112,7 @@ import {
   type PreparationOutcome,
 } from '../../session/preparation-history.js';
 import type {
+  CloudStatusData,
   CommandsAvailableData,
   PreparationAttempt,
   PreparingStep,
@@ -121,7 +129,7 @@ import {
   controlPlaneOutcomeSchema,
   controlPlanePromptPayloadSchema,
   controlPlaneRegistrationRouteSpecSchema,
-  controlPlaneRouteUpdateSchema,
+  controlPlaneRouteNotificationSchema,
   controlPlaneRouteViewSchema,
   controlPlaneSetupEventSchema,
   controlPlaneWorkspaceStoppedPayloadSchema,
@@ -143,6 +151,7 @@ import {
   type ControlPlanePreparationStep,
   type ControlPlanePromptPayload,
   type ControlPlaneRouteUpdate,
+  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneSessionRefPayload,
   type ControlPlaneReleasePayload,
@@ -224,6 +233,12 @@ import {
   type MessageSettlement,
 } from './message-settlement.js';
 import { setupCommandLabel } from './setup-command-label.js';
+import {
+  nextTransportRecovery,
+  parseTransportRecovery,
+  queuedStatusCheck,
+  type TransportRecovery,
+} from './transport-recovery.js';
 import {
   createControlPlaneWorktreeChanges,
   type ControlPlaneWorktreeChanges,
@@ -331,6 +346,11 @@ const REGISTRATION_KEY = 'control_plane_session';
 const SESSION_METADATA_KEY = 'session_metadata';
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
+const CLOUD_STATUS_ENTITY_ID = 'cloud-status';
+const SANDBOX_UNREACHABLE = 'sandbox_unreachable';
+const sandboxUnreachableStatusSchema = z.object({
+  cloudStatus: z.object({ type: z.literal('error'), message: z.literal(SANDBOX_UNREACHABLE) }),
+});
 const PENDING_INTERACTIONS_KEY = 'session_pending_interactions';
 const AVAILABLE_COMMANDS_KEY = 'available_commands';
 const ROOT_STATUS_KEY = 'session_root_status';
@@ -570,6 +590,7 @@ export type ControlPlaneSessionMetadataSummary = {
  * `SANDBOX_CONTROL` binding; tests may inject a fake through `sandboxPeerFor`.
  */
 export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
+  getAllocationState(): Promise<AllocationView>;
   status(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneStatusResult>;
   prepare(input: ControlPlanePrepareInputWithSelection): Promise<ControlPlaneRouteView>;
   deliver(payload: ControlPlaneDeliverPayload): Promise<ControlPlaneDeliverResult>;
@@ -675,7 +696,21 @@ const MAX_SNAPSHOT_ROWS_BYTES = 256 * 1024;
 
 type SessionMessageRow = typeof controlPlaneMessages.$inferSelect;
 
-type TransportPass = { deadlineAt: number; scheduleRecovery: boolean };
+/**
+ * A bounded transport pass. The alarm pass owns the durable obligation it runs.
+ * `outcome` is `answered` once a Sandbox RPC returns, and `unanswered` once
+ * the pass asks for another recovery pass; `unanswered` is final.
+ */
+type TransportPass = {
+  deadlineAt: number;
+  scheduleRecovery: boolean;
+  recovery?: TransportRecovery;
+  outcome?: 'answered' | 'unanswered';
+};
+
+function markAnswered(pass: TransportPass): void {
+  pass.outcome ??= 'answered';
+}
 
 function parseStoredRunContainer(raw: string | null): CloudAgentRunContainer | undefined {
   if (raw == null) return undefined;
@@ -817,7 +852,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private messages: SessionMessage[] = [];
   private route: ControlPlaneRouteView = { state: 'unknown' };
   private workspaceStop: WorkspaceStopState = { epoch: 0, at: 0, attempts: [] };
-  private transportRecoveryAt: number | null = null;
+  private transportRecovery: TransportRecovery | null = null;
   private pendingInteractions: PendingInteractions | undefined;
   private availableCommands: CommandsAvailableData = { commands: [] };
   private rootStatus: RootStatus | undefined;
@@ -893,6 +928,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       storage: ctx.storage,
       getMetadata: () => this.metadata,
       getCallbackQueue: () => this.env.CALLBACK_QUEUE,
+      getWebhookCallbackSenderAuth: () => this.env.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST,
       getRecentAssistantAnswersForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
         this.partText.flush();
         return this.eventQueries.getRecentAssistantAnswersForUserMessage(
@@ -1310,12 +1346,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.workspaceStop = stop.success ? stop.data : { epoch: 0, at: 0, attempts: [] };
     this.messages = await this.loadMessages();
     this.route = await this.loadRoute();
-    const recoveryAt = z
-      .number()
-      .int()
-      .nonnegative()
-      .safeParse(await this.ctx.storage.get<unknown>(TRANSPORT_RECOVERY_KEY));
-    this.transportRecoveryAt = recoveryAt.success ? recoveryAt.data : null;
+    this.transportRecovery = parseTransportRecovery(
+      await this.ctx.storage.get<unknown>(TRANSPORT_RECOVERY_KEY),
+      this.sessionTimers()
+    );
     const parsedLocator = parseWipeLocator(
       await this.ctx.storage.get<unknown>(WIPE_LOCATOR_KEY),
       Date.now()
@@ -1553,18 +1587,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * H4/R1: mints and persists the runtime credential proxy handle for a connected
    * route. The Sandbox DO reads its own allocation fence and passes it in, so this
-   * never calls back into the Sandbox DO queue. `null` means no active runtime
-   * authorization (or no backing token); the caller fails the route closed.
+   * never calls back into the Sandbox DO queue. `null` means no handle was minted
+   * without a confirmed authorization denial.
    */
   async issueRuntimeCredentialProxyGrant(
     fence: ControlRuntimeCredentialProxyFence
-  ): Promise<string | null> {
+  ): Promise<RuntimeProxyGrantIssuance> {
     await this.initialized;
     // Read the backing token first so metadata/authorization are read after it and
     // reflect the latest state at issuance time (parity with the legacy
     // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
     // and every destination's token shares it.
-    const token = await this.getRuntimeToken('kilo-api');
+    const token = await this.getRuntimeToken('kilo-api').catch((error: unknown) => {
+      const denial = runtimeProxyAuthorizationDenial(error);
+      if (denial) return denial;
+      throw error;
+    });
+    if (token !== null && typeof token !== 'string') return token;
     const metadata = await this.getMetadata();
     const authorization = RuntimeAuthorizationSchema.safeParse(
       await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
@@ -1590,34 +1629,29 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     handle: string,
     originProof?: string,
     destination?: RuntimeTokenDestination
-  ): Promise<{
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    scopeView?: ScopeGrantView;
-  } | null> {
+  ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
     const target = RuntimeTokenDestinationSchema.optional().parse(destination);
-    let local: {
-      token: string;
-      organizationId?: string;
-      runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    } | null = null;
+    let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
-    let localError: unknown = null;
+    let localDenial: RuntimeProxyAuthorizationDenial | null = null;
+    let admittedSandboxId: string | undefined;
+    const readers = {
+      env: this.env,
+      ctx: this.ctx,
+      storage: this.ctx.storage,
+      handle,
+      metadata: () => this.getMetadata(),
+      authorization: async () => {
+        const parsed = RuntimeAuthorizationSchema.safeParse(
+          await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
+        );
+        return parsed.success ? parsed.data : null;
+      },
+    };
     try {
       local = await resolvePersistedRuntimeProxyCredential({
-        env: this.env,
-        ctx: this.ctx,
-        storage: this.ctx.storage,
-        handle,
-        metadata: () => this.getMetadata(),
-        authorization: async () => {
-          const parsed = RuntimeAuthorizationSchema.safeParse(
-            await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
-          );
-          return parsed.success ? parsed.data : null;
-        },
+        ...readers,
         fence: async () => {
           const metadata = await this.getMetadata();
           const kiloSessionId = metadata?.auth.kiloSessionId;
@@ -1636,6 +1670,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             },
             correlation: { sessionId: metadata.identity.sessionId, kiloSessionId, sandboxId },
           });
+          if (result) admittedSandboxId ??= sandboxId;
           localScopeView = result?.scopeView;
           return result?.fence ?? null;
         },
@@ -1649,34 +1684,61 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (fenceOutcome === 'retry') throw error;
       // A revoked or expired local runtime authorization is the one outcome
       // that scope resolution serves, through a surviving member.
-      localError = error;
+      localDenial = fenceOutcome;
     }
     if (local)
       return localScopeView === undefined ? local : { ...local, scopeView: localScopeView };
-    if (!this.hasSharedScope()) {
-      // Legacy/non-worktree sessions never have a scope grant, so an ordinary
-      // 401 must not pay for a Sandbox DO round trip.
-      if (localError !== null) throw localError;
-      return null;
-    }
-    // A caller without a destination cannot be served under a split issuer
-    // mode, so it never asks the scope members. An invalid mode throws here.
-    if (target === undefined && runtimeTokenAudienceMode(this.env) !== 'combined') {
-      logRuntimeAuthorizationDiagnostic(
-        this.metadata?.identity.sessionId,
-        'renewal',
-        'destination_required'
+    if (this.hasSharedScope()) {
+      // A caller without a destination cannot be served under a split issuer
+      // mode, so it never asks the scope members. An invalid mode throws here.
+      if (target === undefined && runtimeTokenAudienceMode(this.env) !== 'combined') {
+        logRuntimeAuthorizationDiagnostic(
+          this.metadata?.identity.sessionId,
+          'renewal',
+          'destination_required'
+        );
+        return null;
+      }
+      const fromScope = await this.resolveRuntimeCredentialProxyGrantFromScope(
+        handle,
+        originProof,
+        target
       );
-      return null;
+      if (fromScope === undefined && localDenial !== null) {
+        throw new Error('Runtime credential proxy scope resolution unavailable');
+      }
+      if (fromScope) return fromScope;
     }
-    const fromScope = await this.resolveRuntimeCredentialProxyGrantFromScope(
-      handle,
-      originProof,
-      target
+    if (!localDenial) return null;
+    return confirmRuntimeProxyAuthorizationDenial({
+      ...readers,
+      denial: localDenial,
+      admittedSandboxId,
+      allocation: sandboxId =>
+        this.readRuntimeProxyDenialState(sandboxId, 'getAllocationState', peer =>
+          peer.getAllocationState()
+        ),
+      route: async sandboxId =>
+        (
+          await this.readRuntimeProxyDenialState(sandboxId, 'status', peer =>
+            peer.status({ sessionId: this.sessionId })
+          )
+        ).view.state,
+    });
+  }
+
+  private async readRuntimeProxyDenialState<T>(
+    sandboxId: string,
+    operation: 'getAllocationState' | 'status',
+    read: (peer: ControlPlaneSandboxPeer) => Promise<T>
+  ): Promise<T> {
+    const peer = this.sandboxPeerFor(sandboxId);
+    if (!peer) throw new Error('Runtime credential proxy sandbox peer unavailable');
+    return withTimeout(
+      withDORetry(() => this.sandboxPeerFor(sandboxId) ?? peer, read, operation),
+      this.sessionTimers().scopeResolutionMs,
+      `Runtime credential proxy ${operation} timed out`
     );
-    if (fromScope) return fromScope;
-    if (localError !== null) throw localError;
-    return null;
   }
 
   /** Whether this Session DO can have a canonical scope grant in the sandbox. */
@@ -1689,22 +1751,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * Asks the Sandbox DO to serve the handle through a surviving member of the
    * canonical scope when this Session DO cannot serve it locally (revoked or
-   * expired grant, no metadata, fence gone, wipe). `denied` is a 401 as today;
-   * any failure to reach a decision within the total bound throws so the facade
-   * returns its existing retryable 503 `Credential unavailable`.
+   * expired grant, no metadata, fence gone, wipe). A denied scope returns null;
+   * no peer returns undefined, and transport or lookup faults throw.
    */
   private async resolveRuntimeCredentialProxyGrantFromScope(
     handle: string,
     originProof: string | undefined,
     destination: RuntimeTokenDestination | undefined
-  ): Promise<{
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    scopeView: ScopeGrantView;
-  } | null> {
+  ): Promise<RuntimeProxyCredential | null | undefined> {
     const peer = this.scopeResolutionPeer();
-    if (peer === null) return null;
+    if (peer === null) return undefined;
     let outcome: ScopeHandleResolution;
     try {
       outcome = await withTimeout(
@@ -2067,8 +2123,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
+      const clearedTransportFailure = await this.ctx.storage.transaction(async () => {
+        await this.persistMessages(reduction.changed);
+        if (this.readRetainedTransportFailure() === null) return false;
+        this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
+        return true;
+      });
       this.messages = reduction.messages;
-      await this.persistMessages(reduction.changed);
+      if (clearedTransportFailure) this.emitCloudStatus(null);
       for (const message of reduction.changed) this.emitQueued(message);
       this.ensureReportAnchor(reduction.changed[0]);
       if (this.messages.length === 1 && this.metadata !== null) {
@@ -2088,7 +2150,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return 'ok';
   }
 
-  async stop(): Promise<{ interrupted: boolean }> {
+  async stop(): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     await this.initialized;
     if (this.registration === null) return { interrupted: false };
     return this.enqueue(async () => {
@@ -2130,7 +2192,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             this.sandboxRpcConfig(this.transportPass())
           );
         } catch {
-          throw new Error('Could not stop workspace preparation. Try Stop again.');
+          return { state: 'workspace-stop-retry' };
         }
         await this.settleWorkspaceStop(
           result.stopEpoch,
@@ -2593,13 +2655,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  async onRoute(update: ControlPlaneRouteUpdate): Promise<void> {
+  async onRoute(update: ControlPlaneRouteNotification): Promise<void> {
     await this.initialized;
     if (this.registration === null) return;
-    const parsed = controlPlaneRouteUpdateSchema.parse(update);
+    const parsed = controlPlaneRouteNotificationSchema.parse(update);
     await this.enqueue(async () => {
       // A delete queued ahead of this notification wiped the session.
       if (this.registration === null) return;
+      if (parsed.state === 'workspace-preparation-settled') {
+        this.emitSynthetic(
+          'cloud.workspace.preparation.settled',
+          {},
+          'workspace-preparation-settled'
+        );
+        return;
+      }
       // Retired attempts must not revive a route that is now `unknown`.
       if (parsed.state !== 'unknown' && this.workspaceStop.attempts.includes(parsed.attemptId)) {
         return;
@@ -2625,13 +2695,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (
         this.messages.some(message => message.state === 'queued') &&
         (this.route.state === 'failed' ||
-          this.transportRecoveryAt !== null ||
+          this.transportRecovery?.since !== undefined ||
           (this.route.state === 'preparing' &&
             parsed.state !== 'unknown' &&
             (parsed.attemptId !== this.route.attemptId || parsed.state !== 'preparing')))
       ) {
         const pass = this.transportPass();
-        pass.scheduleRecovery = this.transportRecoveryAt !== null;
+        pass.scheduleRecovery = this.transportRecovery?.since !== undefined;
         await this.recoverQueued(pass, parsed);
         await this.armAlarm();
         return;
@@ -2639,6 +2709,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const pass = this.transportPass();
       if (parsed.state === 'unknown') {
         await this.applyView(parsed, pass);
+        await this.armAlarm();
         return;
       }
       // A notification names its route attempt. Ignore one for an older or
@@ -2887,9 +2958,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           await this.settleMessages(ids, 'failed', reason);
         }
       }
-      if (this.transportRecoveryAt !== null && this.transportRecoveryAt <= now) {
-        await this.clearTransportRecovery();
-        await this.recoverQueued(this.transportPass(false));
+      const recovery = this.transportRecovery;
+      if (recovery !== null && recovery.dueAt <= now) {
+        // A reset during the Sandbox RPC must retry this obligation with the same window.
+        const pass: TransportPass = { ...this.transportPass(), recovery };
+        await this.recoverQueued(pass);
+        if (this.transportRecovery === recovery) await this.clearTransportRecovery();
+        if (recovery.since !== undefined && pass.outcome === 'answered') {
+          logControlDiagnostic('session_transport_recovery', {
+            sessionId: this.sessionId,
+            outcome: 'answered',
+            unansweredMs: Math.max(0, Date.now() - recovery.since),
+          });
+        }
       } else if (reconciled && this.messages.some(message => message.state === 'queued')) {
         await this.recoverQueued(this.transportPass(false));
       }
@@ -2956,10 +3037,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     if (!this.messages.some(message => message.state === 'queued')) {
       await this.clearTransportRecovery();
+    } else if (this.transportRecovery === null) {
+      // Queued work always has a check: a lost notification is found within a minute.
+      const check = queuedStatusCheck(Date.now(), this.sessionTimers());
+      await this.ctx.storage.put(TRANSPORT_RECOVERY_KEY, check);
+      this.transportRecovery = check;
     }
     const harnessDueAt = this.runtimeHarnessRecorder.nextDueAt();
     const candidates = [
-      this.transportRecoveryAt,
+      this.transportRecovery?.dueAt ?? null,
       nextBackstopAt(this.messages, this.sessionTimers()),
       this.reportOutbox.nextDueAt() ?? null,
       this.messageCallbacks.nextCallbackDueAt() ?? null,
@@ -3812,7 +3898,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.runtimeAuthorization = undefined;
     this.messages = [];
     this.route = { state: 'unknown' };
-    this.transportRecoveryAt = null;
+    this.transportRecovery = null;
     this.pendingInteractions = undefined;
     this.availableCommands = { commands: [] };
     this.rootStatus = undefined;
@@ -4176,6 +4262,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.scheduleTransportRecovery(pass);
       return;
     }
+    markAnswered(pass);
     if (result === 'sent') {
       const now = Date.now();
       const reduction = acceptMessages(
@@ -4204,13 +4291,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // `not_ready`: keep them queued and act on the view `prepare` returns
     // (spec §5). A `ready` view only updates the stored route and returns: it
     // must not re-enter delivery in this task, or a write that keeps losing to
-    // a ready route would recurse with no exit. The next `send` or `onRoute`
-    // retries, with one transport recovery opportunity if still ready.
+    // a ready route would recurse with no exit. The Sandbox answered, so the
+    // pass ends any open recovery window. The status check, the next `send`
+    // or `onRoute` retries.
     const view = await this.prepareSandbox(pass);
     if (view === null) return;
     if (view.state === 'ready') {
       await this.persistRoute(view);
-      await this.scheduleTransportRecovery(pass);
+      await this.endTransportWindow();
       return;
     }
     await this.applyView(view, pass);
@@ -4285,7 +4373,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // A Stop refuses work created before its wall clock; a later message is new intent.
     const intent = oldestOpenMessage(this.messages, 'queued');
     try {
-      return await withDORetry(
+      const view = await withDORetry(
         () => this.sandboxPeer() ?? peer,
         async stub =>
           stub.prepare({
@@ -4301,6 +4389,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         'session.prepare',
         this.sandboxRpcConfig(pass)
       );
+      markAnswered(pass);
+      return view;
     } catch {
       // `unknown` must come only from the Sandbox, never from a transport error.
       await this.scheduleTransportRecovery(pass);
@@ -4316,6 +4406,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!this.messages.some(message => message.state === 'queued')) return;
     let view = await this.readSandboxView(pass);
     if (view === null) return;
+    // Without a hint, the same preparing or reconnecting attempt changes nothing.
+    // Applying it again would repeat its status and could lose the step detail.
+    if (
+      ownerHint === undefined &&
+      (view.state === 'preparing' || view.state === 'reconnecting') &&
+      this.route.state === view.state &&
+      this.route.attemptId === view.attemptId
+    ) {
+      return;
+    }
     if (
       ownerHint?.state === 'lost' &&
       ownerHint.attemptId === this.currentAttemptId() &&
@@ -4348,7 +4448,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.route.state === 'failed' &&
         prepared.attemptId === this.route.attemptId
       ) {
-        await this.scheduleTransportRecovery(pass);
+        await this.endTransportWindow();
         return;
       }
       view = prepared;
@@ -4384,6 +4484,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         'session.status',
         this.sandboxRpcConfig(pass)
       );
+      markAnswered(pass);
       if (status.workspaceStopEpoch > this.workspaceStop.epoch) {
         const localAttempt = this.route.state === 'unknown' ? undefined : this.route.attemptId;
         const authoritativeRetired =
@@ -4409,23 +4510,77 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return { deadlineAt: Date.now() + this.sessionTimers().sandboxRpcDeadlineMs, scheduleRecovery };
   }
 
+  /**
+   * Arms the next recovery pass after a pass that the Sandbox did not answer.
+   * The window of unanswered passes is bounded (spec "Queued transport recovery"):
+   * at its end, queued work fails with a specific reason, not at the backstop.
+   */
   private async scheduleTransportRecovery(pass: TransportPass): Promise<void> {
+    pass.outcome = 'unanswered';
+    const current = this.transportRecovery;
     if (
       !pass.scheduleRecovery ||
-      this.transportRecoveryAt !== null ||
+      (current?.since !== undefined && current !== pass.recovery) ||
       !this.messages.some(message => message.state === 'queued')
     )
       return;
-    const dueAt = Date.now() + this.sessionTimers().transportRecoveryMs;
-    await this.ctx.storage.put(TRANSPORT_RECOVERY_KEY, dueAt);
-    this.transportRecoveryAt = dueAt;
+    const now = Date.now();
+    const since = pass.recovery?.since ?? now;
+    const next = nextTransportRecovery(since, now, this.sessionTimers());
+    logControlDiagnostic(
+      'session_transport_recovery',
+      {
+        sessionId: this.sessionId,
+        outcome: next === null ? 'exhausted' : 'scheduled',
+        unansweredMs: now - since,
+        nextDueAt: next?.dueAt,
+      },
+      next === null ? 'warn' : 'info'
+    );
+    if (next === null) {
+      await this.failUnansweredQueued();
+      return;
+    }
+    await this.ctx.storage.put(TRANSPORT_RECOVERY_KEY, next);
+    this.transportRecovery = next;
+    await this.armAlarm();
+  }
+
+  /**
+   * Fails queued work when recovery passes stayed unanswered for the whole
+   * window. Accepted work keeps its own backstop: the runtime may still own it.
+   */
+  private async failUnansweredQueued(): Promise<void> {
+    const reason = SANDBOX_UNREACHABLE;
+    if (this.route.state === 'preparing') {
+      this.finalizeAttempt(this.route.attemptId, { status: 'failed', safeError: reason });
+    }
+    this.finishWorktreePreparation();
+    await this.captureQueuedRouteContainer(this.route);
+    // A ready route may still run accepted work, so its status stays ready.
+    if (this.route.state !== 'ready' && this.route.state !== 'reconnecting') {
+      this.emitCloudStatus({ type: 'error', message: reason });
+    }
+    await this.settleMessages(
+      this.messages.filter(message => message.state === 'queued').map(message => message.messageId),
+      'failed',
+      reason
+    );
+  }
+
+  /**
+   * The Sandbox answered, but the pass could not make progress. An answer ends
+   * the window of unanswered passes; queued work keeps the slow status check.
+   */
+  private async endTransportWindow(): Promise<void> {
+    if (this.transportRecovery?.since !== undefined) await this.clearTransportRecovery();
     await this.armAlarm();
   }
 
   private async clearTransportRecovery(): Promise<void> {
-    if (this.transportRecoveryAt === null) return;
+    if (this.transportRecovery === null) return;
     await this.ctx.storage.delete(TRANSPORT_RECOVERY_KEY);
-    this.transportRecoveryAt = null;
+    this.transportRecovery = null;
   }
 
   private sandboxRpcConfig(pass: TransportPass) {
@@ -4882,12 +5037,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return true;
   }
 
-  private emitCloudStatus(status: {
-    type: 'preparing' | 'ready' | 'finalizing' | 'error';
-    step?: string;
-    message?: string;
-  }): void {
-    this.emitSynthetic('cloud.status', { cloudStatus: status }, 'cloud-status');
+  private emitCloudStatus(status: CloudStatusData['cloudStatus']): void {
+    if (status === null) {
+      this.broadcast({
+        id: 0,
+        execution_id: '',
+        session_id: this.sessionId,
+        stream_event_type: 'cloud.status',
+        payload: JSON.stringify({ cloudStatus: null }),
+        timestamp: Date.now(),
+      });
+      return;
+    }
+    this.emitSynthetic('cloud.status', { cloudStatus: status }, CLOUD_STATUS_ENTITY_ID);
   }
 
   /** One row per entity keeps synthetic state replayable by cursor without unbounded growth. */
@@ -4931,6 +5093,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     step?: string;
     message?: string;
   } | null {
+    if (
+      (this.route.state === 'unknown' ||
+        this.route.state === 'preparing' ||
+        this.route.state === 'failed') &&
+      !this.messages.some(message => message.state === 'queued')
+    ) {
+      const failure = this.readRetainedTransportFailure();
+      if (failure !== null) return failure;
+    }
     switch (this.route.state) {
       case 'unknown':
         return null;
@@ -4943,6 +5114,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         return { type: 'ready' };
       case 'failed':
         return { type: 'error', message: this.route.reason };
+    }
+  }
+
+  private readRetainedTransportFailure() {
+    const payload = this.eventQueries.findByEntityId(CLOUD_STATUS_ENTITY_ID)?.payload;
+    if (payload === undefined) return null;
+    try {
+      const status = sandboxUnreachableStatusSchema.safeParse(JSON.parse(payload));
+      return status.success ? status.data.cloudStatus : null;
+    } catch {
+      return null;
     }
   }
 

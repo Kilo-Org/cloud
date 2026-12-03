@@ -23,7 +23,7 @@ import {
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
 import type { OrganizationRole } from '@kilocode/db';
-import { formatError, getCachedSecret } from '@kilocode/worker-utils';
+import { formatError } from '@kilocode/worker-utils';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import type { Context, Handler } from 'hono';
@@ -172,7 +172,8 @@ async function loadServingRouter(
 }
 
 export const publicDecideHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, requestContext(c));
+  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'decide', requestContext(c));
+  if (caller instanceof Response) return caller;
   await requireCallerPaidUsageBalance(caller);
   const { byteLength, json } = await readJson(c, MAX_DECIDE_REQUEST_BODY_BYTES);
   const request = parseBody(CustomRouterDecideRequestSchema, json);
@@ -340,14 +341,7 @@ export const publicDecideHandler = publicHandler(async c => {
           }
         : {}),
     },
-    // A lazy binding, not an eager read: `getCachedSecret` keeps the resolved value for the
-    // isolate, so one read serves every later request whichever source `SECRETS_SOURCE` selects.
-    await getCachedSecret(
-      {
-        get: () => readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c)),
-      },
-      'AUTO_ROUTING_DECISION_SECRET'
-    )
+    await readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c))
   );
   return c.json({ decision, decisionId } satisfies CustomRouterDecideResponse);
 });
@@ -386,7 +380,8 @@ async function loadEditableRouter(
 }
 
 export const evalPlanHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, requestContext(c));
+  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'evalPlan', requestContext(c));
+  if (caller instanceof Response) return caller;
   await requireEvalPayerPaidUsageBalance(caller);
   const request = parseBody(
     ClientEvalPlanRequestSchema,
@@ -405,7 +400,8 @@ export const evalPlanHandler = publicHandler(async c => {
 });
 
 export const evalCaseHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, requestContext(c));
+  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'evalCase', requestContext(c));
+  if (caller instanceof Response) return caller;
   await requireEvalPayerPaidUsageBalance(caller);
   const request = parseBody(
     ClientEvalCaseRequestSchema,
@@ -421,7 +417,13 @@ export const evalCaseHandler = publicHandler(async c => {
 });
 
 export const evalResultHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, requestContext(c));
+  const caller = await authenticateCaller(
+    c.env,
+    c.req.raw.headers,
+    'evalResult',
+    requestContext(c)
+  );
+  if (caller instanceof Response) return caller;
   await requireEvalPayerPaidUsageBalance(caller);
   const upload = parseBody(
     ClientEvalResultUploadSchema,

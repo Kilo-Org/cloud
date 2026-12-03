@@ -25,11 +25,13 @@ import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { authMiddleware } from '../middleware/auth.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import type { HonoContext } from '../hono-context.js';
 import { handleAllocationInspect } from './allocation.js';
+import { verifyLocalFixture } from './local-sts';
 import {
   handleCallbackDelete,
   handleCallbackIngest,
@@ -65,6 +67,13 @@ export const e2eSurfaceSecretMiddleware = createMiddleware<HonoContext>(
       return new Response('Unknown or expired callback token', { status: 404 });
     }
     if (isCallbackIngestRequest(c.req.method, path)) {
+      await next();
+      return;
+    }
+    if (c.env.STS_ISSUER === LOCAL_STS_ISSUER) {
+      if (!(await verifyLocalFixture(c.req.raw, promise => c.executionCtx.waitUntil(promise)))) {
+        return new Response('Unauthorized', { status: 401 });
+      }
       await next();
       return;
     }

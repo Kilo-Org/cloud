@@ -69,7 +69,7 @@ describe('resolveSessionFooterRowItem', () => {
     cloudStatusType: 'ready' as const,
     hasInProgressTranscriptPreparation: false,
     shouldShowFooterWorking: false,
-    hasStatusIndicator: false,
+    statusIndicatorMessage: undefined,
     hasSendReason: false,
     messageCount: 1,
   };
@@ -79,7 +79,7 @@ describe('resolveSessionFooterRowItem', () => {
       resolveSessionFooterRowItem({
         ...base,
         shouldShowFooterWorking: true,
-        hasStatusIndicator: true,
+        statusIndicatorMessage: 'Status',
         hasSendReason: true,
       })
     ).toBe('working');
@@ -87,7 +87,11 @@ describe('resolveSessionFooterRowItem', () => {
 
   it('ranks the status indicator above the send reason', () => {
     expect(
-      resolveSessionFooterRowItem({ ...base, hasStatusIndicator: true, hasSendReason: true })
+      resolveSessionFooterRowItem({
+        ...base,
+        statusIndicatorMessage: 'Status',
+        hasSendReason: true,
+      })
     ).toBe('status');
   });
 
@@ -106,10 +110,26 @@ describe('resolveSessionFooterRowItem', () => {
         cloudStatusType: 'preparing',
         hasInProgressTranscriptPreparation: true,
         shouldShowFooterWorking: true,
-        hasStatusIndicator: true,
+        statusIndicatorMessage: 'Status',
       })
     ).toBeNull();
   });
+
+  it.each([0, 1])(
+    'shows the Stop retry prompt during preparation with %i messages',
+    messageCount => {
+      expect(
+        resolveSessionFooterRowItem({
+          ...base,
+          messageCount,
+          cloudStatusType: 'preparing',
+          hasInProgressTranscriptPreparation: true,
+          statusIndicatorMessage: 'Could not stop workspace preparation. Try Stop again.',
+          hasSendReason: true,
+        })
+      ).toBe('status');
+    }
+  );
 
   it('keeps the send reason while preparing with a live preparation in the transcript', () => {
     expect(
@@ -131,7 +151,7 @@ describe('resolveSessionFooterRowItem', () => {
         ...base,
         cloudStatusType: 'preparing',
         hasInProgressTranscriptPreparation: false,
-        hasStatusIndicator: true,
+        statusIndicatorMessage: 'Status',
       })
     ).toBe('status');
   });
@@ -142,7 +162,7 @@ describe('resolveSessionFooterRowItem', () => {
         ...base,
         cloudStatusType: 'ready',
         hasInProgressTranscriptPreparation: true,
-        hasStatusIndicator: true,
+        statusIndicatorMessage: 'Status',
       })
     ).toBe('status');
   });
@@ -156,7 +176,7 @@ describe('resolveSessionFooterRowItem', () => {
       })
     ).toBeNull();
     expect(
-      resolveSessionFooterRowItem({ ...base, messageCount: 0, hasStatusIndicator: true })
+      resolveSessionFooterRowItem({ ...base, messageCount: 0, statusIndicatorMessage: 'Status' })
     ).toBeNull();
   });
 
@@ -168,7 +188,7 @@ describe('resolveSessionFooterRowItem', () => {
       resolveSessionFooterRowItem({
         ...base,
         messageCount: 0,
-        hasStatusIndicator: true,
+        statusIndicatorMessage: 'Status',
         hasSendReason: true,
       })
     ).toBe('reason');

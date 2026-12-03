@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, vi } from 'vitest';
 
 const drizzleMocks = vi.hoisted(() => ({
@@ -50,6 +52,7 @@ describe('SessionIngestDO ingest ordering', () => {
 
   it('applies same-batch lifecycle markers in payload order', async () => {
     const operations: string[] = [];
+    const dialect = new SQLiteSyncDialect();
     const selectQuery = {
       from: vi.fn(() => selectQuery),
       where: vi.fn(() => selectQuery),
@@ -69,8 +72,12 @@ describe('SessionIngestDO ingest ordering', () => {
         })),
       })),
       delete: vi.fn(() => ({
-        where: vi.fn(() => ({
-          run: vi.fn(() => operations.push('delete:closeReason')),
+        where: vi.fn((condition: SQL) => ({
+          run: vi.fn(() => {
+            if (dialect.sqlToQuery(condition).params.includes('closeReason')) {
+              operations.push('delete:closeReason');
+            }
+          }),
           returning: vi.fn(() => ({ all: vi.fn(() => []) })),
         })),
       })),
@@ -1212,7 +1219,22 @@ describe('SessionIngestDO live activity + cost persist', () => {
     });
     const pgUpdate = vi.fn(() => ({ set: pgSet }));
     dbClientMocks.getWorkerDb.mockReset();
-    dbClientMocks.getWorkerDb.mockReturnValue({ update: pgUpdate });
+    const authority = {
+      from: () => authority,
+      innerJoin: () => authority,
+      where: () => authority,
+      limit: () => authority,
+      for: async () => [{ id: 'fixture' }],
+    };
+    const pg = {
+      update: pgUpdate,
+      select: () => authority,
+      insert: () => ({ values: () => ({ onConflictDoUpdate: async () => undefined }) }),
+    };
+    dbClientMocks.getWorkerDb.mockReturnValue({
+      ...pg,
+      transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => operation(pg),
+    });
 
     const ingestSessionMetrics = vi.fn(async () => undefined);
     const r2Get = vi.fn(async (key: string) => {
@@ -2093,6 +2115,106 @@ describe('SessionIngestDO live activity + cost persist', () => {
     if (result.accepted) expect(result.attentionSignals).toEqual([]);
   });
   describe('metrics alarm lifecycle', () => {
+    it.each([1, 0])(
+      'retains scoped attribution when a legacy v%s upload continues the turn',
+      async version => {
+        const scopedOrganization = crypto.randomUUID();
+        const harness = makeLiveHarness({
+          seedMeta: {
+            metricsOrganizationId: scopedOrganization,
+            metricsAlarmAt: String(Date.now() + INACTIVITY_TIMEOUT_MS),
+          },
+        });
+
+        await harness.durableObject.ingest(
+          version === 1
+            ? [{ type: 'session_close', data: { reason: 'completed' } }]
+            : [{ type: 'kilo_meta', data: { platform: 'cli' } }],
+          'usr_live',
+          'ses_live',
+          version
+        );
+        harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+        await harness.durableObject.alarm();
+
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId: scopedOrganization })
+        );
+      }
+    );
+
+    it.each([
+      { version: 1, kind: 'close' },
+      { version: 1, kind: 'metadata' },
+      { version: 0, kind: 'metadata' },
+    ])(
+      'uses verified attribution when a scoped v$version $kind continues a legacy turn',
+      async ({ version, kind }) => {
+        const scopedOrganization = crypto.randomUUID();
+        const harness = makeLiveHarness();
+        await harness.durableObject.ingest(
+          [{ type: 'session_open', data: {} }],
+          'usr_live',
+          'ses_live',
+          1
+        );
+        await harness.durableObject.ingestScoped(
+          kind === 'close'
+            ? [{ type: 'session_close', data: { reason: 'completed' } }]
+            : [{ type: 'kilo_meta', data: { platform: 'cli' } }],
+          'usr_live',
+          'ses_live',
+          version,
+          Date.now(),
+          scopedOrganization
+        );
+        await harness.durableObject.ingest(
+          [{ type: 'session_close', data: { reason: 'completed' } }],
+          'usr_live',
+          'ses_live',
+          1
+        );
+        harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+        await harness.durableObject.alarm();
+
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId: scopedOrganization })
+        );
+      }
+    );
+
+    it('publishes a scoped turn without staging a manifest in R2, then attributes a new legacy turn separately', async () => {
+      const scopedOrganization = crypto.randomUUID();
+      const legacyOrganization = crypto.randomUUID();
+      const harness = makeLiveHarness();
+
+      const scopedOpen = await harness.durableObject.ingestScoped(
+        [{ type: 'session_open', data: {} }],
+        'usr_live',
+        'ses_live',
+        1,
+        Date.now(),
+        scopedOrganization
+      );
+      expect(scopedOpen).toMatchObject({ accepted: true });
+      await harness.durableObject.ingest(
+        [
+          { type: 'session_open', data: {} },
+          { type: 'kilo_meta', data: { platform: 'cli', orgId: legacyOrganization } },
+          { type: 'session_close', data: { reason: 'completed' } },
+        ],
+        'usr_live',
+        'ses_live',
+        1
+      );
+      harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+      await harness.durableObject.alarm();
+
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: legacyOrganization })
+      );
+    });
+
     it('retains the close drain alarm across final-response and straggler ingests', async () => {
       const harness = makeLiveHarness();
       const before = Date.now();

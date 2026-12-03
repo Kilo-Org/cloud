@@ -4,7 +4,7 @@ import {
   StsEnvironmentSchema,
 } from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
-import { postMintProof } from './mint-proof';
+import { postInstallationMint } from './installation-mint';
 import { createRelay, type StsVerifier } from './relay';
 import { createRelayServer } from './server';
 
@@ -16,6 +16,7 @@ import { createRelayServer } from './server';
  *   `https://github-relay.kiloapps.io`).
  * - `RELAY_PORT`: the loopback port Caddy proxies to (default 8080).
  * - `RELAY_MIGRATION_PROXY_MINT_PROOF`: only `staging` opts in to the separate mint control.
+ * - `RELAY_MIGRATION_PROXY_MINT`: only `staging` enables the normal installation mint route.
  */
 
 const environments = (process.env.RELAY_STS_ENVIRONMENTS ?? 'staging,production')
@@ -38,8 +39,10 @@ const verifiers: StsVerifier[] = environments.map(environment => ({
 const relay = createRelay({
   verifiers,
   fetch: (url, init) => fetch(url, init),
+  migrationProxyMintPost:
+    process.env.RELAY_MIGRATION_PROXY_MINT === 'staging' ? postInstallationMint : undefined,
   migrationProxyMintProofPost:
-    process.env.RELAY_MIGRATION_PROXY_MINT_PROOF === 'staging' ? postMintProof : undefined,
+    process.env.RELAY_MIGRATION_PROXY_MINT_PROOF === 'staging' ? postInstallationMint : undefined,
   log: line =>
     process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`),
   // The process outlives every request, so a background refresh only needs to stay referenced.

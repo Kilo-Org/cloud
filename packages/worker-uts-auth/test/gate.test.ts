@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import * as runtime from '../src/index';
 import type { UserBearerDecision, UserBearerEnv } from '../src/index';
 import {
@@ -6,6 +7,7 @@ import {
   FIXTURE_CLIENT,
   FIXTURE_REVOKED_SESSION,
   FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
   createUtsFixture,
   fixtureScopeRegistry,
   type FixtureClaims,
@@ -108,6 +110,46 @@ describe('bearer family', () => {
   });
 });
 
+describe('authorization length', () => {
+  // Two header-sized segments and a signature: classification would decode the first one.
+  const OVERSIZED = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
+
+  it('refuses an oversized bearer before it reads the token header', async () => {
+    const { decide } = await setup();
+    const decode = vi.spyOn(globalThis, 'atob');
+    try {
+      const refused = await refusal(decide(OVERSIZED));
+      expect(refused.status).toBe(401);
+      expect(refused.reason).toBe('oversized');
+      expect(refused.body).toEqual({ error: 'invalid_token' });
+      expect(refused.headers.get('www-authenticate')).toBe(
+        'Bearer error="invalid_token", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
+      );
+      expect(decode).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+    }
+  });
+
+  it('counts the Bearer prefix toward the shared header limit', async () => {
+    const { decide } = await setup();
+    // The limit covers `Bearer ` plus the token: 8,192 characters passes, 8,193 is refused.
+    const atLimit = 'a'.repeat(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
+    expect(atLimit.length + 'Bearer '.length).toBe(MAX_AUTHORIZATION_LENGTH);
+    expect(await decide(atLimit)).toEqual({ kind: 'legacy' });
+    const overLimit = `${atLimit}a`;
+    expect(overLimit.length + 'Bearer '.length).toBe(MAX_AUTHORIZATION_LENGTH + 1);
+    const refused = await refusal(decide(overLimit));
+    expect([refused.status, refused.reason]).toEqual([401, 'oversized']);
+  });
+
+  it('leaves the legacy-only default path untouched', async () => {
+    const { decide, fixture } = await setup('legacy-only');
+    expect(await decide(OVERSIZED)).toEqual({ kind: 'legacy' });
+    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+  });
+});
+
 describe('modes route each family to one verifier', () => {
   it('legacy-only leaves every bearer to the legacy path and calls no feed', async () => {
     const { fixture, decide } = await setup('legacy-only');
@@ -174,7 +216,7 @@ describe('a UTS user token', () => {
       userId: 'user-1',
       clientId: FIXTURE_CLIENT,
       org: null,
-      sessionId: 'uts-fixture-live-session',
+      sessionId: FIXTURE_SESSION,
     });
     expect(decision.claims.scope).toBe(READ);
     expect(decision.claims.exp - decision.claims.iat).toBe(600);

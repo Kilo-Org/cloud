@@ -63,7 +63,7 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
             main: fileURLToPath(new URL('./index.ts', import.meta.url).href),
             compatibility_date: staging.compatibility_date,
             compatibility_flags: staging.compatibility_flags,
-            vars: { USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
+            vars: { STS_ENVIRONMENT: 'staging', USAGE_INGEST_PUBLISH_SECRET: 'local-publisher' },
             queues: { producers: [{ binding: 'USAGE_INGEST_QUEUE', queue: hedgeQueue }] },
           },
         },

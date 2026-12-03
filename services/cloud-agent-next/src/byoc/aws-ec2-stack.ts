@@ -23,7 +23,6 @@ export function assertAwsEc2Stack(stack: AwsStack, config: AwsEc2ByocConfigurati
     PrivateSubnetId: config.subnetId,
     HostSecurityGroupId: config.securityGroupId,
     HostAmiId: config.imageId,
-    HostInstanceProfileArn: config.instanceProfileArn,
     LaunchTemplateId: config.launchTemplateId,
     LaunchTemplateVersion: String(config.launchTemplateVersion),
   };

@@ -2487,7 +2487,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       sessionId: SESSION,
       attemptId: expect.any(String),
       errorName: 'ZodError',
-      issues: [{ path: 'cloudAgentMcp.url', code: 'invalid_format' }],
+      issues: [{ path: 'cloudAgentMcp.url', code: 'invalid_union' }],
     });
     expect(JSON.stringify(logged)).not.toContain(mcpGrant.token);
     expect(JSON.stringify(logged)).not.toContain('mcp.example.com');

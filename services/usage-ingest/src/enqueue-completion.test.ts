@@ -37,7 +37,11 @@ function postRequest() {
 }
 
 function envWith(send: ReturnType<typeof vi.fn>): Env {
-  return { USAGE_INGEST_PUBLISH_SECRET: 'secret', USAGE_INGEST_QUEUE: { send } } as unknown as Env;
+  return {
+    STS_ENVIRONMENT: 'staging',
+    USAGE_INGEST_PUBLISH_SECRET: 'secret',
+    USAGE_INGEST_QUEUE: { send },
+  } as unknown as Env;
 }
 
 function acceptedLogs(records: Record<string, unknown>[]) {

@@ -1,6 +1,6 @@
 import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
-import { registerAwsEgressRoutes } from './egress/aws-route.js';
+import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
 import { byocVercelOwnerSchema } from './byoc/vercel-owner.js';
 import { Hono } from 'hono';
 import { billingSubjectSchema } from '@kilocode/container-usage';
@@ -379,7 +379,7 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
 });
 
 registerVercelEgressRoute(app);
-registerAwsEgressRoutes(app);
+registerAwsStackProxyRoute(app);
 
 // RFC 9728 metadata of the STS service-token resource; 404 unless some guard admits STS.
 app.get(

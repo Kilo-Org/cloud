@@ -74,10 +74,12 @@ install -m 0600 "$UTS_MIGRATION_TARGET" "$home/.config/kilo/uts-migration-target
 password=$(jq -rn 'env.UTS_MIGRATION_DB_PASSWORD | @uri')
 # The runner decodes %25, %0D and %0A in a workflow command; the encoded password has no CR or LF.
 if [[ ${GITHUB_ACTIONS-} == true ]]; then printf '::add-mask::%s\n' "${password//%/%25}"; fi
-unset UTS_MIGRATION_DB_PASSWORD
-UTS_MIGRATION_DATABASE_URL="postgresql://postgres.$ref:$password@$pooler:5432/postgres?sslmode=verify-full&sslrootcert=$(jq -rn --arg path "$ca" '$path | @uri')"
+# jq reads the password from the environment, never from its arguments.
+UTS_MIGRATION_DATABASE_URL=$(jq -rn --arg user "postgres.$ref" --arg host "$pooler" --arg ca "$ca" \
+  '"postgresql://" + $user + ":" + (env.UTS_MIGRATION_DB_PASSWORD | @uri) + "@" + $host
+    + ":5432/postgres?sslmode=verify-full&sslrootcert=" + ($ca | @uri)')
 export UTS_MIGRATION_DATABASE_URL
-unset password
+unset UTS_MIGRATION_DB_PASSWORD password
 
 # Names only: the launcher's status line also carries each applied file's SHA-256.
 print_ledger() {

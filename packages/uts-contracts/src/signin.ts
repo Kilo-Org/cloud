@@ -84,6 +84,17 @@ export function ticketMappingOfScope(
 }
 
 /**
+ * The ticket scope whose mapping mints `audience` tickets, or null when no mapping names it. A
+ * grant mints such a ticket only when it holds this scope.
+ */
+export function ticketScopeOfAudience(audience: string): string | null {
+  const found = Object.entries(UTS_TICKET_SCOPE_MAPPING).find(
+    ([, mapping]) => mapping.audience === audience
+  );
+  return found === undefined ? null : found[0];
+}
+
+/**
  * The exact Cloud Agent object an entry ticket opens: one session's event stream, or one
  * server-issued PTY of one session. The Web app mints and the Worker redeems with the same value,
  * so a ticket for another session or PTY redeems nothing.

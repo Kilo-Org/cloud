@@ -1201,6 +1201,58 @@ describe('one-time tickets', () => {
     }
   });
 
+  it('mint a mapped audience ticket for the mapping scope and organization, capped at the stored expiry', async () => {
+    const orgId = crypto.randomUUID();
+    const store = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 20_500) }),
+    });
+    const stream = {
+      resource: 'urn:kilo:service:cloud-agent-stream',
+      resource_id: 'stream:session-1',
+    };
+    const response = await handleTicketIssue(
+      await issueRequest({ ...stream, org: orgId }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(TicketResponseSchema.parse(await response.json())).toMatchObject({
+      expires_in: 20,
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+    });
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]).toMatchObject({ method: 'issueForScope' });
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'cloud-agent-stream',
+      purpose: 'stream',
+      resource: 'stream:session-1',
+      scope: 'cloud-agent-next:stream',
+      orgId,
+    });
+
+    const refusals = fakeTickets({ issueForScope: async () => ({ outcome: 'org_denied' }) });
+    const denied = await handleTicketIssue(await issueRequest(stream), refusals.deps);
+    expect(denied.status).toBe(403);
+    expect(await errorOf(denied)).toBe('access_denied');
+
+    const none = fakeTickets();
+    for (const fields of [
+      { ...stream, purpose: 'terminal' },
+      { ...stream, org: 'not-an-org' },
+      { org: orgId },
+    ]) {
+      expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
+        'invalid_request'
+      );
+    }
+    expect(none.calls).toEqual([]);
+
+    const elapsed = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
+    });
+    expect((await handleTicketIssue(await issueRequest(stream), elapsed.deps)).status).toBe(503);
+  });
+
   const redeemedStore = () =>
     fakeTickets({
       redeem: async () => ({

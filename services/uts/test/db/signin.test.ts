@@ -1242,6 +1242,90 @@ describe('one-time tickets', () => {
       outcome: 'unknown',
     });
   });
+
+  it('mint a mapped audience ticket only from a grant holding its scope, under the organization rule', async () => {
+    const STREAM_SCOPE = 'cloud-agent-next:stream';
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId, ['gateway:models.read', STREAM_SCOPE]);
+    const issue = (
+      overrides: Partial<Parameters<TicketStore['issueForScope']>[0]> = {},
+      from = grant
+    ) =>
+      tickets.issueForScope({
+        environment,
+        tokenHash: sha256(from.refreshToken),
+        grantId: from.grantId,
+        clientId: 'kilo-cli',
+        proof: { jkt: from.jkt, jti: randomUUID() },
+        ticketHash: sha256(token()),
+        purpose: 'stream',
+        audience: 'cloud-agent-stream',
+        resource: 'stream:session-1',
+        scope: STREAM_SCOPE,
+        orgId: null,
+        ...overrides,
+      });
+    const redeem = (ticket: string) =>
+      tickets.redeem(environment, sha256(ticket), 'cloud-agent-stream', 'stream', 'stream:session-1');
+
+    const ticket = token();
+    expect((await issue({ ticketHash: sha256(ticket) })).outcome).toBe('issued');
+    expect(
+      await tickets.redeem(environment, sha256(ticket), 'cloud-agent-stream', 'stream', 'stream:session-2')
+    ).toEqual({ outcome: 'unknown' });
+    expect(await redeem(ticket)).toMatchObject({
+      outcome: 'redeemed',
+      accountId,
+      orgId: null,
+      grantId: grant.grantId,
+    });
+    expect(await redeem(ticket)).toEqual({ outcome: 'unknown' });
+
+    // A grant without the scope, another grant id and another key mint nothing.
+    const plain = await firstPartyGrant(accountId);
+    expect(await issue({}, plain)).toEqual({ outcome: 'invalid_target' });
+    expect(await issue({ grantId: randomUUID() })).toEqual({ outcome: 'invalid_grant' });
+    expect(await issue({ proof: { jkt: randomBytes(32), jti: randomUUID() } })).toEqual({
+      outcome: 'dpop_mismatch',
+    });
+
+    // An organization ticket needs an active membership, at mint and at redemption.
+    const orgId = randomUUID();
+    expect(await issue({ orgId })).toEqual({ outcome: 'org_denied' });
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [orgId, accountId]
+    );
+    const orgTicket = token();
+    expect((await issue({ orgId, ticketHash: sha256(orgTicket) })).outcome).toBe('issued');
+    await owner.query(
+      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1`,
+      [orgId]
+    );
+    expect(await redeem(orgTicket)).toEqual({ outcome: 'unknown' });
+    expect(await issue({ orgId })).toEqual({ outcome: 'org_denied' });
+
+    // A grant bound to one organization mints for that organization only.
+    const boundOrg = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+      [boundOrg, accountId]
+    );
+    const bound = await firstPartyGrant(accountId, [STREAM_SCOPE], boundOrg);
+    expect(await issue({ orgId }, bound)).toEqual({ outcome: 'org_denied' });
+    const boundTicket = token();
+    expect((await issue({ ticketHash: sha256(boundTicket) }, bound)).outcome).toBe('issued');
+    expect(await redeem(boundTicket)).toMatchObject({ outcome: 'redeemed', orgId: boundOrg });
+
+    // The ticket never outlives the grant's idle deadline.
+    await owner.query(
+      `UPDATE uts.refresh_grants SET idle_expires_at = now() + interval '5 seconds' WHERE id = $1`,
+      [grant.grantId]
+    );
+    const short = await issue();
+    if (short.outcome !== 'issued') throw new Error('expected a ticket');
+    expect(short.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(5_000);
+  });
 });
 
 describe('sign-in row maintenance', () => {

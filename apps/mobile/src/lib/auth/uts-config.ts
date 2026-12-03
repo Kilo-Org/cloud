@@ -28,12 +28,18 @@ export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
  * grant bound to that organization, which this sign-in does not request.
  */
 export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
+/**
+ * Lets this grant mint one-use Cloud Agent stream tickets at the issuer's `POST /tickets`. No
+ * request carries its access token.
+ */
+export const STREAM_TICKET_SCOPE = 'cloud-agent-next:stream';
 export const MOBILE_SCOPES: readonly string[] = [
   KILO_API_PROFILE_READ_SCOPE,
   ORGANIZATIONS_SCOPE,
   EVENT_SCOPE,
   GATEWAY_SCOPE,
   SESSION_SYNC_SCOPE,
+  STREAM_TICKET_SCOPE,
 ];
 
 /**

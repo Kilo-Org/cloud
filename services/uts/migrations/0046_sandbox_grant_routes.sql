@@ -189,7 +189,8 @@ CREATE TRIGGER sandbox_grants_feed_end
 -- * `existing`: the session already holds a live grant with exactly this binding, so a repeated
 --   launch step answers the same grant id and expiry and writes nothing.
 -- * `account_inactive`: the account is missing or blocked.
--- * `subject_reset`: the account's tokens were reset after this request started.
+-- * `subject_reset`: the account's tokens were reset at or after `p_requested_at`, the instant
+--   the Worker received the request, before it verified the caller or read the body.
 -- * `membership_denied`: the body names an organization the account is not an active member of.
 -- * `scope_denied`: a scope is outside the sandbox destination allowlist or the member's role.
 -- * `session_conflict`: the session already holds a grant with another binding, or an ended or
@@ -204,7 +205,8 @@ CREATE FUNCTION uts.issue_sandbox_grant(
   p_authorization_id text,
   p_allocation_id text,
   p_scopes text[],
-  p_ttl_seconds integer
+  p_ttl_seconds integer,
+  p_requested_at timestamptz
 ) RETURNS TABLE (outcome text, grant_id uuid, expires_at integer)
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -222,7 +224,7 @@ BEGIN
   PERFORM uts.require_inputs(
     'uts.issue_sandbox_grant',
     num_nulls(p_account_id, p_session_id, p_authorization_id, p_allocation_id, p_scopes,
-      p_ttl_seconds) = 0
+      p_ttl_seconds, p_requested_at) = 0
   );
   IF p_ttl_seconds NOT BETWEEN 60 AND 86400 THEN
     RAISE EXCEPTION 'a sandbox grant lives 60 to 86400 seconds' USING ERRCODE = '22023';
@@ -266,8 +268,9 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
-  -- A reset that took the subject lock while this request waited refuses the launch it predates.
-  IF cutoff >= now() THEN
+  -- A reset after the request arrived refuses the launch it carries. A request time later than
+  -- this transaction's start (a Worker clock ahead of the store) counts from the start instead.
+  IF cutoff >= least(p_requested_at, now()) THEN
     outcome := 'subject_reset';
     RETURN NEXT;
     RETURN;
@@ -479,7 +482,7 @@ END
 $$;
 
 GRANT EXECUTE ON FUNCTION
-  uts.issue_sandbox_grant(text, uuid, text, text, text, text[], integer),
+  uts.issue_sandbox_grant(text, uuid, text, text, text, text[], integer, timestamptz),
   uts.mint_sandbox_token(uuid, text),
   uts.end_sandbox_grant(text, text, text, text)
 TO uts_app;

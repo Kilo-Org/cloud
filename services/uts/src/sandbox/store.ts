@@ -17,6 +17,8 @@ export type SandboxGrantInput = {
   /** A canonical scope set: strictly ascending, no repeats. */
   scopes: readonly string[];
   ttlSeconds: number;
+  /** When the issue request arrived, before its caller was verified. */
+  requestedAt: Date;
 };
 
 export type SandboxGrantResult =
@@ -91,7 +93,7 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
     async issue(input) {
       const row = await store.maybeOne(
         {
-          text: 'SELECT * FROM uts.issue_sandbox_grant($1, $2, $3, $4, $5, $6, $7)',
+          text: 'SELECT * FROM uts.issue_sandbox_grant($1, $2, $3, $4, $5, $6, $7, $8)',
           values: [
             input.accountId,
             input.orgId,
@@ -100,6 +102,7 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
             input.allocationId,
             [...input.scopes],
             input.ttlSeconds,
+            input.requestedAt,
           ],
         },
         IssueRowSchema

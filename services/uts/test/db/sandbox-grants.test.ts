@@ -1,8 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
+import {
+  UTS_ENDPOINTS,
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_GRANT_PATH,
+} from '@kilocode/uts-contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import { handleSandboxRequest } from '../../src/sandbox/routes';
 import {
   type SandboxGrantInput,
   type SandboxGrantStore,
@@ -52,6 +58,7 @@ function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
     allocationId: `alloc-${randomUUID()}`,
     scopes: SCOPES,
     ttlSeconds: 3600,
+    requestedAt: new Date(),
     ...overrides,
   };
 }
@@ -603,5 +610,78 @@ describe('uts.mint_sandbox_token', () => {
       await holder.end();
       await reset.end();
     }
+  });
+
+  it('refuses an issue whose request arrived before a reset that landed while its caller was verified', async () => {
+    const accountId = await freshAccount();
+    const sessionId = `session-${randomUUID()}:0`;
+    const response = await handleSandboxRequest(
+      new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_SANDBOX_GRANT_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          sub: accountId,
+          session_id: sessionId,
+          authorization_id: `auth-${randomUUID()}`,
+          allocation_id: `alloc-${randomUUID()}`,
+          scopes: SCOPES,
+          ttl: 600,
+        }),
+      }),
+      UTS_SANDBOX_GRANT_PATH,
+      {
+        status: 'on',
+        deps: {
+          config: {
+            environment: 'development',
+            endpoints: UTS_ENDPOINTS.development,
+            jurisdiction: 'none',
+            relyingParty: { rpId: 'localhost', origins: ['http://localhost:3000'] },
+            extensionReleaseClient: false,
+            managerBaseUrl: null,
+            loginRotation: { status: 'off' },
+          },
+          // The reset commits while the route is still verifying the caller, before any statement.
+          callers: async (_authorization, scope) => {
+            await owner.query(
+              "SELECT uts.revoke_everything_of($1, 'account_reset', interval '70 minutes')",
+              [accountId]
+            );
+            return scope === UTS_SANDBOX_GRANT_ISSUE_SCOPE
+              ? { status: 'verified', workload: 'cloud-agent-next' }
+              : { status: 'insufficient_scope' };
+          },
+          sign: async () => ({ status: 'unavailable' }),
+          grants: async work => await work(store),
+          publish: async () => 'published',
+          now: () => Date.now(),
+        },
+      }
+    );
+    expect(response?.status).toBe(403);
+    expect(await response?.json()).toEqual({
+      error: 'access_denied',
+      error_description: 'subject_reset',
+    });
+    const rows = await owner.query(
+      'SELECT count(*)::int AS count FROM uts.sandbox_grants WHERE sandbox_session_id = $1',
+      [sessionId]
+    );
+    expect(rows.rows).toEqual([{ count: 0 }]);
+  });
+
+  it('grants EXECUTE on exactly the issue signature that takes the request start', async () => {
+    const { rows } = await owner.query(
+      `SELECT pg_get_function_identity_arguments(p.oid) AS arguments,
+              has_function_privilege('uts_app', p.oid, 'EXECUTE') AS app_executes
+       FROM pg_proc AS p
+       WHERE p.pronamespace = 'uts'::regnamespace AND p.proname = 'issue_sandbox_grant'`
+    );
+    expect(rows).toEqual([
+      {
+        arguments:
+          'p_account_id text, p_org_id uuid, p_session_id text, p_authorization_id text, p_allocation_id text, p_scopes text[], p_ttl_seconds integer, p_requested_at timestamp with time zone',
+        app_executes: true,
+      },
+    ]);
   });
 });

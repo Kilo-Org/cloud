@@ -65,7 +65,9 @@ type Stub = {
   issue?: SandboxGrantResult | Error;
   mint?: SandboxTokenResult | Error;
   signed?: 'signed' | 'unavailable' | 'misconfigured' | 'already_expired';
+  /** Epoch milliseconds. */
   now?: () => number;
+  callers?: ServiceTokenVerifier;
   publish?: FeedPublish;
   end?: SandboxGrantStore['end'];
 };
@@ -76,7 +78,7 @@ function deps(stub: Stub = {}) {
   const claims: unknown[] = [];
   const value: SandboxRouteDeps = {
     config,
-    callers: caller,
+    callers: stub.callers ?? caller,
     sign: async (_grantId, signed) => {
       claims.push(...signed.map(item => SignableClaimsSchema.parse(item)));
       const status = stub.signed ?? 'signed';
@@ -108,7 +110,7 @@ function deps(stub: Stub = {}) {
         end: stub.end ?? (async () => null),
       }),
     publish: stub.publish ?? (async () => 'published'),
-    nowSeconds: stub.now ?? (() => NOW),
+    now: stub.now ?? (() => NOW * 1000),
   };
   return { value, issues, mints, claims };
 }
@@ -197,6 +199,7 @@ describe('the sandbox grant routes', () => {
         allocationId: 'alloc-1',
         scopes: ['kilo-api:auto-routing.read', PERSONAL],
         ttlSeconds: 3600,
+        requestedAt: new Date(NOW * 1000),
       },
     ]);
 
@@ -208,6 +211,27 @@ describe('the sandbox grant routes', () => {
     );
     expect(again?.status).toBe(200);
     expect(await again?.json()).toEqual({ grant_id: GRANT, expires_at: NOW + 60 });
+  });
+
+  it('records when the issue request arrived, before verifying the caller', async () => {
+    let clock = NOW * 1000;
+    const { value, issues } = deps({
+      now: () => clock,
+      callers: async (authorization, scope) => {
+        clock += 5_000;
+        return await caller(authorization, scope);
+      },
+    });
+    const response = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, {
+        ...body(issueBody),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+      }),
+      UTS_SANDBOX_GRANT_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(response?.status).toBe(200);
+    expect(issues.map(issue => issue.requestedAt)).toEqual([new Date(NOW * 1000)]);
   });
 
   it('pass the organization the body names', async () => {
@@ -480,7 +504,7 @@ describe('the sandbox grant routes', () => {
     };
     const ended = { error: 'access_denied', error_description: 'grant_ended' };
 
-    const before = send({ now: () => NOW + 300 });
+    const before = send({ now: () => (NOW + 300) * 1000 });
     const beforeResponse = await before.response;
     expect(beforeResponse?.status).toBe(403);
     expect(await beforeResponse?.json()).toEqual(ended);
@@ -491,7 +515,9 @@ describe('the sandbox grant routes', () => {
     expect(await atSigner?.json()).toEqual(ended);
 
     let reads = 0;
-    const during = await send({ now: () => (reads++ === 0 ? NOW : NOW + 300) }).response;
+    const during = await send({
+      now: () => (reads++ === 0 ? NOW : NOW + 300) * 1000,
+    }).response;
     expect(during?.status).toBe(403);
     expect(await during?.json()).toEqual(ended);
   });

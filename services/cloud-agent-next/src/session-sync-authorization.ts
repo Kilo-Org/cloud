@@ -1,7 +1,9 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
+  cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
+  type CloudAgentRunnerAuthorization,
   type CloudAgentSyncAuthorization,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
@@ -73,7 +75,7 @@ function sampleAuthStages() {
 
 /** Binding-only authorization. No human credential or general service secret enters the sandbox. */
 export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
-  async authorizePresenceRunner(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
+  async authorizePresenceRunner(input: unknown): Promise<CloudAgentRunnerAuthorization | null> {
     const deny = (reason: string) => {
       console.warn({ event: 'session_sync_runner_authorization_denied', reason });
       return null;
@@ -101,15 +103,16 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
           );
           if (
             !credential ||
-            credential.originVerified !== true ||
+            !credential.verifiedAllocationId ||
             credential.userId !== claims.userId
           )
             return deny('grant_not_verified');
           if (claims.exp * 1000 <= Date.now()) return deny('credential_expired');
-          return cloudAgentSyncAuthorizationSchema.parse({
+          return cloudAgentRunnerAuthorizationSchema.parse({
             userID: claims.userId,
             ...(credential.organizationId ? { organizationID: credential.organizationId } : {}),
             expiresAt: claims.exp * 1000,
+            instanceID: `hosted-${credential.verifiedAllocationId}`,
           });
         })(),
         4_500,

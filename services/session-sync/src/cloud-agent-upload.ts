@@ -1,9 +1,11 @@
 import {
+  cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
   cloudAgentSyncUploadSession,
   isCloudAgentSyncHandle,
   RUNTIME_PROXY_ORIGIN_HEADER,
   type CloudAgentSyncAuthorizationBinding,
+  type CloudAgentRunnerAuthorization,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { withTimeout } from '@kilocode/worker-utils';
@@ -137,10 +139,16 @@ export async function authorizeCloudAgentUpload(
 export async function authorizeCloudAgentPresenceRunner(
   request: Request,
   env: CloudAgentUploadEnv,
-  role: unknown
-): Promise<{ principal: Principal; expiresAt: number } | Response | undefined> {
-  const handle = extractBearerToken(request.headers.get('Authorization'));
-  if (!handle || !isCloudAgentSyncHandle(handle)) return undefined;
+  handle: string,
+  role: 'viewer' | 'runner' | 'controller'
+): Promise<
+  | {
+      principal: Principal;
+      expiresAt: number;
+      instanceID: CloudAgentRunnerAuthorization['instanceID'];
+    }
+  | Response
+> {
   const reject = (status: number, code: string, reason: string, message: string) => {
     console.warn({ event: 'cloud_agent_presence_runner_denied', reason, code });
     return failure(status, code, message);
@@ -166,11 +174,11 @@ export async function authorizeCloudAgentPresenceRunner(
       'Cloud Agent runner authorization timed out'
     );
     if (result === null) return invalid('authorization_denied');
-    const parsed = cloudAgentSyncAuthorizationSchema.safeParse(result);
+    const parsed = cloudAgentRunnerAuthorizationSchema.safeParse(result);
     if (!parsed.success) return unavailable('binding_result_invalid');
     const expiresAt = Math.floor(parsed.data.expiresAt / 1000);
     if (expiresAt <= Math.floor(Date.now() / 1000)) return invalid('credential_expired');
-    return { principal: principal(parsed.data), expiresAt };
+    return { principal: principal(parsed.data), expiresAt, instanceID: parsed.data.instanceID };
   } catch {
     return unavailable('binding_failed');
   }

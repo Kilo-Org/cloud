@@ -41,6 +41,11 @@ export const cloudAgentSyncAuthorizationSchema = z.strictObject({
 });
 
 export type CloudAgentSyncAuthorization = z.infer<typeof cloudAgentSyncAuthorizationSchema>;
+export const hostedRunnerInstanceIDSchema = z.templateLiteral(['hosted-', z.uuid()]);
+export const cloudAgentRunnerAuthorizationSchema = cloudAgentSyncAuthorizationSchema.extend({
+  instanceID: hostedRunnerInstanceIDSchema,
+});
+export type CloudAgentRunnerAuthorization = z.infer<typeof cloudAgentRunnerAuthorizationSchema>;
 export type CloudAgentSyncAuthorizationBinding = {
   authorizeUpload(input: {
     handle: string;
@@ -50,7 +55,7 @@ export type CloudAgentSyncAuthorizationBinding = {
   authorizePresenceRunner?(input: {
     handle: string;
     originProof: string;
-  }): Promise<CloudAgentSyncAuthorization | null>;
+  }): Promise<CloudAgentRunnerAuthorization | null>;
 };
 
 /** Classification only. The Cloud Agent binding verifies the signature and current runtime fence. */

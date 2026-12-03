@@ -2234,11 +2234,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       false,
       'presence-runner'
     );
-    if (!credential || 'type' in credential || credential.originVerified !== true) return null;
+    if (!credential || 'type' in credential || !credential.verifiedAllocationId) return null;
     return {
       userId: credential.runtimeAuthorization.userId,
       organizationId: credential.organizationId,
-      originVerified: credential.originVerified,
+      verifiedAllocationId: credential.verifiedAllocationId,
     };
   }
 
@@ -2259,6 +2259,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         : RuntimeTokenDestinationSchema.optional().parse(destination);
     let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
+    let verifiedAllocationId: string | undefined;
     let localDenial: RuntimeProxyAuthorizationDenial | null = null;
     let admittedSandboxId: string | undefined;
     const readers = {
@@ -2294,7 +2295,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             },
             correlation: { sessionId: metadata.identity.sessionId, kiloSessionId, sandboxId },
           });
-          if (purpose === 'presence-runner' && result?.originVerified !== true) return null;
+          verifiedAllocationId = result?.verifiedAllocationId;
+          if (purpose === 'presence-runner' && !verifiedAllocationId) return null;
           if (result) admittedSandboxId ??= sandboxId;
           localScopeView = result?.scopeView;
           return result?.fence ?? null;
@@ -2319,7 +2321,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ...local,
         ...(botRuntime ? { botRuntime: true } : {}),
         ...(localScopeView === undefined ? {} : { scopeView: localScopeView }),
-        ...(purpose === 'presence-runner' ? { originVerified: true as const } : {}),
+        ...(verifiedAllocationId === undefined ? {} : { verifiedAllocationId }),
       };
     }
     if (this.metadata?.auth.runtimeCredentialKind === 'uts-inference') return null;
@@ -2423,13 +2425,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       throw new Error('Runtime credential proxy scope resolution unavailable');
     }
     if (outcome.type === 'denied') return null;
-    if (purpose === 'presence-runner' && outcome.originVerified !== true) return null;
+    if (purpose === 'presence-runner' && !outcome.verifiedAllocationId) return null;
     return {
       token: outcome.token,
       ...(outcome.organizationId === undefined ? {} : { organizationId: outcome.organizationId }),
       runtimeAuthorization: outcome.runtimeAuthorization,
       scopeView: outcome.scopeView,
-      ...(outcome.originVerified === true ? { originVerified: outcome.originVerified } : {}),
+      ...(outcome.verifiedAllocationId === undefined
+        ? {}
+        : { verifiedAllocationId: outcome.verifiedAllocationId }),
     };
   }
 

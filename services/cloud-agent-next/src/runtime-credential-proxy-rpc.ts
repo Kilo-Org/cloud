@@ -72,7 +72,7 @@ export type RuntimeProxyCredential = {
   botRuntime?: true;
   runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
   scopeView?: ScopeGrantView;
-  originVerified?: true;
+  verifiedAllocationId?: string;
   utsInference?: true;
 };
 

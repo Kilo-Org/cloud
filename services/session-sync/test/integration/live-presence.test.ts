@@ -1423,8 +1423,11 @@ describe('live instance commands', () => {
 describe('Cloud Agent presence runner tickets', () => {
   const ORIGIN_PROOF = 'synthetic-origin-proof-AAAAAAAAAAAAAAAAAAAA';
 
-  async function hosted(options: { organizationID?: string } = {}) {
-    const userID = `usr-${crypto.randomUUID()}`;
+  async function hosted(
+    options: { organizationID?: string; userID?: string; expiresAt?: number } = {}
+  ) {
+    const userID = options.userID ?? `usr-${crypto.randomUUID()}`;
+    const instanceID = `hosted-${crypto.randomUUID()}` as const;
     const handle = await new SignJWT({})
       .setProtectedHeader({ alg: 'HS256' })
       .setAudience('cloud-agent-next:runtime-credential-proxy')
@@ -1439,8 +1442,12 @@ describe('Cloud Agent presence runner tickets', () => {
         if (outcome === 'deny' || input.handle !== handle) return null;
         return {
           userID,
+          instanceID,
           ...(options.organizationID ? { organizationID: options.organizationID } : {}),
-          expiresAt: Date.now() + (outcome === 'expired' ? -60_000 : 3_600_000),
+          expiresAt:
+            outcome === 'expired'
+              ? Date.now() - 60_000
+              : (options.expiresAt ?? Date.now() + 3_600_000),
         };
       }
     );
@@ -1451,7 +1458,12 @@ describe('Cloud Agent presence runner tickets', () => {
     const request = (
       path: string,
       body: unknown,
-      { proof = true, binding = env }: { proof?: boolean; binding?: Env } = {}
+      {
+        proof = true,
+        binding = env,
+        overrides,
+        raw,
+      }: { proof?: boolean; binding?: Env; overrides?: Partial<Env>; raw?: string } = {}
     ) =>
       app.fetch(
         new Request(`https://session-sync.test${path}`, {
@@ -1461,12 +1473,13 @@ describe('Cloud Agent presence runner tickets', () => {
             'content-type': 'application/json',
             ...(proof ? { 'x-kilo-runtime-proxy-origin': ORIGIN_PROOF } : {}),
           },
-          body: JSON.stringify(body),
+          body: raw ?? JSON.stringify(body),
         }),
-        binding
+        { ...binding, ...overrides }
       );
     return {
       userID,
+      instanceID,
       handle,
       authorizeUpload,
       authorizePresenceRunner,
@@ -1477,12 +1490,18 @@ describe('Cloud Agent presence runner tickets', () => {
     };
   }
 
-  it('lets a sandbox mint a runner ticket and advertise itself instead of returning 401', async () => {
-    const organizationID = crypto.randomUUID();
-    const h = await hosted({ organizationID });
+  async function runnerTicket(h: Awaited<ReturnType<typeof hosted>>) {
     const response = await h.request('/v1/presence/ticket', { role: 'runner' });
     expect(response.status).toBe(200);
-    const { ticket: token } = await response.json<{ ticket: string }>();
+    return response.json<{ ticket: string; expiresAt: string }>();
+  }
+
+  it('lets a sandbox mint a runner ticket and advertise itself instead of returning 401', async () => {
+    const organizationID = crypto.randomUUID();
+    const expiresAt = (Math.floor(Date.now() / 1000) + 45) * 1000;
+    const h = await hosted({ organizationID, expiresAt });
+    const { ticket: token, expiresAt: ticketExpiry } = await runnerTicket(h);
+    expect(ticketExpiry).toBe(new Date(expiresAt).toISOString());
     expect(h.authorizePresenceRunner).toHaveBeenCalledExactlyOnceWith({
       handle: h.handle,
       originProof: ORIGIN_PROOF,
@@ -1499,7 +1518,7 @@ describe('Cloud Agent presence runner tickets', () => {
     expect((await viewer.next('instances')).body).toEqual({
       instances: [
         {
-          instanceID: 'sandbox-instance',
+          instanceID: h.instanceID,
           tenant: principal.tenant,
           advertisement: ad,
           online: true,
@@ -1509,6 +1528,118 @@ describe('Cloud Agent presence runner tickets', () => {
     });
     runner.ws.send(JSON.stringify({ type: 'subscribe' }));
     expect((await runner.next('error')).body).toMatchObject({ code: 'forbidden' });
+  });
+
+  it('routes by allocation and lets only the rightful hosted runner replace its connection', async () => {
+    const organizationID = crypto.randomUUID();
+    const host = await hosted({ organizationID });
+    const other = await hosted({ organizationID, userID: host.userID });
+    const principal = member(host.userID, organizationID);
+    const controller = await connect(principal, 'controller');
+    const original = await open((await runnerTicket(host)).ticket);
+    const second = await open((await runnerTicket(other)).ticket);
+    const label = 'local-runner';
+    await heartbeat(original, label);
+    second.ws.send(
+      JSON.stringify({
+        type: 'heartbeat',
+        instanceID: host.instanceID,
+        advertisement: advertisement(),
+      })
+    );
+    expect((await second.next('error')).body).toMatchObject({ code: 'forbidden' });
+    await heartbeat(second, label);
+
+    const legacy = await connect(principal, 'runner');
+    legacy.ws.send(
+      JSON.stringify({
+        type: 'heartbeat',
+        instanceID: host.instanceID,
+        advertisement: advertisement(),
+      })
+    );
+    expect((await legacy.next('error')).body).toMatchObject({ code: 'forbidden' });
+
+    async function commandAt(runner: Connection, runnerLabel: string) {
+      const command = instanceCommand(host.instanceID);
+      controller.ws.send(JSON.stringify(command));
+      expect((await runner.next(command.type)).body).toMatchObject({
+        commandID: command.commandID,
+        instanceID: runnerLabel,
+      });
+      runner.ws.send(
+        JSON.stringify({ type: 'reply', commandID: command.commandID, body: 'synthetic-result' })
+      );
+      expect((await controller.next('reply')).body).toMatchObject({
+        commandID: command.commandID,
+        instanceID: host.instanceID,
+      });
+    }
+    await commandAt(original, label);
+
+    second.ws.send(JSON.stringify({ type: 'reauth', ticket: (await runnerTicket(host)).ticket }));
+    expect((await second.closed).code).toBe(4001);
+    original.ws.send(JSON.stringify({ type: 'reauth', ticket: (await runnerTicket(host)).ticket }));
+    await original.next('reauthorized');
+
+    const replacement = await open((await runnerTicket(host)).ticket);
+    const replacementLabel = 'reconnected-runner';
+    await heartbeat(replacement, replacementLabel);
+    expect((await original.closed).code).toBe(4009);
+    await commandAt(replacement, replacementLabel);
+  });
+
+  it.each([
+    ['not-json', 400, 'invalid_request'],
+    [JSON.stringify({ role: 'other' }), 400, 'invalid_request'],
+    [JSON.stringify({ role: 'runner', extra: 'x'.repeat(1024) }), 413, 'request_too_large'],
+  ] as const)(
+    'preserves parser errors for hosted tickets (status %s)',
+    async (raw, status, code) => {
+      const h = await hosted();
+      const response = await h.request('/v1/presence/ticket', undefined, { raw });
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: { code } });
+      expect(h.authorizePresenceRunner).not.toHaveBeenCalled();
+    }
+  );
+
+  it('returns 503 when the current policy disables signed tickets', async () => {
+    const h = await hosted();
+    const response = await h.request(
+      '/v1/presence/ticket',
+      { role: 'runner' },
+      {
+        overrides: { USER_BEARER_ACCEPT: 'uts-only', UTS_SESSION_SYNC_ENABLED: 'true' },
+      }
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: { code: 'auth_unavailable', message: expect.any(String) },
+    });
+  });
+
+  it('returns 429 and records a denial without credential or identity data', async () => {
+    const h = await hosted();
+    const warn = vi.spyOn(console, 'warn');
+    try {
+      const response = await h.request(
+        '/v1/presence/ticket',
+        { role: 'runner' },
+        {
+          overrides: { USER_REQUEST_LIMITER: { limit: async () => ({ success: false }) } },
+        }
+      );
+      expect(response.status).toBe(429);
+      expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
+      expect(warn).toHaveBeenCalledWith({
+        event: 'cloud_agent_presence_runner_denied',
+        code: 'rate_limited',
+        status: 429,
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each(['viewer', 'controller'])('refuses a %s ticket for a Cloud Agent handle', async role => {

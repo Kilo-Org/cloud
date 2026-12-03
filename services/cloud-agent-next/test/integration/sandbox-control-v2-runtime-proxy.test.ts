@@ -808,9 +808,14 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(afterRelease).not.toBeNull();
     expect(afterRelease).toMatchObject({ runtimeAuthorization: { resourceId: siblingId } });
     const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
+    const { allocationId } = launchIdentity(provider);
     await expect(
       sync.authorizePresenceRunner({ handle: sharedHandle, originProof: origin })
-    ).resolves.toMatchObject({ userID: USER_ID, organizationID: ORG_ID });
+    ).resolves.toMatchObject({
+      userID: USER_ID,
+      organizationID: ORG_ID,
+      instanceID: `hosted-${allocationId}`,
+    });
     expect(await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
     expect((await sandbox.getAllocationState()).kind).toBe('connected');
     expect(provider.launchEnvs).toHaveLength(1);
@@ -1425,6 +1430,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(await sync.authorizePresenceRunner(runner)).toMatchObject({
         userID: USER_ID,
         organizationID: ORG_ID,
+        instanceID: `hosted-${allocationId}`,
       });
       expect(await sync.authorizePresenceRunner({ handle })).toBeNull();
       expect(await sync.authorizeUpload(upload)).toBeNull();

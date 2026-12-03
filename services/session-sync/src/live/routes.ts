@@ -1,6 +1,10 @@
 import { Hono, type Context } from 'hono';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
-import { sessionSyncLiveRoleSchema } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import {
+  isCloudAgentSyncHandle,
+  sessionSyncLiveRoleSchema,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { z } from 'zod';
 
 import { authorizeSyncCredential, authorizeUtsAccount, type Principal } from '../auth';
@@ -185,15 +189,27 @@ live.post('/presence/ticket', async c => {
   // Consume the proxied request stream before returning an authorization rejection.
   const input = await body(c, 1024);
   const parsed = z.strictObject({ role: sessionSyncLiveRoleSchema }).safeParse(input);
-  const runner = await authorizeCloudAgentPresenceRunner(
-    c.req.raw,
-    c.env,
-    parsed.success ? parsed.data.role : undefined
-  );
-  if (runner instanceof Response) return runner;
-  if (runner) {
+  const token = extractBearerToken(c.req.raw.headers.get('authorization'));
+  if (token && isCloudAgentSyncHandle(token)) {
+    if (input instanceof Response) return input;
+    if (!parsed.success)
+      return error('invalid_request', 'A presence viewer, runner, or controller role is required');
+    const runner = await authorizeCloudAgentPresenceRunner(
+      c.req.raw,
+      c.env,
+      token,
+      parsed.data.role
+    );
+    if (runner instanceof Response) return runner;
     const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, runner.principal.userID);
-    if (denied) return denied;
+    if (denied) {
+      console.warn({
+        event: 'cloud_agent_presence_runner_denied',
+        code: 'rate_limited',
+        status: 429,
+      });
+      return denied;
+    }
     return json(await mintCloudAgentRunnerTicket(c.env, runner, requestContext(c)));
   }
   const auth = await liveAuth(c);

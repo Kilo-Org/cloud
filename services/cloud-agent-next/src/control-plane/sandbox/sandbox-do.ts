@@ -868,7 +868,7 @@ export type RuntimeProxyScopeViewUnavailableReason = 'scope_mismatch' | 'missing
 
 /** The fence plus, for an adopted handle, the current scope view or the reason it is unavailable. */
 export type ControlRuntimeCredentialProxyFenceScope = ControlRuntimeCredentialProxyFence & {
-  originVerified?: true;
+  verifiedAllocationId?: string;
   scopeView?: ScopeGrantView;
   scopeViewUnavailable?: RuntimeProxyScopeViewUnavailableReason;
 };
@@ -6262,7 +6262,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async admitRuntimeProxyOrigin(
     allocationId: string,
     { originProof: presented, purpose }: { originProof?: string; purpose?: 'presence-runner' }
-  ): Promise<{ originVerified?: true } | null> {
+  ): Promise<{ verifiedAllocationId?: string } | null> {
     const proof = typeof presented === 'string' ? presented : undefined;
     const pin = this.providerPin;
     const payer = pin?.billing?.subject;
@@ -6281,7 +6281,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     };
     if (purpose === 'presence-runner') {
       const reason = await runtimeProxyOriginStatus(input);
-      if (reason === 'verified') return { originVerified: true };
+      if (reason === 'verified') return { verifiedAllocationId: allocationId };
       logger
         .withFields({ logTag: 'runtime_proxy_origin_unverified', reason })
         .warn('Runner origin proof rejected');

@@ -135,7 +135,7 @@ export async function readRuntimeProxyFence(input: {
 }): Promise<{
   fence: ControlRuntimeCredentialProxyFence;
   scopeView?: ScopeGrantView;
-  originVerified?: true;
+  verifiedAllocationId?: string;
 } | null> {
   const peer = input.getPeer();
   if (peer === null) return null;
@@ -160,10 +160,10 @@ export async function readRuntimeProxyFence(input: {
     });
     throw new RuntimeProxyScopeViewDenialError(resolution.scopeViewUnavailable);
   }
-  const { scopeView, originVerified, ...fence } = resolution;
+  const { scopeView, verifiedAllocationId, ...fence } = resolution;
   return {
     fence,
     ...(scopeView === undefined ? {} : { scopeView }),
-    ...(originVerified === true ? { originVerified } : {}),
+    ...(verifiedAllocationId === fence.allocationId ? { verifiedAllocationId } : {}),
   };
 }

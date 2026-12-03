@@ -63,6 +63,26 @@ export const UTS_TICKET_PURPOSES = [
 export const UtsTicketPurposeSchema = z.enum(UTS_TICKET_PURPOSES);
 export type UtsTicketPurpose = z.infer<typeof UtsTicketPurposeSchema>;
 
+/**
+ * The one purpose and audience each browser-session ticket scope mints (contract C3). A ticket's
+ * audience is the service route that redeems it, which is not always the scope's audience: a
+ * `cloud-agent-next:stream` scope mints a `cloud-agent-stream` ticket. A scope that is not listed
+ * here mints no ticket.
+ */
+export const UTS_TICKET_SCOPE_MAPPING = {
+  'cloud-agent-next:stream': { purpose: 'stream', audience: 'cloud-agent-stream' },
+  'cloud-agent-next:terminal': { purpose: 'terminal', audience: 'cloud-agent-terminal' },
+  'cloud-agent-next:preview': { purpose: 'preview', audience: 'cloud-agent-preview' },
+} as const satisfies Readonly<Record<string, { purpose: UtsTicketPurpose; audience: string }>>;
+
+/** The purpose and audience `scope` mints, or null when it mints no browser-session ticket. */
+export function ticketMappingOfScope(
+  scope: string
+): { purpose: UtsTicketPurpose; audience: string } | null {
+  if (!Object.hasOwn(UTS_TICKET_SCOPE_MAPPING, scope)) return null;
+  return UTS_TICKET_SCOPE_MAPPING[scope as keyof typeof UTS_TICKET_SCOPE_MAPPING];
+}
+
 /** The service object a ticket opens, such as a session id: visible ASCII, at most 256. */
 export const UtsTicketResourceSchema = z.string().regex(/^[\x21-\x7e]{1,256}$/);
 

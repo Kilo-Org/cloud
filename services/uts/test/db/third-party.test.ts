@@ -657,8 +657,13 @@ describe('selected organization MCP delegation', () => {
     };
     await expect(grants.issueCode(issue)).resolves.toEqual({ outcome: 'access_denied' });
     await owner.query(
-      'UPDATE uts.browser_sessions SET sso_connection_id = $2, sso_organization_id = $3 WHERE id = $1',
-      [browserSessionId, workosConnectionId, workosOrganizationId]
+      `UPDATE uts.browser_sessions AS browser
+       SET sso_connection_id = connection.workos_connection_id,
+         sso_organization_id = connection.workos_organization_id,
+         selected_sso_activation = connection.selected_sso_activation
+       FROM uts.sso_connections AS connection
+       WHERE browser.id = $1 AND connection.org_id = $2 AND connection.workos_connection_id = $3`,
+      [browserSessionId, orgId, workosConnectionId]
     );
     await expect(
       grants.issueCode({
@@ -719,17 +724,6 @@ describe('selected organization MCP delegation', () => {
     }
 
     await owner.query(
-      `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
-      [workosConnectionId]
-    );
-    await expect(current()).resolves.toBe(false);
-    await expect(exchange()).resolves.toEqual({ outcome: 'invalid_grant' });
-    await owner.query(
-      `UPDATE uts.sso_connections SET status = 'active' WHERE workos_connection_id = $1`,
-      [workosConnectionId]
-    );
-    await expect(current()).resolves.toBe(true);
-    await owner.query(
       "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
       [browserSessionId]
     );
@@ -745,6 +739,24 @@ describe('selected organization MCP delegation', () => {
         resources: null,
       })
     ).resolves.toMatchObject({ outcome: 'invalid_grant' });
+
+    await owner.query(
+      "UPDATE uts.browser_sessions SET idle_expires_at = now() + interval '1 day' WHERE id = $1",
+      [browserSessionId]
+    );
+    await expect(current()).resolves.toBe(true);
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'inactive' WHERE workos_connection_id = $1`,
+      [workosConnectionId]
+    );
+    await expect(current()).resolves.toBe(false);
+    await expect(exchange()).resolves.toEqual({ outcome: 'invalid_grant' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'active' WHERE workos_connection_id = $1`,
+      [workosConnectionId]
+    );
+    await expect(current()).resolves.toBe(false);
+    await expect(exchange()).resolves.toEqual({ outcome: 'invalid_grant' });
   });
 });
 

@@ -107,7 +107,8 @@ BEGIN
   IF result.outcome = 'issued' AND selected = ANY (p_scopes) THEN
     UPDATE uts.authorization_codes AS code
     SET selected_sso_connection = source.selected_sso_connection,
-      selected_sso_organization = source.selected_sso_organization
+      selected_sso_organization = source.selected_sso_organization,
+      selected_sso_activation = source.selected_sso_activation
     WHERE code.code_hash = p_code_hash;
   END IF;
   RETURN QUERY SELECT result.outcome, result.org_role;
@@ -161,6 +162,7 @@ BEGIN
       ) AS browser
       WHERE browser.selected_sso_connection = source.selected_sso_connection
         AND browser.selected_sso_organization = source.selected_sso_organization
+        AND browser.selected_sso_activation = source.selected_sso_activation
     ) THEN
       outcome := 'invalid_grant';
       RETURN NEXT;

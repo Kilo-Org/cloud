@@ -199,6 +199,18 @@ export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
 export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
 
 /**
+ * The Bitbucket Code Reviewer's git-token-service operations, one scope each. Only the
+ * organization's Code Reviewer workflow grant (purpose `git-forge`) holds them: an owner, admin or
+ * billing manager gives it when enabling Code Reviewer, and the Worker accepts a token only for
+ * the grant stored on the live integration.
+ */
+export const BITBUCKET_CODE_REVIEW_SCOPES = {
+  pullRequest: 'git-token-service:bitbucket.code-review.pull-request',
+  webhookEnsure: 'git-token-service:bitbucket.code-review.webhooks.ensure',
+  webhookDelete: 'git-token-service:bitbucket.code-review.webhooks.delete',
+} as const;
+
+/**
  * One exact tenant's live session roster for the Web picker: the caller's
  * personal sessions, or the sessions of the one organization the request names.
  * Never account-wide — unlike the instance roster above, the answer is bounded
@@ -286,6 +298,15 @@ function benchmarkCatalogScope(audience: string): UtsScopeEntry {
     ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
     issuance: 'bot_mint',
   };
+}
+
+/** A Bitbucket Code Reviewer operation: minted from its workflow grant, 5 minutes. */
+function bitbucketCodeReviewScope(): UtsScopeEntry {
+  return firstPartyScope('git-token-service', [BFF], {
+    requiresSession: false,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    orgRoles: ['owner', 'admin', 'billing_manager'],
+  });
 }
 
 /** The account-wide live relay ticket mint; its `sid` is the browser/device grant that minted it. */
@@ -564,6 +585,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     orgRoles: 'any',
   }),
+  [BITBUCKET_CODE_REVIEW_SCOPES.pullRequest]: bitbucketCodeReviewScope(),
+  [BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure]: bitbucketCodeReviewScope(),
+  [BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete]: bitbucketCodeReviewScope(),
   // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself.
   'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI], {
     requiresSession: true,

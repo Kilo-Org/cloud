@@ -1,4 +1,5 @@
 import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_API_MCP_READ_SCOPE,
@@ -24,6 +25,7 @@ import {
   firstPartyClient,
   protectedResourceMetadataFor,
   utsScopeEntry,
+  workflowScopeEligible,
 } from '@kilocode/uts-contracts';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -378,6 +380,32 @@ describe('the UTS scope registry', () => {
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    }
+  );
+
+  it.each(Object.values(BITBUCKET_CODE_REVIEW_SCOPES))(
+    'lists %s for the Code Reviewer workflow grant only: org managers, 5 minutes, no session',
+    scope => {
+      const entry = utsScopeEntry(scope);
+      expect(entry).toEqual({
+        audience: 'git-token-service',
+        maxLifetimeSeconds: 300,
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'org_member', roles: ['owner', 'admin', 'billing_manager'] },
+        thirdPartySafe: false,
+        stepUp: false,
+        patEligible: false,
+        privileged: false,
+        requiresSession: false,
+        requiresOrgClaim: true,
+        delegable: false,
+        issuance: 'grant',
+        delegatesTo: [],
+        consentText: null,
+      });
+      expect(entry !== null && workflowScopeEligible(scope, entry)).toBe(true);
+      expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+      expect(orgScopeRefusal([scope], null, null, utsScopeEntry)).toBe(scope);
     }
   );
 

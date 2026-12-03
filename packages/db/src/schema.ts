@@ -5498,6 +5498,42 @@ export type NewPlatformAccessTokenCredential =
   typeof platform_access_token_credentials.$inferInsert;
 
 /**
+ * The Bitbucket Code Reviewer's UTS workflow grant, bound to the integration and workspace it was
+ * given for. An owner, admin or billing manager gives it when enabling Code Reviewer;
+ * `kilo_user_id` is that person, the grant's subject and the actor of every Code Reviewer
+ * operation. git-token-service accepts a Code Reviewer token only when its `sid` is the live row's
+ * `grant_id` for the request's integration and workspace. Disabling Code Reviewer or
+ * disconnecting the integration sets `revoked_at`; deleting the integration deletes the row.
+ */
+export const bitbucket_code_review_grants = pgTable(
+  'bitbucket_code_review_grants',
+  {
+    id: idPrimaryKeyColumn,
+    grant_id: uuid().notNull(),
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    platform_integration_id: uuid()
+      .notNull()
+      .references(() => platform_integrations.id, { onDelete: 'cascade' }),
+    workspace_uuid: uuid().notNull(),
+    kilo_user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    uniqueIndex('UQ_bitbucket_code_review_grants_grant').on(table.grant_id),
+    uniqueIndex('UQ_bitbucket_code_review_grants_live_integration')
+      .on(table.platform_integration_id)
+      .where(isNull(table.revoked_at)),
+    index('IDX_bitbucket_code_review_grants_organization').on(table.organization_id),
+    index('IDX_bitbucket_code_review_grants_user').on(table.kilo_user_id),
+  ]
+);
+
+/**
  * Encrypted Slack bot credentials, one row per Slack `platform_integrations` row.
  *
  * Deliberately a separate table rather than extra columns on `platform_oauth_credentials`:

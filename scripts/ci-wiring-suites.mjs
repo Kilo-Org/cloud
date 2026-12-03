@@ -14,6 +14,7 @@ export const wiringSuites = [
   'scripts/typecheck-ci.test.mjs',
   'scripts/deploy-bundle.test.mjs',
   'scripts/deployment-workflows.test.mjs',
+  'scripts/preserve-kiloclaw-image.test.mjs',
   'scripts/vercel-live-commit.test.mjs',
   'scripts/vercel-app-decision.test.mjs',
   'scripts/workflow-fingerprint.test.mjs',

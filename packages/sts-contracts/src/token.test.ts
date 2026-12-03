@@ -50,6 +50,7 @@ import {
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
@@ -257,6 +258,7 @@ describe('STS scope registry', () => {
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
+          'web:models-health.read',
           'web:bot-token.watch.mint',
           'web:bot-token.benchmark.mint',
         ],
@@ -280,6 +282,7 @@ describe('STS scope registry', () => {
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
+      'byok-kms': { scopes: ['byok-kms:envelope.create', 'byok-kms:envelope.decrypt'] },
       o11y: { scopes: ['o11y:api-metrics.write', 'o11y:alerting.read', 'o11y:alerting.write'] },
       'ai-attribution': {
         scopes: ['ai-attribution:admin.read', 'ai-attribution:admin.write'],
@@ -326,8 +329,10 @@ describe('STS scope registry', () => {
       'session-ingest': {
         scopes: [
           'session-ingest:session-access.invalidate',
+          'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
+          'session-ingest:security-analysis.result.read',
         ],
       },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
@@ -499,6 +504,11 @@ describe('STS scope registry', () => {
       'session-ingest:session-rename.notify',
       'session-ingest',
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+    ],
+    [
+      'session-ingest:security-analysis.result.read',
+      'session-ingest',
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
     ],
     [
       'security-auto-analysis:internal.call',

@@ -88,6 +88,7 @@ export function heartbeatSessionCount(parsed: unknown): number | undefined {
 export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('heartbeat'),
+    confirmationId: z.uuid().optional(),
     // Absent on CLI builds older than the protocolVersion field itself — treat
     // a missing value as a legacy CLI with no negotiated wire protocol.
     protocolVersion: z.string().optional(),
@@ -214,6 +215,8 @@ export const CLIInboundMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('heartbeat_ack'),
+    confirmationId: z.uuid().optional(),
+    confirmedSessionIds: z.array(z.string()).max(MAX_HEARTBEAT_SESSIONS).optional(),
   }),
 ]);
 

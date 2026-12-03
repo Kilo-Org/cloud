@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-base-to-string, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import type { CodeReviewOrchestrator } from '../../src/code-review-orchestrator';
 import {
   buildGitHubCloudReviewSkillCue,
@@ -12,6 +13,12 @@ import {
 } from '../../src/bitbucket-cloud-review-skill';
 import type { CodeReview, Owner, SessionInput } from '../../src/types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import {
+  CODE_REVIEW_STS_AUDIENCE,
+  REVIEW_ROUTES,
+  type ReviewRouteName,
+} from '../../src/backend-auth';
+import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
 
 function getReviewStub(name = `review-${crypto.randomUUID()}`) {
   const id = env.CODE_REVIEW_ORCHESTRATOR.idFromName(name);
@@ -85,8 +92,37 @@ function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
   };
 }
 
-function workerAuthHeaders(): HeadersInit {
-  return { Authorization: `Bearer ${env.BACKEND_AUTH_TOKEN}` };
+let signer: TestSigner;
+
+async function fetchReview(
+  route: ReviewRouteName,
+  path: string,
+  init?: RequestInit
+): Promise<Response> {
+  const token = await signToken(
+    signer,
+    serviceClaims({
+      issuer: LOCAL_STS_ISSUER,
+      environment: 'staging',
+      workload: 'web',
+      audience: CODE_REVIEW_STS_AUDIENCE,
+      scope: REVIEW_ROUTES[route].scope,
+    })
+  );
+  const headers = new Headers(init?.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+
+  const upstreamFetch = globalThis.fetch;
+  globalThis.fetch = async (input, options) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === `${LOCAL_STS_ISSUER}/.well-known/jwks.json`) return Response.json(signer.jwks);
+    return upstreamFetch(input, options);
+  };
+  try {
+    return await SELF.fetch(`https://worker.test${path}`, { ...init, headers });
+  } finally {
+    globalThis.fetch = upstreamFetch;
+  }
 }
 
 function postReview(
@@ -94,9 +130,9 @@ function postReview(
   owner: Owner,
   reviewId = crypto.randomUUID()
 ): Promise<Response> {
-  return SELF.fetch('https://worker.test/review', {
+  return fetchReview('dispatch', '/review', {
     method: 'POST',
-    headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       reviewId,
       authToken: 'test-auth-token',
@@ -291,6 +327,10 @@ async function expectPrepareFailureSchedulesFreshRetry(
 describe('CodeReviewOrchestrator recovery', () => {
   const originalFetch = globalThis.fetch;
 
+  beforeAll(async () => {
+    signer = await testSigner();
+  });
+
   beforeEach(() => {
     vi.restoreAllMocks();
   });
@@ -319,14 +359,12 @@ describe('CodeReviewOrchestrator recovery', () => {
 
   it('status route returns DO status and 404s when no state exists', async () => {
     const missingId = crypto.randomUUID();
-    const missingResponse = await SELF.fetch(`https://worker.test/reviews/${missingId}/status`, {
-      headers: workerAuthHeaders(),
-    });
+    const missingResponse = await fetchReview('statusRead', `/reviews/${missingId}/status`);
     expect(missingResponse.status).toBe(404);
 
     const removedEventsResponse = await SELF.fetch(
       `https://worker.test/reviews/${missingId}/events`,
-      { headers: workerAuthHeaders() }
+      { headers: { Authorization: `Bearer ${env.BACKEND_AUTH_TOKEN}` } }
     );
     expect(removedEventsResponse.status).toBe(404);
 
@@ -339,9 +377,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       owner: { type: 'user', id: 'user-id', userId: 'user-id' },
     });
 
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/status`, {
-      headers: workerAuthHeaders(),
-    });
+    const response = await fetchReview('statusRead', `/reviews/${reviewId}/status`);
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
@@ -356,9 +392,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     const reviewId = crypto.randomUUID();
     const attemptId = crypto.randomUUID();
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId,
@@ -373,9 +409,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ reviewId, attemptId, status: 'queued' });
 
-    const statusResponse = await SELF.fetch(
-      `https://worker.test/reviews/${reviewId}/status?attemptId=${attemptId}`,
-      { headers: workerAuthHeaders() }
+    const statusResponse = await fetchReview(
+      'statusRead',
+      `/reviews/${reviewId}/status?attemptId=${attemptId}`
     );
     expect(statusResponse.status).toBe(200);
     await expect(statusResponse.json()).resolves.toMatchObject({
@@ -427,9 +463,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     const attemptId = crypto.randomUUID();
     const originalPrompt = 'Review this pull request';
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId,
@@ -445,9 +481,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
-    await SELF.fetch(`https://worker.test/reviews/${reviewId}/status?attemptId=${attemptId}`, {
-      headers: workerAuthHeaders(),
-    });
+    await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
@@ -528,9 +562,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     const originalPrompt = 'Review this pull request';
     const bitbucketInput = bitbucketSessionInput();
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId,
@@ -545,9 +579,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
-    await SELF.fetch(`https://worker.test/reviews/${reviewId}/status?attemptId=${attemptId}`, {
-      headers: workerAuthHeaders(),
-    });
+    await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
@@ -643,9 +675,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     const attemptId = crypto.randomUUID();
     const originalPrompt = 'Review this pull request';
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId,
@@ -660,9 +692,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
-    await SELF.fetch(`https://worker.test/reviews/${reviewId}/status?attemptId=${attemptId}`, {
-      headers: workerAuthHeaders(),
-    });
+    await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
     expect(prepareBody).toMatchObject({ platform: 'gitlab' });
@@ -691,9 +721,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId: attemptB,
@@ -712,9 +742,9 @@ describe('CodeReviewOrchestrator recovery', () => {
 
     const failedStatus = await failedStub.status();
     expect(failedStatus).toMatchObject({ reviewId, attemptId: attemptA, status: 'failed' });
-    const freshStatusResponse = await SELF.fetch(
-      `https://worker.test/reviews/${reviewId}/status?attemptId=${attemptB}`,
-      { headers: workerAuthHeaders() }
+    const freshStatusResponse = await fetchReview(
+      'statusRead',
+      `/reviews/${reviewId}/status?attemptId=${attemptB}`
     );
     await expect(freshStatusResponse.json()).resolves.toMatchObject({
       reviewId,
@@ -773,9 +803,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/retry-fresh`, {
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sessionId: 'agent-old', reason: 'Container shutdown: SIGTERM' }),
     });
 
@@ -832,9 +862,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     const retrySchedulingStartedAt = Date.now();
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/retry-fresh`, {
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         sessionId: 'agent-old',
         reason: 'Container shutdown: SIGTERM',
@@ -894,9 +924,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/retry-fresh`, {
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sessionId: 'agent-old', reason: 'Container shutdown: SIGTERM' }),
     });
 
@@ -924,9 +954,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/retry-fresh`, {
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sessionId: 'agent-current', reason: 'Container shutdown: SIGTERM' }),
     });
 

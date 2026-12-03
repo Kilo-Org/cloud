@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
-  createSecretsComparison,
-  SECRETS_COMPARE_EVENT,
   readKiloOpsSecret,
   readSecretState,
   secretConfigured,
@@ -257,69 +255,5 @@ describe('readKiloOpsSecret', () => {
     expect(await readKiloOpsSecret(env, 'O11Y_CF_AE_API_TOKEN')).toBe('bundle-token');
     expect(await readKiloOpsSecret(env, 'GF_SECRET_KEY')).toBe('bundle-grafana');
     expect(sts.getBundle).toHaveBeenCalledOnce();
-  });
-});
-
-describe('secrets comparison', () => {
-  it('does not register work or read the broker unless explicitly enabled', () => {
-    const { binding, getBundle } = stsBinding();
-    const { admitted } = createSecretsComparison();
-    const waitUntil = vi.fn();
-    const ctx = { waitUntil };
-    admitted({ STS: binding }, ctx, 'grafana');
-    admitted({ STS: binding, SECRETS_COMPARE_ENABLED: 'false' }, ctx, 'grafana');
-    expect(waitUntil).not.toHaveBeenCalled();
-    expect(getBundle).not.toHaveBeenCalled();
-  });
-
-  it('qualifies each canonical name once, recording only fixed names and outcomes', async () => {
-    const different = 'O11Y_CF_AE_API_TOKEN';
-    const missing = 'GF_SECRET_KEY';
-    const bundle = Object.fromEntries(
-      NAMES.filter(name => name !== missing).map(name => [
-        name,
-        name === different ? 'different' : 'legacy',
-      ])
-    );
-    const { binding, getBundle } = stsBinding(okBundle(bundle, [missing]));
-    const legacy = Object.fromEntries(
-      NAMES.map(name => [name === 'O11Y_CF_AE_API_TOKEN' ? 'CF_ANALYTICS_API_KEY' : name, 'legacy'])
-    );
-    const env = { ...legacy, STS: binding, SECRETS_COMPARE_ENABLED: 'true' };
-    const { admitted } = createSecretsComparison();
-    const work: Promise<unknown>[] = [];
-    const waitUntil = vi.fn((promise: Promise<unknown>) => {
-      work.push(promise);
-    });
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    try {
-      admitted(env, undefined, 'grafana');
-      const refused = {
-        waitUntil() {
-          throw new Error('no lifetime');
-        },
-      };
-      admitted(env, refused, 'grafana');
-      await Promise.resolve();
-      expect(getBundle).not.toHaveBeenCalled();
-      admitted(env, { waitUntil }, 'grafana');
-      admitted(env, { waitUntil }, 'grafana');
-      expect(waitUntil).toHaveBeenCalledTimes(1);
-      await Promise.all(work);
-      expect(getBundle).toHaveBeenCalledTimes(1);
-      expect(log.mock.calls).toEqual(
-        NAMES.map(secret => [
-          SECRETS_COMPARE_EVENT,
-          {
-            route: 'grafana',
-            secret,
-            source: 'secrets-store',
-            result: secret === different ? 'mismatch' : secret === missing ? 'unproven' : 'match',
-          },
-        ])
-      );
-    } finally {
-      log.mockRestore();
-    }
   });
 });

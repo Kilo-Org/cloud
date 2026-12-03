@@ -215,8 +215,8 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
     );
   });
 
-  it('routes callback delivery to configured Worker HTTP ingress', () => {
-    expect(
+  it('routes callback delivery to configured Worker HTTP ingress', async () => {
+    await expect(
       buildSecurityAnalysisCallbackTarget(
         {
           SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
@@ -224,17 +224,23 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test/',
         },
         finding.id,
-        'callback-token',
+        CALLBACK_SECRET,
         'attempt-token'
       )
-    ).toEqual({
+    ).resolves.toEqual({
       url: `https://security-analysis.test/internal/security-analysis-callback/${finding.id}?attempt=attempt-token`,
-      headers: { 'X-Callback-Token': 'callback-token' },
+      headers: {
+        'X-Callback-Token': await deriveCallbackToken({
+          secret: CALLBACK_SECRET,
+          scope: 'security-analysis-callback',
+          resourceParts: [finding.id, 'attempt-token'],
+        }),
+      },
     });
   });
 
-  it('routes callback delivery through the compatibility web ingress when configured', () => {
-    expect(
+  it('adds an independent attempt proof to web callback targets', async () => {
+    await expect(
       buildSecurityAnalysisCallbackTarget(
         {
           SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',
@@ -242,17 +248,28 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: '',
         },
         finding.id,
-        'callback-token',
+        CALLBACK_SECRET,
         'attempt-token'
       )
-    ).toEqual({
+    ).resolves.toEqual({
       url: `https://app.kilo.ai/api/internal/security-analysis-callback/${finding.id}?attempt=attempt-token`,
-      headers: { 'X-Callback-Token': 'callback-token' },
+      headers: {
+        'X-Callback-Token': await deriveCallbackToken({
+          secret: CALLBACK_SECRET,
+          scope: 'security-analysis-callback',
+          resourceParts: [finding.id, 'attempt-token'],
+        }),
+        'X-Security-Analysis-Attempt-Proof': await deriveCallbackToken({
+          secret: CALLBACK_SECRET,
+          scope: 'security-analysis-attempt-proof',
+          resourceParts: [finding.id, 'attempt-token'],
+        }),
+      },
     });
   });
 
-  it('requires a public Worker base URL for Worker callback routing', () => {
-    expect(() =>
+  it('requires a public Worker base URL for Worker callback routing', async () => {
+    await expect(
       buildSecurityAnalysisCallbackTarget(
         {
           SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
@@ -260,10 +277,10 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: '',
         },
         'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-        'callback-token',
+        CALLBACK_SECRET,
         'attempt-token'
       )
-    ).toThrow('SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL');
+    ).rejects.toThrow('SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL');
   });
 });
 

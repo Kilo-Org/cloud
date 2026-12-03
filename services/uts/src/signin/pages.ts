@@ -443,7 +443,8 @@ export function deviceMessagePage(message: string, status: number): Response {
 export function confirmAppPage(
   appName: string,
   redirectUri: string,
-  scopes: readonly string[] = []
+  scopes: readonly string[] = [],
+  selected?: { organizationId: string; binding: string }
 ): Response {
   const access =
     scopes.length === 0
@@ -451,12 +452,21 @@ export function confirmAppPage(
       : `<p>Access requested by the app:</p><ul>${scopes
           .map(scope => `<li><code>${escapeHtml(scope)}</code></li>`)
           .join('')}</ul>\n`;
+  const organization =
+    selected === undefined
+      ? ''
+      : `<p>Selected organization: <code>${escapeHtml(selected.organizationId)}</code></p>`;
+  const binding =
+    selected === undefined
+      ? ''
+      : `<input type="hidden" name="confirmation" value="${escapeHtml(selected.binding)}">`;
   const response = page(
     'Continue to the app',
     'confirm-app',
     `<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
 <p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p>
-${access}<form method="post" id="confirm-app-form">
+${organization}${access}<form method="post" id="confirm-app-form">
+${binding}
 <button type="submit" id="confirm-app">Continue</button>
 </form>`
   );

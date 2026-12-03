@@ -34,8 +34,6 @@ import {
   type PostMessageAsUserParams,
   type PostMessageAsUserResult,
 } from './services/post-message-as-user';
-import { secretsComparison } from './secrets';
-import { requestContext } from './util/request-context';
 export { MembershipDO } from './do/membership-do';
 export { ConversationDO } from './do/conversation-do';
 export { SandboxStatusDO } from './do/sandbox-status-do';
@@ -89,12 +87,6 @@ app.get('/.well-known/oauth-protected-resource', c =>
 );
 
 app.use('/v1/*', authMiddleware);
-app.use('/v1/*', (c, next) => {
-  if (secretsComparison.shouldCompare(c.env)) {
-    secretsComparison.admitted(c.env, requestContext(c), 'authenticated-chat');
-  }
-  return next();
-});
 registerConversationRoutes(app);
 registerSandboxReadRoutes(app);
 

@@ -1,3 +1,4 @@
+import { stsBinding } from '../test-support/sts';
 import { env } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
 import { Hono } from 'hono';
@@ -37,12 +38,23 @@ const GATEWAY_SECRET = 'test-gateway-secret';
 const R2_ACCESS_KEY = 'AKIA-TEST';
 const R2_SECRET_KEY = 'SECRET-TEST';
 
-function makeEnv(): Env {
+function makeEnv(source: 'sts' | 'local'): Env {
+  if (source === 'local') {
+    return {
+      ...env,
+      KILO_CHAT_LOCAL_SECRET_BINDINGS: 'true',
+      GATEWAY_TOKEN_SECRET: { get: async () => GATEWAY_SECRET },
+      R2_ACCESS_KEY_ID: { get: async () => R2_ACCESS_KEY },
+      R2_SECRET_ACCESS_KEY: { get: async () => R2_SECRET_KEY },
+    } as Env;
+  }
   return {
     ...env,
-    GATEWAY_TOKEN_SECRET: { get: () => Promise.resolve(GATEWAY_SECRET) },
-    R2_ACCESS_KEY_ID: { get: () => Promise.resolve(R2_ACCESS_KEY) },
-    R2_SECRET_ACCESS_KEY: { get: () => Promise.resolve(R2_SECRET_KEY) },
+    STS: stsBinding({
+      GATEWAY_TOKEN_SECRET: GATEWAY_SECRET,
+      R2_ACCESS_KEY_ID: R2_ACCESS_KEY,
+      R2_SECRET_ACCESS_KEY: R2_SECRET_KEY,
+    }),
   } as unknown as Env;
 }
 
@@ -64,7 +76,7 @@ async function tokenFor(sandboxId: string): Promise<string> {
   return deriveGatewayToken(sandboxId, GATEWAY_SECRET);
 }
 
-async function createConversationAsUser(suffix: string) {
+async function createConversationAsUser(suffix: string, source: 'sts' | 'local' = 'sts') {
   const userId = `user-${suffix}`;
   const sandboxId = `sandbox-${suffix}`;
   grantSandbox(userId, sandboxId);
@@ -78,7 +90,7 @@ async function createConversationAsUser(suffix: string) {
   registerConversationRoutes(setupAppBase);
   const setupApp = withTestExecutionCtx(setupAppBase);
 
-  const testEnv = makeEnv();
+  const testEnv = makeEnv(source);
   const res = await setupApp.request(
     '/v1/conversations',
     {
@@ -205,8 +217,11 @@ describe('POST /v1/attachments/init (user)', () => {
 });
 
 describe('POST /bot/v1/sandboxes/:sandboxId/attachments/init (bot)', () => {
-  it('returns putUrl when bot is a member', async () => {
-    const { sandboxId, conversationId, testEnv } = await createConversationAsUser('att-init-bot');
+  it.each(['sts', 'local'] as const)('returns putUrl for a member bot (%s)', async source => {
+    const { sandboxId, conversationId, testEnv } = await createConversationAsUser(
+      `att-init-bot-${source}`,
+      source
+    );
     const app = makeBotApp();
     const token = await tokenFor(sandboxId);
 
@@ -237,6 +252,7 @@ describe('POST /bot/v1/sandboxes/:sandboxId/attachments/init (bot)', () => {
     }>();
     expect(body.attachmentId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(body.putUrl).toContain('.r2.cloudflarestorage.com/');
+    expect(new URL(body.putUrl).searchParams.get('X-Amz-Credential')).toMatch(/^AKIA-TEST\//);
     expect(body.putHeaders['Content-Type']).toBe('image/png');
     expect(body.putHeaders['Content-Length']).toBe('256');
     expect(typeof body.putUrlExpiresAt).toBe('number');

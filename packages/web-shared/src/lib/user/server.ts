@@ -835,6 +835,7 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      userBearerSid?: undefined;
     }
   | {
       user: User;
@@ -883,6 +884,8 @@ type GetAuthResponse =
       utsBrowserRefusal?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
+      /** That bearer's signed `sid` (its UTS grant), when it carries one. */
+      userBearerSid?: string;
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -1610,7 +1613,7 @@ async function resolveKiloApiBearer(
   if (uts.refuseVerified === true) {
     return utsInsufficientScope('procedure_not_allowed', verifierState.resource, null);
   }
-  const { subject, org, actor } = verified.caller;
+  const { subject, org, actor, sessionId } = verified.caller;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
   const actorAllowed = mcpRead
     ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
@@ -1708,6 +1711,7 @@ async function resolveKiloApiBearer(
       can_export_api_request_logs: false,
     },
     userBearerFamily: 'uts',
+    ...(sessionId !== null && { userBearerSid: sessionId }),
   };
 }
 

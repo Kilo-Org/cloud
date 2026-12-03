@@ -46,7 +46,7 @@ scopes:
 # (auto-routing-benchmark), its posts into a user's bot conversation at Kilo Chat
 # (kilo-chat:messages.post-as-user), and its Cloud Agent Next calls (cloud-agent-next) are
 # production grants. Only the Code Review Worker holds the session.update scope.
-# D151: production grants the uts audience exactly two scopes, the one explicitly approved admin
+# D151: production grants the uts audience the explicitly approved admin
 # account import (uts:accounts.import, POST /internal/accounts/import) and its existence read
 # (uts:accounts.read, POST /internal/accounts/check). They are a production grant only: preview and
 # the staging custom environment read staging, which lists no uts audience or scope. STS keeps the
@@ -130,6 +130,8 @@ environmentGrants:
       - user-data-export:internal.download
       - session-ingest:session-access.invalidate
       - session-ingest:account-erasure.delete-leaf
+      - session-ingest:active-sessions.read
+      - session-ingest:session-rename.notify
       - security-sync:manual-sync.enqueue
       - security-sync:dismiss-finding.enqueue
       - security-auto-analysis:internal.call
@@ -156,6 +158,7 @@ environmentGrants:
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read
+      - uts:work-grant.revoke
       - uts:grants.live.read
       - ai-attribution:admin.read
       - ai-attribution:admin.write

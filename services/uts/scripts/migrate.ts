@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -11,11 +12,39 @@ import {
 import { userInfo } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import pg from 'pg';
 import { z } from 'zod';
 import { operatorClientConfig } from './connection.ts';
-import { applyMigrations, loadMigrations, readAppliedPrefixLength } from './migrator.ts';
+import {
+  applyMigrations,
+  loadMigrations,
+  MigrationLockTimeoutError,
+  readAppliedPrefixLength,
+} from './migrator.ts';
+
+const checkout = realpathSync(fileURLToPath(new URL('../../../', import.meta.url).href));
+
+/** `--deadline`: the end of the approved window, a UTC time. */
+const deadlineSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z$/)
+  .transform(value => Date.parse(value))
+  .pipe(z.number().int());
+
+/** `--main-url`: the repository whose `main` must still be this checkout's commit. */
+const mainUrlSchema = z.string().regex(/^(https:\/\/|\/)[^\s]+$/);
+
+/** Whether `main` at `url` is this checkout's commit. */
+async function mainIsCheckout(url: string, timeout: number): Promise<boolean> {
+  const git = promisify(execFile);
+  const [remote, head] = await Promise.all([
+    git('git', ['ls-remote', url, 'refs/heads/main'], { timeout }),
+    git('git', ['-C', checkout, 'rev-parse', 'HEAD'], { timeout }),
+  ]);
+  const main = remote.stdout.split('\t')[0];
+  return main !== undefined && main !== '' && main === head.stdout.trim();
+}
 
 const targetSchema = z.strictObject({
   projectRef: z.string().regex(/^[a-z0-9]{20}$/),
@@ -33,7 +62,6 @@ function readTarget(): z.infer<typeof targetSchema> {
   const config = join(home, '.config');
   const policyDir = join(config, 'kilo');
   const file = join(policyDir, 'uts-migration-target.json');
-  const checkout = realpathSync(fileURLToPath(new URL('../../../', import.meta.url).href));
   if (file.startsWith(`${checkout}${sep}`) || realpathSync(file) !== file) {
     throw new Error('The operator policy must be outside the checkout and not use symlinks');
   }
@@ -90,12 +118,21 @@ try {
       status: { type: 'boolean' },
       expect: { type: 'string' },
       apply: { type: 'boolean' },
+      deadline: { type: 'string' },
+      'main-url': { type: 'string' },
     },
   });
   if (values.status ? values.expect !== undefined || values.apply : values.expect === undefined) {
     throw new Error('Use --status alone or supply --expect with optional --apply');
   }
+  if (!values.apply && (values.deadline !== undefined || values['main-url'] !== undefined)) {
+    throw new Error('--deadline and --main-url bound an apply');
+  }
   const expected = values.expect ? values.expect.split(',') : [];
+  const deadline =
+    values.deadline === undefined ? undefined : deadlineSchema.parse(values.deadline);
+  const mainUrl =
+    values['main-url'] === undefined ? undefined : mainUrlSchema.parse(values['main-url']);
   const url = new URL(z.string().parse(process.env.UTS_MIGRATION_DATABASE_URL));
   const config = pinnedConnection(url);
 
@@ -156,13 +193,36 @@ try {
         failure = 'The pinned database is not a writable primary.';
         throw new Error(failure);
       }
-      const run = await applyMigrations(client, migrations, matchesExpected);
+      // Under the lock, right before the first write: the list, the window, main, the window again.
+      const refuse = (message: string): false => {
+        console.error(message);
+        process.exitCode = 1;
+        return false;
+      };
+      const windowOver = (): boolean => deadline !== undefined && Date.now() >= deadline;
+      const approve = async (pending: readonly string[]): Promise<boolean> => {
+        if (!matchesExpected(pending)) return false;
+        if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
+        if (mainUrl !== undefined) {
+          const timeout = deadline === undefined ? 30_000 : deadline - Date.now();
+          if (!(await mainIsCheckout(mainUrl, timeout).catch(() => false))) {
+            return refuse('main has moved since this dispatch; nothing was applied.');
+          }
+        }
+        if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
+        return true;
+      };
+      const run = await applyMigrations(client, migrations, approve, deadline);
       for (const name of run.applied) console.log(`applied ${name}`);
     }
   } finally {
     await client.end();
   }
-} catch {
-  console.error(failure);
+} catch (error) {
+  console.error(
+    error instanceof MigrationLockTimeoutError
+      ? 'The migration lock was not free before the deadline; nothing was applied.'
+      : failure
+  );
   process.exitCode = 1;
 }

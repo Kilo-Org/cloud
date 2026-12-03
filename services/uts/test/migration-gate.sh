@@ -198,7 +198,47 @@ query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "
 diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 echo 'PASS launcher dry run leaves the existing ledger unchanged'
 
-gate "--expect=$suffix" --apply >"$fixture/stdout"
+# An apply bound to a window and to main: refused with the ledger unchanged when the lock stays
+# held past the deadline, when the deadline has passed, or when main is not this checkout.
+utc_in() {
+  date -u -d "@$(($(date -u +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ
+}
+prefix_ledger_unchanged() {
+  query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+  diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+}
+# The launcher takes several seconds to start under the fixture's namespace, so the holder keeps
+# the lock well past a deadline that is itself past that start-up time.
+docker exec "$name" psql -XAtq -U postgres -d postgres \
+  -c 'SELECT pg_advisory_lock(7420310551), pg_sleep(40)' >/dev/null &
+holder=$!
+for ((attempt = 0; attempt < 50; attempt++)); do
+  [[ $(query "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted") == 1 ]] && break
+  sleep 0.1
+done
+((attempt < 50))
+refuses 'migration lock held past the deadline' \
+  'The migration lock was not free before the deadline; nothing was applied.' /dev/null \
+  gate "--expect=$suffix" --apply "--deadline=$(utc_in 20)"
+wait "$holder"
+prefix_ledger_unchanged
+refuses 'deadline passed before the write' 'The migration window has ended; nothing was applied.' \
+  "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--deadline=$(utc_in -1)"
+prefix_ledger_unchanged
+git init -q --bare "$fixture/main.git"
+git rev-parse --path-format=absolute --git-path objects >"$fixture/main.git/objects/info/alternates"
+moved=$(GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture \
+  GIT_COMMITTER_EMAIL=fixture@example.invalid git commit-tree -p HEAD -m moved 'HEAD^{tree}')
+git -C "$fixture/main.git" update-ref refs/heads/main "$moved"
+refuses 'main moved past the checkout' 'main has moved since this dispatch; nothing was applied.' \
+  "$fixture/suffix-pending" gate "--expect=$suffix" --apply "--main-url=$fixture/main.git"
+prefix_ledger_unchanged
+refuses 'deadline without apply' "$policy_error" /dev/null gate --status "--deadline=$(utc_in 60)"
+echo 'PASS a bounded apply is refused with the ledger unchanged'
+
+git -C "$fixture/main.git" update-ref refs/heads/main "$(git rev-parse HEAD)"
+gate "--expect=$suffix" --apply "--deadline=$(utc_in 120)" "--main-url=$fixture/main.git" \
+  >"$fixture/stdout"
 diff -u <(cat "$fixture/suffix-pending" <(sed 's/^/applied /' "$fixture/suffix-names")) "$fixture/stdout"
 query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
 diff -u "$fixture/expected-ledger" "$fixture/ledger"

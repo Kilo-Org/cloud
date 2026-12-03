@@ -16,9 +16,10 @@ set +x
 # apply runs only on a run's first attempt (UTS_MIGRATION_RUN_ATTEMPT), before
 # UTS_MIGRATION_WINDOW_END (UTC, `YYYY-MM-DDTHH:MM[:SS]Z`, at most 20 minutes after
 # UTS_MIGRATION_DISPATCHED_AT), and only while `main` at UTS_MIGRATION_MAIN_URL is still this
-# checkout's commit. It moves every migration after <NNNN_name> out of the checkout while the
-# launcher applies, so the launcher sees a release that ends at the approved one, and puts them back
-# before printing the ledger.
+# checkout's commit. The script checks both first; the launcher waits for the migration lock only
+# until the window ends and checks both again under the lock, right before it writes. It moves
+# every migration after <NNNN_name> out of the checkout while the launcher applies, so the launcher
+# sees a release that ends at the approved one, and puts them back before printing the ledger.
 set -euo pipefail
 export LC_ALL=C
 
@@ -89,7 +90,8 @@ if [[ $1 == apply ]]; then
   for file in "$migrations"/*.sql; do
     if [[ ${file##*/} > $top.sql ]]; then mv -- "$file" "$held/"; fi
   done
-  "$launcher" --expect="$top.sql" --apply || result=$?
+  "$launcher" --expect="$top.sql" --apply --deadline="$UTS_MIGRATION_WINDOW_END" \
+    --main-url="$UTS_MIGRATION_MAIN_URL" || result=$?
   find "$held" -name '*.sql' -exec mv -t "$migrations" -- {} +
   rmdir "$held"
 fi

@@ -2528,6 +2528,10 @@ reviewed release checkout ending at the approved migration, not one containing l
 The second command is a dry run. Dry run and apply both require the exact ordered pending list
 (`--expect=` for an empty list). Apply rechecks it under the migration lock and verifies the
 resulting ledger before printing applied names. Run `--status` again to record the final ledger.
+An apply can also take `--deadline=<YYYY-MM-DDTHH:MM[:SS]Z>`, which bounds the wait for the
+migration lock and refuses once that time has passed, and `--main-url=<repository>`, which refuses
+unless that repository's `main` is the checkout's commit. Both are checked again under the lock,
+right before the first write, so a refusal leaves the ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
@@ -2543,9 +2547,13 @@ push workflow runs it.
   exactly that migration, which must be a file in `migrations/` on `main` and the next pending one.
   The run refuses before writing when `window_end` has passed or is more than 20 minutes after the
   dispatch, when it is a rerun (a new window needs a new dispatch), or when `main` has moved past
-  the dispatched commit. While the launcher applies, the later migrations are moved out of the
+  the dispatched commit. The launcher waits for the migration lock only until `window_end`, and
+  checks the window and `main` again under the lock, right before it writes; any refusal leaves
+  the ledger unchanged. While the launcher applies, the later migrations are moved out of the
   checkout, so it sees a release that ends at the approved migration; they are put back before the
-  run prints the whole ledger again. Apply one migration per dispatch, in order.
+  run prints the whole ledger again.
+- CI does not limit a window to one apply. The operator dispatches one migration per recorded
+  window, in order.
 
 The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
 deployments from `main` only and has no required reviewers. The decision to run is the operator's

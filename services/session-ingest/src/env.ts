@@ -1,6 +1,7 @@
 import type { O11YBinding } from './o11y-binding.js';
 import type { NotificationsBinding } from './notifications-binding.js';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { BundleBinding } from '@kilocode/secrets-client';
 
 export type Env = Omit<
   Cloudflare.Env,
@@ -9,7 +10,9 @@ export type Env = Omit<
   | 'DIRECT_INGEST_PERCENT'
   | 'DIRECT_INGEST_MAX_BYTES'
   | 'SESSION_SHARE_TOKEN_MIN_IAT'
+  | 'STS'
 > & {
+  STS?: BundleBinding;
   O11Y: O11YBinding;
   NOTIFICATIONS: NotificationsBinding;
   DIRECT_INGEST_PERCENT: string;
@@ -25,17 +28,18 @@ export type Env = Omit<
    * credentials. Unset or any other value leaves the route on them.
    */
   SESSION_INGEST_UTS_DELETE?: string;
+  SESSION_INGEST_UTS_INGEST?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
-   * Which credentials `POST /internal/session-access/invalidate` accepts
-   * (`session-access-invalidate-auth.ts`): unset or `legacy-only` (`X-Internal-Secret`),
-   * `legacy-and-sts`, `sts-only` or `disabled`.
+   * The web routes' service credential (`web-route-auth.ts`): unset or `legacy-only`,
+   * `legacy-and-sts`, `sts-only` or `disabled`. The invalidation route has its own guard.
    */
-  SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT?: string;
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
-  /** The STS environment for the service credential; read only in an STS mode. */
+  /** The STS environment for the service credential. */
   STS_ENVIRONMENT?: string;
+  SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT?: string;
+  STS_RESOURCE_ORIGIN?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;
 };

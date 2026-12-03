@@ -2868,8 +2868,36 @@
     {
       "idx": 409,
       "version": "7",
-      "when": 1796242418931,
-      "tag": "0409_session_retirements",
+      "when": 1796239498271,
+      "tag": "0409_organization_policy_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 410,
+      "version": "7",
+      "when": 1796246572170,
+      "tag": "0410_uts_web_authority_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 411,
+      "version": "7",
+      "when": 1796248163313,
+      "tag": "0411_cli_session_ingest_publications",
+      "breakpoints": true
+    },
+    {
+      "idx": 412,
+      "version": "7",
+      "when": 1796250727954,
+      "tag": "0412_gitlab_publisher_instance",
+      "breakpoints": true
+    },
+    {
+      "idx": 413,
+      "version": "7",
+      "when": 1796250740231,
+      "tag": "0413_drop_superseded_review_indexes",
       "breakpoints": true
     }
   ]

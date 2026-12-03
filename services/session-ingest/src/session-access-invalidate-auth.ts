@@ -16,40 +16,11 @@ import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/interna
 import type { Context, MiddlewareHandler } from 'hono';
 
 /**
- * Which credentials `POST /internal/session-access/invalidate` accepts (design 6.5, D59: web's
- * `INTERNAL_API_SECRET` in `X-Internal-Secret` moves to an STS service token in
- * `Authorization: Bearer`). The values are o11y's `ADMIN_CREDENTIAL_ACCEPT` values, and the set is
- * closed: any other value answers 500, never a default. Unset or empty means `legacy-only`, exactly
- * the check before this switch. Rollback is a redeploy with the value set back to `legacy-only`,
- * independent of web's own `SESSION_INGEST_SENDER_AUTH`. The other internal routes stay on the
- * shared secret and never read it.
+ * The credential of `POST /internal/session-access/invalidate` (design 6.5, D59): web's
+ * `INTERNAL_API_SECRET` in `X-Internal-Secret` moved to an STS service token in
+ * `Authorization: Bearer`, which is now this route's only credential. The other internal routes
+ * stay on the shared secret and never read it.
  */
-export const INVALIDATE_CREDENTIAL_ACCEPT_MODES = [
-  'disabled',
-  'legacy-only',
-  'legacy-and-sts',
-  'sts-only',
-] as const;
-export type InvalidateCredentialAcceptMode = (typeof INVALIDATE_CREDENTIAL_ACCEPT_MODES)[number];
-
-type Acceptance = { legacy: boolean; sts: boolean };
-
-const ACCEPTANCE: Readonly<Record<InvalidateCredentialAcceptMode, Acceptance>> = {
-  disabled: { legacy: false, sts: false },
-  'legacy-only': { legacy: true, sts: false },
-  'legacy-and-sts': { legacy: true, sts: true },
-  'sts-only': { legacy: false, sts: true },
-};
-
-function isAcceptMode(mode: string): mode is InvalidateCredentialAcceptMode {
-  return Object.hasOwn(ACCEPTANCE, mode);
-}
-
-/** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function invalidateCredentialAcceptance(mode: string | undefined): Acceptance | null {
-  if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return isAcceptMode(mode) ? ACCEPTANCE[mode] : null;
-}
 
 /**
  * The STS audience and scope of this route, granted to `web` only. The UTS user scopes under the
@@ -78,18 +49,16 @@ const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
-const LOCAL_ORIGIN = 'http://localhost:8800';
+const LOCAL_ORIGIN = 'http://localhost:8821';
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
 /**
  * The deployment settings this route reads, only from the Worker's own configuration:
- * `SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT` (default `legacy-only`) and `STS_ENVIRONMENT`, the
- * one `env` claim and issuer STS tokens must carry.
+ * `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry.
  */
 export type InvalidateCredentialEnv = {
-  SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;
@@ -112,15 +81,11 @@ function stsRouteConfig(env: InvalidateCredentialEnv): StsRouteConfig | { error:
 }
 
 /**
- * `GET /.well-known/oauth-protected-resource` (RFC 9728): the document the STS challenge names,
- * only while the mode admits STS and its environment is configured; otherwise null, and the path
- * answers the Worker's ordinary 404. Built from configuration and code only.
+ * `GET /.well-known/oauth-protected-resource`: the document the STS challenge names, from
+ * configuration and code only; null when the STS environment is not configured, and the path
+ * answers the Worker's ordinary 404.
  */
 export function protectedResourceMetadata(env: InvalidateCredentialEnv): Response | null {
-  const acceptance = invalidateCredentialAcceptance(
-    env.SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT
-  );
-  if (acceptance?.sts !== true) return null;
   const config = stsRouteConfig(env);
   if ('error' in config) return null;
   return Response.json(
@@ -147,14 +112,13 @@ function refusedLog(status: number, reason: string): void {
 }
 
 /**
- * The guard of `POST /internal/session-access/invalidate`. `legacy` is the shared-secret middleware
- * the route used before this switch; in `legacy-only` the guard is exactly that middleware and
- * builds and fetches nothing. Create it once at module scope: it holds one STS verifier per
- * environment, built on the first STS request, so its key set serves every later request.
+ * The guard of `POST /internal/session-access/invalidate`. Create it once at module scope: it
+ * holds one STS verifier per environment, built on the first STS request, so its key set serves
+ * every later request.
  */
-export function createInvalidateAuth<E extends { Bindings: InvalidateCredentialEnv }>(
-  legacy: MiddlewareHandler<E>
-): MiddlewareHandler<E> {
+export function createInvalidateAuth<
+  E extends { Bindings: InvalidateCredentialEnv },
+>(): MiddlewareHandler<E> {
   const verifiers = new Map<string, Verifier<false>>();
 
   function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
@@ -173,27 +137,13 @@ export function createInvalidateAuth<E extends { Bindings: InvalidateCredentialE
     return verifier;
   }
 
-  /** The STS check alone: a refusal here is final and never reaches the shared secret. */
+  /** The STS check: a refusal is final. */
   async function stsCheck(
     c: Context<E>,
     authorization: string | null,
     config: StsRouteConfig
   ): Promise<Response | null> {
     const metadata = `resource_metadata="${config.origin}${RESOURCE_METADATA_PATH}"`;
-    if (authorization !== null && c.req.header('X-Internal-Secret') !== undefined) {
-      // Two credentials: answer neither, so no request is decided by the weaker one.
-      refusedLog(400, 'mixed_credentials');
-      return Response.json(
-        { error: 'invalid_request' },
-        {
-          status: 400,
-          headers: {
-            ...NO_STORE,
-            'www-authenticate': `Bearer error="invalid_request", ${metadata}`,
-          },
-        }
-      );
-    }
     const scope = SESSION_ACCESS_INVALIDATE_SCOPE;
     const result = await verifierFor(config).verify(
       authorization,
@@ -223,24 +173,9 @@ export function createInvalidateAuth<E extends { Bindings: InvalidateCredentialE
   }
 
   return async (c, next) => {
-    const acceptance = invalidateCredentialAcceptance(
-      c.env.SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT
-    );
-    if (acceptance === null) return misconfigured('accept_mode');
-    // The default: exactly the original check. No verifier, key set or new header read.
-    if (acceptance.legacy && !acceptance.sts) return legacy(c, next);
-    if (!acceptance.legacy && !acceptance.sts) {
-      return c.json({ success: false, error: 'Unauthorized' }, 401);
-    }
-
-    // An STS bearer arrives only in `Authorization`; the shared secret only in `X-Internal-Secret`.
-    // Without a bearer, `legacy-and-sts` runs the legacy check; `sts-only` never reads the secret.
-    const authorization = c.req.header('Authorization') ?? null;
-    if (authorization === null && acceptance.legacy) return legacy(c, next);
-
     const config = stsRouteConfig(c.env);
     if ('error' in config) return misconfigured(config.error);
-    return (await stsCheck(c, authorization, config)) ?? (await next());
+    return (await stsCheck(c, c.req.header('Authorization') ?? null, config)) ?? (await next());
   };
 }
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Reads the four Pages secrets from the deploy workload's STS bundle and writes them to the
+// Reads the selected Pages secrets from the deploy workload's STS bundle and writes them to the
 // existing pages-dev Worker in one bulk PATCH (one new version). Nothing is written to
 // GITHUB_OUTPUT, a file or argv: both tokens and the bundle stay in memory. The Cloudflare
-// token authenticates the PATCH; only the four Worker secrets go in its body.
+// token authenticates the PATCH; only the selected Worker secrets go in its body.
 import { pathToFileURL } from 'node:url';
 
+const SESSION_KEYRING = 'NOTEBOOK_CLOUD_APP_SESSION_KEYS';
 export const SECRET_NAMES = Object.freeze([
-  'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
+  SESSION_KEYRING,
   'PAGES_KILO_EXCHANGE_SECRET',
   'PAGES_SLACK_BOT_TOKEN',
   'PAGES_SLACK_SIGNING_SECRET',
@@ -53,10 +54,15 @@ async function answerJson(response, label) {
 }
 
 /**
- * Fetches the four Worker values and the CI-only token. Errors never quote the OIDC token,
+ * Fetches the selected Worker values and the CI-only token. Errors never quote the OIDC token,
  * bundle body or a value; they name the step and, at most, the missing secret names.
  */
-export async function fetchBundle({ oidcRequestUrl, oidcRequestToken, fetchImpl = fetch }) {
+export async function fetchBundle({
+  oidcRequestUrl,
+  oidcRequestToken,
+  secretNames = SECRET_NAMES,
+  fetchImpl = fetch,
+}) {
   requireString(oidcRequestToken, 'ACTIONS_ID_TOKEN_REQUEST_TOKEN');
   const oidcLabel = 'GitHub OIDC token request';
   const tokenResponse = await request(
@@ -101,7 +107,7 @@ export async function fetchBundle({ oidcRequestUrl, oidcRequestToken, fetchImpl 
   if (typeof token !== 'string' || token.length === 0 || /[^!-~]/.test(token)) {
     absent.push(WORKER_TOKEN_NAME);
   }
-  for (const name of SECRET_NAMES) {
+  for (const name of secretNames) {
     const entry = bundle.secrets[name];
     const value = entry?.value;
     if (typeof value !== 'string' || value.length === 0) absent.push(name);
@@ -112,12 +118,12 @@ export async function fetchBundle({ oidcRequestUrl, oidcRequestToken, fetchImpl 
 }
 
 /**
- * Writes all four values to the existing Worker in one bulk PATCH, which creates one new version.
- * A 404 means the Worker does not exist and fails the run; a non-200, `success: false`, or a
- * receipt whose binding names differ from the four also fails. The receipt is never printed.
+ * Writes the selected values to the existing Worker in one bulk PATCH. A missing Worker,
+ * unsuccessful response, or receipt missing a requested binding fails. Never print the receipt.
  */
 export async function patchSecrets(secrets, { accountId, token, fetchImpl = fetch } = {}) {
   if (!ACCOUNT_ID.test(accountId ?? '')) throw new Error('CLOUDFLARE_ACCOUNT_ID is invalid');
+  const names = Object.keys(secrets);
   const response = await request(
     `${CLOUDFLARE_API}/accounts/${accountId}/workers/scripts/${WORKER}/secrets-bulk`,
     {
@@ -129,7 +135,7 @@ export async function patchSecrets(secrets, { accountId, token, fetchImpl = fetc
       },
       body: JSON.stringify({
         secrets: Object.fromEntries(
-          SECRET_NAMES.map(name => [name, { name, text: secrets[name], type: 'secret_text' }])
+          names.map(name => [name, { name, text: secrets[name], type: 'secret_text' }])
         ),
       }),
     },
@@ -147,17 +153,22 @@ export async function patchSecrets(secrets, { accountId, token, fetchImpl = fetc
   }
   const confirmed =
     body?.success === true &&
-    SECRET_NAMES.every(
+    names.every(
       name => body.result?.[name]?.name === name && body.result[name]?.type === 'secret_text'
     );
-  if (!confirmed) throw new Error('Cloudflare receipt does not bind the four secret names');
-  return [...SECRET_NAMES];
+  if (!confirmed) throw new Error('Cloudflare receipt does not bind the requested secret names');
+  return names;
 }
 
 export async function main({ env = process.env, fetchImpl = fetch } = {}) {
+  const secretSet = env.PAGES_SECRET_SET ?? 'all';
+  if (secretSet !== 'all' && secretSet !== 'session-keyring') {
+    throw new Error('PAGES_SECRET_SET must be all or session-keyring');
+  }
   const { secrets, token } = await fetchBundle({
     oidcRequestUrl: env.ACTIONS_ID_TOKEN_REQUEST_URL,
     oidcRequestToken: env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+    secretNames: secretSet === 'session-keyring' ? [SESSION_KEYRING] : SECRET_NAMES,
     fetchImpl,
   });
   const written = await patchSecrets(secrets, {

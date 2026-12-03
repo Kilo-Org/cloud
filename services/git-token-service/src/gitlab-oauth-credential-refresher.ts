@@ -26,7 +26,6 @@ type Secret = SecretsStoreSecret | string | undefined;
 type GitLabOAuthCredentialRefresherEnv = GitLabCredentialCryptoEnv & {
   HYPERDRIVE?: Hyperdrive;
   GITLAB_CLIENT_ID?: Secret;
-  GITLAB_CLIENT_SECRET?: Secret;
 };
 
 type RefreshInput = Parameters<GitLabOAuthCredentialRefresherContract['refresh']>[0];

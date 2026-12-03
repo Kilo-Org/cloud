@@ -96,10 +96,7 @@ import {
 import { logger } from '../logger.js';
 import { withDORetry } from '../utils/do-retry.js';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
-import type {
-  ControlPlaneSessionRegisterResult,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type { ControlPlaneSessionRegisterResult } from '../control-plane/session/session-do.js';
 import type { RegistrationRejectionReason } from '../control-plane/session/registration-rejection.js';
 import { buildSignedPromptAttachments } from '../execution/attachment-prompt-parts.js';
 import {

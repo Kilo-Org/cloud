@@ -688,9 +688,9 @@ Web can also revoke a Security Analysis or Code Review root or a bot installatio
 has durably marked that exact grant and target for retirement. Web cannot revoke a job child on
 this route.
 A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
-use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
-the deployed configuration; enable only after the migration, exact STS policies, and paired
-resource checks ship.
+use the existing device-revoke route. Enrollment, mint and this revoke route are off (`404`)
+until `UTS_WORK_SOURCES=on` in the deployed configuration; enable only after the migration, exact
+STS policies, and paired resource checks ship.
 Security Analysis grant issuance also requires `UTS_SECURITY_WORK_GRANTS=on`. Keep it off until
 the alert request itself supplies immutable repository origin evidence. A current installation
 lookup alone cannot identify the original repository of a historical finding.
@@ -701,9 +701,12 @@ reserved the workspace, it can issue a lease through `POST /internal/work-grants
 the runtime delegation exchange contract and includes `delegation_id`. The only accepted workspace
 is `workspace_<launch jti>` with deadline `launch iat + 24 hours`. An exact reservation may retry;
 it cannot extend the deadline or mint for another workspace. The regular delegation renew/revoke
-routes apply. Renewal still checks the current Web installation link. Session stop remains effective
-when issuance is disabled, including if stop arrives before the first mint. Enable separately through
-`UTS_BOT_RUNTIME_DELEGATIONS=on` only after the paired Web and Cloud Agent/Gateway paths ship.
+routes apply. Renewal still checks the current Web installation link. Issuance and renewal need
+`UTS_BOT_RUNTIME_DELEGATIONS=on`, `UTS_WORK_SOURCES=on` and `UTS_RUNTIME_DELEGATION_MODE=on`.
+Session stop needs only `UTS_BOT_RUNTIME_DELEGATIONS=on`, including if stop arrives before the
+first mint. While it is off, an ordinary delegation revoke never reaches the bot lease tables, and
+the cron skips their cleanup. Enable it only after the paired Web and Cloud Agent/Gateway paths
+ship.
 
 ## CI token exchange
 

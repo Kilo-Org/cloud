@@ -3,11 +3,14 @@ import {
   KILO_MOBILE_CLIENT_ID,
   OAuthErrorSchema,
   resourceOfAudience,
+  type TicketResponse,
+  TicketResponseSchema,
   type TokenResponse,
   TokenResponseSchema,
   UTS_GRANT_TYPES,
   UTS_REFRESH_TOKEN_PREFIX,
   UTS_REVOKE_PATH,
+  UTS_TICKETS_PATH,
   UTS_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
@@ -22,12 +25,9 @@ export const refreshGrantSchema = z
   .string()
   .regex(new RegExp(`^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{65}$`));
 
-export async function requestUtsTokens(
-  key: string,
-  params: URLSearchParams
-): Promise<TokenResponse> {
+async function postToIssuer(key: string, path: string, params: URLSearchParams): Promise<unknown> {
   const { issuer } = mobileUtsConfig();
-  const url = issuer + UTS_TOKEN_PATH;
+  const url = issuer + path;
   params.set('client_id', KILO_MOBILE_CLIENT_ID);
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -56,10 +56,25 @@ export async function requestUtsTokens(
       }
       throw new MobileUtsError(code);
     }
-    return TokenResponseSchema.parse(body);
+    return body;
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function requestUtsTokens(
+  key: string,
+  params: URLSearchParams
+): Promise<TokenResponse> {
+  return TokenResponseSchema.parse(await postToIssuer(key, UTS_TOKEN_PATH, params));
+}
+
+/** A one-use ticket minted from the grant at `POST /tickets` (DPoP-bound like a refresh). */
+export async function requestUtsTicket(
+  key: string,
+  params: URLSearchParams
+): Promise<TicketResponse> {
+  return TicketResponseSchema.parse(await postToIssuer(key, UTS_TICKETS_PATH, params));
 }
 
 export async function revokeMobileGrant(refreshToken: string): Promise<void> {

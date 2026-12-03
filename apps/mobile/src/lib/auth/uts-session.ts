@@ -1,4 +1,11 @@
-import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
+import {
+  audienceOfScope,
+  cloudAgentEntryTicketResource,
+  resourceOfAudience,
+  resourceOriginOf,
+  UTS_GRANT_TYPES,
+  ticketMappingOfScope,
+} from '@kilocode/uts-contracts';
 import * as SecureStore from 'expo-secure-store';
 import { z } from 'zod';
 
@@ -6,11 +13,12 @@ import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
-import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
+import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE, STREAM_TICKET_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
   readScopedTokens,
   refreshGrantSchema,
+  requestUtsTicket,
   requestUtsTokens,
   revokeMobileGrant,
   tokenSelection,
@@ -257,4 +265,58 @@ export async function mobileAccessToken(
   }
   const token = await promise;
   return token;
+}
+
+/**
+ * A one-use ticket for one Cloud Agent session's event stream, minted from this grant with its
+ * DPoP key. UTS mints it only while the grant holds the session read scope and, for `organizationId`,
+ * while the account meets that organization's membership and SSO rule; the Cloud Agent Worker
+ * redeems it once for exactly this session. A grant that ended or lacks the scope needs a fresh
+ * sign-in, as a refused renewal does. `expiresAt` is in Unix seconds.
+ */
+export async function mobileStreamTicket(
+  cloudAgentSessionId: string,
+  organizationId: string | undefined,
+  epoch: number
+): Promise<{ ticket: string; expiresAt: number }> {
+  const owner = active;
+  if (!owner || owner.epoch !== epoch || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
+    throw new MobileUtsError('resource_not_available');
+  }
+  const purpose = 'stream';
+  const audience = ticketMappingOfScope(STREAM_TICKET_SCOPE)?.audience;
+  if (audience === undefined) {
+    throw new MobileUtsError('resource_not_available');
+  }
+  const params = new URLSearchParams({
+    refresh_token: owner.session.refreshToken,
+    purpose,
+    resource: resourceOfAudience(audience),
+    resource_id: cloudAgentEntryTicketResource({ purpose, cloudAgentSessionId }),
+  });
+  if (organizationId) {
+    params.set('org', organizationId);
+  }
+  try {
+    const answer = await requestUtsTicket(owner.session.key, params);
+    if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
+      throw new MobileUtsError('superseded');
+    }
+    if (answer.purpose !== purpose || answer.audience !== audience) {
+      throw new MobileUtsError('invalid_response');
+    }
+    return { ticket: answer.ticket, expiresAt: Math.floor(Date.now() / 1000) + answer.expires_in };
+  } catch (error) {
+    if (
+      error instanceof MobileUtsError &&
+      (error.code === 'invalid_grant' || error.code === 'invalid_target') &&
+      active === owner &&
+      isCurrentAuthEpoch(epoch) &&
+      !isSignOutTeardownActive()
+    ) {
+      active = undefined;
+      await onGrantRefused?.(epoch);
+    }
+    throw error;
+  }
 }

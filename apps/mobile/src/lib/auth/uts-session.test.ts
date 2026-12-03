@@ -7,6 +7,7 @@ import { MobileUtsError } from './uts-error';
 import type * as protocol from './uts-protocol';
 import {
   mobileAccessToken,
+  mobileStreamTicket,
   type MobileUtsSession,
   persistMobileGrant,
   publishMobileGrant,
@@ -18,6 +19,7 @@ import {
 const deps = vi.hoisted(() => ({
   store: new Map<string, string>(),
   requestUtsTokens: vi.fn(),
+  requestUtsTicket: vi.fn(),
   revokeMobileGrant: vi.fn(),
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
@@ -43,6 +45,7 @@ vi.mock('./secure-store-read', () => ({
 vi.mock('./uts-protocol', async importOriginal => ({
   ...(await importOriginal<typeof protocol>()),
   requestUtsTokens: deps.requestUtsTokens,
+  requestUtsTicket: deps.requestUtsTicket,
   revokeMobileGrant: deps.revokeMobileGrant,
 }));
 
@@ -94,6 +97,7 @@ beforeEach(() => {
   setSignOutTeardownActive(false);
   deps.store.clear();
   deps.requestUtsTokens.mockReset();
+  deps.requestUtsTicket.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);
 });
 
@@ -253,4 +257,70 @@ describe('mobile UTS grant ownership', () => {
       vi.resetModules();
     }
   );
+});
+
+describe('mobile stream tickets', () => {
+  const sessionId = 'agent_00000000-0000-4000-8000-000000000003';
+  const orgId = '00000000-0000-4000-8000-000000000004';
+
+  it('mints from the grant for the exact session and organization, and dates the expiry', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTicket.mockResolvedValue({
+      ticket: 'kilo_tk_fixture',
+      expires_in: 42,
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+    });
+    const before = Math.floor(Date.now() / 1000);
+    const minted = await mobileStreamTicket(sessionId, orgId, epoch);
+    expect(minted.ticket).toBe('kilo_tk_fixture');
+    expect(minted.expiresAt - before).toBeGreaterThanOrEqual(42);
+    expect(minted.expiresAt - before).toBeLessThanOrEqual(43);
+    expect(deps.requestUtsTicket).toHaveBeenCalledExactlyOnceWith(
+      key,
+      new URLSearchParams({
+        refresh_token: refreshToken,
+        purpose: 'stream',
+        resource: 'urn:kilo:service:cloud-agent-stream',
+        resource_id: `stream:${sessionId}`,
+        org: orgId,
+      })
+    );
+  });
+
+  it('refuses an answer for another audience and mints nothing for a stale epoch', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(newSession(), epoch);
+    deps.requestUtsTicket.mockResolvedValue({
+      ticket: 'kilo_tk_fixture',
+      expires_in: 60,
+      purpose: 'stream',
+      audience: 'cloud-agent-terminal',
+    });
+    await expect(mobileStreamTicket(sessionId, undefined, epoch)).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+    bumpAuthEpoch();
+    await expect(mobileStreamTicket(sessionId, undefined, epoch)).rejects.toMatchObject({
+      code: 'resource_not_available',
+    });
+    expect(deps.requestUtsTicket).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for a fresh sign-in when the grant ended or lacks the session read scope', async () => {
+    for (const code of ['invalid_grant', 'invalid_target']) {
+      const epoch = currentAuthEpoch();
+      const refused = vi.fn(async () => undefined);
+      const remove = setMobileGrantRefusedHandler(refused);
+      publishMobileGrant(newSession(), epoch);
+      deps.requestUtsTicket.mockRejectedValueOnce(new MobileUtsError(code));
+      await expect(mobileStreamTicket(sessionId, undefined, epoch)).rejects.toMatchObject({ code });
+      expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+      await expect(mobileStreamTicket(sessionId, undefined, epoch)).rejects.toMatchObject({
+        code: 'resource_not_available',
+      });
+      remove();
+    }
+  });
 });

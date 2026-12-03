@@ -131,7 +131,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValue({
       id: 777,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-created-project-token',
+      token: 'glpat-fixture00',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -144,7 +144,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockRotateProjectAccessToken.mockResolvedValue({
       id: 778,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-rotated-project-token',
+      token: 'glpat-fixture04',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -161,7 +161,7 @@ describe('GitLab encrypted credential persistence', () => {
       token:
         selector.credential === 'integration'
           ? 'glpat-primary-token'
-          : 'glpat-created-project-token',
+          : 'glpat-fixture00',
       instanceUrl: 'https://gitlab.com',
       glabIsOAuth2: false,
     }));
@@ -312,7 +312,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -328,7 +328,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     await expect(
       getOrCreateProjectAccessToken(integrationWithStaleMetadata, 42, { userId: user.id })
-    ).resolves.toBe('glpat-created-project-token');
+    ).resolves.toBe('glpat-fixture00');
     expect(mockCreateProjectAccessToken).toHaveBeenCalledTimes(1);
     expect(mockFetchGitLabCredential).not.toHaveBeenCalledWith(
       expect.anything(),
@@ -367,7 +367,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -422,7 +422,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -479,7 +479,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -539,7 +539,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -607,7 +607,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -672,7 +672,7 @@ describe('GitLab encrypted credential persistence', () => {
           ...(integration.metadata as Record<string, unknown>),
           project_tokens: {
             '42': {
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -895,7 +895,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     );
@@ -977,7 +977,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1045,7 +1045,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const noCredentialRefusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1114,7 +1114,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1199,7 +1199,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const connected = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     );
@@ -1252,7 +1252,7 @@ describe('GitLab encrypted credential persistence', () => {
             },
             '77': {
               token_id: 777,
-              token: 'glpat-second-project-token',
+              token: 'glpat-fixture05',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -1288,7 +1288,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1375,7 +1375,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1445,7 +1445,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const refusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://gitlab.com',
       user.id
     ).catch((error: unknown) => error);
@@ -1503,7 +1503,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     const inTransactionRefusal = await connectWithPAT(
       { type: 'user', id: user.id },
-      'glpat-other-instance-token',
+      'glpat-fixture03',
       'https://self.gitlab.example/',
       user.id
     ).catch((error: unknown) => error);
@@ -1584,7 +1584,7 @@ describe('GitLab encrypted credential persistence', () => {
     await expect(
       connectWithPAT(
         { type: 'user', id: user.id },
-        'glpat-other-instance-token',
+        'glpat-fixture03',
         'https://gitlab.example.com',
         user.id
       )
@@ -1627,7 +1627,7 @@ describe('GitLab encrypted credential persistence', () => {
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
 
-    expect(token).toBe('glpat-created-project-token');
+    expect(token).toBe('glpat-fixture00');
     expect(credential).toEqual(
       expect.objectContaining({
         platform_integration_id: connected.integration.id,
@@ -1658,7 +1658,7 @@ describe('GitLab encrypted credential persistence', () => {
           credentialVersion: 1,
         })
       )
-    ).toBe('glpat-created-project-token');
+    ).toBe('glpat-fixture00');
     expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
@@ -1677,7 +1677,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValueOnce({
       id: 777,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-expiring-project-token',
+      token: 'glpat-fixture01',
       expires_at: '2026-07-14',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -1722,7 +1722,7 @@ describe('GitLab encrypted credential persistence', () => {
       .from(platform_integrations)
       .where(eq(platform_integrations.id, connected.integration.id));
 
-    expect(token).toBe('glpat-rotated-project-token');
+    expect(token).toBe('glpat-fixture04');
     expect(credential).toEqual(
       expect.objectContaining({
         id: initialCredential.id,
@@ -1748,7 +1748,7 @@ describe('GitLab encrypted credential persistence', () => {
           credentialVersion: 2,
         })
       )
-    ).toBe('glpat-rotated-project-token');
+    ).toBe('glpat-fixture04');
     expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
@@ -1839,7 +1839,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValueOnce({
       id: 888,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-rotated-project-token',
+      token: 'glpat-fixture04',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -1851,7 +1851,7 @@ describe('GitLab encrypted credential persistence', () => {
     });
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-rotated-project-token'
+      'glpat-fixture04'
     );
 
     const credentials = await db
@@ -1904,7 +1904,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockValidateProjectAccessToken.mockResolvedValue(validation);
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-created-project-token'
+      'glpat-fixture00'
     );
 
     const credentials = await db
@@ -1945,7 +1945,7 @@ describe('GitLab encrypted credential persistence', () => {
       .mockResolvedValueOnce({ status: 'valid' });
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-created-project-token'
+      'glpat-fixture00'
     );
 
     expect(mockValidateProjectAccessToken).toHaveBeenCalledTimes(2);
@@ -2054,7 +2054,7 @@ describe('GitLab encrypted credential persistence', () => {
           project_tokens: {
             '42': {
               token_id: 991,
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -2303,7 +2303,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockRevokeProjectAccessToken.mockClear();
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-created-project-token'
+      'glpat-fixture00'
     );
 
     const [credential] = await db
@@ -2349,7 +2349,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValueOnce({
       id: 888,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-expiring-project-token',
+      token: 'glpat-fixture01',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -2361,7 +2361,7 @@ describe('GitLab encrypted credential persistence', () => {
     });
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-expiring-project-token'
+      'glpat-fixture01'
     );
 
     const credentials = await db
@@ -2511,7 +2511,7 @@ describe('GitLab encrypted credential persistence', () => {
     mockCreateProjectAccessToken.mockResolvedValueOnce({
       id: 889,
       name: 'Kilo Code Review Bot',
-      token: 'glpat-expiring-project-token',
+      token: 'glpat-fixture01',
       expires_at: '2027-07-13',
       scopes: ['api', 'self_rotate'],
       access_level: 30,
@@ -2523,7 +2523,7 @@ describe('GitLab encrypted credential persistence', () => {
     });
 
     await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).resolves.toBe(
-      'glpat-expiring-project-token'
+      'glpat-fixture01'
     );
 
     const [replaced] = await db
@@ -3009,7 +3009,7 @@ describe('GitLab encrypted credential persistence', () => {
           ...(integration.metadata as Record<string, unknown>),
           project_tokens: {
             '42': {
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',
@@ -3083,7 +3083,7 @@ describe('GitLab encrypted credential persistence', () => {
           ...(integration.metadata as Record<string, unknown>),
           project_tokens: {
             '43': {
-              token: 'glpat-legacy-project-token',
+              token: 'glpat-fixture02',
               expires_at: '2027-07-13',
               created_at: '2026-07-13T00:00:00.000Z',
               name: 'Kilo Code Review Bot',

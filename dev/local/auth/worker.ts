@@ -102,6 +102,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
       SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
+      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     },
   },
   'session-sync': {

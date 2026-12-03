@@ -614,7 +614,7 @@ describe('Gateway CI inference', () => {
         verifier,
         { waitUntil: promise => background.push(promise) },
         ci && {
-          ci: true,
+          allowCi: true,
           payer: ci.payer,
           requestedOrganizationId: ci.requestedOrganizationId ?? null,
         }

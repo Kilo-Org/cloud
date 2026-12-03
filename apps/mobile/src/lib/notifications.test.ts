@@ -2429,7 +2429,10 @@ describe('a headless session_live_update push', () => {
 
     await deliver('session-9');
 
-    expect(sessionPush.releaseAndroidSessionToken).toHaveBeenCalledExactlyOnceWith('session-9', expect.anything());
+    expect(sessionPush.releaseAndroidSessionToken).toHaveBeenCalledExactlyOnceWith(
+      'session-9',
+      expect.anything()
+    );
   });
 
   it('awaits the end release without starting a second release that supersedes it', async () => {

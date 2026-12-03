@@ -46,7 +46,10 @@ import { retireManagedDelivery, retireSignedOutDelivery } from './managed-delive
 const PUSH = { id: 'push', updatedAt: 'push-v1' };
 const ACTIVITY = { id: 'row', updatedAt: 'row-v1', token: 'activity-token', sessionId: null };
 
-function retirement(journal: Parameters<typeof retireManagedDelivery>[0]['journal'], lookups: boolean) {
+function retirement(
+  journal: Parameters<typeof retireManagedDelivery>[0]['journal'],
+  lookups: boolean
+) {
   return {
     userId: 'u1',
     getToken: () => 'delivery-token',
@@ -108,9 +111,7 @@ describe('retireManagedDelivery', () => {
     expect(mocks.order.indexOf('journal:expo')).toBeGreaterThanOrEqual(0);
     expect(mocks.order.indexOf('journal:expo')).toBeLessThan(mocks.order.indexOf('push'));
     expect(mocks.order.indexOf('journal:activity')).toBeGreaterThanOrEqual(0);
-    expect(mocks.order.indexOf('journal:activity')).toBeLessThan(
-      mocks.order.indexOf('activity')
-    );
+    expect(mocks.order.indexOf('journal:activity')).toBeLessThan(mocks.order.indexOf('activity'));
     expect(mocks.settle).toHaveBeenCalledWith('u1', { expo: [PUSH] });
     expect(mocks.settle).toHaveBeenCalledWith('u1', { activity: [ACTIVITY] });
   });
@@ -126,10 +127,7 @@ describe('retireManagedDelivery', () => {
     expect(mocks.lookup).not.toHaveBeenCalled();
     expect(mocks.unregisterTokens).not.toHaveBeenCalled();
     expect(mocks.journal).not.toHaveBeenCalled();
-    expect(mocks.unregisterPush).toHaveBeenCalledWith(
-      { registration: PUSH },
-      expect.anything()
-    );
+    expect(mocks.unregisterPush).toHaveBeenCalledWith({ registration: PUSH }, expect.anything());
     expect(mocks.unregisterActivity).toHaveBeenCalledWith(
       { registrations: [{ id: 'row', updatedAt: 'row-v1' }] },
       expect.anything()

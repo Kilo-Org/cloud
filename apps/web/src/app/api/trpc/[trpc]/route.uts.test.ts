@@ -449,19 +449,14 @@ describe('/api/trpc with a UTS token', () => {
   test.each([
     [KILO_API_UTS_SCOPES.cloudAgentSessionsRead, 'web-subscription-ticket'],
     [KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, 'web-ticket'],
-  ])('exchanges %s for the matching ticket kind', async (scope, ticketPath) => {
+  ])('refuses a %s bearer without a grant before minting any ticket', async scope => {
     const user = await insertTestUser();
     const token = await fixture.token({ sub: user.id, scope });
-    const fetch = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(Response.json({ ticket: 'fixture', expiresAt: 42 }));
+    const fetch = jest.spyOn(globalThis, 'fetch');
     try {
       const response = await trpcMutation('activeSessions.createWebTicket', token);
-      expect(response.status).toBe(200);
-      expect(fetch).toHaveBeenCalledWith(
-        `http://127.0.0.1:8800/api/user/${ticketPath}`,
-        expect.anything()
-      );
+      expect(response.status).toBe(403);
+      expect(fetch).not.toHaveBeenCalled();
     } finally {
       fetch.mockRestore();
     }

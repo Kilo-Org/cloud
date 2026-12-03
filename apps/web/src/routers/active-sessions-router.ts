@@ -440,12 +440,17 @@ async function mintSessionIngestBrowserToken(
 function mintRelayTicket(
   ctx: SessionIngestBrowserContext & {
     interactiveUtsBrowser?: boolean;
+    userBearerFamily?: 'uts';
     utsVerifiedScope?: string;
     utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
   }
 ) {
-  // A verified UTS user bearer's grant travels with the mint, for both ticket kinds.
+  // A verified UTS user bearer's grant travels with the mint, for both ticket kinds. A UTS
+  // bearer without a grant is refused here: it never falls back to an unbound legacy ticket.
   const relayGrant = ctx.utsGrant;
+  if (ctx.userBearerFamily === 'uts' && relayGrant === undefined) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'A relay ticket needs a revocable grant' });
+  }
   // A read-only UTS caller gets a ticket whose socket may subscribe but never command.
   if (ctx.utsVerifiedScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead) {
     return mintWebTicket(ctx.user.id, { subscriptionOnly: true, relayGrant });

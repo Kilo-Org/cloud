@@ -122,7 +122,7 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
  */
 const HISTORY_HYDRATE_SCOPE = 'kilo-api:cloud-agent.session-history.hydrate';
 
-function deployedScopeRegistry(env: Env): ScopeRegistry {
+export function deployedScopeRegistry(env: Env): ScopeRegistry {
   if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
   return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
 }

@@ -228,6 +228,46 @@ describe('UTS session-reader admission', () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   });
 
+  it('admits the personal history hydrator only under its own signed scope and switch', async () => {
+    const hydrate = await mint({ scope: 'kilo-api:cloud-agent.session-history.hydrate' });
+    expect(
+      (
+        await request(hydrate, {
+          path: '/trpc/getSessionMessagesPage',
+          acceptHistoryHydrate: true,
+        })
+      ).response.status
+    ).toBe(200);
+    // The passive read scope never selects the effectful hydrator.
+    expect(
+      (
+        await request(await mint(), {
+          path: '/trpc/getSessionMessagesPage',
+          acceptHistoryHydrate: true,
+        })
+      ).response.status
+    ).toBe(403);
+    // The switch off refuses the same signed hydrate token.
+    expect(
+      (await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).response.status
+    ).toBe(401);
+  });
+
+  it('refuses an organization-bearing hydrate token', async () => {
+    const hydrate = await mint({
+      scope: 'kilo-api:cloud-agent.session-history.hydrate',
+      org: '22222222-2222-4222-8222-222222222222',
+    });
+    expect(
+      (
+        await request(hydrate, {
+          path: '/trpc/getSessionMessagesPage',
+          acceptHistoryHydrate: true,
+        })
+      ).response.status
+    ).toBe(403);
+  });
+
   async function request(
     token: string,
     {
@@ -1200,11 +1240,13 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       method = 'GET',
       headers = {},
       acceptBotGrants = false,
+      acceptHistoryHydrate = false,
     }: {
       path?: string;
       method?: string;
       headers?: Record<string, string>;
       acceptBotGrants?: boolean;
+      acceptHistoryHydrate?: boolean;
     } = {}
   ) {
     const app = new Hono<HonoContext>();
@@ -1228,6 +1270,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         UTS_PREPARATION_READ_ACCEPT: 'true',
         UTS_KILO_API_WRITE_ACCEPT: 'true',
         UTS_BOT_WORK_GRANT_ACCEPT: acceptBotGrants ? 'true' : undefined,
+        UTS_SESSION_HISTORY_HYDRATE_ACCEPT: acceptHistoryHydrate ? 'true' : undefined,
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env,

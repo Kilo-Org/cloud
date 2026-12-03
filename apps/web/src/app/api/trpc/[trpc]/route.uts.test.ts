@@ -447,8 +447,8 @@ describe('/api/trpc with a UTS token', () => {
   );
 
   test.each([
-    [KILO_API_UTS_SCOPES.cloudAgentSessionsRead, 'web-subscription-ticket'],
-    [KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, 'web-ticket'],
+    KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   ])('refuses a %s bearer without a grant before minting any ticket', async scope => {
     const user = await insertTestUser();
     const token = await fixture.token({ sub: user.id, scope });

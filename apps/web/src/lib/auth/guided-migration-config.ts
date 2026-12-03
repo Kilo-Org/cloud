@@ -12,8 +12,6 @@ import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/ut
 export const MOVE_ACCOUNT_PATH = UTS_GUIDED_WEB_PATH;
 export const GUIDED_FINISH_PATH = `${MOVE_ACCOUNT_PATH}/finish`;
 export const GUIDED_PREVIOUS_PATH = `${MOVE_ACCOUNT_PATH}/previous`;
-export const GUIDED_SIGNUP_PATH = `${MOVE_ACCOUNT_PATH}/signup`;
-export const GUIDED_ENROLLMENT_RESUME_PATH = `${GUIDED_SIGNUP_PATH}/resume`;
 
 export const guidedFlowIdSchema = z.uuid();
 
@@ -40,7 +38,6 @@ export function guidedLegacyIntent(path: string | null | undefined) {
   const flow = rawFlow === undefined ? null : guidedFlowIdSchema.safeParse(rawFlow).data;
   if (flow === undefined || duplicate !== undefined) return null;
   if (parsed.pathname === MOVE_ACCOUNT_PATH) return { kind: 'previous' as const, flow };
-  if (parsed.pathname === GUIDED_SIGNUP_PATH) return { kind: 'enroll' as const, flow };
   return null;
 }
 

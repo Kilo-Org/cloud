@@ -254,7 +254,7 @@ test('an OAuth callback preserves the recorded migration intent instead of issui
   expect(callback.headers.getSetCookie()).toEqual([
     expect.stringContaining('kilo-web-sign-in-proof-'),
   ]);
-  expect([...stored.values()][0]?.facts).toMatchObject({ guidedProof: true, returnPath: path });
+  expect([...stored.values()][0]?.facts).toMatchObject({ returnPath: path });
 });
 
 test.each(['old first', 'old last'])(

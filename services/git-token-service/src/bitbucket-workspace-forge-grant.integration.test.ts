@@ -498,9 +498,13 @@ describe.skipIf(!databaseUrl)(
         workspace,
       });
 
-      // Revocation of that very grant in the feed ends the release before any token leaves.
-      await uts.setRevokedSessions([grantId]);
-      const revoked = await release(await workflowToken(connector, grantId), replacedBody);
+      // A grant the feed lists as revoked is refused at the gate, before any token leaves.
+      await connect(FIXTURE_REVOKED_SESSION);
+      const revoked = await release(await workflowToken(connector, FIXTURE_REVOKED_SESSION), {
+        integrationId,
+        workspaceUuid: workspace.uuid,
+        workspaceSlug: workspace.slug,
+      });
       expect(revoked).toMatchObject({ status: 401, cache: 'no-store' });
       expect(JSON.stringify(revoked.body)).not.toContain(credential);
     });

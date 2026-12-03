@@ -334,6 +334,32 @@ describe('callbackAuth', () => {
     });
   });
 
+  it('mints for the configured local review origin only in development', async () => {
+    const STS = mintBinding();
+    const env = {
+      STS,
+      CALLBACK_SENDER_AUTH_CODE_REVIEW: 'sts',
+      KILOCODE_BACKEND_BASE_URL: 'http://localhost:3000',
+    };
+    const target = {
+      url: `${env.KILOCODE_BACKEND_BASE_URL}${new URL(REVIEW_URL).pathname}`,
+      headers: { 'X-Code-Review-Attempt-Proof': 'proof' },
+    };
+    expect(await callbackAuth({ ...env, ENVIRONMENT: 'production' }, target)).toEqual({
+      kind: 'headers',
+      headers: { 'Content-Type': 'application/json', ...target.headers },
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+    expect(await callbackAuth({ ...env, ENVIRONMENT: 'development' }, target)).toEqual({
+      kind: 'headers',
+      headers: {
+        'Content-Type': 'application/json',
+        ...target.headers,
+        Authorization: `Bearer ${MINTED}`,
+      },
+    });
+  });
+
   it('refuses an unknown switch value for a listed route', async () => {
     const STS = mintBinding();
 

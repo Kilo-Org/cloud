@@ -464,7 +464,6 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(prepareBody.callbackTarget).toMatchObject({
       url: expect.stringContaining(`attemptId=${attemptId}`),
       headers: {
-        'X-Callback-Token': expectedCallbackToken,
         'X-Code-Review-Attempt-Proof': await deriveCallbackToken({
           secret: env.CALLBACK_TOKEN_SECRET,
           scope: 'code-review-attempt-proof',
@@ -472,6 +471,7 @@ describe('CodeReviewOrchestrator recovery', () => {
         }),
       },
     });
+    expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Callback-Token');
     expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody).not.toHaveProperty('repositorySize');
     expect(consoleLogSpy).toHaveBeenCalledWith(
@@ -2997,6 +2997,7 @@ describe('CodeReviewOrchestrator recovery', () => {
   });
 
   it('falls back to a fresh session when sendMessageV2 fails after healthy preflight', async () => {
+    const attemptId = crypto.randomUUID();
     const stub = getReviewStub();
     const previousSessionId = 'agent_previous_send_failure';
     const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
@@ -3034,6 +3035,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       await state.storage.put(
         'state',
         codeReview({
+          attemptId,
           previousCloudAgentSessionId: previousSessionId,
         })
       );
@@ -3059,10 +3061,13 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(updateBody).toMatchObject({
       cloudAgentSessionId: previousSessionId,
       callbackTarget: {
-        url: expect.stringContaining('/api/internal/code-review-status/'),
-        headers: { 'X-Callback-Token': expect.stringMatching(/^[0-9a-f]{64}$/) },
+        url: expect.stringContaining(`?attemptId=${attemptId}`),
+        headers: {
+          'X-Code-Review-Attempt-Proof': expect.stringMatching(/^[0-9a-f]{64}$/),
+        },
       },
     });
+    expect(updateBody.callbackTarget.headers).not.toHaveProperty('X-Callback-Token');
     expect(updateBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
   });
 

@@ -286,7 +286,6 @@ describe('code review callbacks', () => {
     ],
     ['cloud-agent-next', 'web:code-review.agent-callback', 'web:code-review.status-callback'],
   ])('requires the exact callback scope for %s', async (workload, scope, foreignScope) => {
-    process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';
     const admitted = await authorize('code_review_status', await bearer({ workload, scope }));
     expect(admitted.result).toEqual({ credential: 'sts', scope });
     expect(admitted.legacyCalls).toBe(0);
@@ -298,11 +297,28 @@ describe('code review callbacks', () => {
     expect(refused.legacyCalls).toBe(0);
   });
 
-  it('admits a scoped callback body only for its persisted review attempt', async () => {
+  it('refuses a legacy queued callback before opening its body even with the old dual setting', async () => {
     process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';
+    const reviewId = '124d36d8-c080-4d60-bd6e-59be30b83748';
+    const attemptId = '430a0336-9aae-4631-9db1-5ff952cdbc00';
+    const token = await deriveCallbackToken({
+      secret: 'review-callback-fixture',
+      scope: 'code-review-status-callback',
+      resourceParts: [reviewId, attemptId],
+    });
+    const req = new NextRequest(
+      `${ORIGIN}/api/internal/code-review-status/${reviewId}?attemptId=${attemptId}`,
+      { method: 'POST', headers: { 'X-Callback-Token': token }, body: '{}' }
+    );
+    const response = await reviewStatus(req, { params: Promise.resolve({ reviewId }) });
+    expect(response.status).toBe(401);
+    expect(req.bodyUsed).toBe(false);
+  });
+
+  it('admits a scoped callback body only for its persisted review attempt', async () => {
     const headers = await bearer({
-      workload: 'kilo-code-review-worker',
-      scope: 'web:code-review.status-callback',
+      workload: 'cloud-agent-next',
+      scope: 'web:code-review.agent-callback',
     });
     const attempt = '430a0336-9aae-4631-9db1-5ff952cdbc00';
     const review = '124d36d8-c080-4d60-bd6e-59be30b83748';
@@ -845,12 +861,17 @@ describe('security notifications bind each scope to its body', () => {
 describe('the /api/internal protected-resource metadata', () => {
   const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
 
-  it('advertises the Watch mint and Claude payer-state scopes even when no receiver switches are enabled', async () => {
+  it('advertises STS-only scopes even when no receiver switches are enabled', async () => {
     process.env.SCIM_SYNC_RECEIVER_AUTH = 'bogus';
     const response = await internalResourceMetadata();
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      scopes_supported: ['web:bot-token.watch.mint', 'web:claude-billing.payer-state.read'],
+      scopes_supported: [
+        'web:code-review.status-callback',
+        'web:code-review.agent-callback',
+        'web:bot-token.watch.mint',
+        'web:claude-billing.payer-state.read',
+      ],
     });
   });
 
@@ -868,6 +889,8 @@ describe('the /api/internal protected-resource metadata', () => {
       resource: `${ORIGIN}/api/internal`,
       authorization_servers: [STS_ISSUERS.staging],
       scopes_supported: [
+        'web:code-review.status-callback',
+        'web:code-review.agent-callback',
         'web:bot-token.watch.mint',
         'web:claude-billing.payer-state.read',
         'web:scim.sync',

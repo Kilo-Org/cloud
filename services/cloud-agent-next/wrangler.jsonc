@@ -115,6 +115,7 @@
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",
     "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
+    "CALLBACK_SENDER_AUTH_CODE_REVIEW": "sts",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },

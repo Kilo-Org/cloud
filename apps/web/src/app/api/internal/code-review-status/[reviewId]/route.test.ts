@@ -10,7 +10,6 @@ import type {
   CloudAgentCodeReviewAttempt,
   PlatformIntegration,
 } from '@kilocode/db/schema';
-import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import {
   COUNCIL_RESULT_MARKER_TAG,
   COUNCIL_VERDICT_BLOCK_START,
@@ -142,9 +141,9 @@ jest.mock('next/server', () => {
   };
 });
 
-beforeEach(() => {
-  process.env.CALLBACK_TOKEN_SECRET = 'test-callback-token-secret';
-});
+jest.mock('./callback-auth', () => ({
+  authorizeCodeReviewCallback: jest.fn(async () => null),
+}));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: jest.fn(),
@@ -279,18 +278,15 @@ jest.mock('@/lib/integrations/core/constants', () => ({
 
 // --- Helpers ---
 
-const CALLBACK_SECRET = 'test-callback-token-secret';
 const REVIEW_ID = '00000000-0000-0000-0000-000000000001';
 /** A genuine GitLab summary note; fake adapter evidence returns it by default. */
 const VERIFIED_GITLAB_NOTE_BODY =
   '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
 const GITLAB_NOTE_UPDATED_AT = '2025-01-01T00:01:00Z';
-let defaultCallbackToken: string;
 
 function makeRequest(
   body: Record<string, unknown>,
   options: {
-    callbackToken?: string | null;
     attemptId?: string;
   } = {}
 ): NextRequest {
@@ -301,14 +297,6 @@ function makeRequest(
 
   return {
     nextUrl: url,
-    headers: {
-      get: (name: string) => {
-        if (name === 'X-Callback-Token') {
-          return options.callbackToken === undefined ? defaultCallbackToken : options.callbackToken;
-        }
-        return null;
-      },
-    },
     json: () => Promise.resolve(body),
   } as unknown as NextRequest;
 }
@@ -486,11 +474,6 @@ let AUTOMATIC_RETRY_ATTEMPT_LIMIT: number;
 
 beforeEach(async () => {
   jest.clearAllMocks();
-  defaultCallbackToken = await deriveCallbackToken({
-    secret: CALLBACK_SECRET,
-    scope: 'code-review-status-callback',
-    resourceParts: [REVIEW_ID, ''],
-  });
   mockUpdateCodeReviewAttemptForCallback.mockImplementation(async params =>
     makeAttempt({
       status: params.status,
@@ -643,60 +626,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       }
     }
   );
-
-  describe('authentication', () => {
-    it('returns 401 without callback token', async () => {
-      const response = await POST(
-        makeRequest({ status: 'completed' }, { callbackToken: null }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(401);
-    });
-
-    it('accepts callback token scoped to review and attempt query', async () => {
-      mockGetCodeReviewById.mockResolvedValue(null);
-      const callbackToken = await deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: [REVIEW_ID, 'attempt-1'],
-      });
-      const response = await POST(
-        makeRequest({ status: 'completed' }, { callbackToken, attemptId: 'attempt-1' }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(404);
-    });
-
-    it('rejects callback token scoped to a different review', async () => {
-      const callbackToken = await deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: ['different-review', 'attempt-1'],
-      });
-      const response = await POST(
-        makeRequest({ status: 'completed' }, { callbackToken, attemptId: 'attempt-1' }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(401);
-    });
-
-    it('rejects callback token scoped to a different attempt', async () => {
-      const callbackToken = await deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: [REVIEW_ID, 'attempt-2'],
-      });
-      const response = await POST(
-        makeRequest({ status: 'completed' }, { callbackToken, attemptId: 'attempt-1' }),
-        makeParams(REVIEW_ID)
-      );
-
-      expect(response.status).toBe(401);
-    });
-  });
 
   describe('analytics completion callbacks', () => {
     it('rejects invalid callback payloads at runtime', async () => {
@@ -5867,14 +5796,8 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     it('rejects a stale attempt id before verification', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
       mockGitLabReviewIntegration();
-      const callbackToken = await deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: [REVIEW_ID, 'other-attempt'],
-      });
-
       const response = await POST(
-        makeRequest({ status: 'completed' }, { callbackToken, attemptId: 'other-attempt' }),
+        makeRequest({ status: 'completed' }, { attemptId: 'other-attempt' }),
         makeParams(REVIEW_ID)
       );
 
@@ -5995,16 +5918,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         makeAttempt({ id: acceptedAttemptId, session_id: null })
       );
       mockGitLabReviewIntegration();
-      const callbackToken = await deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: [REVIEW_ID, acceptedAttemptId],
-      });
-
       const response = await POST(
         makeRequest(
           { status: 'completed', cloudAgentSessionId: 'agent-new' },
-          { callbackToken, attemptId: acceptedAttemptId }
+          { attemptId: acceptedAttemptId }
         ),
         makeParams(REVIEW_ID)
       );
@@ -6027,17 +5944,8 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
       mockGitLabReviewIntegration();
       mockMissingObservation();
-      const callbackToken = await deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: [REVIEW_ID, attemptId],
-      });
-
       const response = await POST(
-        makeRequest(
-          { status: 'completed', cloudAgentSessionId: 'agent-new' },
-          { callbackToken, attemptId }
-        ),
+        makeRequest({ status: 'completed', cloudAgentSessionId: 'agent-new' }, { attemptId }),
         makeParams(REVIEW_ID)
       );
 

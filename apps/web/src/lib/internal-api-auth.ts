@@ -298,7 +298,6 @@ const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-ne
 
 const RECEIVER_EDGES = {
   code_review_status: {
-    switch: 'CODE_REVIEW_STATUS_RECEIVER_AUTH',
     legacyHeaders: ['x-callback-token'],
     grants: [
       {

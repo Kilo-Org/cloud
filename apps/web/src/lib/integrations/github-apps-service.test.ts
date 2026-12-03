@@ -12,7 +12,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -373,6 +373,58 @@ describe('pending installation selection', () => {
     } finally {
       await cleanupUser(user.id);
       await cleanupUser(otherUser.id);
+    }
+  });
+
+  it('refuses cancellation when the installation is activated while the delete waits', async () => {
+    const user = await insertTestUser();
+    const id = crypto.randomUUID();
+    const row = eq(platform_integrations.id, id);
+    const ready = Promise.withResolvers<number>();
+    const commit = Promise.withResolvers<void>();
+    await db.insert(platform_integrations).values({
+      ...pendingRow({
+        userId: user.id,
+        accountId: 'activating',
+        createdAt: new Date().toISOString(),
+      }),
+      id,
+    });
+    const activate = db.transaction(async tx => {
+      await tx
+        .update(platform_integrations)
+        .set({
+          integration_status: 'active',
+          platform_installation_id: '123456',
+        })
+        .where(row);
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      ready.resolve(rows[0].pid);
+      await commit.promise;
+    });
+    try {
+      const pid = await ready.promise;
+      const cancel = expect(
+        cancelPendingInstallation({ type: 'user', id: user.id }, id)
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      try {
+        let blocked = false;
+        for (let i = 0; i < 2000 && !blocked; i++) {
+          const { rows } = await db.execute(sql`SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))`);
+          blocked = rows.length > 0;
+        }
+        expect(blocked).toBe(true);
+      } finally {
+        commit.resolve();
+        await Promise.all([activate, cancel]);
+      }
+      expect(await db.query.platform_integrations.findFirst({ where: row })).toMatchObject({
+        integration_status: 'active',
+        platform_installation_id: '123456',
+      });
+    } finally {
+      await cleanupUser(user.id);
     }
   });
 });

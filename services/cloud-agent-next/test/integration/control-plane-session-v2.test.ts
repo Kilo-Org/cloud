@@ -2285,6 +2285,112 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     stream.close();
   });
 
+  it('shows the specific commit-read sentence on every user-visible copy and keeps the public subtype legacy', async () => {
+    const { sessionId, stub, peer } = await setup();
+    const stream = await connectStream(sessionId);
+    peer.prepareView = peer.view('preparing');
+    await stub.send(promptPayload('m1'));
+    await stub.onRoute({ state: 'preparing', step: 'clone', attemptId: peer.attemptId });
+
+    const failed = {
+      state: 'failed' as const,
+      attemptId: peer.attemptId,
+      reason: 'workspace_setup_failed' as const,
+      subtype: 'commit_read_timeout' as const,
+    };
+    peer.prepareView = failed;
+    await stub.onRoute(failed);
+
+    const messages = await drainStream(stream);
+    expect(
+      preparingRows(messages).find(
+        row => row.action === 'attempt_failed' && row.attemptId === failed.attemptId
+      )
+    ).toMatchObject({
+      triggerMessageId: 'm1',
+      safeError: 'Reading the repository commit timed out',
+    });
+    // The cloud status carries the shared sentence, not the bare code.
+    expect(
+      messages
+        .filter(message => message.streamEventType === 'cloud.status')
+        .map(
+          message => (message.data as { cloudStatus?: { message?: string } }).cloudStatus?.message
+        )
+    ).toContain('Reading the repository commit timed out');
+    // The terminal stream event carries the sentence while its reason stays the code.
+    expect(
+      messages.find(message => message.streamEventType === 'cloud.message.failed')?.data
+    ).toMatchObject({
+      messageId: 'm1',
+      reason: 'workspace_setup_failed',
+      error: 'Reading the repository commit timed out',
+    });
+    stream.close();
+
+    // Polling keeps the legacy public subtype with the specific sentence and the
+    // unchanged retry classification.
+    const result = await stub.getMessageResult('m1');
+    expect(result).toMatchObject({
+      type: 'found',
+      result: {
+        status: 'failed',
+        failure: {
+          stage: 'pre_dispatch',
+          code: 'workspace_setup_failed',
+          subtype: 'workspace_setup_unknown',
+          message: 'Reading the repository commit timed out',
+          retryable: true,
+        },
+      },
+    });
+
+    await evictAllDurableObjects();
+    const revived = sessions.getByName(sessionId);
+    const replayed = await connectStream(sessionId);
+    const replayMessages = await drainStream(replayed);
+    expect(
+      preparingRows(replayMessages).find(
+        row => row.action === 'attempt_snapshot' && row.attemptId === failed.attemptId
+      )?.attempt
+    ).toMatchObject({
+      id: failed.attemptId,
+      status: 'failed',
+      triggerMessageId: 'm1',
+      safeError: 'Reading the repository commit timed out',
+    });
+    expect(
+      replayMessages.find(message => message.streamEventType === 'connected')?.data
+    ).toMatchObject({
+      cloudStatus: {
+        type: 'error',
+        message: 'Reading the repository commit timed out',
+      },
+    });
+    expect(
+      replayMessages.find(message => message.streamEventType === 'cloud.message.failed')?.data
+    ).toMatchObject({
+      messageId: 'm1',
+      reason: 'workspace_setup_failed',
+      error: 'Reading the repository commit timed out',
+    });
+    replayed.close();
+
+    const replayedResult = await revived.getMessageResult('m1');
+    expect(replayedResult).toMatchObject({
+      type: 'found',
+      result: {
+        status: 'failed',
+        failure: {
+          code: 'workspace_setup_failed',
+          subtype: 'workspace_setup_unknown',
+          message: 'Reading the repository commit timed out',
+          retryable: true,
+        },
+      },
+    });
+  });
+
   it('connects idle with readable failure text after Kilo was restarted while busy', async () => {
     const { sessionId, stub, peer } = await setup();
     peer.prepareView = peer.view('ready');
@@ -3039,6 +3145,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           state: 'failed',
           attemptId: attemptB.attemptId,
           reason: 'workspace_setup_failed',
+          // The route keeps the wrapper's specific cause in its passive view.
+          subtype: 'git_authentication_failed',
         });
         expect(await readMessageReason(sessionStub, 'retry-B')).toBe('workspace_setup_failed');
         const retryReports = reports.filter(report => report.run.messageId === 'retry-B');

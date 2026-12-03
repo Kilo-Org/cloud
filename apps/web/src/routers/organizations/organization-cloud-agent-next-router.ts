@@ -14,9 +14,12 @@ import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import { mintWorkspaceBrowserAdmission } from '@/lib/cloud-agent-next/workspace-browser-admission';
+import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { User } from '@kilocode/db/schema';
 import {
   ensureOrganizationAccess,
+  OrganizationIdInputSchema,
   organizationMemberProcedure,
   organizationMemberMutationProcedure,
   organizationMemberOnlyMutationProcedure,
@@ -121,10 +124,11 @@ async function createCloudAgentControlToken(
     })
   ).token;
 }
-import { signPreviewTicket, signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
-import { buildPreviewOpenUrl } from '@/lib/cloud-agent/preview-open-url';
+import { mintTerminalTicket } from '@/lib/cloud-agent/uts-entry-ticket';
+import { issuePreviewOpen } from '@/lib/cloud-agent/preview-open-url';
 import { verifyOrgOwnsPreviewWorktree } from '@/lib/cloud-agent-next/preview-worktree-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import { TRPCError } from '@trpc/server';
 import { TRPCClientError } from '@trpc/client';
@@ -176,18 +180,13 @@ function buildTerminalUrl(params: {
 }
 
 async function createTerminalTicket(params: {
+  headers: Headers | undefined;
   userId: string;
   organizationId: string;
   cloudAgentSessionId: string;
   ptyId: string;
 }) {
-  const signed = await signStreamTicket({
-    purpose: 'terminal',
-    userId: params.userId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-    organizationId: params.organizationId,
-    ptyId: params.ptyId,
-  });
+  const signed = await mintTerminalTicket(params);
 
   return {
     wsUrl: buildTerminalUrl({
@@ -234,15 +233,15 @@ const CreateWorktreeChatInput = baseCreateWorktreeChatNextSchema.extend({
 });
 
 const InitiateFromPreparedSessionInput = baseInitiateFromPreparedSessionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const SendMessageInput = baseSendMessageNextSchema.safeExtend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const InterruptSessionInput = baseInterruptSessionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const CancelQueuedMessageInput = baseCancelQueuedMessageNextSchema.extend({
@@ -258,7 +257,7 @@ const ReleasePendingUploadsInput = cloudAgentReleasePendingUploadsSchema.extend(
 });
 
 const GetSessionInput = baseGetSessionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const GetEgressAuditInput = baseGetEgressAuditNextSchema.extend({
@@ -344,15 +343,15 @@ const CloseTerminalInput = baseCloseTerminalNextSchema.extend({
 });
 
 const AnswerQuestionInput = baseAnswerQuestionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const RejectQuestionInput = baseRejectQuestionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const AnswerPermissionInput = baseAnswerPermissionNextSchema.extend({
-  organizationId: z.uuid(),
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
 });
 
 const ListGitHubRepositoriesInput = z.object({
@@ -426,9 +425,16 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         modelId: input.model,
         organizationId: input.organizationId,
       });
+      const sidebarParentAdmission =
+        process.env.SIDEBAR_AUTHORITY_ISSUER === 'uts' &&
+        !ctx.cloudAgentAuthority &&
+        !ctx.headersList?.has('authorization')
+          ? await mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE, input.organizationId)
+          : undefined;
       const client = createCloudAgentNextClientForModel(authToken, {
         ...eligibility,
         ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+        ...(sidebarParentAdmission === undefined ? {} : { sidebarParentAdmission }),
       });
 
       const {
@@ -732,7 +738,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       if (modelId === undefined) {
         try {
           modelId = (
-            await createCloudAgentNextClient(authToken).getSession(input.cloudAgentSessionId)
+            await createCloudAgentNextClient(authToken).getSession(
+              input.cloudAgentSessionId,
+              input.organizationId
+            )
           ).model;
         } catch {
           // A failed fallback read must not bypass balance checks.
@@ -1079,11 +1088,20 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           cols: input.cols,
           rows: input.rows,
         });
+        // The ticket names the PTY, so it is minted after the create. A PTY nobody can open is
+        // closed before the error returns, so it does not keep the sandbox busy and a retry
+        // does not leave a second shell running.
         const terminalTicket = await createTerminalTicket({
+          headers: ctx.headersList,
           userId: ctx.user.id,
           organizationId: input.organizationId,
           cloudAgentSessionId: input.cloudAgentSessionId,
           ptyId: result.pty.id,
+        }).catch(async (error: unknown) => {
+          await client
+            .closeTerminal({ cloudAgentSessionId: input.cloudAgentSessionId, ptyId: result.pty.id })
+            .catch(() => undefined);
+          throw error;
         });
 
         return {
@@ -1126,13 +1144,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         });
       }
 
-      const { ticket, expiresAt } = await signPreviewTicket({
-        userId: ctx.user.id,
-        port: input.port,
-        organizationId: input.organizationId,
-        ...target,
-      });
-      return { url: buildPreviewOpenUrl(ticket, input.path), expiresAt };
+      return issuePreviewOpen(
+        {
+          userId: ctx.user.id,
+          port: input.port,
+          organizationId: input.organizationId,
+          ...target,
+        },
+        input.path
+      );
     }),
 
   listPreviewServices: organizationMemberProcedure
@@ -1185,6 +1205,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       });
 
       return await createTerminalTicket({
+        headers: ctx.headersList,
         userId: ctx.user.id,
         organizationId: input.organizationId,
         cloudAgentSessionId: input.cloudAgentSessionId,
@@ -1615,14 +1636,12 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      const workerOrganizationId =
-        ctx.cloudAgentAuthority === undefined ? undefined : input.organizationId;
 
       try {
         return await withControlPlaneReadBudget({
           clock: ctx,
           message: SESSION_STATE_UNAVAILABLE_MESSAGE,
-          read: () => client.getSession(input.cloudAgentSessionId, workerOrganizationId),
+          read: () => client.getSession(input.cloudAgentSessionId, input.organizationId),
         });
       } catch (error) {
         throw (
@@ -1695,7 +1714,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
   /**
    * List GitHub repositories available for cloud agent sessions (organization context).
    */
-  listGitHubRepositories: organizationMemberProcedure
+  listGitHubRepositories: baseProcedure
     .input(ListGitHubRepositoriesInput)
     .output(
       z.object({
@@ -1721,6 +1740,26 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      // A Cloud Agent session grant must be bound to this organization. The CLI's account-wide
+      // repository grant is personal by design and relies on the membership check below.
+      if (
+        ctx.utsVerifiedScope !== undefined &&
+        ctx.utsVerifiedScope !== KILO_API_UTS_SCOPES.hostedRepositoriesRead &&
+        ctx.utsSignedOrganizationId !== input.organizationId
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+      try {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      } catch (error) {
+        if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') {
+          throw new TRPCError({ code: 'FORBIDDEN', message: error.message });
+        }
+        throw error;
+      }
       const result = await fetchAllGitHubRepositoriesForOrganization(
         input.organizationId,
         input.forceRefresh,

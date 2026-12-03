@@ -28,6 +28,8 @@ async function BotKeys({
       key={sessionRef ?? 'sign-in'}
       sessionRef={sessionRef}
       canSignIn={utsBrowserSessionEnvironment() !== null}
+      utsSetupAllowed
+      freshSetupPath="/api/auth/uts/start"
       allowCreate={allowCreate}
     />
   );

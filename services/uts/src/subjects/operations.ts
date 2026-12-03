@@ -20,6 +20,7 @@ import {
   type UtsEnvironment,
   UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
   reasonAllowed,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
@@ -79,6 +80,18 @@ export async function runSubjectOperation(
   if (!parsed.success) return { outcome: 'invalid_request' };
   const request = parsed.data;
   if (!reasonAllowed(operation, request.reason)) {
+    return { outcome: 'refused', error: 'reason_not_allowed' };
+  }
+  // The Web workload ends browser sessions for a user's own sign out everywhere (`sign_out`, asked
+  // as that same user) and for its authority outbox's two reasons. `actor` narrows the shape only:
+  // the trust boundary is the Web workload itself, not a proof from the end user.
+  if (
+    workload === 'web' &&
+    operation === 'end-browser-sessions' &&
+    !(request.reason === 'sign_out'
+      ? request.actor === `user:${request.subject}`
+      : request.reason === 'apple_consent_revoked' || request.reason === 'workos_relink')
+  ) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }
   let row;
@@ -161,7 +174,7 @@ export async function runAccountImport(
       case 'already_imported':
         return { outcome: row.outcome, account_id: request.app_user_id };
       case 'replayed_exact':
-        return replayMode === UTS_EXACT_IMPORT_REPLAY
+        return replayMode === UTS_EXACT_IMPORT_REPLAY || replayMode === UTS_EXACT_PORTABLE_REPLAY
           ? {
               outcome: 'already_imported',
               account_id: request.app_user_id,

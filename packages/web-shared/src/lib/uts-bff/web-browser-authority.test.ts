@@ -27,6 +27,7 @@ import {
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
   type BrowserAuthority,
+  type BrowserContinuation,
 } from './web-browser-authority';
 
 type InitialInsert = Pick<
@@ -386,14 +387,36 @@ describe('scoped browser binding selection', () => {
         true
       )
     ).toEqual({ kind: 'unavailable' });
-    for (const marker of [valid, '__Host-kilo-web-authority-malformed']) {
-      const tagged = `${marker}; ${LEGACY}`;
-      expect(hasScopedBrowserAuthority(tagged)).toBe(true);
-      expect(await readBrowserAuthority(tagged, true)).toEqual({ kind: 'unavailable' });
-    }
+    const tagged = `__Host-kilo-web-authority-malformed; ${LEGACY}`;
+    expect(hasScopedBrowserAuthority(tagged)).toBe(true);
+    expect(await readBrowserAuthority(tagged, true)).toEqual({ kind: 'unavailable' });
     expect(hasBrowserBinding(LEGACY)).toBe(false);
     expect(hasScopedBrowserAuthority(LEGACY)).toBe(false);
     expect(mockLimit).toHaveBeenCalledTimes(3);
+  });
+
+  test('an authority cookie without its binding cookie reads as signed out and is expired', async () => {
+    const candidate = await bootstrap();
+    const binding = responsePair(candidate.result);
+    const live = await publish(candidate.row, NEW_GENERATION, binding);
+    const jar: Jar = new Map();
+    apply(jar, live.result);
+    // The browser keeps the authority cookie but loses its binding cookie.
+    expect(jar.delete(binding.slice(0, binding.indexOf('=')))).toBe(true);
+    const orphan = cookieHeader(jar);
+    expect(hasBrowserBinding(orphan)).toBe(false);
+    expect(hasScopedBrowserAuthority(orphan)).toBe(true);
+
+    const selected = await readBrowserAuthority(orphan, true);
+    expect(selected).toEqual({ kind: 'unbound' });
+    apply(jar, response(staleBrowserAuthorityCookies(selected, orphan, true)));
+    expect(cookieHeader(jar)).toBeNull();
+    expect(mockLimit).not.toHaveBeenCalled();
+
+    // Both cookies present but the authority store is unreachable: still a retryable state.
+    mockLimit.mockRejectedValueOnce(new Error('synthetic unavailable primary'));
+    const bound = `${binding}; ${responsePair(live.result)}`;
+    expect(await readBrowserAuthority(bound, true)).toEqual({ kind: 'unavailable' });
   });
 
   test('verified snapshots expire only the observed names other than the current generation', async () => {
@@ -723,6 +746,76 @@ test('proof loss rolls back the authority-first claim transaction', async () => 
   expect(operations).toEqual(['reserve authority', 'proof missing', 'rollback']);
   expect(held).toBe(false);
 });
+
+test.each([null, 'subject-bound-operation'])(
+  'settles a claimed continuation as %s inside the claim transaction',
+  async claimedOperation => {
+    const { row } = await bootstrap();
+    const continuation = {
+      binding_hash: row.binding_hash,
+      generation: row.generation,
+      kind: 'uts_start',
+      expires_at: new Date(now + 600_000).toISOString(),
+    } as BrowserContinuation;
+    const events: string[] = [];
+    const mockCommitClaim = jest.fn<(update: Partial<BrowserAuthority>) => void>();
+    const tx = {
+      update: () => ({
+        set: (update: Partial<BrowserAuthority>) => ({
+          where: () => {
+            if (update.reservation_action === 'issue') {
+              events.push('reserve');
+              return { returning: async () => [{ generation: row.generation }] };
+            }
+            events.push('bind');
+            mockCommitClaim(update);
+            return undefined;
+          },
+        }),
+      }),
+      delete: () => ({
+        where: () => ({
+          returning: async () => {
+            events.push('consume');
+            return [continuation];
+          },
+        }),
+      }),
+    };
+    jest.spyOn(db, 'transaction').mockImplementation((async (
+      work: (connection: typeof tx) => Promise<unknown>
+    ) => {
+      try {
+        const result = await work(tx);
+        events.push('commit');
+        return result;
+      } catch (error) {
+        events.push('rollback');
+        throw error;
+      }
+    }) as never);
+
+    const result = await consumeBrowserContinuation('state', row, 'uts_start', 'issue', {
+      pending: 'ordinary-operation',
+      onClaim: proof => {
+        expect(proof).toBe(continuation);
+        return claimedOperation;
+      },
+    });
+    if (claimedOperation === null) {
+      expect(result).toBeUndefined();
+      expect(events).toEqual(['reserve', 'consume', 'rollback']);
+      expect(mockCommitClaim).not.toHaveBeenCalled();
+    } else {
+      expect(result).toBe(continuation);
+      expect(events).toEqual(['reserve', 'consume', 'bind', 'commit']);
+      expect(mockCommitClaim).toHaveBeenCalledWith({
+        reservation_hash: createHash('sha256').update(claimedOperation).digest('hex'),
+        reservation_expires_at: continuation.expires_at,
+      });
+    }
+  }
+);
 
 test.each(['recovery first', 'recovery last'] as const)(
   '%s: recovery clears exactly observed predecessors and preserves a newer publication',

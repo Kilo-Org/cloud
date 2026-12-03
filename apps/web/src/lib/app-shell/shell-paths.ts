@@ -14,10 +14,25 @@ export const APP_SHELL_HANDOFF_PATH = `${APP_SHELL_PREFIX}/handoff`;
 export const APP_SHELL_EXPIRED_PATH = `${APP_SHELL_PREFIX}/expired`;
 
 /**
+ * The shell page a signed-in browser lands on when the app's open arrived from
+ * outside this origin. Its button starts the same-origin navigation that mints.
+ */
+export const APP_SHELL_CONTINUE_PATH = `${APP_SHELL_HANDOFF_PATH}/continue`;
+
+/** The route that mints a hand-off from the browser's own session. */
+export const APP_SHELL_HANDOFF_START_PATH = `${APP_SHELL_HANDOFF_PATH}/start`;
+
+/**
  * The terminal shell page for a hand-off whose account the web session path
  * refuses: a blocked account or a blocklisted email domain.
  */
 export const APP_SHELL_ACCOUNT_UNAVAILABLE_PATH = `${APP_SHELL_PREFIX}/account-unavailable`;
+
+/**
+ * The retry page for a session check that could not answer. It is not terminal:
+ * its button re-enters the same start URL with the same target.
+ */
+export const APP_SHELL_UNAVAILABLE_PATH = `${APP_SHELL_PREFIX}/unavailable`;
 
 /**
  * The providers whose connect/manage page the shell hosts. Bitbucket is absent
@@ -123,6 +138,25 @@ export function buildAppShellSignInPath(options: { email?: string; callbackPath:
   const params = new URLSearchParams({ callbackPath: options.callbackPath });
   if (options.email) params.set('email', options.email);
   return `${APP_SHELL_PREFIX}/sign-in?${params.toString()}`;
+}
+
+/**
+ * Roots a shell sign-in may return to. The shell sign-in page starts from an
+ * unauthenticated browser, so the full-web sign-in page — which drops
+ * `/app-shell` callbacks — must never be the destination.
+ */
+const SHELL_SIGN_IN_CALLBACK_ROOTS = [APP_SHELL_PREFIX, '/device-auth'];
+
+export function isAllowedAppShellSignInCallbackPath(
+  callbackPath: string | null
+): callbackPath is string {
+  if (!callbackPath) return false;
+  return SHELL_SIGN_IN_CALLBACK_ROOTS.some(
+    root =>
+      callbackPath === root ||
+      callbackPath.startsWith(`${root}/`) ||
+      callbackPath.startsWith(`${root}?`)
+  );
 }
 
 /**

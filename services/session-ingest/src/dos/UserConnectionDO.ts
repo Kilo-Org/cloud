@@ -1,5 +1,8 @@
+import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
 
@@ -13,6 +16,8 @@ import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
 } from '../services/session-access';
+import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
+import { deleteScopeEnabled } from '../services/session-delete-policy';
 import { readPersonalRelayLineage } from '../services/personal-relay-sessions';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
@@ -20,6 +25,7 @@ import {
   CLIOutboundMessageSchema,
   heartbeatSessionCount,
   type CLIInboundMessage,
+  type CLIOutboundMessage,
   type Instance,
   type SessionEventPayload,
   SessionEventPayloadSchema,
@@ -29,6 +35,19 @@ import {
 } from '../types/user-connection-protocol';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
+
+type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
+const MAX_RELAY_BATCH_FRAMES = 64;
+const MAX_RELAY_BATCH_BYTES = 2 * 1024 * 1024;
+const oversizedInteractionIdentity = z.object({ id: z.string().min(1).max(256) });
+const RELAY_BATCH_DELAY_MS = 5;
+type CliRelaySender = { ws: WebSocket; attachment: CliAttachment };
+type CliRelayBatch = {
+  frames: { frame: CliRelayFrame; sender: CliRelaySender }[];
+  wireBytes: number;
+  done: PromiseWithResolvers<void>;
+};
+type CliRelay = { generation: number; pending?: CliRelayBatch };
 
 type HeartbeatSession = {
   id: string;
@@ -120,7 +139,8 @@ type WSAttachment =
       role: 'web';
       connectionId: string;
       subscribedSessions: string[];
-      replaced?: true;
+      // A rollback that does not recognize subscription tickets ignores their socket frames.
+      replaced?: true | 'subscription';
       // Set from the authenticated /user/web route; undefined on sockets
       // accepted before this field existed. Needed for command/subscribe
       // access rechecks against current session membership.
@@ -389,6 +409,11 @@ type ReadyPushEntry = {
 type RenameEntry = {
   title: string;
   at: number;
+  /** A scoped personal rename: catch-up re-checks the committed title before it replays. */
+  personalKiloUserId?: string;
+  /** A verified organization notice: catch-up re-checks this exact owner and tenant. */
+  organizationId?: string;
+  organizationKiloUserId?: string;
 };
 
 /**
@@ -479,6 +504,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private ownerWaiters = new Map<string, Set<(owned: boolean) => void>>();
   // Which web sockets want events for a session
   private webSubscriptions = new Map<string, Set<WebSocket>>();
+  private cliRelay?: CliRelay;
   // Live session snapshots from heartbeats and authoritative status notifications.
   private connectionSessions = new Map<string, HeartbeatSession[]>();
   // Protocol version per CLI connection (from heartbeat); absent = legacy CLI
@@ -567,7 +593,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           this.persistCliAttachment(ws, { ...attachment, heartbeatAt }, false);
         }
       } else {
-        if (attachment.replaced) continue;
+        if (attachment.replaced === true) continue;
         webCount++;
         for (const sessionId of attachment.subscribedSessions) {
           let subs = this.webSubscriptions.get(sessionId);
@@ -660,6 +686,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
       }
     } else {
+      const subscriptionOnly = url.searchParams.get('subscriptionOnly') === 'true';
       const kiloUserId = url.searchParams.get('kiloUserId') ?? undefined;
       // The grant a UTS-minted relay ticket was redeemed for (server-verified). Absent on a
       // legacy internal-token socket, which keeps its current authority model.
@@ -696,11 +723,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       ) {
         return new Response(null, { status: 401 });
       }
-      this.replaceWebSocket(connectionId);
+      this.replaceWebSocket(connectionId, subscriptionOnly);
       const attachment: WSAttachment = {
         role: 'web',
         connectionId,
         subscribedSessions: [],
+        ...(subscriptionOnly ? { replaced: 'subscription' } : {}),
         kiloUserId,
         ...(grant ? { grant, grantCheckBy } : {}),
       };
@@ -752,7 +780,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (attachment.role === 'cli') {
       if (attachment.grant && !this.isLiveGrantSocket(ws, attachment.grant)) return;
       await this.handleCliMessage(ws, attachment, parsed, raw, binaryByteCount);
-    } else if (!attachment.replaced) {
+    } else if (attachment.replaced !== true) {
       await this.handleWebMessage(ws, attachment, parsed);
     }
   }
@@ -898,8 +926,11 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
         if (attachment.grant && !this.isCurrentCliSocket(ws, attachment, msg.sessionId, parent))
           return;
-        this.handleCliEvent(msg.sessionId, parent, msg.event, msg.data);
-        break;
+        if (!deleteScopeEnabled(this.env)) {
+          this.handleCliEvent(msg);
+          break;
+        }
+        return this.queueCliEvent({ ws, attachment }, msg, raw, binaryByteCount);
       }
       case 'response':
         // Extend the DO lifetime for the async durable write (fix: reply
@@ -1216,6 +1247,31 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Delete a pending rename only while it is still the entry the caller read. A scoped rename
+   * that replaced the key during an awaited check must survive, so catch-up never deletes the
+   * newer notice by key alone.
+   */
+  private async deleteRenameEntryIfUnchanged(key: string, entry: RenameEntry): Promise<void> {
+    try {
+      const current = await this.ctx.storage.get<RenameEntry>(key);
+      if (current === undefined) return;
+      if (
+        current.title !== entry.title ||
+        current.at !== entry.at ||
+        current.personalKiloUserId !== entry.personalKiloUserId
+      ) {
+        return;
+      }
+      await this.ctx.storage.delete(key);
+    } catch (error: unknown) {
+      console.error('Failed to delete a stale rename entry', {
+        key: key.slice(RENAME_KEY_PREFIX.length),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private findHeartbeatTitle(sessionId: string): string | undefined {
     for (const sessions of this.connectionSessions.values()) {
       for (const session of sessions) {
@@ -1243,28 +1299,36 @@ export class UserConnectionDO extends DurableObject<Env> {
 
       // Prune entries past TTL so finished/ignored renames do not re-emit forever.
       if (typeof entry.at === 'number' && now - entry.at > RENAME_ENTRY_TTL_MS) {
-        try {
-          await this.ctx.storage.delete(key);
-        } catch (error: unknown) {
-          console.error('Failed to delete expired rename entry', {
-            sessionId: session.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        await this.deleteRenameEntryIfUnchanged(key, entry);
         continue;
       }
 
       if (session.title === entry.title) {
-        try {
-          await this.ctx.storage.delete(key);
-        } catch (error: unknown) {
-          console.error('Failed to delete matched rename entry', {
-            sessionId: session.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
+        await this.deleteRenameEntryIfUnchanged(key, entry);
         continue;
       }
+
+      if (entry.personalKiloUserId !== undefined) {
+        await this.deliverPersonalRename(entry.personalKiloUserId, session.id, entry.title, ws);
+        continue;
+      }
+
+      if (entry.organizationId !== undefined && entry.organizationKiloUserId !== undefined) {
+        await this.deliverOrganizationRename(
+          entry.organizationKiloUserId,
+          entry.organizationId,
+          session.id,
+          entry.title,
+          ws
+        );
+        continue;
+      }
+
+      // An unmarked entry carries no tenant or title policy of its own, so after cutover it is
+      // deferred to its TTL instead of replayed: a current row cannot establish the tenant it
+      // was queued for. The selector-off legacy replay below is unchanged. Only ambiguous
+      // pre-cutover rows reach this branch.
+      if (this.env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts') continue;
 
       this.sendToCli(ws, {
         type: 'system',
@@ -1274,12 +1338,147 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
-  private handleCliEvent(
-    sessionId: string,
-    parentSessionId: string | undefined,
-    event: string,
-    data: unknown
-  ): void {
+  private queueCliEvent(
+    sender: CliRelaySender,
+    frame: CliRelayFrame,
+    raw: string,
+    binaryByteCount: number | undefined
+  ): Promise<void> | undefined {
+    const { sessionId, parentSessionId } = frame;
+    if (
+      !this.webSubscriptions.has(sessionId) &&
+      (!parentSessionId || !this.webSubscriptions.has(parentSessionId))
+    )
+      return;
+    if (
+      this.isSessionDeleted(sessionId) ||
+      (parentSessionId && this.isSessionDeleted(parentSessionId))
+    )
+      return;
+    const kiloUserId = this.ctx.id.name ?? sender.attachment.kiloUserId;
+    if (!kiloUserId) {
+      this.resyncCliViewers();
+      return;
+    }
+    let wireBytes = binaryByteCount ?? Buffer.byteLength(raw);
+    if (wireBytes > MAX_RELAY_BATCH_BYTES) {
+      let requestIdLength = 0;
+      if (frame.event === 'permission.asked' || frame.event === 'question.asked') {
+        const identity = oversizedInteractionIdentity.safeParse(frame.data);
+        if (!identity.success) return;
+        requestIdLength = identity.data.id.length;
+        // Preserve the pending request without exposing incomplete choices or scope.
+        frame = { ...frame, data: identity.data };
+      } else if (frame.event === 'message.part.updated') {
+        frame = { ...frame, event: 'session.transcript.invalidate', data: null };
+      } else {
+        return;
+      }
+      // JSON may escape any UTF-16 code unit as six ASCII bytes.
+      wireBytes = 128 + 6 * (sessionId.length + (parentSessionId?.length ?? 0) + requestIdLength);
+      if (wireBytes > 4096) return;
+    }
+    const relay: CliRelay = this.cliRelay ?? { generation: 0 };
+    const batch = (relay.pending ??= {
+      frames: [],
+      wireBytes: 0,
+      done: Promise.withResolvers<void>(),
+    });
+    if (
+      batch.frames.length >= MAX_RELAY_BATCH_FRAMES ||
+      batch.wireBytes + wireBytes > MAX_RELAY_BATCH_BYTES
+    ) {
+      this.resyncCliViewers();
+      return;
+    }
+    batch.frames.push({ frame, sender });
+    batch.wireBytes += wireBytes;
+    if (this.cliRelay !== relay) {
+      this.cliRelay = relay;
+      this.ctx.waitUntil(this.drainCliEvents(relay, kiloUserId));
+    }
+    return batch.done.promise;
+  }
+
+  private async drainCliEvents(relay: CliRelay, kiloUserId: string): Promise<void> {
+    try {
+      while (relay.pending) {
+        await scheduler.wait(RELAY_BATCH_DELAY_MS);
+        if (!relay.pending) break;
+        const batch = relay.pending;
+        relay.pending = undefined;
+        const generation = relay.generation;
+        try {
+          const ids = new Set<string>();
+          const prepared: { frame: CliRelayFrame; sender: CliRelaySender; serialized: string }[] =
+            [];
+          for (const { frame, sender } of batch.frames) {
+            ids.add(frame.sessionId);
+            if (frame.parentSessionId) ids.add(frame.parentSessionId);
+            prepared.push({ frame, sender, serialized: JSON.stringify(frame) });
+          }
+          await sendWithSessionRetirementFence(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString, { connectionTimeoutMillis: 2_000 }),
+            kiloUserId,
+            Array.from(ids),
+            retired => {
+              if (relay.generation !== generation) return;
+              for (const { frame, sender, serialized } of prepared) {
+                if (
+                  !retired.has(frame.sessionId) &&
+                  (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
+                  this.isCurrentCliSender(sender, frame)
+                ) {
+                  this.handleCliEvent(frame, serialized);
+                }
+              }
+            }
+          );
+        } catch (error) {
+          console.error('Unable to relay live events; viewers must resync', {
+            errorClass: errorClass(error),
+          });
+          if (relay.generation === generation) this.resyncCliViewers();
+        } finally {
+          batch.done.resolve();
+        }
+      }
+    } finally {
+      this.cliRelay = undefined;
+    }
+  }
+
+  /**
+   * A queued frame was admitted while its sender was the current CLI socket. The fence can hold
+   * it past that socket's grant or its replacement, so the sender is checked again on release.
+   */
+  private isCurrentCliSender({ ws, attachment }: CliRelaySender, frame: CliRelayFrame): boolean {
+    if (!attachment.grant) return true;
+    return (
+      this.isLiveGrantSocket(ws, attachment.grant) &&
+      this.isCurrentCliSocket(ws, attachment, frame.sessionId, frame.parentSessionId)
+    );
+  }
+
+  private resyncCliViewers(): void {
+    if (this.cliRelay) {
+      this.cliRelay.generation++;
+      this.cliRelay.pending?.done.resolve();
+      this.cliRelay.pending = undefined;
+    }
+    for (const ws of this.ctx.getWebSockets('cli')) {
+      for (const sessionId of this.webSubscriptions.keys()) {
+        this.sendToCli(ws, { type: 'unsubscribe', sessionId });
+      }
+    }
+    this.webSubscriptions.clear();
+    for (const ws of this.activeWebSockets()) {
+      if (ws.readyState === WebSocket.OPEN) ws.close(1012, 'session stream resync required');
+    }
+  }
+
+  private handleCliEvent(frame: CliRelayFrame, serialized?: string): void {
+    const { sessionId, parentSessionId } = frame;
     if (
       this.isSessionDeleted(sessionId) ||
       (parentSessionId && this.isSessionDeleted(parentSessionId))
@@ -1294,15 +1493,14 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (parentSubs) for (const ws of parentSubs) merged.add(ws);
     if (merged.size === 0) return;
 
-    const msg: WebInboundMessage = {
-      type: 'event',
-      sessionId,
-      ...(parentSessionId ? { parentSessionId } : {}),
-      event,
-      data,
-    };
-    for (const ws of merged) {
-      this.sendToWeb(ws, msg);
+    if (serialized !== undefined) {
+      for (const ws of merged) {
+        const attachment = ws.deserializeAttachment() as WSAttachment | null;
+        if (attachment?.role === 'web' && !this.canSendToWeb(attachment)) continue;
+        if (ws.readyState === WebSocket.OPEN) ws.send(serialized);
+      }
+    } else {
+      for (const ws of merged) this.sendToWeb(ws, frame);
     }
   }
 
@@ -1751,7 +1949,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (!current || !this.canSendToWeb(current)) return;
       attachment = current;
     }
-    if (this.isSessionDeleted(sessionId)) {
+    if (ws.readyState !== WebSocket.OPEN || this.isSessionDeleted(sessionId)) {
       return;
     }
 
@@ -1829,7 +2027,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     // Reject anything outside the viewer command allowlist before we touch
     // ownership, allocate a pending slot, or forward to the CLI.
-    if (!ALLOWED_VIEWER_COMMANDS.has(msg.command)) {
+    if (attachment.replaced === 'subscription' || !ALLOWED_VIEWER_COMMANDS.has(msg.command)) {
       this.sendToWeb(ws, {
         type: 'response',
         id: msg.id,
@@ -2732,9 +2930,15 @@ export class UserConnectionDO extends DurableObject<Env> {
    * Heartbeats have no status version: later heartbeats remain admissible, and
    * notifications retain their existing arrival-order semantics.
    */
-  async notifySessionEvent(event: SessionEventPayload): Promise<{ delivered: number }> {
+  async notifySessionEvent(
+    event: SessionEventPayload,
+    retireSession?: true
+  ): Promise<{ delivered: number }> {
     this.ensureState();
     const parsed = SessionEventPayloadSchema.parse(event);
+    if (retireSession && parsed.type === 'session.deleted') {
+      this.ctx.storage.kv.put(`deletedSession/${parsed.data.sessionId}`, true);
+    }
     const msg: WebInboundMessage = {
       type: 'system',
       event: parsed.type,
@@ -2824,26 +3028,205 @@ export class UserConnectionDO extends DurableObject<Env> {
    */
   async notifySessionRenamed(sessionId: string, title: string): Promise<{ delivered: boolean }> {
     this.ensureState();
-    if (this.isSessionDeleted(sessionId)) return { delivered: false };
-    await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
-      title,
-      at: Date.now(),
-    } satisfies RenameEntry);
+    return this.persistAndDeliverRename(sessionId, { title, at: Date.now() });
+  }
 
-    const ownerConnectionId = this.sessionOwners.get(sessionId);
-    if (!ownerConnectionId) {
-      return { delivered: false };
-    }
-    const cliWs = this.findCliByConnectionId(ownerConnectionId);
-    if (!cliWs) {
-      return { delivered: false };
+  /**
+   * The scoped personal arm: a browser bearer may relay only the caller's own
+   * personal session, and only while `title` is the title committed in SQL.
+   * `null` means the session is not a current personal session of this user.
+   */
+  async notifyPersonalSessionRenamed(
+    kiloUserId: string,
+    sessionId: string,
+    title: string
+  ): Promise<{ delivered: boolean } | null> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      // The committed-title lock spans the pending-entry write and the socket handoff: a late
+      // notice for an older title cannot replace a newer one that committed first.
+      if (!(await this.isCurrentPersonalRename(tx, kiloUserId, sessionId, title))) return null;
+      this.ensureState();
+      if (this.isSessionDeleted(sessionId)) return { delivered: false };
+      await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
+        title,
+        at: Date.now(),
+        personalKiloUserId: kiloUserId,
+      } satisfies RenameEntry);
+      const ws = this.findCliForSession(sessionId);
+      if (!ws) return { delivered: false };
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
+        return { delivered: false };
+      }
+      return {
+        delivered: await this.trySendToCli(ws, {
+          type: 'system',
+          event: 'session.renamed',
+          data: { sessionId, title },
+        }),
+      };
+    });
+  }
+
+  /**
+   * The grandfathered organization arm: the caller's tenant decision is held through the
+   * pending-entry write and the socket send, so a reclassified session cannot take an
+   * organization delivery. The committed title is checked under the same lock so a late
+   * notice cannot overwrite a newer pending rename.
+   */
+  async notifyOrganizationSessionRenamed(
+    kiloUserId: string,
+    organizationId: string,
+    sessionId: string,
+    title: string
+  ): Promise<{ delivered: boolean } | null> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      const [row] = await tx
+        .select({ sessionId: cli_sessions_v2.session_id, title: cli_sessions_v2.title })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            eq(cli_sessions_v2.session_id, sessionId),
+            eq(cli_sessions_v2.organization_id, organizationId)
+          )
+        )
+        .limit(1)
+        .for('share');
+      if (row === undefined || row.title !== title) return null;
+      this.ensureState();
+      if (this.isSessionDeleted(sessionId)) return { delivered: false };
+      await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
+        title,
+        at: Date.now(),
+        organizationId,
+        organizationKiloUserId: kiloUserId,
+      } satisfies RenameEntry);
+      const ws = this.findCliForSession(sessionId);
+      if (!ws) return { delivered: false };
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
+        return { delivered: false };
+      }
+      return {
+        delivered: await this.trySendToCli(ws, {
+          type: 'system',
+          event: 'session.renamed',
+          data: { sessionId, title },
+        }),
+      };
+    });
+  }
+
+  /**
+   * Replay a verified organization notice only while the row still belongs to the same owner and
+   * tenant. Runs under the same row lock as live delivery.
+   */
+  private async deliverOrganizationRename(
+    kiloUserId: string,
+    organizationId: string,
+    sessionId: string,
+    title: string,
+    expectedSocket: WebSocket
+  ): Promise<boolean> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      const [row] = await tx
+        .select({ sessionId: cli_sessions_v2.session_id, title: cli_sessions_v2.title })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            eq(cli_sessions_v2.session_id, sessionId),
+            eq(cli_sessions_v2.organization_id, organizationId)
+          )
+        )
+        .limit(1)
+        .for('share');
+      if (row === undefined || row.title !== title) return false;
+      const ws = this.findCliForSession(sessionId);
+      if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
+      return await this.trySendToCli(ws, {
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId, title },
+      });
+    });
+  }
+
+  private async isCurrentPersonalRename(
+    db: Pick<WorkerDb, 'select'>,
+    kiloUserId: string,
+    sessionId: string,
+    title: string
+  ): Promise<boolean> {
+    const [row] = await db
+      .select({ sessionId: cli_sessions_v2.session_id })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+          eq(cli_sessions_v2.session_id, sessionId),
+          isNull(cli_sessions_v2.organization_id),
+          eq(cli_sessions_v2.title, title)
+        )
+      )
+      .for('share');
+    return row !== undefined;
+  }
+
+  private async deliverPersonalRename(
+    kiloUserId: string,
+    sessionId: string,
+    title: string,
+    expectedSocket: WebSocket
+  ): Promise<boolean> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      // Hold the row lock through the synchronous socket handoff: reclassification or
+      // a newer title cannot commit between the final check and send.
+      if (!(await this.isCurrentPersonalRename(tx, kiloUserId, sessionId, title))) return false;
+      const ws = this.findCliForSession(sessionId);
+      if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
+      return await this.trySendToCli(ws, {
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId, title },
+      });
+    });
+  }
+
+  private async persistAndDeliverRename(
+    sessionId: string,
+    entry: RenameEntry
+  ): Promise<{ delivered: boolean }> {
+    if (this.isSessionDeleted(sessionId)) return { delivered: false };
+    await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, entry);
+
+    const cliWs = this.findCliForSession(sessionId);
+    if (!cliWs) return { delivered: false };
+    if (entry.personalKiloUserId !== undefined) {
+      return {
+        delivered: await this.deliverPersonalRename(
+          entry.personalKiloUserId,
+          sessionId,
+          entry.title,
+          cliWs
+        ),
+      };
     }
 
     return {
       delivered: await this.trySendToCli(cliWs, {
         type: 'system',
         event: 'session.renamed',
-        data: { sessionId, title },
+        data: { sessionId, title: entry.title },
       }),
     };
   }
@@ -3155,13 +3538,14 @@ export class UserConnectionDO extends DurableObject<Env> {
     return false;
   }
 
-  private replaceWebSocket(connectionId: string): void {
+  private replaceWebSocket(connectionId: string, subscriptionOnly: boolean): void {
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
       if (
         attachment?.role !== 'web' ||
         attachment.connectionId !== connectionId ||
-        attachment.replaced
+        attachment.replaced === true ||
+        (attachment.replaced === 'subscription') !== subscriptionOnly
       ) {
         continue;
       }
@@ -3197,7 +3581,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private canSendToWeb(attachment: WebAttachment): boolean {
-    if (attachment.replaced) return false;
+    if (attachment.replaced === true) return false;
     if (!attachment.grant) return true;
     const now = Date.now();
     return now < attachment.grant.expiresAt * 1000 && now < (attachment.grantCheckBy ?? 0);
@@ -3205,7 +3589,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private closeWebGrant(ws: WebSocket, reason: 'revoked' | 'unavailable'): void {
     const attachment = ws.deserializeAttachment() as WSAttachment | null;
-    if (attachment?.role !== 'web' || attachment.replaced) return;
+    if (attachment?.role !== 'web' || attachment.replaced === true) return;
     ws.serializeAttachment({ ...attachment, replaced: true });
     this.handleWebDisconnect(ws);
     ws.close(
@@ -3219,7 +3603,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const current = ws.deserializeAttachment() as WSAttachment | null;
     if (
       current?.role !== 'web' ||
-      current.replaced ||
+      current.replaced === true ||
       current.kiloUserId !== expected.sub ||
       current.grant?.sub !== expected.sub ||
       current.grant.sid !== expected.sid ||
@@ -3242,7 +3626,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const due: Promise<void>[] = [];
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       if (now >= this.webGrantRefreshAt(attachment) || now >= attachment.grant.expiresAt * 1000) {
         due.push(this.recheckWebGrant(ws, attachment.grant));
       }
@@ -3892,7 +4276,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
     for (const ws of this.ctx.getWebSockets('web')) {
       const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       const checkAt = Math.max(
         1,
         Math.min(attachment.grant.expiresAt * 1000, this.webGrantRefreshAt(attachment))

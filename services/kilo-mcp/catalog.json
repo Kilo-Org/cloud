@@ -21,6 +21,74 @@
     ],
     "searchBlob": "activeSessions.getToken Get a short-lived authentication ticket/token for the current user to use with the web session. activesessions gettoken"
   },
+  "activeSessions.interruptScopedSession": {
+    "path": "activeSessions.interruptScopedSession",
+    "kind": "mutation",
+    "summary": "Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "worktreeId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connectionId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "fence": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "sessionId",
+        "worktreeId",
+        "connectionId",
+        "fence"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "activesessions",
+      "interruptscopedsession",
+      "organizationid",
+      "sessionid",
+      "worktreeid",
+      "connectionid",
+      "fence"
+    ],
+    "searchBlob": "activeSessions.interruptScopedSession Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused. activesessions interruptscopedsession organizationid sessionid worktreeid connectionid fence organizationId sessionId worktreeId connectionId fence"
+  },
   "activeSessions.list": {
     "path": "activeSessions.list",
     "kind": "query",
@@ -64,6 +132,38 @@
       "listinstances"
     ],
     "searchBlob": "activeSessions.listInstances List the currently active/connected agent instances or devices from the session ingest worker. activesessions listinstances"
+  },
+  "activeSessions.scopedRoster": {
+    "path": "activeSessions.scopedRoster",
+    "kind": "query",
+    "summary": "List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "activesessions",
+      "scopedroster",
+      "organizationid"
+    ],
+    "searchBlob": "activeSessions.scopedRoster List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list. activesessions scopedroster organizationid organizationId"
   },
   "activeSessions.widgetSnapshot": {
     "path": "activeSessions.widgetSnapshot",
@@ -3927,6 +4027,28 @@
       "report_type"
     ],
     "searchBlob": "appReportedMessages.createReport Report a problematic app or extension message for review, such as an unparsed or unstyled message from a CLI session. Submit the message content, mode, model, and report type to store it for investigation. appreportedmessages createreport message cli_session_id mode model report_type message cli_session_id mode model report_type"
+  },
+  "awsCompute.getEnrollment": {
+    "path": "awsCompute.getEnrollment",
+    "kind": "query",
+    "summary": "Check whether the current user is enrolled or eligible for AWS BYOC compute, returning their enrollment details. Use to see if an AWS account must be connected first.",
+    "inputSchema": {},
+    "tags": [
+      "awscompute",
+      "getenrollment"
+    ],
+    "searchBlob": "awsCompute.getEnrollment Check whether the current user is enrolled or eligible for AWS BYOC compute, returning their enrollment details. Use to see if an AWS account must be connected first. awscompute getenrollment"
+  },
+  "awsCompute.getStatus": {
+    "path": "awsCompute.getStatus",
+    "kind": "query",
+    "summary": "Get the current AWS BYOC compute connection status for the user, such as pending setup or ready, with the linked account and last verification time. Returns null when no connection exists.",
+    "inputSchema": {},
+    "tags": [
+      "awscompute",
+      "getstatus"
+    ],
+    "searchBlob": "awsCompute.getStatus Get the current AWS BYOC compute connection status for the user, such as pending setup or ready, with the linked account and last verification time. Returns null when no connection exists. awscompute getstatus"
   },
   "byok.create": {
     "path": "byok.create",
@@ -8769,7 +8891,7 @@
                           "properties": {
                             "id": {
                               "type": "string",
-                              "const": "aws"
+                              "const": "aws-ec2"
                             },
                             "account": {
                               "type": "string",
@@ -8784,7 +8906,7 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "microvm-8g"
+                          "const": "m7i.large"
                         }
                       },
                       "required": [
@@ -8872,7 +8994,7 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-microvm-8g"
+                    "aws-ec2-8g"
                   ]
                 }
               ]
@@ -9558,7 +9680,7 @@
                           "properties": {
                             "id": {
                               "type": "string",
-                              "const": "aws"
+                              "const": "aws-ec2"
                             },
                             "account": {
                               "type": "string",
@@ -9573,7 +9695,7 @@
                         },
                         "instanceType": {
                           "type": "string",
-                          "const": "microvm-8g"
+                          "const": "m7i.large"
                         }
                       },
                       "required": [
@@ -9661,7 +9783,7 @@
                     "cloudflare-containers-standard-4",
                     "vercel-small",
                     "vercel-large",
-                    "aws-microvm-8g"
+                    "aws-ec2-8g"
                   ]
                 }
               ]
@@ -11014,7 +11136,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {
@@ -11114,7 +11236,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {
@@ -11628,7 +11750,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {
@@ -12830,7 +12952,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {
@@ -14451,6 +14573,17 @@
       "upstream"
     ],
     "searchBlob": "dolthub.verifyUpstream Verify that a DoltHub upstream repository (owner/repo) exists and is accessible. dolthub verifyupstream organizationid upstream organizationId upstream"
+  },
+  "factory.uiAccess": {
+    "path": "factory.uiAccess",
+    "kind": "query",
+    "summary": "Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation.",
+    "inputSchema": {},
+    "tags": [
+      "factory",
+      "uiaccess"
+    ],
+    "searchBlob": "factory.uiAccess Check whether an enrolled browser account can open Factory. API tokens cannot use Factory navigation. factory uiaccess"
   },
   "feedback.submit": {
     "path": "feedback.submit",
@@ -20361,6 +20494,58 @@
     ],
     "searchBlob": "organizations.autoTopUp.updateThreshold Set the balance threshold that triggers automatic top-up for an organization, so credit is refilled when it falls below the configured amount. Use to change when auto-recharge kicks in for a team or organization account. organizations autotopup updatethreshold organizationid thresholdcents organizationId thresholdCents"
   },
+  "organizations.awsCompute.getEnrollment": {
+    "path": "organizations.awsCompute.getEnrollment",
+    "kind": "query",
+    "summary": "Check whether the organization is enrolled and eligible for AWS compute onboarding (bring your own AWS account). Use it before starting AWS setup to see if the feature is available.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "awscompute",
+      "getenrollment",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.awsCompute.getEnrollment Check whether the organization is enrolled and eligible for AWS compute onboarding (bring your own AWS account). Use it before starting AWS setup to see if the feature is available. organizations awscompute getenrollment organizationid organizationId"
+  },
+  "organizations.awsCompute.getStatus": {
+    "path": "organizations.awsCompute.getStatus",
+    "kind": "query",
+    "summary": "Get the current AWS compute connection status: whether no setup exists, a setup draft is pending, or the AWS account role is ready, including account and verification details.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "awscompute",
+      "getstatus",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.awsCompute.getStatus Get the current AWS compute connection status: whether no setup exists, a setup draft is pending, or the AWS account role is ready, including account and verification details. organizations awscompute getstatus organizationid organizationId"
+  },
   "organizations.bitbucket.connect": {
     "path": "organizations.bitbucket.connect",
     "kind": "mutation",
@@ -22394,7 +22579,7 @@
                               "properties": {
                                 "id": {
                                   "type": "string",
-                                  "const": "aws"
+                                  "const": "aws-ec2"
                                 },
                                 "account": {
                                   "type": "string",
@@ -22409,7 +22594,7 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "microvm-8g"
+                              "const": "m7i.large"
                             }
                           },
                           "required": [
@@ -22497,7 +22682,7 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-microvm-8g"
+                        "aws-ec2-8g"
                       ]
                     }
                   ]
@@ -23189,7 +23374,7 @@
                               "properties": {
                                 "id": {
                                   "type": "string",
-                                  "const": "aws"
+                                  "const": "aws-ec2"
                                 },
                                 "account": {
                                   "type": "string",
@@ -23204,7 +23389,7 @@
                             },
                             "instanceType": {
                               "type": "string",
-                              "const": "microvm-8g"
+                              "const": "m7i.large"
                             }
                           },
                           "required": [
@@ -23292,7 +23477,7 @@
                         "cloudflare-containers-standard-4",
                         "vercel-small",
                         "vercel-large",
-                        "aws-microvm-8g"
+                        "aws-ec2-8g"
                       ]
                     }
                   ]
@@ -29944,6 +30129,52 @@
         "modelPrefix": {
           "type": "string",
           "maxLength": 200
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "autoModel": {
+          "type": "string",
+          "enum": [
+            "kilo-auto/efficient",
+            "kilo-auto/frontier"
+          ]
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "debugging",
+            "refactoring",
+            "planning_design",
+            "investigation",
+            "agentic_execution"
+          ]
+        },
+        "subtask": {
+          "type": "string",
+          "enum": [
+            "feature_development",
+            "code_generation",
+            "test_creation",
+            "bug_fixing",
+            "test_repair",
+            "root_cause_analysis",
+            "code_cleanup",
+            "architecture_improvement",
+            "migration",
+            "architecture_design",
+            "technical_planning",
+            "system_design",
+            "repo_exploration",
+            "codebase_understanding",
+            "external_research",
+            "tool_usage",
+            "terminal_operations",
+            "multi_step_execution"
+          ]
         }
       },
       "required": [
@@ -29957,9 +30188,13 @@
       "organizationid",
       "starttime",
       "userid",
-      "modelprefix"
+      "modelprefix",
+      "projectid",
+      "automodel",
+      "tasktype",
+      "subtask"
     ],
-    "searchBlob": "organizations.requestLogs.list List an organization's recent API or AI requests with user, model, provider, cost, token counts, errors, latency, and project, newest first. organizations requestlogs list organizationid starttime userid modelprefix organizationId startTime userId modelPrefix"
+    "searchBlob": "organizations.requestLogs.list List an organization's recent API or AI requests with user, model, provider, cost, token counts, errors, latency, and project, newest first. organizations requestlogs list organizationid starttime userid modelprefix projectid automodel tasktype subtask organizationId startTime userId modelPrefix projectId autoModel taskType subtask"
   },
   "organizations.requestLogs.listEnkryptUsage": {
     "path": "organizations.requestLogs.listEnkryptUsage",
@@ -41481,12 +41716,12 @@
             "anaconda",
             "email",
             "apple",
+            "openai",
             "google",
             "github",
             "gitlab",
             "linkedin",
             "discord",
-            "openai",
             "claude",
             "fake-login",
             "workos",
@@ -41773,12 +42008,12 @@
             "anaconda",
             "email",
             "apple",
+            "openai",
             "google",
             "github",
             "gitlab",
             "linkedin",
             "discord",
-            "openai",
             "claude",
             "fake-login",
             "workos",
@@ -42007,12 +42242,12 @@
             "anaconda",
             "email",
             "apple",
+            "openai",
             "google",
             "github",
             "gitlab",
             "linkedin",
             "discord",
-            "openai",
             "claude",
             "fake-login",
             "workos",
@@ -42048,28 +42283,64 @@
     "summary": "Remove an activity token used for Live Activities or ongoing notifications.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "token": {
-          "type": "string",
-          "minLength": 1
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "token"
+          ]
         },
-        "sessionId": {
-          "type": "string",
-          "minLength": 1
+        {
+          "type": "object",
+          "properties": {
+            "registrations": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "updatedAt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "id",
+                  "updatedAt"
+                ]
+              }
+            }
+          },
+          "required": [
+            "registrations"
+          ]
         }
-      },
-      "required": [
-        "token"
       ]
     },
     "tags": [
       "user",
       "unregisteractivitytoken",
       "token",
-      "sessionid"
+      "sessionid",
+      "registrations"
     ],
-    "searchBlob": "user.unregisterActivityToken Remove an activity token used for Live Activities or ongoing notifications. user unregisteractivitytoken token sessionid token sessionId"
+    "searchBlob": "user.unregisterActivityToken Remove an activity token used for Live Activities or ongoing notifications. user unregisteractivitytoken token sessionid registrations token sessionId registrations"
   },
   "user.unregisterPushToken": {
     "path": "user.unregisterPushToken",
@@ -42077,23 +42348,55 @@
     "summary": "Remove a mobile device push notification token.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "token": {
-          "type": "string",
-          "minLength": 1
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "registration": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "id",
+                "updatedAt"
+              ]
+            }
+          },
+          "required": [
+            "registration"
+          ]
         }
-      },
-      "required": [
-        "token"
       ]
     },
     "tags": [
       "user",
       "unregisterpushtoken",
-      "token"
+      "token",
+      "registration"
     ],
-    "searchBlob": "user.unregisterPushToken Remove a mobile device push notification token. user unregisterpushtoken token token"
+    "searchBlob": "user.unregisterPushToken Remove a mobile device push notification token. user unregisterpushtoken token registration token registration"
   },
   "user.updateAutoTopUpAmount": {
     "path": "user.updateAutoTopUpAmount",
@@ -42491,7 +42794,7 @@
             "cloudflare-containers-standard-4",
             "vercel-small",
             "vercel-large",
-            "aws-microvm-8g"
+            "aws-ec2-8g"
           ]
         },
         "environmentId": {
@@ -42906,7 +43209,7 @@
                 "cloudflare-containers-standard-4",
                 "vercel-small",
                 "vercel-large",
-                "aws-microvm-8g"
+                "aws-ec2-8g"
               ]
             },
             {

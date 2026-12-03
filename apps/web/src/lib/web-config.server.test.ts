@@ -55,7 +55,7 @@ describe('session-sync account-erasure destination', () => {
 });
 
 describe('NEXTAUTH_SECRET', () => {
-  it('loads web configuration without an environment signer, but fails a session check closed', async () => {
+  it('loads web configuration without an environment signer and does not hydrate an unscoped cookie', async () => {
     const env: NodeJS.ProcessEnv = { ...process.env, UTS_BROWSER_SESSIONS: 'on' };
     delete env.NEXTAUTH_SECRET;
     delete env.KILO_BROWSER_SESSIONS;
@@ -76,8 +76,8 @@ describe('NEXTAUTH_SECRET', () => {
         const response = await GET(
           new Request('http://localhost/api/auth/uts/session', { headers })
         );
-        expect(response.status).toBe(503);
-        expect(await response.json()).toEqual({ status: 'unavailable' });
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({ status: 'signed_out' });
         expect(response.headers.getSetCookie()).toEqual([]);
       });
     } finally {

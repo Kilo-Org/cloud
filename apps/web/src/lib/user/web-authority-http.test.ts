@@ -23,6 +23,7 @@ import {
   enqueueSsoAuthority,
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { blockUser } from './block';
 import { linkAuthProviderToUser, unlinkAuthProviderFromUser } from './index';
@@ -258,7 +259,7 @@ proof('Web primary to local UTS receiver', () => {
     const user = await setupUser();
     const old = await snapshot(user.id);
     const updated = `${randomUUID()}@gmail.com`;
-    await db.transaction(async tx => {
+    await withWebAuthorityWriter(async tx => {
       await tx
         .update(kilocode_users)
         .set({ google_user_email: updated })
@@ -462,7 +463,7 @@ proof('Web primary to local UTS receiver', () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({ status: 200 });
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(tx, user.id, {
         kind: 'membership',
         body: { actor, app_organization_id: randomUUID(), role: 'member' },
@@ -487,7 +488,7 @@ proof('Web primary to local UTS receiver', () => {
   it('does not mistake a pre-import membership fence for membership synchronization', async () => {
     process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
-    await db.transaction(tx =>
+    await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
         user.id,
@@ -517,7 +518,7 @@ proof('Web primary to local UTS receiver', () => {
     fixtureIds.push(user.id, organization.id);
     const old = await snapshot(user.id);
     const updateSso = (sso_domain: string | null) =>
-      db.transaction(async tx => {
+      withWebAuthorityWriter(async tx => {
         await tx
           .update(organizations)
           .set({ sso_domain })
@@ -566,7 +567,7 @@ proof('Web primary to local UTS receiver', () => {
       fixtureIds.push(user.id, owner.id, other.id);
       const old = await snapshot(user.id);
       const setPolicy = (id: string, sso_domain: string | null) =>
-        db.transaction(async tx => {
+        withWebAuthorityWriter(async tx => {
           await tx.update(organizations).set({ sso_domain }).where(eq(organizations.id, id));
           await enqueueSsoAuthority(tx, id, { actor, domain: sso_domain, released: false });
         });
@@ -583,7 +584,7 @@ proof('Web primary to local UTS receiver', () => {
       const drain = () => drainWebAuthority({ send, lookupSso });
       await setPolicy(owner.id, domain);
       // The other org owns B in UTS even though WorkOS now reports B verified for the first org.
-      await db.transaction(tx =>
+      await withWebAuthorityWriter(tx =>
         enqueueSsoAuthority(tx, other.id, { actor, domain: conflict, released: false })
       );
       await expect(drain()).resolves.toMatchObject({ done: 2 });

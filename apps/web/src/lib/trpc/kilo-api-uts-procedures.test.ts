@@ -1,4 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
+import { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
   KILO_API_UTS_MIXED_SCOPES,
   KILO_API_UTS_SCOPES,
@@ -7,8 +8,15 @@ import { rootRouter } from '@/routers/root-router';
 import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
 import {
   KILO_API_UTS_PROCEDURE_SCOPES,
+  hostedRepositoryUtsPolicy,
   kiloApiUtsProcedurePolicy,
+  utsSignedOrganizationId,
 } from './kilo-api-uts-procedures';
+import jwt from 'jsonwebtoken';
+
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-bearer-family', () => ({
+  kiloApiBearerFamily: () => 'uts',
+}));
 
 const calls = (type: 'query' | 'mutation', ...paths: string[]) => ({
   type,
@@ -28,6 +36,43 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test('a batch of the two global model reads takes the MCP read scope with a session', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'models.preferred', 'models.providerNames'))
+    ).toEqual({ scope: KILO_API_MCP_READ_SCOPE, requiresSession: true });
+  });
+
+  test.each([
+    ['beside an unlisted read', calls('query', 'models.preferred', 'models.list')],
+    ['beside a first-party read', calls('query', 'models.providerNames', 'user.getMe')],
+  ])('a global model read %s needs more than one scope', (_label, info) => {
+    expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
+
+  test('a mutation request never takes the MCP read scope', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', 'models.preferred'))).toBeUndefined();
+  });
+
+  test('delivery retirement needs a live delivery grant but cannot read notification settings', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'user.lookupDeliveryRegistrations'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.deliveryManage,
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'user.unregisterActivityToken', 'user.unregisterPushToken')
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.deliveryManage,
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'user.getNotificationPreferences'))
+    ).toBeUndefined();
+  });
+
   test.each([
     ['two first-party scopes', calls('query', 'user.getMe', 'organizations.list')],
     [
@@ -42,16 +87,185 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test.each([
     ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
     ['models.list, which reads the caller country', calls('query', 'models.list')],
-    ['the global model reads', calls('query', 'models.preferred', 'models.providerNames')],
     ['no procedure', calls('query')],
     ['no request info', undefined],
   ])('%s keep the legacy bearer only', (_label, info) => {
     expect(kiloApiUtsProcedurePolicy(info)).toBeUndefined();
   });
 
+  test('a delegated MCP read token on an unlisted request is verified, then refused', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.list'), 'kilo-api:mcp.read')).toEqual({
+      scope: KILO_API_MCP_READ_SCOPE,
+      requiresSession: true,
+      refuseVerified: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'models.list'), KILO_API_UTS_SCOPES.profileRead)
+    ).toBeUndefined();
+  });
+
   test('a path that only resembles an approved one is unlisted', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'toString'))).toBeUndefined();
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe.extra'))).toBeUndefined();
+  });
+
+  test.each([
+    'activeSessions.list',
+    'activeSessions.listInstances',
+    'cliSessionsV2.list',
+    'cliSessionsV2.search',
+    'cliSessionsV2.get',
+    'cliSessionsV2.getWithRuntimeState',
+    'cliSessionsV2.getSessionMessages',
+    'cliSessionsV2.getSessionMessagesPage',
+    'cloudAgentNext.getSession',
+    'organizations.cloudAgentNext.getSession',
+    'cloudAgentNext.listGitHubRepositories',
+    'organizations.cloudAgentNext.listGitHubRepositories',
+  ])('%s takes the Cloud Agent read scope', path => {
+    expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
+  });
+
+  test.each([
+    'activeSessions.createWebTicket',
+    'cloudAgentNext.prepareSession',
+    'cloudAgentNext.initiateFromPreparedSession',
+    'cloudAgentNext.sendMessage',
+    'cloudAgentNext.answerQuestion',
+    'cloudAgentNext.answerPermission',
+    'cloudAgentNext.interruptSession',
+    'cloudAgentNext.rejectQuestion',
+    'organizations.cloudAgentNext.prepareSession',
+    'organizations.cloudAgentNext.initiateFromPreparedSession',
+    'organizations.cloudAgentNext.sendMessage',
+    'organizations.cloudAgentNext.answerQuestion',
+    'organizations.cloudAgentNext.answerPermission',
+    'organizations.cloudAgentNext.interruptSession',
+    'organizations.cloudAgentNext.rejectQuestion',
+  ])('%s takes the Cloud Agent write scope', path => {
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', path))).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+    });
+  });
+
+  test.each(['cloudAgentNext', 'organizations.cloudAgentNext'])(
+    '%s does not admit UTS for procedures without a matching receiver',
+    prefix => {
+      // The personal hydrator is admitted under its own scope (mobile); its organization route is not.
+      expect(
+        kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
+      ).toEqual({
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+        allowedClients: ['kilo-mobile'],
+      });
+      if (prefix === 'organizations.cloudAgentNext') {
+        expect(
+          kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getSessionMessagesPage`))
+        ).toBeUndefined();
+      }
+      expect(
+        kiloApiUtsProcedurePolicy(calls('query', `${prefix}.getWorktreeChanges`))
+      ).toBeUndefined();
+      expect(
+        kiloApiUtsProcedurePolicy(calls('mutation', `${prefix}.refreshWorktreeChanges`))
+      ).toBeUndefined();
+    }
+  );
+
+  test('two Cloud Agent reads share the read scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'activeSessions.list', 'cloudAgentNext.getSession'))
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
+  });
+
+  test('a Cloud Agent read with a Cloud Agent write is mixed', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'cloudAgentNext.getSession', 'cloudAgentNext.sendMessage')
+      )
+    ).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
+
+  test('another Cloud Agent procedure keeps the legacy bearer only', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('mutation', 'cloudAgentNext.deleteWorkspaceArtifact'))
+    ).toBeUndefined();
+  });
+
+  test('a signed organization selects only a target-bound Cloud Agent procedure', () => {
+    const organizationId = crypto.randomUUID();
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSession'),
+        null,
+        organizationId
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+      organizationId,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'organizations.list'), null, organizationId)
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.organizationsRead });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'organizations.cloudAgentNext.sendMessage'),
+        null,
+        organizationId
+      )
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId });
+  });
+
+  test('a personal procedure keeps no organization, so the gate refuses a signed one', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'cloudAgentNext.getSession'),
+        null,
+        crypto.randomUUID()
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSession', 'cloudAgentNext.getSession'),
+        null,
+        crypto.randomUUID()
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
+  });
+
+  test('a personal token selects no organization for an organization procedure', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'organizations.cloudAgentNext.getSession'))
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+    });
+  });
+});
+
+describe('utsSignedOrganizationId', () => {
+  const secret = 'test-only-non-secret';
+
+  test('reads the canonical signed organization from a UTS bearer only', async () => {
+    const organizationId = crypto.randomUUID();
+    const signed = jwt.sign({ org: organizationId.toUpperCase() }, secret);
+    expect(await utsSignedOrganizationId(`Bearer ${signed}`)).toBe(organizationId);
+    expect(await utsSignedOrganizationId(`Bearer ${jwt.sign({}, secret)}`)).toBeUndefined();
+    expect(await utsSignedOrganizationId('Bearer not-a-jwt')).toBeUndefined();
+    expect(await utsSignedOrganizationId(null)).toBeUndefined();
   });
 
   test.each([
@@ -86,14 +300,97 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 });
 
+describe('managed personal Agent history over UTS', () => {
+  const personalHistoryReads = [
+    'activeSessions.list',
+    'activeSessions.listInstances',
+    'cliSessionsV2.list',
+    'cliSessionsV2.search',
+    'cliSessionsV2.get',
+    'cliSessionsV2.getWithRuntimeState',
+    'cliSessionsV2.getSessionMessagesPage',
+    'cloudAgentNext.getSession',
+  ] as const;
+  const hydrateRead = 'cloudAgentNext.getSessionMessagesPage';
+
+  test('every personal history read takes the Cloud Agent read scope', () => {
+    for (const path of personalHistoryReads) {
+      expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        allowedClients: ['kilo-extension', 'kilo-mobile'],
+      });
+    }
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[hydrateRead]).toBe(
+      'kilo-api:cloud-agent.session-history.hydrate'
+    );
+    expect(kiloApiUtsProcedurePolicy(calls('query', hydrateRead))).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile'],
+    });
+    // The passive read scope never admits the effectful hydrator.
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[hydrateRead]).not.toBe(
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+    );
+  });
+
+  test('the organization transcript read stays unlisted', () => {
+    expect(
+      KILO_API_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']
+    ).toBeUndefined();
+  });
+});
+
+describe('hosted CLI GitHub inventory authorization', () => {
+  test.each([
+    'cloudAgentNext.listGitHubRepositories',
+    'organizations.cloudAgentNext.listGitHubRepositories',
+  ])('opts in only a single GET of %s', path => {
+    const url = new URL(`https://fixture.test/api/trpc/${path}?input=%7B%7D`);
+    const info = { ...calls('query', path), url };
+    expect(hostedRepositoryUtsPolicy('GET', info)).toEqual({
+      scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      requiresSession: true,
+      allowedClients: ['kilo-cli'],
+    });
+    expect(hostedRepositoryUtsPolicy('POST', info)).toBeUndefined();
+    expect(
+      hostedRepositoryUtsPolicy('GET', { ...info, calls: [...info.calls, { path }] })
+    ).toBeUndefined();
+    url.searchParams.set('batch', '1');
+    expect(hostedRepositoryUtsPolicy('GET', info)).toBeUndefined();
+    expect(
+      hostedRepositoryUtsPolicy('GET', {
+        ...calls('query', 'cloudAgentNext.listGitLabRepositories'),
+        url,
+      })
+    ).toBeUndefined();
+  });
+});
+
 describe('policy table against the router', () => {
   const leaves = new Map(collectCatalogLeaves(rootRouter).map(leaf => [leaf.path, leaf]));
-
-  test.each(Object.keys(KILO_API_UTS_PROCEDURE_SCOPES))('first-party %s exists', path => {
+  test.each(Object.keys(KILO_API_UTS_PROCEDURE_SCOPES))('%s exists', path => {
     expect(leaves.has(path)).toBe(true);
   });
 
-  test('no listed procedure takes the delegated MCP scope', () => {
-    expect(Object.values(KILO_API_UTS_PROCEDURE_SCOPES)).not.toContain('kilo-api:mcp.read');
+  test.each(Object.entries(KILO_API_UTS_PROCEDURE_SCOPES))(
+    '%s maps to a scope its real method shape allows',
+    (path, scope) => {
+      const expected =
+        scope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+          ? 'query'
+          : scope === KILO_API_UTS_SCOPES.cloudAgentSessionsWrite
+            ? 'mutation'
+            : undefined;
+      if (expected !== undefined) expect(leaves.get(path)?.type).toBe(expected);
+    }
+  );
+
+  test('only the two global model queries take the delegated MCP read scope', () => {
+    const paths = Object.entries(KILO_API_UTS_PROCEDURE_SCOPES)
+      .filter(([, scope]) => scope === KILO_API_MCP_READ_SCOPE)
+      .map(([path]) => path);
+    expect(paths).toEqual(['models.preferred', 'models.providerNames']);
+    for (const path of paths) expect(leaves.get(path)?.type).toBe('query');
   });
 });

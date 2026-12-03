@@ -1875,12 +1875,13 @@ it('never trusts a stop marker carried by an admitted upstream reply', async () 
 
 it.each([
   ['infra_unavailable', 503],
+  ['server_misconfigured', 500],
   ['model_permanently_failed', 402],
-] as const)('carries the agreed %s stop without inventing usage', async (reason, status) => {
+] as const)('delivers the %s stop even after an earlier billed turn', async (reason, status) => {
   const fetch = vi
-    .fn()
-    // This attempt billed: the CLI emitted a step_finish with a real cost before the Worker
-    // refused the next call, so the result's cost must stay truthful for the caller.
+    .fn<(url: string | URL, init?: RequestInit) => Promise<Response>>()
+    // The CLI billed an admitted call before the Worker refused its next call.
+    // Both deliveries must preserve the usage and stop together.
     .mockResolvedValueOnce(
       new Response('data: {"type":"response.completed"}\n\n', {
         status: 200,
@@ -1896,20 +1897,33 @@ it.each([
           'x-kilo-benchmark-stop': reason,
         },
       })
-    );
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
   vi.stubGlobal('fetch', fetch);
   await loadServer();
-  const running = request('/run', { ...runBody, inferenceProxy: caseInferenceProxy });
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: caseInferenceProxy,
+    resultCallback,
+  });
   await flushServer();
 
   await proxyRequest('POST', '/api/gateway/v1/responses', '{}');
+  const billedTurn = '{"type":"step_finish","part":{"cost":0.03}}';
+  mocks.children[0].stdout.emit('data', Buffer.from(`${billedTurn}\n`));
   expect(await proxyRequest('POST', '/api/gateway/v1/responses', '{}')).toMatchObject({ status });
   mocks.children[0].emit('close', 0);
 
   const result = await running.done;
-  expect(result.body).toMatchObject({ stop: { reason, status } });
-  // The stop is metadata, not a cost rewrite: the CLI's own usage fields are untouched.
-  expect(result.body).not.toHaveProperty('cancelled');
+  expect(result.body).toMatchObject({ stop: { reason, status }, stdoutLines: [billedTurn] });
+  const [callbackUrl, callbackInit] = fetch.mock.calls[2] ?? [];
+  expect(callbackUrl).toBe(resultCallback.url);
+  const callbackBody = callbackInit?.body;
+  if (typeof callbackBody !== 'string') throw new Error('Missing callback body');
+  expect(JSON.parse(callbackBody)).toEqual({
+    execution: resultCallback.execution,
+    outcome: { kind: 'completed', response: result.body },
+  });
 });
 
 it.each([

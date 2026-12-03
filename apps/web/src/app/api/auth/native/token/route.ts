@@ -1,3 +1,4 @@
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
@@ -351,6 +352,12 @@ async function runNativeTokenExchange(
   telemetry: NativeTokenTelemetry,
   attempt: AuthAuditAttempt
 ): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) {
+    telemetry.requestRejected('legacy_credential_issuance_retired');
+    return refusal;
+  }
+
   // A body that did not parse is a transport error; a body that parsed but did
   // not match the schema is a request error. They stay separate so neither is
   // reported as an admission stage.

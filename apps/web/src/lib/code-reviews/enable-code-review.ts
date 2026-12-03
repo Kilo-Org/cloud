@@ -5,6 +5,7 @@ import {
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import { createDefaultCodeReviewConfig } from './core/default-config';
+import type { ReviewWorkGrantConsent } from './work-grant-consent';
 
 /**
  * Enables or disables Code Reviewer for one owner and platform.
@@ -22,11 +23,18 @@ export async function setCodeReviewEnabled(params: {
   platform: string;
   isEnabled: boolean;
   createdBy: string;
+  workGrantConsent?: ReviewWorkGrantConsent;
 }): Promise<{ changed: boolean }> {
   const existingConfig = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
 
   if (existingConfig) {
-    await setAgentEnabledForOwner(params.owner, 'code_review', params.platform, params.isEnabled);
+    await setAgentEnabledForOwner(
+      params.owner,
+      'code_review',
+      params.platform,
+      params.isEnabled,
+      params.workGrantConsent
+    );
     return { changed: existingConfig.is_enabled !== params.isEnabled };
   }
 
@@ -38,6 +46,7 @@ export async function setCodeReviewEnabled(params: {
     platform: params.platform,
     createdBy: params.createdBy,
     config: createDefaultCodeReviewConfig(),
+    workGrantConsent: params.workGrantConsent,
   });
   return { changed: true };
 }

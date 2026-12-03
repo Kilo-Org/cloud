@@ -4,6 +4,31 @@ import { buildNativeEgressAllowlist, matchesActiveEgressPolicy } from './egress-
 const env = { WORKER_URL: 'https://agent.example.com' };
 
 describe('buildNativeEgressAllowlist', () => {
+  it('includes validated provider routing targets through the canonical builder', () => {
+    const host = 'customer-artifacts.s3.us-east-1.amazonaws.com';
+    const allowlist = Object.freeze([host, 'packages.example.com']);
+    const policy = buildNativeEgressAllowlist({
+      allowlist,
+      env,
+      providerRoutingTargets: [`https://${host}`],
+    });
+    expect(policy.filter(value => value === host)).toEqual([host]);
+    expect(policy).toContain('packages.example.com');
+    expect(policy).toEqual([...policy].sort());
+    expect(allowlist).toEqual([host, 'packages.example.com']);
+  });
+  it.each(['http://bucket.example.com', 'https://127.0.0.1', 'https://bucket.example.com:8443'])(
+    'rejects an invalid provider routing destination: %s',
+    target => {
+      expect(() =>
+        buildNativeEgressAllowlist({
+          allowlist: [],
+          env,
+          providerRoutingTargets: [target],
+        })
+      ).toThrow('Sandbox configuration is invalid or unsupported');
+    }
+  );
   it('keeps loopback Worker upstreams behind the public runtime facade', () => {
     const policy = buildNativeEgressAllowlist({
       allowlist: [],
@@ -58,20 +83,27 @@ describe('buildNativeEgressAllowlist', () => {
       expect(policy).not.toContain(host);
   });
 
-  it('allows the configured MCP and R2 hosts only for MCP-enabled workspaces', () => {
+  it('allows the MCP and R2 hosts only for MCP-enabled workspaces', () => {
     const config = {
       allowlist: [],
-      env: {
-        ...env,
-        CLOUD_AGENT_MCP_URL_OVERRIDE: 'https://mcp.example.com/mcp',
-        R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
-      },
+      env: { ...env, R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com' },
     };
     expect(buildNativeEgressAllowlist({ ...config, cloudAgentMcp: true })).toEqual(
-      expect.arrayContaining(['mcp.example.com', 'account.r2.cloudflarestorage.com'])
+      expect.arrayContaining(['mcp.kiloapps.io', 'account.r2.cloudflarestorage.com'])
+    );
+    expect(buildNativeEgressAllowlist(config)).not.toContain('mcp.kiloapps.io');
+    expect(buildNativeEgressAllowlist(config)).not.toContain('account.r2.cloudflarestorage.com');
+  });
+
+  it('rejects an MCP-enabled workspace when the MCP URL override is not one the sandbox accepts', () => {
+    const config = {
+      allowlist: [],
+      env: { ...env, CLOUD_AGENT_MCP_URL_OVERRIDE: 'https://mcp.example.com/mcp' },
+    };
+    expect(() => buildNativeEgressAllowlist({ ...config, cloudAgentMcp: true })).toThrow(
+      'Sandbox configuration is invalid or unsupported'
     );
     expect(buildNativeEgressAllowlist(config)).not.toContain('mcp.example.com');
-    expect(buildNativeEgressAllowlist(config)).not.toContain('account.r2.cloudflarestorage.com');
   });
 
   it('supports the full public list plus mandatory domains', () => {
@@ -164,7 +196,7 @@ describe('active deployed egress pins', () => {
     ).toBe(false);
   });
   it('accepts an MCP-enabled old baseline only with delegation on', () => {
-    const mcpEnv = { ...env, CLOUD_AGENT_MCP_URL_OVERRIDE: 'https://mcp.example.com/mcp' };
+    const mcpEnv = { ...env, R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com' };
     const mcpSelected = {
       egressAllowlist: buildNativeEgressAllowlist({
         allowlist: request.egressAllowlist,
@@ -175,7 +207,11 @@ describe('active deployed egress pins', () => {
     };
     const mcpStored = {
       ...stored,
-      egressAllowlist: [...stored.egressAllowlist, 'mcp.example.com'].sort(),
+      egressAllowlist: [
+        ...stored.egressAllowlist,
+        'account.r2.cloudflarestorage.com',
+        'mcp.kiloapps.io',
+      ].sort(),
     };
     const input = { stored: mcpStored, selected: mcpSelected, request, env: mcpEnv };
     expect(matchesActiveEgressPolicy({ ...input, cloudAgentMcp: true })).toBe(true);

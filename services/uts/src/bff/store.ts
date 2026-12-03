@@ -1,4 +1,8 @@
-import type { BrowserInheritedMembership, UtsEnvironment } from '@kilocode/uts-contracts';
+import type {
+  BrowserInheritedMembership,
+  UtsEnvironment,
+  UtsTicketPurpose,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { ORG_ROLES } from '../db/enums';
@@ -55,6 +59,19 @@ export type ReadResult =
   | { outcome: 'active'; session: WebSession }
   | { outcome: 'invalid_session' | 'assertion_replay' };
 
+/** A ticket minted from the live session, for the purpose and audience its scope fixes (C3). */
+export type IssueTicketInput = HandleInput & {
+  ticketHash: Uint8Array;
+  purpose: UtsTicketPurpose;
+  audience: string;
+  resource: string | null;
+  scope: string;
+  orgId: string | null;
+};
+export type IssueTicketResult =
+  | { outcome: 'issued'; expiresAt: Date }
+  | { outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' };
+
 /** `orgId`: the organization the token binds to, or null for none. */
 export type MintInput = HandleInput & {
   scope: string;
@@ -99,6 +116,7 @@ export type BridgeResult =
 export type WebSessionStore = {
   exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
   read(input: Omit<HandleInput, 'environment'>): Promise<ReadResult>;
+  issueTicket(input: IssueTicketInput): Promise<IssueTicketResult>;
   mint(input: MintInput): Promise<MintResult>;
   end(input: HandleInput): Promise<EndResult>;
   endAll(input: HandleInput): Promise<EndAllResult>;
@@ -167,6 +185,11 @@ const WebCodeRowSchema = z.discriminatedUnion('outcome', [
 const ReadRowSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('active'), ...SessionColumns }),
   failure(['invalid_session', 'assertion_replay']),
+]);
+
+const IssueTicketRowSchema = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('issued'), ticket_expires_at: z.date() }),
+  failure(['invalid_session', 'org_denied', 'assertion_replay']),
 ]);
 
 const MintRowSchema = z.discriminatedUnion('outcome', [
@@ -292,6 +315,25 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
       );
       return row.outcome === 'active'
         ? { outcome: 'active', session: sessionOf(row) }
+        : { outcome: row.outcome };
+    },
+
+    async issueTicket(input) {
+      const row = await one(
+        'SELECT * FROM uts.issue_web_session_ticket($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+        [
+          ...handleValues(input),
+          input.ticketHash,
+          input.purpose,
+          input.audience,
+          input.resource,
+          input.scope,
+          input.orgId,
+        ],
+        IssueTicketRowSchema
+      );
+      return row.outcome === 'issued'
+        ? { outcome: 'issued', expiresAt: row.ticket_expires_at }
         : { outcome: row.outcome };
     },
 

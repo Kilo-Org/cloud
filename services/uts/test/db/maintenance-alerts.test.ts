@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { rowMaintenance, runMaintenance } from '../../src/audit/maintenance';
-import { type IdentityStore, withIdentityStore } from '../../src/db/client';
+import { IdentityStore, withIdentityStore } from '../../src/db/client';
 import { TestDatabase, auditEvent } from './harness';
 
 /**
@@ -159,5 +159,38 @@ describe('cron maintenance alerts', () => {
       withStore(store => rowMaintenance(store, 'oauth_rows', 1))
     );
     expect(caughtUp).toEqual([]);
+  });
+
+  it('calls bot runtime lease cleanup only while bot runtime delegations are on', async () => {
+    const statements = async (run: (store: IdentityStore) => Promise<void>) => {
+      const texts: string[] = [];
+      const rows = IdentityStore.prototype.rows;
+      vi.spyOn(IdentityStore.prototype, 'rows').mockImplementation(function (
+        this: IdentityStore,
+        statement,
+        row
+      ) {
+        texts.push(statement.text);
+        return rows.call(this, statement, row);
+      });
+      const lines = await logLines(() => withStore(run));
+      expect(lines.filter(line => line.event === 'uts.maintenance.failed')).toEqual([]);
+      return texts;
+    };
+    const botCleanup = (texts: string[]) =>
+      texts.filter(text => text.includes('uts.maintain_bot_runtime_delegations()'));
+
+    for (const run of [
+      (store: IdentityStore) => runMaintenance(store),
+      (store: IdentityStore) => runMaintenance(store, { botRuntimeDelegations: false }),
+    ]) {
+      const texts = await statements(run);
+      expect(botCleanup(texts)).toEqual([]);
+      expect(texts.some(text => text.includes('uts.maintain_oauth_rows()'))).toBe(true);
+    }
+
+    const on = await statements(store => runMaintenance(store, { botRuntimeDelegations: true }));
+    expect(botCleanup(on)).toHaveLength(1);
+    expect(on.some(text => text.includes('uts.maintain_oauth_rows()'))).toBe(true);
   });
 });

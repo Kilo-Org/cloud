@@ -5,6 +5,7 @@ const status = {
   status: 'signed_in',
   family: 'uts',
   expires: '2026-12-27T00:00:00.000Z',
+  isNewUser: false,
 } as const;
 const signedIn: BrowserSessionCheck = { kind: 'signed_in', signedIn: status };
 

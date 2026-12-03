@@ -13,7 +13,7 @@ import {
   withIsolationScope,
   withScope,
 } from '@sentry/nextjs';
-import { initTRPC } from '@trpc/server';
+import { initTRPC, TRPCError } from '@trpc/server';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
 import {
@@ -336,6 +336,20 @@ describe('initServerSentry through the real SDK pipeline', () => {
       stacktrace: { frames: expect.any(Array) },
       mechanism: { handled: false, type: 'auto.rpc.trpc.middleware' },
     });
+  });
+
+  test('sends no error event for a forbidden tRPC procedure', async () => {
+    const t = initTRPC.create();
+    const caller = t
+      .router({
+        lookup: t.procedure.use(trpcMiddleware({ attachRpcInput: false })).query(() => {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'Access denied' });
+        }),
+      })
+      .createCaller({});
+
+    await expect(caller.lookup()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await sentEvents()).toHaveLength(0);
   });
 
   test('removes bound values from formatted query errors in event text', async () => {

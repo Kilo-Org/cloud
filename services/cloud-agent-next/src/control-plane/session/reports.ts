@@ -98,14 +98,22 @@ export function projectSettledMessageFailure(
 ): SettledMessageFailure | undefined {
   if (message.state !== 'failed' && message.state !== 'cancelled') return undefined;
   const classification = classifySettledMessageFailure(message, facts);
+  const projected = projectSafeFailure({
+    failureStage: classification.stage,
+    failureCode: classification.code,
+    failureSubtype: facts.workspaceSubtype,
+    assistantFailureReason: facts.assistantReason,
+    providerOwnership: facts.providerOwnership,
+  });
   return {
-    ...projectSafeFailure({
-      failureStage: classification.stage,
-      failureCode: classification.code,
-      failureSubtype: facts.workspaceSubtype,
-      assistantFailureReason: facts.assistantReason,
-      providerOwnership: facts.providerOwnership,
-    }),
+    ...projected,
+    // Callback targets and public polling are not version-locked with this
+    // Worker. The projected message keeps the specific cause, but the public
+    // subtype stays the legacy value an older reader already accepts, so a
+    // strict pre-upgrade reader still reads the whole failure record.
+    ...(projected?.subtype === 'commit_read_timeout'
+      ? { subtype: 'workspace_setup_unknown' as const }
+      : {}),
     stage: classification.stage,
     code: classification.code,
   };

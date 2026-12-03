@@ -41,6 +41,20 @@ vi.mock('cloudflare:workers', () => {
   return { DurableObject: WorkerBase, WorkerEntrypoint: WorkerBase };
 });
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
+const relayFence = vi.hoisted(() => ({
+  send: vi.fn(
+    async (
+      _db: unknown,
+      _owner: string,
+      _ids: readonly string[],
+      send: (retired: ReadonlySet<string>) => void
+    ) => send(new Set())
+  ),
+}));
+vi.mock('../services/session-creation-fence', () => ({
+  readCommittedSessionRetirement: async () => false,
+  sendWithSessionRetirementFence: relayFence.send,
+}));
 vi.mock('../../../notifications/src/lib/expo-push', async importOriginal => ({
   ...(await importOriginal<typeof ExpoPushModule>()),
   sendPushNotifications: vi.fn(),
@@ -164,6 +178,7 @@ function createMockCtx() {
     },
     build() {
       return {
+        id: { name: 'usr_legacy' },
         getWebSockets(tag?: string): MockWS[] {
           if (!tag) return [...sockets];
           return sockets.filter(ws => ws._tags.includes(tag));
@@ -527,6 +542,64 @@ describe('UTS CLI relay authorization', () => {
       authorized.resolve({ ok: true });
       clock.mockRestore();
       verify.mockRestore();
+    }
+  });
+
+  it('drops a fenced relay frame whose sending grant expired before the fence released', async () => {
+    vi.stubGlobal('scheduler', { wait: async () => undefined });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    vi.mocked(getWorkerDb).mockReturnValue(drizzle(async () => ({ rows: [] })) as never);
+    const { doInstance, mockCtx } = setup({
+      ...databaseEnv(),
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'granted-cli',
+      kiloUserId: 'usr_1',
+      sessions: [],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(now / 1000),
+        expiresAt: now + 60_000,
+        personal: false,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const viewer = addWebSocket(mockCtx, 'viewer', ['alpha']);
+    const event = (id: string) =>
+      JSON.stringify({ type: 'event', sessionId: 'alpha', event: 'message.updated', data: { id } });
+    try {
+      await doInstance.webSocketMessage(cli as never, event('live'));
+      expect(allSent(viewer).filter(message => message.type === 'event')).toEqual([
+        expect.objectContaining({ sessionId: 'alpha', data: { id: 'live' } }),
+      ]);
+
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      relayFence.send.mockImplementationOnce(async (_db, _owner, _ids, send) => {
+        entered.resolve();
+        await release.promise;
+        send(new Set());
+      });
+      const held = doInstance.webSocketMessage(cli as never, event('held'));
+      await entered.promise;
+      clock.mockReturnValue(now + 60_000);
+      release.resolve();
+      await held;
+      expect(allSent(viewer).filter(message => message.type === 'event')).toEqual([
+        expect.objectContaining({ sessionId: 'alpha', data: { id: 'live' } }),
+      ]);
+      expect(cli.close).toHaveBeenCalledWith(4001, 'renew relay token');
+    } finally {
+      clock.mockRestore();
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.mocked(getWorkerDb).mockReset();
     }
   });
 });
@@ -931,6 +1004,70 @@ describe('UserConnectionDO', () => {
       expect(revoked.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
       expect(revoked.send).not.toHaveBeenCalled();
       expect(legacy.send).toHaveBeenCalled();
+    });
+
+    it('serves a UTS-scoped subscription socket frames but never commands, and ends it with its grant', async () => {
+      const fixture = await createUtsFixture();
+      const { doInstance, mockCtx } = setup({
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        WORKER_ENV: 'development',
+        UTS_FEED: fixture.feed,
+      });
+      const now = Math.floor(Date.now() / 1000);
+      const subscription = (
+        connectionId: string,
+        sid: string,
+        expiresAt: number,
+        checkBy?: number
+      ) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          replaced: 'subscription',
+          grant: { sub: 'usr_1', sid, issuedAt: now - 10, expiresAt },
+          ...(checkBy === undefined ? {} : { grantCheckBy: checkBy }),
+        });
+      const live = subscription('live', crypto.randomUUID(), now + 60, Date.now() + 30_000);
+      const expired = subscription('expired', crypto.randomUUID(), now - 1, Date.now() + 30_000);
+      const revoked = subscription('revoked', FIXTURE_REVOKED_SESSION, now + 60);
+      for (const ws of [live, expired, revoked]) mockCtx.addSocket(ws);
+      await doInstance.alarm();
+      expect(expired.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(revoked.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(live.close).not.toHaveBeenCalled();
+
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      expect(live.send).toHaveBeenCalled();
+      cli.send.mockClear();
+      await sendSubscribe(doInstance, live, 's1');
+      expect(allSent(cli)).toContainEqual(
+        expect.objectContaining({ type: 'subscribe', sessionId: 's1' })
+      );
+      live.send.mockClear();
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({ type: 'event', sessionId: 's1', event: 'message.updated', data: {} })
+      );
+      await flushAsync();
+      expect(JSON.stringify(allSent(live))).toContain('message.updated');
+
+      live.send.mockClear();
+      cli.send.mockClear();
+      await sendCommand(doInstance, live, {
+        id: 'cmd-1',
+        command: 'send_message',
+        sessionId: 's1',
+      });
+      expect(parseSent(live)).toMatchObject({
+        type: 'response',
+        id: 'cmd-1',
+        error: { code: 'COMMAND_NOT_ALLOWED' },
+      });
+      expect(cli.send).not.toHaveBeenCalled();
+      for (const ws of [expired, revoked]) expect(ws.send).not.toHaveBeenCalled();
     });
 
     describe('scoped viewer boundary', () => {
@@ -3923,6 +4060,32 @@ describe('UserConnectionDO', () => {
       }
     });
 
+    it('allows subscription frames but rejects commands from a subscription-only socket', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      const web = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'read-only',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        replaced: 'subscription',
+      });
+      mockCtx.addSocket(web);
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      cli.send.mockClear();
+      await sendSubscribe(doInstance, web, 's1');
+      expect(parseSent(cli)).toMatchObject({ type: 'subscribe', sessionId: 's1' });
+      cli.send.mockClear();
+      web.send.mockClear();
+      await sendCommand(doInstance, web, { id: 'cmd-1', command: 'send_message', sessionId: 's1' });
+      expect(parseSent(web)).toMatchObject({
+        type: 'response',
+        id: 'cmd-1',
+        error: { code: 'COMMAND_NOT_ALLOWED' },
+      });
+      expect(cli.send).not.toHaveBeenCalled();
+    });
+
     it('rejects a non-allowlisted command with structured COMMAND_NOT_ALLOWED', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');
@@ -5241,7 +5404,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(subWeb.send).toHaveBeenCalledTimes(1);
       expect(parseSent(subWeb)).toEqual({
@@ -5272,7 +5435,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(parentWeb.send).toHaveBeenCalledTimes(1);
       expect(childWeb.send).toHaveBeenCalledTimes(1);
@@ -5304,7 +5467,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
     });
@@ -5325,7 +5488,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-child-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
       expect(parseSent(webWs)).toEqual({
@@ -5353,7 +5516,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-child-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).not.toHaveBeenCalled();
     });
@@ -5373,7 +5536,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
       expect(parseSent(webWs)).toEqual({
@@ -5399,7 +5562,7 @@ describe('UserConnectionDO', () => {
         event: 'session.status',
         data: {},
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       const sent = parseSent(webWs);
       expect(sent).not.toHaveProperty('parentSessionId');
@@ -5469,7 +5632,7 @@ describe('UserConnectionDO', () => {
         event: 'test',
         data: {},
       });
-      void doInstance.webSocketMessage(cliWs as never, triggerMsg);
+      await doInstance.webSocketMessage(cliWs as never, triggerMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
       expect(parseSent(webWs)).toMatchObject({

@@ -1,4 +1,5 @@
 import 'server-only';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -16,7 +17,7 @@ import {
   UTS_SUBJECT_OPERATIONS,
   type SubjectOperation,
 } from '@kilocode/uts-contracts';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { z } from 'zod';
 
@@ -78,17 +79,83 @@ export function webAuthorityEnabled(): boolean {
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
  * the hold reservation.
  *
- * A writer takes the lock shared and keeps it to commit; renewal takes it
- * exclusive, so no writer can insert work between the emptiness read and the
- * heartbeat acceptance. A renewal that already returned false cannot undo a
- * later accepted one — it never publishes.
+ * A writer keeps the shared lock until commit once the fence is open. A renewal
+ * holds it exclusively until the durable window commits, before calling UTS.
+ * The locks order writer commits against the renewal's settled-state read.
  */
 const senderFenceKey = 'web-uts-authority-sender';
 
-export async function acquireWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {
+const fencedWriters = new WeakSet<DrizzleTransaction>();
+
+async function writerFenceWaitMs(tx: DrizzleTransaction): Promise<number> {
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
   );
+  const { rows } = await tx.execute<{ wait_ms: number }>(sql`
+    SELECT ceil(greatest(0, extract(epoch FROM max(held_until) - clock_timestamp()) * 1000))::int
+      AS wait_ms
+    FROM web_uts_authority.uts_web_authority_sender_fences
+  `);
+  return rows[0].wait_ms;
+}
+
+/**
+ * An active lease ends the transaction before waiting. Start the entire writer
+ * on a new transaction only once the shared fence opens, never replay its work.
+ */
+export async function withWebAuthorityWriter<T>(
+  work: (tx: DrizzleTransaction) => Promise<T>,
+  { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
+): Promise<T> {
+  if (!webAuthorityEnabled()) return database.transaction(work);
+  const deadline = signal ?? AbortSignal.timeout(30_000);
+  for (;;) {
+    deadline.throwIfAborted();
+    const attempt = await database.transaction(async tx => {
+      const waitMs = await writerFenceWaitMs(tx);
+      if (waitMs > 0) return { kind: 'wait' as const, waitMs };
+      deadline.throwIfAborted();
+      fencedWriters.add(tx);
+      return { kind: 'written' as const, value: await work(tx) };
+    });
+    if (attempt.kind === 'written') return attempt.value;
+    await sleep(attempt.waitMs, undefined, { signal: deadline });
+  }
+}
+
+export class UnfencedWebAuthorityWriterError extends Error {
+  constructor() {
+    super('Web authority writes require withWebAuthorityWriter');
+    this.name = 'UnfencedWebAuthorityWriterError';
+  }
+}
+
+function requireWebAuthorityWriter(tx: DrizzleTransaction): void {
+  if (!fencedWriters.has(tx)) throw new UnfencedWebAuthorityWriterError();
+}
+
+/** Records a renewal window in the transaction holding the exclusive sender lock. */
+export async function armWebAuthoritySenderFence(
+  tx: DrizzleTransaction,
+  renewalId: string,
+  untilMs: number
+): Promise<void> {
+  await tx.execute(sql`
+    WITH expired AS (
+      DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+      WHERE held_until <= clock_timestamp()
+    )
+    INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+    VALUES (${renewalId}::uuid, to_timestamp(${untilMs} / 1000.0))
+  `);
+}
+
+/** Removes a known-unused renewal window by ID. */
+export async function clearWebAuthoritySenderFence(renewalId: string): Promise<void> {
+  await db.execute(sql`
+    DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+    WHERE renewal_id = ${renewalId}::uuid
+  `);
 }
 
 export async function lockWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {
@@ -201,6 +268,7 @@ export async function enqueueOrganizationAuthority(
 
 export async function advanceUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
   if (!webAuthorityEnabled()) return;
+  requireWebAuthorityWriter(tx);
   const updated = await tx.execute(sql`
     INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
     SELECT 'user', u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
@@ -252,7 +320,7 @@ async function enqueue(
     stream === 'organization'
       ? input.map(event => ({ ...event, subject: event.subject.toLowerCase() }))
       : input;
-  if (webAuthorityEnabled()) await acquireWebAuthoritySenderFence(tx);
+  if (webAuthorityEnabled()) requireWebAuthorityWriter(tx);
   const rows = events.map(event => ({
     ...event,
     terminal:

@@ -35,9 +35,14 @@ export type WipeTransactionStorage = {
 
 export type TransactionalWipeInput = {
   storage: WipeTransactionStorage;
+  locatorKey: string;
   generationKey: string;
   generation: number;
-  retained: Readonly<Record<string, unknown>>;
+  locator: WipeLocator | null;
+  /** Keys written before the wipe and kept, e.g. a consumed bot launch marker. */
+  retained?: Readonly<Record<string, unknown>>;
+  retainKey?: (key: string) => boolean;
+  writeReceipt?: () => void;
   /** Deletes the application tables through Drizzle (synchronous `.run()`). */
   deleteApplicationTables: () => void;
 };
@@ -48,14 +53,23 @@ export type TransactionalWipeInput = {
  */
 export function runTransactionalWipe(input: TransactionalWipeInput): void {
   input.storage.transactionSync(() => {
-    for (const [key, value] of Object.entries(input.retained)) input.storage.kv.put(key, value);
+    if (input.locator !== null) input.storage.kv.put(input.locatorKey, input.locator);
+    for (const [key, value] of Object.entries(input.retained ?? {}))
+      input.storage.kv.put(key, value);
     input.deleteApplicationTables();
     const keys: string[] = [];
     for (const [key] of input.storage.kv.list()) keys.push(key);
     for (const key of keys) {
-      if (Object.hasOwn(input.retained, key) || key === input.generationKey) continue;
+      if (
+        (key === input.locatorKey && input.locator !== null) ||
+        key === input.generationKey ||
+        Object.hasOwn(input.retained ?? {}, key) ||
+        input.retainKey?.(key)
+      )
+        continue;
       input.storage.kv.delete(key);
     }
     input.storage.kv.put(input.generationKey, input.generation);
+    input.writeReceipt?.();
   });
 }

@@ -10,7 +10,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
 const lookup = { userId: 'user-1', organizationId: 'org-1', endpoint: 'test' };
 
 describe('usableCustomRouters', () => {
-  beforeEach(() => jest.mocked(listUsableCustomRouters).mockReset());
+  beforeEach(() => {
+    jest.mocked(listUsableCustomRouters).mockReset();
+  });
 
   test('answers no routers on lookup failure so catalog listing still serves', async () => {
     jest.mocked(listUsableCustomRouters).mockRejectedValue(new Error('lookup unavailable'));

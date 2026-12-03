@@ -11,8 +11,13 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import type { EnkryptDetectorId } from '@kilocode/db/schema-types';
+import type { EnkryptUsageWrite } from '@kilocode/usage-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { enkryptUsageRecordForNewOrganization } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
+import {
+  enkryptLedgerRows,
+  enkryptUsageRecordForNewOrganization,
+  organizationMicrodollarsUsed,
+} from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
 import {
   enkryptCreditsToMicrodollars,
   MICRODOLLARS_PER_ENKRYPT_CREDIT,
@@ -200,6 +205,112 @@ describe('recordEnkryptUsage', () => {
       microdollarsUsed: 5 * 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
       microdollarsBalance: 10_000_000 - 5 * 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
     });
+  });
+
+  it('resolves warm api kind, decision and guardrail lookups in one database statement', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const write: EnkryptUsageWrite = {
+      ...usageRecord,
+      guardrail: 'input',
+      id: randomUUID(),
+      occurredAt: new Date().toISOString(),
+    };
+    // The first write populates the three dictionaries, so the counted write is warm.
+    await recordEnkryptUsageLocally(write);
+
+    const transaction = db.transaction.bind(db);
+    const dictionaryReads: string[] = [];
+    const countingTransaction = jest.spyOn(db, 'transaction').mockImplementationOnce(callback =>
+      transaction(async tx => {
+        const session = (
+          tx as unknown as {
+            session: { prepareQuery: (query: { sql: string }) => unknown };
+          }
+        ).session;
+        const prepareQuery = session.prepareQuery.bind(session);
+        const countingPrepare = jest
+          .spyOn(session, 'prepareQuery')
+          .mockImplementation((query: { sql: string }, ...rest: unknown[]) => {
+            const statement = query.sql.replace(/\s+/g, ' ');
+            if (
+              statement.includes('from "api_kind"') ||
+              statement.includes('from "enkrypt_usage_decision"') ||
+              statement.includes('from "enkrypt_usage_guardrail"')
+            ) {
+              dictionaryReads.push(statement);
+            }
+            return (prepareQuery as (...args: unknown[]) => unknown)(query, ...rest);
+          });
+        try {
+          return await callback(tx);
+        } finally {
+          countingPrepare.mockRestore();
+        }
+      })
+    );
+
+    try {
+      await recordEnkryptUsageLocally({
+        ...write,
+        id: randomUUID(),
+        occurredAt: new Date().toISOString(),
+      });
+    } finally {
+      countingTransaction.mockRestore();
+    }
+
+    expect(dictionaryReads).toHaveLength(1);
+    expect(dictionaryReads[0]).toContain('"api_kind"');
+    expect(dictionaryReads[0]).toContain('"enkrypt_usage_decision"');
+    expect(dictionaryReads[0]).toContain('"enkrypt_usage_guardrail"');
+
+    // Both writes resolve the same dictionary ids.
+    const [apiKind] = await db
+      .select()
+      .from(api_kind)
+      .where(eq(api_kind.api_kind, usageRecord.apiKind));
+    const [decision] = await db
+      .select()
+      .from(enkrypt_usage_decision)
+      .where(eq(enkrypt_usage_decision.decision, usageRecord.decision));
+    const [guardrail] = await db
+      .select()
+      .from(enkrypt_usage_guardrail)
+      .where(eq(enkrypt_usage_guardrail.guardrail, 'input'));
+    const rows = await db
+      .select({
+        apiKindId: enkrypt_usage.api_kind_id,
+        decisionId: enkrypt_usage.decision_id,
+        guardrailId: enkrypt_usage.guardrail_id,
+      })
+      .from(enkrypt_usage)
+      .where(eq(enkrypt_usage.organization_id, usageRecord.organizationId));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.apiKindId).toBe(apiKind.api_kind_id);
+      expect(row.decisionId).toBe(decision.decision_id);
+      expect(row.guardrailId).toBe(guardrail.guardrail_id);
+    }
+  });
+
+  it('records one ledger row and one debit for a replayed write', async () => {
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const write: EnkryptUsageWrite = {
+      ...usageRecord,
+      guardrail: 'input',
+      id: randomUUID(),
+      occurredAt: new Date().toISOString(),
+    };
+
+    const first = await recordEnkryptUsageLocally(write);
+    const second = await recordEnkryptUsageLocally(write);
+
+    expect(first).toBe('recorded');
+    expect(second).toBe('duplicate');
+    expect(await enkryptLedgerRows(usageRecord.organizationId)).toHaveLength(1);
+    expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(
+      7 * MICRODOLLARS_PER_ENKRYPT_CREDIT
+    );
   });
 
   it('does not block another organization sharing lookups while a debit transaction is held open', async () => {

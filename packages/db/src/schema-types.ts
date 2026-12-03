@@ -955,6 +955,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.sso.admin_portal_link.generate',
   'organization.sso.sign_in_methods_policy.set',
   'internal_bot_user.create',
+  'internal_bot_user.ensure_ci_bot',
   'sales_demo.create',
   'sales_demo.reset',
   'oss_sponsorship.enroll',
@@ -2669,10 +2670,8 @@ export const RepositoryModelOverrideSchema = z.object({
 });
 export type RepositoryModelOverride = z.infer<typeof RepositoryModelOverrideSchema>;
 
-// A target branch name excluded from automatic reviews. Trimmed first, so a branch with
-// surrounding whitespace stores its exact provider name. Whitespace and Unicode `Cc` are then
-// rejected: a branch name never contains either, and storing one would never match the live
-// target. Case is preserved because matching is exact and case-sensitive.
+// A source branch name excluded from automatic reviews. Trim surrounding whitespace, then
+// reject remaining whitespace and Unicode control characters. Matching is exact and case-sensitive.
 export const ExcludedBaseBranchNameSchema = z
   .string()
   .trim()
@@ -2687,7 +2686,7 @@ export const MAX_EXCLUDED_BASE_BRANCHES = 100;
 export const MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY = 100;
 export const MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES = 1_000;
 
-// Per-repository target-branch exclusion. `repository_id` matches the platform repository ID by
+// Per-repository source-branch exclusion. `repository_id` matches the platform repository ID by
 // exact value and type, exactly like `RepositoryModelOverrideSchema.repository_id`; the display
 // name is carried for the settings UI and is never used for matching. Uniqueness is enforced at
 // the write boundary, not here, so an older stored row still parses.
@@ -2744,18 +2743,16 @@ export const CodeReviewAgentConfigSchema = z.object({
   manually_added_repositories: z.array(ManuallyAddedRepositorySchema).optional(),
   // Per-repository model overrides. Absent/empty = every repo uses the global model_slug.
   repository_model_overrides: z.array(RepositoryModelOverrideSchema).optional(),
-  // Target branches excluded from AUTOMATIC reviews. A PR/MR/pull request whose exact,
-  // case-sensitive target branch is listed here skips automatic admission; the check is
-  // additive, so either this global list or the matching repository entry skips it. Manual
-  // reviews and direct user retries are unaffected: they carry a person's explicit request.
-  // Absent/empty = every target branch is eligible. Covers every repository in the current
-  // account or organization on this platform.
+  // Owner-wide source-branch exclusions for automatic reviews on this platform. Despite the
+  // legacy key, only the exact, case-sensitive source branch name is compared. A match here or
+  // in the per-repository list skips automatic review. An absent or empty list adds no exclusions.
+  // Manual reviews and direct user retries are unaffected.
   excluded_base_branches: z
     .array(ExcludedBaseBranchNameSchema)
     .max(MAX_EXCLUDED_BASE_BRANCHES)
     .optional(),
-  // Per-repository target-branch exclusions; matched on the exact typed repository ID from the
-  // webhook, not on the display name. Additive with `excluded_base_branches`.
+  // Per-repository source-branch exclusions. Match the exact typed repository ID, not the display
+  // name. Additive with `excluded_base_branches`.
   repository_excluded_base_branches: z
     .array(RepositoryExcludedBaseBranchesSchema)
     .max(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES)
@@ -2948,6 +2945,7 @@ export type SecurityFindingAnalysis = {
   triageModel?: string;
   analysisModel?: string;
   triggeredByUserId?: string;
+  manualTriageCommandId?: string;
   resultReadAuth?: 'sts';
   correlationId?: string;
 };
@@ -3446,7 +3444,6 @@ export type CustomLlmXApiKeyCredentials = z.infer<typeof CustomLlmXApiKeyCredent
  */
 export const CustomLlmSecureProxyCredentialsSchema = z.object({
   type: z.literal('secure_proxy'),
-  proxy_secret: z.string().min(1),
   config: z.object({
     url: SecureProxyUpstreamUrlSchema,
     extra_headers: CustomLlmExtraHeadersSchema.optional(),
@@ -3959,6 +3956,9 @@ export const CustomLlmPublicSchema = z.object({
   inference_providers: z.array(CustomLlmInferenceProviderSlugSchema).min(1),
   /** Shown in model pickers instead of the private custom LLM disclaimer. */
   description: z.string().trim().min(1),
+  /** True refuses anonymous callers, which a free public custom LLM otherwise serves. It also
+   * keeps the model out of `kilo-auto/free`. A paid model already requires authentication. */
+  require_authentication: z.boolean().optional(),
 });
 
 export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;

@@ -6,7 +6,13 @@ import {
   UsageRecordRequestSchema,
 } from '@kilocode/usage-contracts';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import type { MicrodollarUsageStats, MicrodollarUsageContext } from './processUsage.types';
+import type {
+  AnswerRoutingUsage,
+  MicrodollarUsageStats,
+  MicrodollarUsageContext,
+} from './processUsage.types';
+import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import {
   extractPromptInfo,
   extractUsageContextInfo,
@@ -1738,6 +1744,213 @@ describe('logMicrodollarUsage', () => {
     });
     expect(metadataRecord).toBeTruthy();
     expect(metadataRecord?.session_id).toBe('task-abc123');
+  });
+
+  describe('Auto routing usage on the direct write', () => {
+    const routingUsage = {
+      ...toRoutingUsageMetadata(KILO_AUTO_EFFICIENT_MODEL.id, null),
+      task_type: 2,
+      subtask_type: 4,
+      context_complexity: 3,
+      reasoning_complexity: 2,
+      risk_level: 1,
+      execution_mode: 2,
+      requires_tools: true,
+      classification_source: 1,
+      model_switched: false,
+      switch_reason: null,
+      picked_model: 'anthropic/claude-haiku-4',
+      picked_variant: 'high',
+      routing_table_version: 'table-7',
+      routing_outcome: 2,
+      routing_candidates: [
+        {
+          model: 'anthropic/claude-haiku-4',
+          variant: 'high',
+          accuracy: 0.81,
+          avgCostUsd: 0.0123,
+          estimatedRequestCostUsd: 0.004,
+        },
+        {
+          model: 'deepseek/served-fallback',
+          variant: null,
+          accuracy: 0.72,
+          avgCostUsd: 0.002,
+          estimatedRequestCostUsd: null,
+        },
+      ],
+      routing_candidate_count: 7,
+      fresh_pick_mode: 2,
+      routing_mode_setting: 1,
+      routing_mode_source: 1,
+      routing_mode_override: 1,
+      fresh_pick_model: 'anthropic/claude-haiku-4',
+      fresh_pick_variant: 'high',
+    } satisfies AnswerRoutingUsage;
+
+    test('stores the decision, served route and parent session beside the billed answer', async () => {
+      const user = await insertTestUser({ microdollars_used: 0 });
+      const usageStats = {
+        ...BASE_USAGE_STATS,
+        is_byok: false,
+        model: 'deepseek/served-fallback',
+        messageId: `routing-${crypto.randomUUID()}`,
+      };
+
+      const result = await logMicrodollarUsage(usageStats, {
+        ...createBaseUsageContext(user),
+        auto_model: 'kilo-auto/efficient',
+        session_id: 'ses_child',
+        parent_session_id: 'ses_parent',
+        routing_usage: routingUsage,
+      });
+
+      assert(result);
+      const metadata = await readRoutingMetadata(result.usageId);
+      const usage = await db.query.microdollar_usage.findFirst({
+        where: eq(microdollar_usage.id, result.usageId),
+      });
+      expect(metadata).toMatchObject({ ...routingUsage, parent_session_id: 'ses_parent' });
+      // The pick and the served model stay distinct: the answer came from the fallback.
+      expect(usage?.model).toBe('deepseek/served-fallback');
+      expect(usage?.cost).toBe(usageStats.cost_mUsd);
+    });
+
+    test('records a malformed optional field as unknown and keeps billing and siblings', async () => {
+      const user = await insertTestUser({ microdollars_used: 0 });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const usageStats = {
+        ...BASE_USAGE_STATS,
+        is_byok: false,
+        messageId: `routing-${crypto.randomUUID()}`,
+      };
+      // Simulates a future or corrupted producer value reaching the writer.
+      const malformed = {
+        ...routingUsage,
+        task_type: 99,
+        model_switched: 'yes',
+        picked_model: 7,
+        // NUL stripping would turn these into different, plausible identifiers.
+        picked_variant: 'high\u0000x',
+        routing_table_version: 'table-\ud800',
+        routing_candidates: [{ model: 'x', variant: null, accuracy: 2, avgCostUsd: 0 }],
+      } as unknown as AnswerRoutingUsage;
+
+      const result = await logMicrodollarUsage(usageStats, {
+        ...createBaseUsageContext(user),
+        // Longer than any parent id the gateway's header bound admits.
+        parent_session_id: 's'.repeat(501),
+        routing_usage: malformed,
+      });
+
+      assert(result);
+      const metadata = await readRoutingMetadata(result.usageId);
+      const usage = await db.query.microdollar_usage.findFirst({
+        where: eq(microdollar_usage.id, result.usageId),
+      });
+      expect(metadata).toMatchObject({
+        ...routingUsage,
+        task_type: null,
+        model_switched: null,
+        picked_model: null,
+        picked_variant: null,
+        routing_table_version: null,
+        routing_candidates: null,
+        parent_session_id: null,
+      });
+      expect(usage?.cost).toBe(usageStats.cost_mUsd);
+      expect(warn).toHaveBeenCalledWith(
+        'usage metadata value outside the usage contract; recorded as null',
+        expect.objectContaining({
+          usageId: result.usageId,
+          fields: [
+            { field: 'routing_candidates', received: 'object' },
+            { field: 'task_type', received: 'number' },
+            { field: 'model_switched', received: 'string' },
+            { field: 'picked_model', received: 'number' },
+            { field: 'picked_variant', received: 'string' },
+            { field: 'routing_table_version', received: 'string' },
+            { field: 'parent_session_id', received: 'string' },
+          ],
+        })
+      );
+      warn.mockRestore();
+    });
+
+    test.each([
+      { name: 'with no tokens', inputTokens: 0, outputTokens: 0 },
+      { name: 'after partial output', inputTokens: 40, outputTokens: 3 },
+    ])(
+      'keeps the dispatched route on a failed request $name',
+      async ({ inputTokens, outputTokens }) => {
+        const user = await insertTestUser({ microdollars_used: 0 });
+        const usageStats = {
+          ...BASE_USAGE_STATS,
+          is_byok: false,
+          hasError: true,
+          status_code: 429,
+          cost_mUsd: 0,
+          inputTokens,
+          outputTokens,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          messageId: `routing-${crypto.randomUUID()}`,
+        };
+
+        const result = await logMicrodollarUsage(usageStats, {
+          ...createBaseUsageContext(user),
+          parent_session_id: 'ses_parent',
+          routing_usage: routingUsage,
+        });
+
+        assert(result);
+        const metadata = await readRoutingMetadata(result.usageId);
+        const usage = await db.query.microdollar_usage.findFirst({
+          where: eq(microdollar_usage.id, result.usageId),
+        });
+        // The outcome is the route the gateway dispatched; the upstream error does not erase it.
+        expect(metadata).toMatchObject({ ...routingUsage, parent_session_id: 'ses_parent' });
+        expect(usage).toMatchObject({ has_error: true, input_tokens: inputTokens, cost: 0 });
+      }
+    );
+
+    test.each([
+      { field: 'picked_model', bound: 512 },
+      { field: 'routing_table_version', bound: 512 },
+      { field: 'picked_variant', bound: 128 },
+    ] as const)(
+      'keeps $field at $bound code units and drops one more',
+      async ({ field, bound }) => {
+        const user = await insertTestUser({ microdollars_used: 0 });
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const write = async (value: string) => {
+          const result = await logMicrodollarUsage(
+            { ...BASE_USAGE_STATS, is_byok: false, messageId: `routing-${crypto.randomUUID()}` },
+            { ...createBaseUsageContext(user), routing_usage: { ...routingUsage, [field]: value } }
+          );
+          assert(result);
+          return readRoutingMetadata(result.usageId);
+        };
+
+        expect((await write('x'.repeat(bound)))?.[field]).toBe('x'.repeat(bound));
+        const over = await write('x'.repeat(bound + 1));
+        expect(over?.[field]).toBeNull();
+        // The bound applies to that field alone; its siblings are kept.
+        expect(over?.task_type).toBe(routingUsage.task_type);
+        warn.mockRestore();
+      }
+    );
+
+    test('leaves every routing field null on usage without an Auto decision', async () => {
+      const user = await insertTestUser({ microdollars_used: 0 });
+      const usageStats = { ...BASE_USAGE_STATS, messageId: `routing-${crypto.randomUUID()}` };
+
+      const result = await logMicrodollarUsage(usageStats, createBaseUsageContext(user));
+
+      assert(result);
+      const metadata = await readRoutingMetadata(result.usageId);
+      expect(metadata).toMatchObject(RoutingUsageMetadataSchema.parse({}));
+    });
   });
 
   test('stores the usage and metadata rows under the id chosen before the request', async () => {

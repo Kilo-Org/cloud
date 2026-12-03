@@ -114,6 +114,16 @@ export function loginPassword(): string {
   return inject('loginPassword');
 }
 
+export async function renewWebReadiness(client: pg.Client, environment: string): Promise<void> {
+  const { rows } = await client.query<{ ready: boolean }>(
+    `SELECT ready FROM uts.renew_web_authority_readiness(
+      $1, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 12000, txid_current()
+    )`,
+    [environment]
+  );
+  if (!rows[0]?.ready) throw new Error('The fixture could not renew Web authority readiness');
+}
+
 /**
  * The relay's own read for one shard (`src/audit/outbox.ts`), so the plan and volume tests check
  * the statement the relay sends. Parameters: `$1` the shard, `$2` the batch size.

@@ -13,6 +13,7 @@ import {
   enqueueUserAuthority,
   providerRemovalEvent,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -29,6 +30,13 @@ import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/m
 import { getWorkOsClient } from '@/lib/workos';
 import type { User } from '@kilocode/db/schema';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
+import {
+  insertWorkGrantRetirements,
+  retireWorkGrant,
+  workGrantRuntimeKeys,
+  workGrantRuntimeSchema,
+  type WorkGrantRetirement,
+} from '@kilocode/db/unattended-work-grants';
 import {
   createSoftDeletedBlockedReason,
   isSoftDeletedBlockedReason,
@@ -158,6 +166,8 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  uts_guided_subject_reservations,
+  cli_session_retirements,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
@@ -279,7 +289,7 @@ export type CreateOrUpdateUserArgs = {
   display_name?: string | null;
 };
 
-/** Options for callers that are not interactive signups. */
+/** Optional controls at the account settlement boundary. */
 export type CreateOrUpdateUserOptions = {
   /**
    * Skips Bouncer signup admission. Only for machine-initiated provisioning
@@ -307,6 +317,7 @@ export type CreateOrUpdateUserOptions = {
    * proof that costs a provider request is not spent on ordinary sign-ins.
    */
   resolveEmailProof?: () => Promise<boolean>;
+  attachNewAccount?: (user: User, tx: DrizzleTransaction) => Promise<void>;
 };
 
 /**
@@ -575,7 +586,13 @@ export async function createOrUpdateUser(
   verifyNewAccountAdmission?: () => Promise<boolean>,
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
-  const existingUser = await findAndSyncExistingUser(args);
+  if (
+    options.attachNewAccount &&
+    (await findUserIdByAuthProvider(args.provider, args.provider_account_id)) !== null
+  ) {
+    return failureResult('EMAIL-ALREADY-USED');
+  }
+  const existingUser = options.attachNewAccount ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
     if (deferSignInAnalytics) {
       return successResult({
@@ -611,6 +628,7 @@ export async function createOrUpdateUser(
   // check to see if we have a user with the same email
   const userByEmail = await findUserByEmail(args.google_user_email);
   if (userByEmail) {
+    if (options.attachNewAccount) return failureResult('EMAIL-ALREADY-USED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
     const hasThisProvider = existingProviders.some(p => p.provider === args.provider);
     const onlyHasFakeLogin =
@@ -662,7 +680,7 @@ export async function createOrUpdateUser(
         const isNewWorkosLink = !existingProviders.some(
           p => p.provider === 'workos' && p.provider_account_id === args.provider_account_id
         );
-        const settled = await db.transaction(async tx => {
+        const settled = await withWebAuthorityWriter(async tx => {
           const removed = await tx
             .delete(user_auth_provider)
             .where(eq(user_auth_provider.kilo_user_id, userByEmail.id))
@@ -979,6 +997,8 @@ export async function createOrUpdateUser(
         display_name: args.display_name ?? null,
         hosted_domain: args.hosted_domain,
       });
+
+      await options.attachNewAccount?.(inserted, tx);
 
       return successResult({ user: inserted });
     });
@@ -1350,6 +1370,22 @@ export async function anonymizeCloudUserData(
     .for('update')
     .limit(1);
   if (!user) return;
+  const [pendingSessionErase] = await tx
+    .select({ sessionId: cli_session_retirements.session_id })
+    .from(cli_session_retirements)
+    .where(
+      and(
+        eq(cli_session_retirements.kilo_user_id, userId),
+        isNotNull(cli_session_retirements.erase_after)
+      )
+    )
+    .limit(1);
+  if (pendingSessionErase) {
+    throw new SoftDeletePreconditionError(
+      'Session storage cleanup must finish before account anonymization.'
+    );
+  }
+
   await tx
     .delete(provider_oauth_attempts)
     .where(
@@ -1451,6 +1487,15 @@ export async function anonymizeCloudUserData(
     })
     .where(eq(kilocode_users.id, userId));
 
+  await tx
+    .delete(cli_session_retirements)
+    .where(
+      and(
+        eq(cli_session_retirements.kilo_user_id, userId),
+        isNull(cli_session_retirements.erase_after)
+      )
+    );
+
   await revokeOpenSupportGrants(tx, {
     actorKiloUserId: userId,
     reason: 'actor account soft-deleted',
@@ -1478,6 +1523,10 @@ export async function anonymizeCloudUserData(
     .where(eq(platform_bot_grants.kilo_user_id, userId));
   await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, userId));
   await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
+  await tx
+    .update(uts_guided_subject_reservations)
+    .set({ kilo_user_id: null, attempt_id: null })
+    .where(eq(uts_guided_subject_reservations.kilo_user_id, userId));
   await tx.execute(sql`
     INSERT INTO user_data_export_object_deletions (object_key, multipart_upload_id, available_at)
     SELECT COALESCE(r2_object_key, 'exports/' || id::text || '/kilo-data-export.jsonl.gz'),
@@ -1844,7 +1893,48 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(coding_plan_availability_intents)
     .where(eq(coding_plan_availability_intents.user_id, userId));
-  await tx.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, userId));
+  const ownedAgentConfigs = eq(agent_configs.owned_by_user_id, userId);
+  const { active, authorizers } = workGrantRuntimeKeys;
+  const affected = await tx
+    .select({
+      id: agent_configs.id,
+      owner: agent_configs.owned_by_user_id,
+      state: agent_configs.runtime_state,
+    })
+    .from(agent_configs)
+    .where(
+      or(
+        ownedAgentConfigs,
+        sql`EXISTS (
+      SELECT FROM jsonb_each_text(${agent_configs.runtime_state} -> ${authorizers}) AS grant_owner(target, id)
+      WHERE grant_owner.id = ${userId}
+    )`
+      )
+    )
+    .orderBy(agent_configs.id)
+    .for('update');
+  const retirements: WorkGrantRetirement[] = [];
+  for (const row of affected) {
+    const state = workGrantRuntimeSchema.parse(row.state ?? {});
+    const owned = row.owner === userId;
+    const before = retirements.length;
+    for (const [target, grantId] of Object.entries(state[active])) {
+      if (owned || state[authorizers][target] === userId) {
+        const retirement = retireWorkGrant(state, target, grantId);
+        retirements.push({ ...retirement, authorizer_id: retirement.authorizer_id ?? userId });
+      }
+    }
+    if (!owned && before !== retirements.length) {
+      await tx
+        .update(agent_configs)
+        .set({
+          runtime_state: sql`${agent_configs.runtime_state} || ${JSON.stringify(state)}::jsonb`,
+        })
+        .where(eq(agent_configs.id, row.id));
+    }
+  }
+  await insertWorkGrantRetirements(tx, retirements);
+  await tx.delete(agent_configs).where(ownedAgentConfigs);
   await deleteAllOwnedByUserIdPages(tx, 'webhook_events', userId, OWNED_BY_USER_DELETE_PAGE_SIZE);
   // No foreign key cascades into the partitioned table, so its rows are deleted here.
   await deleteAllOwnedByUserIdPages(
@@ -2383,7 +2473,7 @@ export async function softDeleteUser(userId: string) {
   }
 
   await deleteUserClaudeProfiles(userId);
-  await db.transaction(async tx => {
+  await withWebAuthorityWriter(async tx => {
     await anonymizeCloudUserData(tx, userId);
   });
 }
@@ -2723,7 +2813,7 @@ export async function linkAuthProviderToUser(
   const insert = (executor: typeof db | DrizzleTransaction) =>
     executor.insert(user_auth_provider).values(authProviderData).returning();
   const [newAuthProvider] = webAuthorityEnabled()
-    ? await db.transaction(async tx => {
+    ? await withWebAuthorityWriter(async tx => {
         const rows = await insert(tx);
         if (rows.length > 0) await advanceUserAuthorityVersion(tx, kiloUserId);
         return rows;
@@ -2837,7 +2927,7 @@ export async function unlinkAuthProviderFromUser(
           )
         );
     }
-    if (capture && 'rollback' in executor && webAuthorityEnabled()) {
+    if (capture && 'rollback' in executor) {
       await enqueueUserAuthority(executor, kiloUserId, ...removalEffects(removed));
     }
     return removed;
@@ -2874,7 +2964,7 @@ export async function unlinkAuthProviderFromUser(
         },
       })) ?? [])
     : webAuthorityEnabled() || provider === 'discord'
-      ? await db.transaction(remove)
+      ? await withWebAuthorityWriter(remove)
       : await remove(db);
 
   // Unlinking OpenAI drops the personal delegated ChatGPT credential: it

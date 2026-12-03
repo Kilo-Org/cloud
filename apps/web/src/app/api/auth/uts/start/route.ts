@@ -12,6 +12,7 @@ import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credentia
 import {
   browserReservationIsLive,
   createBrowserBinding,
+  isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
@@ -20,10 +21,12 @@ import {
 
 /**
  * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
- * 303 to the environment's UTS authorization endpoint. 404 wherever `UTS_BROWSER_SESSIONS` is
- * off. Only a navigation the app started (or a typed URL) on the origin of the registered callback
- * may start one, since the transaction cookie must come back to that callback. `callbackPath` names
- * the app page to return to; anything that is not a page path returns to `/`.
+ * 303 to the environment's UTS authorization endpoint. 404 wherever `UTS_BROWSER_SESSIONS` does
+ * not select the UTS browser sign-in (the NextAuth sign-in serves there, as before). Only a
+ * navigation the app started (or a typed URL) on the origin of the registered callback may start
+ * one, since the transaction cookie must come back to that callback. `callbackPath` names the app
+ * page to return to; anything that is not a page path returns to `/`. No prior Web session is
+ * required: UTS is the browser sign-in.
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
@@ -36,7 +39,10 @@ export async function GET(request: NextRequest): Promise<Response> {
           text: 'A new sign-in is unavailable. Your current session has not ended.',
         });
   }
-  if (request.nextUrl.origin !== setup.appOrigin || !isSameOriginNavigation(request)) {
+  if (
+    !isAppOriginRequest(setup, request, new URL(request.url)) ||
+    !isSameOriginNavigation(request)
+  ) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
   const secure = setup.appOrigin.startsWith('https://');
@@ -51,6 +57,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         text: 'Could not check your sign-in. Your current session has not ended.',
       });
     }
+    // Computed once, before any early answer, so a stray authority cookie whose binding is
+    // gone is expired on every response, not only when a new binding is minted.
+    if (isAppOriginRequest(setup, request, new URL(request.url))) {
+      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
+    }
     if (
       reauth.length > 0 &&
       (reauth.length !== 1 ||
@@ -62,16 +73,17 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 409,
         text: 'Your sign-in has changed. Reload the account page.',
+        setCookies: expiryCookies,
       });
     }
-    if (isAppOriginRequest(setup, request, new URL(request.url))) {
-      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
-    }
+    const recover =
+      selected.kind === 'recoverable' ||
+      (selected.kind === 'ended' && isBrowserStartRecovery(selected.authority));
     if (selected.kind === 'unbound') {
       return browserSessionResponse({
         status: 303,
         location: `${setup.appOrigin}${request.nextUrl.pathname}${request.nextUrl.search}`,
-        setCookies: [await createBrowserBinding(secure)],
+        setCookies: [...expiryCookies, await createBrowserBinding(secure)],
       });
     }
     if (selected.kind === 'missing_credential') {
@@ -81,18 +93,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         setCookies: expiryCookies,
       });
     }
-    const recovered =
-      selected.kind === 'recoverable' && isAppOriginSubmission(setup, request)
-        ? await recoverBrowserAuthority(selected, cookieHeader, secure)
-        : undefined;
-    if (recovered !== undefined) expiryCookies = recovered.setCookies;
-    const authority =
-      selected.kind === 'unavailable'
-        ? undefined
-        : selected.kind === 'recoverable'
-          ? recovered?.authority
-          : selected.authority;
-    if (authority !== undefined && !browserReservationIsLive(authority)) {
+    const authority = selected.kind === 'unavailable' ? undefined : selected.authority;
+    if (
+      authority !== undefined &&
+      (recover ? isAppOriginSubmission(setup, request) : !browserReservationIsLive(authority))
+    ) {
       const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
       const pending =
         reauth.length === 0
@@ -106,15 +111,26 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
-        await storeBrowserContinuation(
-          state,
-          authority,
-          {
-            kind: 'uts_start',
-            ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
-          },
-          600
-        );
+        if (recover) {
+          const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
+          if (recovered === undefined) {
+            return browserSessionResponse({
+              status: 503,
+              text: 'This browser could not start sign-in yet.',
+            });
+          }
+          expiryCookies = recovered.setCookies;
+        } else {
+          await storeBrowserContinuation(
+            state,
+            authority,
+            {
+              kind: 'uts_start',
+              ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
+            },
+            600
+          );
+        }
         started = pending;
       }
     }

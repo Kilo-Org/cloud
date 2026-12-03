@@ -9,6 +9,7 @@ import { clearRoutingTableCache } from './routing-table';
 import { clearModelCapabilitiesCache } from './model-capabilities';
 import type * as ModelCapabilitiesModule from './model-capabilities';
 import { AutoRoutingDecisionCacheDO, clearClassificationHotCache } from './decision-cache';
+import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
 
 import { app } from './index';
 import { ClassifierRunError, type ClassifierRunResult } from './model-classifier';
@@ -78,6 +79,7 @@ const originalFetch = globalThis.fetch;
 const mockedFetch = vi.fn<typeof globalThis.fetch>();
 
 const env = {
+  ...STS_ENV,
   INTERNAL_API_SECRET_PROD: {
     get: async () => 'classifier-token',
   },
@@ -109,6 +111,34 @@ const env = {
   O11Y_CF_ACCOUNT_ID: 'test-account-id',
   O11Y_CF_AE_API_TOKEN: {
     get: analyticsTokenGet,
+  },
+  // A fresh binding per read keeps the client's bundle cache out of these tests, so the secret
+  // mocks reset in `beforeEach` take effect. A rejected analytics token arrives as a missing
+  // name, which fails the read at once instead of waiting out the client's first-load window.
+  get STS() {
+    return {
+      async getBundle() {
+        const analyticsToken = await analyticsTokenGet().then(
+          (value: string) => value,
+          () => undefined
+        );
+        return {
+          status: 'ok' as const,
+          workload: 'auto-routing',
+          environment: 'production' as const,
+          etag: '"auto-routing-fixture"',
+          stale: false,
+          fetchedAt: '2026-12-02T00:00:00.000Z',
+          secrets: {
+            INTERNAL_API_SECRET: { value: 'classifier-token', version: 1 },
+            ...(analyticsToken === undefined
+              ? {}
+              : { O11Y_CF_AE_API_TOKEN: { value: analyticsToken, version: 1 } }),
+          },
+          missing: analyticsToken === undefined ? ['O11Y_CF_AE_API_TOKEN'] : [],
+        };
+      },
+    };
   },
   HYPERDRIVE: {
     connectionString: 'postgres://worker',
@@ -258,12 +288,26 @@ const executionCtx = {
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
 
-function request(path: string, init: RequestInit = {}) {
-  return app.request(`https://auto-routing.example.com${path}`, init, env, executionCtx);
+/**
+ * Route behavior tests sign in as the production sender: a governed route reached with the
+ * legacy sentinel gets a valid STS token instead. Admission itself is covered by `auth.test.ts`;
+ * every other header is left alone, so the refusal tests keep refusing.
+ */
+async function request(path: string, init: RequestInit = {}) {
+  return send('https://auto-routing.example.com', path, init);
 }
 
 function localRequest(path: string, init: RequestInit = {}) {
-  return app.request(`http://localhost:8810${path}`, init, env, executionCtx);
+  return send('http://localhost:8810', path, init);
+}
+
+async function send(origin: string, path: string, init: RequestInit) {
+  const headers = new Headers(init.headers);
+  if (headers.get('authorization') === 'Bearer classifier-token') {
+    const token = await stsBearer(init.method ?? 'GET', new URL(path, 'https://x').pathname);
+    if (token !== undefined) headers.set('authorization', `Bearer ${token}`);
+  }
+  return app.request(`${origin}${path}`, { ...init, headers }, env, executionCtx);
 }
 
 function decideRequest(payload: unknown) {
@@ -374,7 +418,7 @@ describe('auto routing worker', () => {
         },
       });
     });
-    globalThis.fetch = mockedFetch;
+    globalThis.fetch = async (input, init) => (await stsJwks(input)) ?? mockedFetch(input, init);
   });
 
   afterEach(async () => {
@@ -938,7 +982,12 @@ describe('auto routing worker', () => {
         normalized: normalizedInput,
       },
     });
-    expect(classifyNormalizedInput).toHaveBeenCalledWith(env, normalizedInput, 'typesafe/jev-1.13');
+    expect(classifyNormalizedInput).toHaveBeenCalledWith(
+      env,
+      normalizedInput,
+      'typesafe/jev-1.13',
+      executionCtx
+    );
     expect(writeDataPoint).toHaveBeenCalledWith({
       indexes: ['google/gemini-2.5-flash-lite'],
       blobs: [
@@ -2436,7 +2485,7 @@ describe('auto routing worker', () => {
     });
 
     expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(response.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 
@@ -2660,7 +2709,7 @@ describe('auto routing worker', () => {
   });
 
   it('returns empty analytics locally when the local Analytics Engine secret is absent', async () => {
-    analyticsTokenGet.mockRejectedValueOnce(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
+    analyticsTokenGet.mockRejectedValue(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
 
     const response = await localRequest('/admin/classifier-analytics?period=1h', {
       headers: { authorization: 'Bearer classifier-token' },

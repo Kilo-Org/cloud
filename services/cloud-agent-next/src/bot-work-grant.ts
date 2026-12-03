@@ -187,7 +187,9 @@ async function post(
 ): Promise<Response> {
   const auth = await readStsToken(env.STS, { audience, scope }, ctx);
   if (auth.kind !== 'token') throw botDependencyUnavailable();
-  return fetch(url, {
+  // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending, so a
+  // redirect is surfaced as a 3xx response and refused like any other non-success.
+  const response = await fetch(url, {
     method: 'POST',
     redirect: 'manual',
     signal: AbortSignal.timeout(4_000),
@@ -196,6 +198,8 @@ async function post(
   }).catch(() => {
     throw botDependencyUnavailable();
   });
+  if (response.status >= 300 && response.status < 400) throw botDependencyUnavailable();
+  return response;
 }
 
 export async function authorizeBotSession(input: {

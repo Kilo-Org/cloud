@@ -11,6 +11,7 @@ import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
+import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { timingSafeEqual } from '@kilocode/encryption';
 import type * as StsContracts from '@kilocode/sts-contracts';
@@ -21,6 +22,20 @@ import { POST as recordUsage } from '@/app/api/internal/usage/record/route';
 import { POST as recordEnkryptUsage } from '@/app/api/internal/enkrypt-usage/record/route';
 import { POST as recordExaUsage } from '@/app/api/internal/exa-usage/record/route';
 import { POST as securityNotification } from '@/app/api/internal/security-agent/notifications/route';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import type * as ServerSecret from '@kilocode/web-shared/lib/server-secret';
+import { POST as reviewStatus } from '@/app/api/internal/code-review-status/[reviewId]/route';
+import { POST as botSessionCallback } from '@/app/api/internal/bot-session-callback/[botRequestId]/route';
+import { POST as securityAnalysisCallback } from '@/app/api/internal/security-analysis-callback/[findingId]/route';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  bot_request_cloud_agent_sessions,
+  bot_requests,
+  security_analysis_queue,
+  security_findings,
+} from '@kilocode/db/schema';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { eq } from 'drizzle-orm';
 import { GET as internalResourceMetadata } from '@/app/.well-known/oauth-protected-resource/api/internal/route';
 import { GET as utsResourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import {
@@ -54,8 +69,6 @@ jest.mock('@kilocode/sts-contracts', () => {
           'web:byoc-credentials.write',
           'web:hosted-workspace-pull-requests.refresh',
           'web:glanceable-snapshot.read',
-          'web:bot-session.callback',
-          'web:security-analysis.callback',
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:compute-balance-alert.send',
@@ -72,6 +85,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
   // STS_ISSUERS.staging: outside Vercel this process's STS environment is staging.
   STS_URL: 'https://sts-staging.kiloapps.io',
+  SECURITY_AUTO_ANALYSIS_WORKER_URL: 'http://127.0.0.1:8797',
 }));
 
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
@@ -80,9 +94,49 @@ jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   dispatchLowBalancePush: jest.fn(),
 }));
 
+jest.mock('@/lib/bot', () => ({
+  getBot: jest.fn(() => {
+    throw new Error('Callback fixture must not call a bot platform');
+  }),
+}));
+jest.mock('@/lib/bot/platforms', () => ({
+  getBotPlatform: jest.fn(() => {
+    throw new Error('Callback fixture must not call a bot platform');
+  }),
+}));
+jest.mock('@/lib/bot/agent-runner', () => ({
+  runBotAgent: jest.fn(() => {
+    throw new Error('Callback fixture must not run a bot agent');
+  }),
+}));
+const mockDeferredCallbacks: Promise<unknown>[] = [];
 jest.mock('next/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('next/server'),
-  after: (fn: () => unknown) => void fn(),
+  after: (fn: () => unknown) => void mockDeferredCallbacks.push(Promise.resolve(fn())),
+}));
+
+jest.mock('@kilocode/web-shared/lib/server-secret', () => {
+  const actual = jest.requireActual<typeof ServerSecret>('@kilocode/web-shared/lib/server-secret');
+  return {
+    ...actual,
+    // Only the review-attempt proof uses this fixture; every other read stays real so the
+    // shared-secret legacy checks keep working.
+    readServerSecret: jest.fn((name: string, envValue?: string | (() => string)) =>
+      name === 'CALLBACK_TOKEN_SECRET'
+        ? Promise.resolve('review-callback-fixture')
+        : actual.readServerSecret(name, envValue)
+    ),
+  };
+});
+
+jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/lib/code-reviews/db/code-reviews'),
+  getCodeReviewAttemptForReview: jest.fn(async (reviewId: string, attemptId: string) =>
+    reviewId === '124d36d8-c080-4d60-bd6e-59be30b83748' &&
+    attemptId === '430a0336-9aae-4631-9db1-5ff952cdbc00'
+      ? { id: attemptId }
+      : null
+  ),
 }));
 
 const KID = 'internal-service-test';
@@ -94,13 +148,16 @@ const JWKS_URLS = [STS_ISSUERS.staging, LOCAL_STS_ISSUER].map(issuer => `${issue
 const SWITCHES = [
   'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
   'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
+  'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
   'BYOC_CREDENTIALS_RECEIVER_AUTH',
+  'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
   'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
   'KILO_API_BEARER_ACCEPT',
   'MODELS_HEALTH_RECEIVER_AUTH',
   'SCIM_SYNC_RECEIVER_AUTH',
+  'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
   'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
   'USAGE_RECEIPTS_RECEIVER_AUTH',
   'USAGE_RECORD_AUTH',
@@ -243,6 +300,280 @@ describe('an unknown switch value', () => {
         const outcome = await authorize('scim_sync', headers);
         await expectRefused(outcome, 503, { error: 'Service unavailable' });
         expect(outcome.legacyCalls).toBe(0);
+      }
+    }
+  );
+});
+
+describe('code review callbacks', () => {
+  it.each([
+    [
+      'kilo-code-review-worker',
+      'web:code-review.status-callback',
+      'web:code-review.agent-callback',
+    ],
+    ['cloud-agent-next', 'web:code-review.agent-callback', 'web:code-review.status-callback'],
+  ])('requires the exact callback scope for %s', async (workload, scope, foreignScope) => {
+    process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';
+    const admitted = await authorize('code_review_status', await bearer({ workload, scope }));
+    expect(admitted.result).toEqual({ credential: 'sts', scope });
+    expect(admitted.legacyCalls).toBe(0);
+    const refused = await authorize(
+      'code_review_status',
+      await bearer({ workload, scope: foreignScope })
+    );
+    await expectRefused(refused, 403);
+    expect(refused.legacyCalls).toBe(0);
+  });
+
+  it('admits a scoped callback body only for its persisted review attempt', async () => {
+    process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';
+    const headers = await bearer({
+      workload: 'kilo-code-review-worker',
+      scope: 'web:code-review.status-callback',
+    });
+    const attempt = '430a0336-9aae-4631-9db1-5ff952cdbc00';
+    const review = '124d36d8-c080-4d60-bd6e-59be30b83748';
+    const proof = await deriveCallbackToken({
+      secret: 'review-callback-fixture',
+      scope: 'code-review-attempt-proof',
+      resourceParts: [review, attempt],
+    });
+    for (const [reviewId, attemptId, attemptProof, status] of [
+      [review, undefined, proof, 401],
+      [review, attempt, undefined, 401],
+      [review, attempt, 'a'.repeat(64), 401],
+      ['e29acaa5-869c-4482-b883-1fb27d315645', attempt, proof, 401],
+      [review, attempt, proof, 503],
+      [review, attempt, proof, 400],
+    ] as const) {
+      const url = new URL(`/api/internal/code-review-status/${reviewId}`, ORIGIN);
+      if (attemptId !== undefined) url.searchParams.set('attemptId', attemptId);
+      const callbackHeaders = new Headers(headers);
+      if (attemptProof) callbackHeaders.set('X-Code-Review-Attempt-Proof', attemptProof);
+      if (status === 503) jest.mocked(readServerSecret).mockRejectedValueOnce(new Error('offline'));
+      const req = new NextRequest(url, { method: 'POST', headers: callbackHeaders, body: '{}' });
+      const response = await reviewStatus(req, { params: Promise.resolve({ reviewId }) });
+      expect(response.status).toBe(status);
+      expect(req.bodyUsed).toBe(status === 400);
+    }
+  });
+});
+
+describe('scoped bot and security-analysis callback routes', () => {
+  const workload = 'cloud-agent-next';
+  const botScope = 'web:bot-session.callback';
+  const securityScope = 'web:security-analysis.callback';
+  const session = 'fixture-cloud-session';
+  const kiloSession = 'fixture-kilo-session';
+
+  function credential(scope: string, ...resourceParts: string[]) {
+    return deriveCallbackToken({ secret: 'review-callback-fixture', scope, resourceParts });
+  }
+
+  it.each([undefined, 'dual'])('settles a registered bot request under %s', async mode => {
+    const user = await insertTestUser();
+    const botRequestId = crypto.randomUUID();
+    await db.insert(bot_requests).values({
+      id: botRequestId,
+      created_by: user.id,
+      platform: 'slack',
+      platform_thread_id: 'fixture-thread',
+      platform_message_id: 'fixture-message',
+      user_message: 'Fixture',
+      status: 'pending',
+    });
+    await db.insert(bot_request_cloud_agent_sessions).values({
+      bot_request_id: botRequestId,
+      spawn_group_id: crypto.randomUUID(),
+      cloud_agent_session_id: `${session}-${botRequestId}`,
+      kilo_session_id: kiloSession,
+      callback_step: 2,
+    });
+    const registeredSession = `${session}-${botRequestId}`;
+    if (mode) process.env.BOT_SESSION_CALLBACK_RECEIVER_AUTH = mode;
+    const legacy = {
+      'x-bot-callback-token': await credential('bot-session-callback', botRequestId),
+    };
+    const scoped = {
+      ...(await bearer({ workload, scope: botScope })),
+      'x-bot-callback-proof': await credential('bot-session-callback-proof', botRequestId, '2'),
+    };
+    async function deliver(
+      headers: Record<string, string>,
+      cloudAgentSessionId = registeredSession
+    ) {
+      const request = new NextRequest(
+        `${ORIGIN}/api/internal/bot-session-callback/${botRequestId}?currentStep=2`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            status: 'failed',
+            cloudAgentSessionId,
+            kiloSessionId: kiloSession,
+          }),
+        }
+      );
+      const response = await botSessionCallback(request, {
+        params: Promise.resolve({ botRequestId }),
+      });
+      for (const callback of mockDeferredCallbacks.splice(0)) await callback;
+      return response.status;
+    }
+
+    expect(await deliver({ ...legacy, ...scoped })).toBe(mode ? 400 : 401);
+    if (mode) {
+      expect(
+        await deliver({ ...scoped, ...(await bearer({ workload, scope: securityScope })) })
+      ).toBe(403);
+      expect(
+        await deliver({
+          ...scoped,
+          ...(await bearer({ workload: 'user-data-export', scope: botScope })),
+        })
+      ).toBe(403);
+      expect(await deliver({ ...scoped, authorization: 'Bearer invalid' })).toBe(401);
+      expect(
+        await deliver({
+          ...scoped,
+          'x-bot-callback-proof': await credential(
+            'bot-session-callback-proof',
+            crypto.randomUUID(),
+            '2'
+          ),
+        })
+      ).toBe(401);
+      expect(await deliver(scoped, 'unregistered-session')).toBe(503);
+    } else {
+      expect(await deliver(scoped)).toBe(401);
+    }
+    const readChild = async () => {
+      const [row] = await db
+        .select()
+        .from(bot_request_cloud_agent_sessions)
+        .where(eq(bot_request_cloud_agent_sessions.cloud_agent_session_id, registeredSession));
+      return row;
+    };
+    expect(await readChild()).toMatchObject({ status: 'running', terminal_at: null });
+    const valid = mode ? scoped : legacy;
+    expect(await deliver(valid)).toBe(200);
+    const settled = await readChild();
+    expect(settled).toMatchObject({ status: 'failed', terminal_at: expect.any(String) });
+    expect(await deliver(valid)).toBe(200);
+    expect(await readChild()).toEqual(settled);
+  });
+
+  it.each([undefined, 'dual'])(
+    'admits only a bound security-analysis callback under %s',
+    async mode => {
+      const user = await insertTestUser();
+      const findingId = crypto.randomUUID();
+      const attempt = `manual-restart:${crypto.randomUUID()}`;
+      await db.insert(security_findings).values({
+        id: findingId,
+        owned_by_user_id: user.id,
+        repo_full_name: 'fixture/repo',
+        source: 'dependabot',
+        source_id: findingId,
+        severity: 'high',
+        package_name: 'fixture',
+        package_ecosystem: 'npm',
+        title: 'Fixture',
+        analysis_status: 'running',
+        session_id: session,
+        cli_session_id: kiloSession,
+      });
+      await db.insert(security_analysis_queue).values({
+        finding_id: findingId,
+        owned_by_user_id: user.id,
+        queue_status: 'running',
+        severity_rank: 1,
+        queued_at: new Date().toISOString(),
+        claim_token: attempt,
+      });
+      if (mode) process.env.SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH = mode;
+      const legacyToken = await credential('security-analysis-callback', findingId, attempt);
+      const legacy = { 'x-callback-token': legacyToken };
+      const scoped = {
+        ...(await bearer({ workload, scope: securityScope })),
+        'x-security-analysis-attempt-proof': await credential(
+          'security-analysis-attempt-proof',
+          findingId,
+          attempt
+        ),
+      };
+      const originalFetch = globalThis.fetch;
+      const forwarded = jest.fn(async (_input: string, _init?: RequestInit) =>
+        Response.json({ accepted: true }, { status: 202 })
+      );
+      const workerUrl = `http://127.0.0.1:8797/internal/security-analysis-callback/${findingId}?attempt=${encodeURIComponent(attempt)}`;
+      globalThis.fetch = (input, init) =>
+        String(input) === workerUrl ? forwarded(workerUrl, init) : originalFetch(input, init);
+      async function deliver(
+        headers: Record<string, string>,
+        cloudAgentSessionId = session,
+        attemptToken = attempt
+      ) {
+        const request = new NextRequest(
+          `${ORIGIN}/api/internal/security-analysis-callback/${findingId}?attempt=${encodeURIComponent(attemptToken)}`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              status: 'failed',
+              sessionId: session,
+              cloudAgentSessionId,
+              kiloSessionId: kiloSession,
+              executionId: 'fixture-execution',
+            }),
+          }
+        );
+        return (await securityAnalysisCallback(request, { params: Promise.resolve({ findingId }) }))
+          .status;
+      }
+      try {
+        expect(await deliver({ ...legacy, ...scoped })).toBe(mode ? 400 : 401);
+        if (mode) {
+          expect(
+            await deliver({ ...scoped, ...(await bearer({ workload, scope: botScope })) })
+          ).toBe(403);
+          expect(
+            await deliver({
+              ...scoped,
+              ...(await bearer({ workload: 'user-data-export', scope: securityScope })),
+            })
+          ).toBe(403);
+          expect(await deliver(scoped, 'wrong-session')).toBe(401);
+          expect(await deliver(scoped, session, 'wrong-attempt')).toBe(401);
+          expect(
+            await deliver(
+              {
+                ...scoped,
+                'x-security-analysis-attempt-proof': await credential(
+                  'security-analysis-attempt-proof',
+                  findingId,
+                  'superseded'
+                ),
+              },
+              session,
+              'superseded'
+            )
+          ).toBe(401);
+          expect(
+            await deliver({ ...scoped, 'x-security-analysis-attempt-proof': legacyToken })
+          ).toBe(401);
+        } else {
+          expect(await deliver(scoped)).toBe(401);
+        }
+        expect(forwarded).not.toHaveBeenCalled();
+        expect(await deliver(mode ? scoped : legacy)).toBe(202);
+        expect(forwarded).toHaveBeenCalledTimes(1);
+        expect(new Headers(forwarded.mock.calls[0]?.[1]?.headers).get('x-callback-token')).toBe(
+          legacyToken
+        );
+      } finally {
+        globalThis.fetch = originalFetch;
       }
     }
   );

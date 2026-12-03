@@ -1,22 +1,33 @@
 import { handleDiscordStream } from './tickets/discord-stream';
 import {
   DISCORD_RUN_STREAM_PATHS,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
+  UTS_CI_BOT_ACCOUNT_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
+  UTS_PREVIEW_SESSION_PATH,
+  UTS_PREVIEW_SESSION_VERIFY_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_REVOKE_PATH,
+  UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
+  UTS_SANDBOX_GRANT_PATH,
+  UTS_SANDBOX_TOKEN_PATH,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
 import { handleAccountCheckRequest, replicaAccountCheck } from './account/check';
+import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
 import { type HandleWindows } from './bff/limits';
@@ -52,11 +63,16 @@ import { subjectDeps } from './subjects/deps';
 import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
+import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
+import { WORKTREE_GRANT_PATH } from '@kilocode/worker-utils/worktree-runtime-grant';
+import { SIDEBAR_GRANT_PATH } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { handleRuntimeDelegation } from './exchange/delegation-route';
 import { botRuntimeDelegations, issueBotRuntime } from './exchange/bot-runtime';
+import { handleWorktreeRuntimeGrant } from './exchange/worktree-runtime';
+import { handleWorkspaceSidebarGrant } from './exchange/workspace-sidebar';
 import { temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import { newExchangeWindows } from './exchange/limits';
@@ -66,6 +82,11 @@ import { deployedStsCallers } from './sts-callers';
 import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
+import { ensureCiBotAccount, handleCiBotAccount } from './bot-token/ci-account';
+import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
+import { sandboxGrantAccess } from './sandbox/store';
+import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
+import { runtimeTokenStore } from './session-ingest-runtime/store';
 import { workflowTokenPolicies } from './workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
@@ -80,6 +101,8 @@ import {
   botRuntimeLinkValidator,
   workGrantLinkValidator,
 } from './workflow-grants/security-principal';
+import { handleRuntimeHandleRequest } from './local-credentials/runtime-handles';
+import { handlePreviewSessionRequest } from './local-credentials/preview-sessions';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -98,6 +121,10 @@ export type MintOptions = {
   scopes: ScopeRegistry;
   recordingMailer: SignInMailer | null;
   serviceTokens: ServiceTokenVerifier;
+  /**
+   * Admits any service workload: the bot-token policies and the runtime Session Ingest mint's one
+   * workload narrow it per route.
+   */
   botTokenCallers: ServiceTokenVerifier;
   runtimeDelegationCallers?: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
@@ -114,17 +141,28 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
   metadataFetcher: (url, init) => fetch(url, init),
 };
 
+/**
+ * The personal Cloud Agent history hydrate scope is registered but issued only while
+ * `UTS_HISTORY_HYDRATE_ISSUANCE === 'true'`. The overlay hides exactly that one scope from the
+ * existing authorize and token checks; every other entry answers as the deployed registry does.
+ */
+const HISTORY_HYDRATE_SCOPE = 'kilo-api:cloud-agent.session-history.hydrate';
+
+export function deployedScopeRegistry(env: Env): ScopeRegistry {
+  if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
+  return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
+}
+
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
-
-/** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
-const workflowWindows: HandleWindows = new Map();
 
 const delegationWindows = {
   issue: newExchangeWindows(),
   renew: newExchangeWindows(),
   revoke: newExchangeWindows(),
 };
+/** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
+const workflowWindows: HandleWindows = new Map();
 
 /**
  * The bot-token mint of this environment's `BOT_TOKEN_POLICIES` (src/bot-token/). Its store
@@ -152,6 +190,58 @@ function botTokenDeps(
             store: binding.kind === 'ready' ? botTokenAccess(binding.connectionString, ctx) : null,
           }
         : policies,
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  };
+}
+
+/**
+ * The sandbox grant routes (src/sandbox/), off unless `UTS_SANDBOX_GRANT_ROUTES` is `on`. The
+ * caller allow-list is the STS admission of their two scopes, which admits only the Cloud Agent
+ * workload; production's internal list is empty until its activation.
+ */
+function sandboxRouteDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): SandboxRoutes {
+  if (env.UTS_SANDBOX_GRANT_ROUTES !== 'on') return { status: 'off' };
+  const binding = identityStoreBinding(env);
+  const deps: SandboxRouteDeps = {
+    config,
+    callers: mint.serviceTokens,
+    sign: mint.signer ?? signerAccess(env, config),
+    grants: binding.kind === 'ready' ? sandboxGrantAccess(binding.connectionString, ctx) : null,
+    publish: feedPublisher(env, config, ctx),
+    now: () => Date.now(),
+  };
+  return { status: 'on', deps };
+}
+
+/**
+ * The runtime Session Ingest mint (src/session-ingest-runtime/), off unless
+ * `UTS_SESSION_INGEST_RUNTIME_MINT` is `on`. Its store waits for the identity store's primary
+ * config; until then a call from the runtime workload answers 503.
+ */
+function runtimeTokenDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): RuntimeTokenDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    callers: mint.botTokenCallers,
+    sign: mint.signer ?? signerAccess(env, config),
+    mint:
+      env.UTS_SESSION_INGEST_RUNTIME_MINT === 'on'
+        ? {
+            status: 'on',
+            store:
+              binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
+          }
+        : { status: 'off' },
     nowSeconds: () => Math.floor(Date.now() / 1000),
   };
 }
@@ -253,6 +343,24 @@ function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbe
 }
 
 /**
+ * Which Cloud Agent runtime surfaces a request may reach. `runtime` is the delegation itself
+ * (`UTS_RUNTIME_DELEGATION_MODE`). `botStore` lets renew and revoke reach bot workspace leases
+ * (`UTS_BOT_RUNTIME_DELEGATIONS`), so an ordinary revoke never reaches bot SQL while it is off;
+ * a lease stays revocable with work-source issuance off. `botIssue` needs all three selectors.
+ */
+export function runtimeDelegationSurface(
+  env: Pick<
+    Env,
+    'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'
+  >,
+  environment: UtsConfig['environment']
+): { runtime: boolean; botStore: boolean; botIssue: boolean } {
+  const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';
+  const botStore = env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' && environment !== 'staging';
+  return { runtime, botStore, botIssue: botStore && runtime && env.UTS_WORK_SOURCES === 'on' };
+}
+
+/**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
  * the issuer metadata; the OAuth endpoints, the sign-in pages, the device grant and the tickets
@@ -275,7 +383,14 @@ export async function handleRequest(
   const { pathname } = new URL(request.url);
   const mint = options ?? {
     ...DEPLOYED,
-    ...deployedStsCallers(config, ctx, undefined, env.UTS_WEB_AUTHORITY_CALLERS === 'on'),
+    scopes: deployedScopeRegistry(env),
+    ...deployedStsCallers(
+      config,
+      ctx,
+      undefined,
+      env.UTS_WEB_AUTHORITY_CALLERS === 'on',
+      env.UTS_SANDBOX_GRANT_ROUTES === 'on'
+    ),
   };
   if (pathname === MANAGER_JWKS_PATH) {
     if (request.method !== 'GET') {
@@ -302,7 +417,20 @@ export async function handleRequest(
   }
 
   const secrets = requestSecrets(env, config, ctx);
-  const oauth = oauthService(env, ctx, config, mint, secrets);
+  const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
+  const oauth = oauthService(
+    env,
+    ctx,
+    config,
+    {
+      ...mint,
+      scopes: scope =>
+        scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled
+          ? null
+          : mint.scopes(scope),
+    },
+    secrets
+  );
   const delegationOperation =
     pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
       ? 'renew'
@@ -311,15 +439,12 @@ export async function handleRequest(
         : null;
   const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
   if (botIssue || delegationOperation !== null) {
-    const botEnabled =
-      env.UTS_WORK_SOURCES === 'on' &&
-      env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' &&
-      config.environment !== 'staging';
-    if (botIssue && !botEnabled) return jsonResponse({ error: 'not_found' }, 404);
+    const surface = runtimeDelegationSurface(env, config.environment);
+    if (botIssue ? !surface.botIssue : !surface.runtime && !surface.botStore) {
+      return jsonResponse({ error: 'not_found' }, 404);
+    }
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const needsBotStore =
-      config.environment !== 'staging' && (botEnabled || delegationOperation === 'revoke');
-    const binding = needsBotStore ? identityStoreBinding(env) : null;
+    const binding = surface.botStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
         ? {
@@ -330,7 +455,7 @@ export async function handleRequest(
             sign: oauth.deps.sign,
           }
         : undefined;
-    if (needsBotStore && botRuntime === undefined) return temporarilyUnavailable();
+    if (surface.botStore && botRuntime === undefined) return temporarilyUnavailable();
     const runtime = oauth.deps.exchange?.runtime;
     if (botIssue) {
       const keys = oauth.deps.exchange?.keys;
@@ -350,12 +475,33 @@ export async function handleRequest(
         callers: mint.runtimeDelegationCallers,
         runtime,
         ...(botRuntime === undefined ? {} : { botRuntime }),
-        botRenewalEnabled: botEnabled,
+        botRenewalEnabled: surface.botIssue,
         sign: oauth.deps.sign,
         now: Date.now,
         windows: delegationWindows[delegationOperation],
       });
     }
+  }
+  if (pathname === WORKTREE_GRANT_PATH || pathname === SIDEBAR_GRANT_PATH) {
+    const worktree = pathname === WORKTREE_GRANT_PATH;
+    const enabled = worktree ? env.UTS_WORKTREE_RUNTIME_GRANTS : env.UTS_WORKSPACE_SIDEBAR_GRANTS;
+    if (enabled !== 'on') {
+      return jsonResponse({ error: 'not_found' }, 404);
+    }
+    const binding = identityStoreBinding(env);
+    const callers = mint.runtimeDelegationCallers;
+    if (oauth.kind !== 'ready' || binding.kind !== 'ready' || !oauth.deps.exchange || !callers) {
+      return temporarilyUnavailable();
+    }
+    const handleGrant = worktree ? handleWorktreeRuntimeGrant : handleWorkspaceSidebarGrant;
+    return await handleGrant(request, {
+      callers,
+      keys: oauth.deps.exchange.keys,
+      sign: oauth.deps.sign,
+      config,
+      connectionString: binding.connectionString,
+      ctx,
+    });
   }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
     if (request.method !== 'GET') {
@@ -417,6 +563,10 @@ export async function handleRequest(
       pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
         ? organizationAuthorityHold(env, ctx, config)
         : undefined,
+    selectedOrganizationMobileCurrent:
+      mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
+        ? selectedOrganizationMobileCurrent(env, ctx)
+        : undefined,
     bulk:
       pathname === UTS_ACCOUNT_IMPORT_PATH ||
       pathname === BULK_READINESS_PATH ||
@@ -438,8 +588,58 @@ export async function handleRequest(
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
   });
   if (accountCheck !== null) return accountCheck;
+  const grantsLive = await handleGrantsLiveRequest(request, pathname, {
+    serviceTokens: mint.serviceTokens,
+    read:
+      env.IDENTITY_STORE === undefined
+        ? null
+        : identityStoreGrantsLive(env.IDENTITY_STORE.connectionString, ctx),
+  });
+  if (grantsLive !== null) return grantsLive;
   if (pathname === UTS_BOT_TOKEN_PATH) {
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
+  }
+  if (pathname === UTS_CI_BOT_ACCOUNT_PATH) {
+    const binding = identityStoreBinding(env);
+    return await handleCiBotAccount(
+      request,
+      [env.CI_BOT_PAYER_ORGANIZATION_ID, env.RELEASE_SMOKE_PAYER_ORGANIZATION_ID],
+      mint.serviceTokens,
+      binding.kind === 'ready'
+        ? organizationId => ensureCiBotAccount(binding.connectionString, ctx, organizationId)
+        : null
+    );
+  }
+  if (pathname === UTS_SANDBOX_GRANT_PATH || pathname === UTS_SANDBOX_TOKEN_PATH) {
+    const sandbox = await handleSandboxRequest(
+      request,
+      pathname,
+      sandboxRouteDeps(env, ctx, config, mint)
+    );
+    if (sandbox !== null) return sandbox;
+  }
+  if (pathname === UTS_RUNTIME_HANDLE_PATH || pathname === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+    if (env.UTS_SANDBOX_GRANT_ROUTES !== 'on') return jsonResponse({ error: 'not_found' }, 404);
+    const binding = identityStoreBinding(env);
+    return await handleRuntimeHandleRequest(request, {
+      config,
+      context: ctx,
+      callers: mint.serviceTokens,
+      connectionString: binding.kind === 'ready' ? binding.connectionString : null,
+    });
+  }
+  if (pathname === UTS_PREVIEW_SESSION_PATH || pathname === UTS_PREVIEW_SESSION_VERIFY_PATH) {
+    if (env.UTS_PREVIEW_SESSION_ROUTES !== 'on') return jsonResponse({ error: 'not_found' }, 404);
+    const binding = identityStoreBinding(env);
+    return await handlePreviewSessionRequest(request, {
+      config,
+      context: ctx,
+      callers: mint.serviceTokens,
+      connectionString: binding.kind === 'ready' ? binding.connectionString : null,
+    });
+  }
+  if (pathname === SESSION_INGEST_RUNTIME_TOKEN_PATH) {
+    return await handleRuntimeTokenRequest(request, runtimeTokenDeps(env, ctx, config, mint));
   }
   if (pathname === UTS_WORKFLOW_GRANTS_PATH) {
     return await handleWorkflowGrantRequest(
@@ -462,7 +662,7 @@ export async function handleRequest(
       securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
     });
   }
-  if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {
+  if (pathname === UTS_WORK_GRANT_REVOKE_PATH && env.UTS_WORK_SOURCES === 'on') {
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
     return await handleWorkSourceRevoke(request, {

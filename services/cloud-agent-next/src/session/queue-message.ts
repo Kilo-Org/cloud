@@ -135,7 +135,7 @@ export type QueueMessageContext = {
   botId?: string;
   authToken?: string;
   botModelAuthorized?: boolean;
-  utsWrite?: true;
+  utsWrite?: true | 'personal-runtime-control';
 };
 
 /**
@@ -192,6 +192,12 @@ async function preflightChatRuntimeAuthorization(
   }
   if (cloudAgentScoped || !authToken) {
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'delegation_expired');
+    if (ctx.utsWrite === 'personal-runtime-control') {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'Runtime access expired. Your reply was not sent.',
+      });
+    }
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
   }
   if (!state.id) return state.workspaceSessionId;

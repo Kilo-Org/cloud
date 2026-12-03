@@ -3,6 +3,10 @@ import {
   CONTROL_PLANE_FAILURE_REASON_VALUES,
   type ControlPlaneFailureReason,
 } from '../../shared/control-plane-protocol.js';
+import {
+  workspaceFailureUserMessage,
+  type WorkspaceFailureSubtype,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../../shared/credential-upgrade.js';
 
 const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
@@ -10,6 +14,10 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   runtime_artifact_invalid: 'Runtime artifact verification failed',
   runtime_cli_probe_failed: 'Runtime CLI validation failed',
   runtime_supervisor_missing: 'Runtime supervisor is missing',
+  environment_restore_failed:
+    'Prepared environment restoration failed. Rebuild the environment and try again.',
+  environment_restore_unavailable:
+    'Prepared environment restoration was interrupted. Send a new message to retry. If the failure continues, contact Kilo.',
   preparation_timeout: 'Environment preparation timed out',
   preparation_cancelled: 'Environment preparation was stopped',
   workspace_setup_failed: 'Workspace setup failed',
@@ -50,7 +58,17 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   byoc_aws_not_ready: 'AWS compute setup is not ready',
   byoc_aws_forbidden:
     'AWS rejected access to your compute account. Check the customer role and ExternalId.',
-  byoc_aws_stack_outdated: 'The AWS stack needs an update. Open Compute settings to update it.',
+  byoc_aws_stack_outdated:
+    'The AWS stack needs an update. Contact Kilo to update the existing connection.',
+  byoc_aws_stack_unavailable:
+    'The AWS stack is updating or could not be read. Try again in a few minutes.',
+  byoc_aws_proxy_unavailable:
+    'The AWS security proxy is unavailable. Try again. If it remains unavailable, contact Kilo.',
+  byoc_aws_proxy_expired:
+    'The AWS proxy certificate needs replacement. Contact Kilo to update the existing connection.',
+  byoc_aws_scm_host_unsupported: 'AWS compute supports managed SCM on standard public hosts only.',
+  byoc_aws_connection_changed:
+    'The AWS proxy configuration changed. Contact Kilo to repair the existing connection.',
   byoc_vercel_not_ready: 'Vercel compute setup is not ready',
   byoc_vercel_forbidden: 'Vercel rejected access to your compute account',
   byoc_vercel_capacity: 'Vercel compute capacity is unavailable',
@@ -70,4 +88,17 @@ export function isControlPlaneFailureReason(value: string): value is ControlPlan
  */
 export function messageFailureText(reason: string): string {
   return isControlPlaneFailureReason(reason) ? CONTROL_REASON_MESSAGES[reason] : reason;
+}
+
+/**
+ * The reviewed opt-in copy for the `commit_read_timeout` subtype, or `undefined`
+ * for every other reason and subtype. This is the one specific-only decision:
+ * all pre-existing workspace subtypes, and every gate-off case, keep the legacy
+ * raw reason copy, so older clients and the existing generic path are unchanged.
+ * The sentence stays owned by the shared failure contract.
+ */
+export function specificWorkspaceSubtypeMessage(
+  subtype: WorkspaceFailureSubtype | undefined
+): string | undefined {
+  return subtype === 'commit_read_timeout' ? workspaceFailureUserMessage(subtype) : undefined;
 }

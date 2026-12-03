@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RoutingTable } from '@kilocode/auto-routing-contracts';
 import { clearRoutingTableCache, getRoutingTable } from './routing-table';
+import { stsBinding } from './test-support/sts-bundle';
 
 const SAMPLE_TABLE: RoutingTable = {
   version: 'bench-run-1',
@@ -40,7 +41,10 @@ const SAMPLE_TABLE: RoutingTable = {
   },
 };
 
-type KvStub = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'>;
+type KvStub = Pick<
+  Env,
+  'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD' | 'STS'
+>;
 
 function makeEnv(
   kvValue: string | null,
@@ -79,6 +83,7 @@ function makeEnv(
     INTERNAL_API_SECRET_PROD: {
       get: async () => 'test-secret',
     },
+    STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
   } as unknown as KvStub;
 }
 
@@ -114,6 +119,7 @@ describe('getRoutingTable', () => {
       },
       BENCHMARK_SERVICE: { fetch: fetchSpy },
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
     } as unknown as KvStub;
 
     const first = await getRoutingTable(env);

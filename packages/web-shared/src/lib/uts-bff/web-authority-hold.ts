@@ -34,7 +34,7 @@ import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
   webAuthorityEnabled,
-  acquireWebAuthoritySenderFence,
+  withWebAuthorityWriter,
   type UserAuthorityEvent,
 } from './web-authority-outbox';
 import {
@@ -70,10 +70,14 @@ export type WebAuthorityHoldTransport = {
   ready: () => Promise<boolean>;
   command: (
     action: AuthorityHoldAction,
-    request: AuthorityHoldPrepare | AuthorityHoldReference
+    request: AuthorityHoldPrepare | AuthorityHoldReference,
+    deadline?: AbortSignal
   ) => Promise<AuthorityHoldAnswer | null>;
   cancel: (request: AuthorityHoldCancelRequest) => Promise<AuthorityHoldCancelAnswer | null>;
-  prepareChunk: (request: AuthorityHoldChunkRequest) => Promise<AuthorityHoldChunkAnswer | null>;
+  prepareChunk: (
+    request: AuthorityHoldChunkRequest,
+    deadline?: AbortSignal
+  ) => Promise<AuthorityHoldChunkAnswer | null>;
   effect: (effect: Effect) => Promise<boolean>;
 };
 type SourcePlan = {
@@ -130,16 +134,21 @@ export function createWebAuthorityHoldTransport({
   async function post<Answer extends { outcome: string }>(
     action: AuthorityHoldAction | 'cancel' | 'prepare-chunk',
     request: object,
-    answerSchema: z.ZodType<Answer>
+    answerSchema: z.ZodType<Answer>,
+    deadline?: AbortSignal
   ): Promise<Answer | null> {
     try {
+      deadline?.throwIfAborted();
       const token = await mint(UTS_AUTHORITY_SCOPE);
+      const timeout = AbortSignal.timeout(8000);
+      const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
+      signal.throwIfAborted();
       const response = await fetch(new URL(UTS_AUTHORITY_HOLD_PATH_PREFIX + action, issuer), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(request),
         redirect: 'error',
-        signal: AbortSignal.timeout(8000),
+        signal,
       });
       if (response.status !== 200 && response.status !== 409) {
         await response.body?.cancel();
@@ -153,9 +162,11 @@ export function createWebAuthorityHoldTransport({
   }
   return {
     ready: () => check(AbortSignal.timeout(8000)),
-    command: (action, request) => post(action, request, AuthorityHoldAnswerSchema),
+    command: (action, request, deadline) =>
+      post(action, request, AuthorityHoldAnswerSchema, deadline),
     cancel: request => post('cancel', request, AuthorityHoldCancelAnswerSchema),
-    prepareChunk: request => post('prepare-chunk', request, AuthorityHoldChunkAnswerSchema),
+    prepareChunk: (request, deadline) =>
+      post('prepare-chunk', request, AuthorityHoldChunkAnswerSchema, deadline),
     async effect({ kind, body }) {
       const { operation_id, subject, source_version, ...payload } = body;
       const result = await send({
@@ -179,27 +190,30 @@ async function prepareHold(
 ): Promise<AuthorityHoldAnswer | null> {
   const { effects, ...reference } = request;
   const signal = AbortSignal.timeout(45_000);
-  const send = async <T>(call: () => Promise<T>) =>
+  const send = async <T>(call: (deadline: AbortSignal) => Promise<T>) =>
     transport === production
       ? ((await withWebAuthorityReadiness(signal, call, {
           stream: 'user',
           intentId: request.intent_id,
         })) ?? null)
-      : call();
-  if (!multipart) return send(() => transport.command('prepare', request));
+      : call(signal);
+  if (!multipart) return send(deadline => transport.command('prepare', request, deadline));
   const plan_digest = await authorityHoldPlanDigest(multipart.parts);
   let offset = multipart.nextOffset;
   while (offset < effects.length && !signal.aborted) {
     const effects_json = multipart.parts[offset / AUTHORITY_HOLD_CHUNK_SIZE];
     if (effects_json === undefined) return null;
-    const answer = await send(() =>
-      transport.prepareChunk({
-        ...reference,
-        offset,
-        total_effects: effects.length,
-        plan_digest,
-        effects_json,
-      })
+    const answer = await send(deadline =>
+      transport.prepareChunk(
+        {
+          ...reference,
+          offset,
+          total_effects: effects.length,
+          plan_digest,
+          effects_json,
+        },
+        deadline
+      )
     );
     if (answer?.outcome !== 'staged') return answer;
     if (
@@ -267,8 +281,7 @@ export async function runHeldWebAuthorityMutation<Result>(
   if (transport !== production && !(await transport.ready()))
     throw new WebAuthorityHoldUnavailable();
   const lease = randomUUID();
-  const reservation = await db.transaction(async tx => {
-    await acquireWebAuthoritySenderFence(tx);
+  const reservation = await withWebAuthorityWriter(async tx => {
     const plan = await mutation.plan(tx);
     if (!plan) return null;
     const [version] = await tx

@@ -827,6 +827,8 @@ function createHarness(
     readRecentHistory?: PrepareDeps['readRecentHistory'];
     readHistoryPage?: PrepareDeps['readHistoryPage'];
     supportsHistoryPreload?: boolean;
+    /** The trusted startup env the manager reads the launch gate from. */
+    inheritedEnv?: NodeJS.ProcessEnv;
   } = {}
 ): Harness {
   const frames: ControlPlaneWrapperFrame[] = [];
@@ -1011,7 +1013,7 @@ function createHarness(
     runtimes,
     runSkillInstall: options.runSkillInstall,
     spawnSetup: options.spawnSetup,
-    inheritedEnv: {},
+    inheritedEnv: options.inheritedEnv ?? {},
     homeRoots: homeRootsFor(options.homeRoot ?? '/tmp/prepare-test-homes'),
     allocationId: 'alloc-current',
     readRecentHistory: options.readRecentHistory,
@@ -1339,6 +1341,56 @@ describe('createPreparationManager', () => {
     ).toBe(true);
     expect(progressSteps(harness.frames)).not.toContain('setup');
   });
+
+  it.each([
+    [undefined, 'workspace_setup_unknown'],
+    ['', 'workspace_setup_unknown'],
+    ['0', 'workspace_setup_unknown'],
+    ['true', 'workspace_setup_unknown'],
+    ['1', 'commit_read_timeout'],
+  ] as const)(
+    'reports the commit-read timeout subtype %s => %s from the launch gate only',
+    async (gate, expectedSubtype) => {
+      const harness = createHarness(FAST_TIMERS, {
+        inheritedEnv: gate === undefined ? {} : { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE: gate },
+      });
+      const commitReads: Array<ProcessOptions | undefined> = [];
+      harness.setGit((args, options) => {
+        if (args.join(' ') !== 'rev-parse HEAD') return result(0);
+        commitReads.push(options);
+        return { ...result(124), terminationReason: 'timeout' };
+      });
+
+      await harness.manager.prepare(routeSpec({ git: { url: 'https://git.test/repo' } }));
+
+      // The gate changes only the reported subtype: one 30 s HEAD read, no Kilo start.
+      expect(commitReads).toEqual([
+        expect.objectContaining({ timeoutMs: 30_000, signal: expect.any(AbortSignal) }),
+      ]);
+      expect(harness.ensureCalls()).toBe(0);
+      const failures = harness.frames.filter(frame => frame.type === 'session.failed');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatchObject({
+        reason: 'workspace_setup_failed',
+        subtype: expectedSubtype,
+      });
+      // Both wire sources carry the one selected subtype.
+      const failed = failures[0];
+      const step = failed?.type === 'session.failed' ? failed.step : undefined;
+      expect(
+        harness.nativeDiagnostics.filter(
+          entry => entry.event === 'wrapper.lifecycle' && entry.fields.phase === 'prepare_failed'
+        )
+      ).toEqual([
+        expect.objectContaining({
+          fields: expect.objectContaining({
+            preparationStep: step,
+            subtype: expectedSubtype,
+          }),
+        }),
+      ]);
+    }
+  );
 
   it('starts a fresh preparation requested before the released owner finishes', async () => {
     const entered = Promise.withResolvers<void>();
@@ -3788,6 +3840,40 @@ describe('restoring a workspace tail snapshot', () => {
       const ready = lastFrame(harness.frames);
       expect(ready).toMatchObject({ type: 'session.ready', workspace: 'adopted' });
       expect(ready).not.toHaveProperty('commandFailures');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+  it('logs the failed provenance check and its allocations', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-tail-'));
+    const directory = path.join(root, 'workspace');
+    await fs.mkdir(directory);
+    const workspaceId = 'worktree_00000000-0000-4000-8000-000000000000';
+    try {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      harness.setStamp({
+        allocationId: 'alloc-other',
+        commit: 'old-commit',
+        workspaceId,
+        directory,
+      });
+      const spec = routeSpec({
+        directory,
+        kilo: { ...routeSpec().kilo!, scopeId: workspaceId },
+        git: { url: REPO },
+        workspaceSnapshot: { sourceAllocationId: 'alloc-builder', workspaceId, directory },
+      });
+
+      await harness.manager.prepare(spec);
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'restore',
+        reason: 'workspace_setup_failed',
+      });
+      expect(harness.logs.filter(line => line.includes('provenance mismatch'))).toEqual([
+        'workspace snapshot provenance mismatch session=ses_00000000000000000000000000 check=allocation stampAllocation=alloc-other sourceAllocation=alloc-builder allocation=alloc-current',
+      ]);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

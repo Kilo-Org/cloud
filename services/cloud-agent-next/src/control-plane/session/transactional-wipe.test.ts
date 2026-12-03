@@ -37,8 +37,16 @@ function fakeStorage(initial: Record<string, unknown> = {}): {
 }
 
 describe('runTransactionalWipe', () => {
-  it('keeps deletion tombstones and generation while removing other KV state', () => {
-    const retained = { locator: { sandboxId: 'sb', expiresAt: 1 }, consumed: true };
+  const locator = {
+    version: 1,
+    sandboxId: 'sb',
+    scopeId: 'scope',
+    allocationId: 'alloc',
+    wrapperInstanceId: 'wrapper',
+    expiresAt: 1,
+  } as const;
+
+  it('keeps the locator, retained tombstones and generation while removing other state', () => {
     const { storage, snapshot } = fakeStorage({
       control_plane_generation: 2,
       control_plane_session: { sessionId: 's' },
@@ -49,7 +57,9 @@ describe('runTransactionalWipe', () => {
       storage,
       generationKey: 'control_plane_generation',
       generation: 2,
-      retained,
+      locatorKey: 'locator',
+      locator,
+      retained: { consumed: true },
       deleteApplicationTables: () => {
         deletedTables += 1;
       },
@@ -57,7 +67,8 @@ describe('runTransactionalWipe', () => {
     expect(deletedTables).toBe(1);
     expect(snapshot()).toEqual({
       control_plane_generation: 2,
-      ...retained,
+      locator,
+      consumed: true,
     });
   });
 
@@ -74,7 +85,9 @@ describe('runTransactionalWipe', () => {
         storage,
         generationKey: 'control_plane_generation',
         generation: 2,
-        retained: { locator: { sandboxId: 'sb', expiresAt: 1 }, consumed: true },
+        locatorKey: 'locator',
+        locator,
+        retained: { consumed: true },
         deleteApplicationTables: () => {
           deletedTables += 1;
           throw new Error('wipe failure');

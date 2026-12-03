@@ -22,7 +22,11 @@ import * as sharedDrizzle from '@kilocode/web-shared/lib/drizzle';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
-import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  renewWebAuthorityReadiness,
+  withWebAuthorityReadiness,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import {
   createWebAuthorityHoldTransport,
   drainWebAuthorityHold,
@@ -60,8 +64,10 @@ let overrideChunk: WebAuthorityHoldModule.WebAuthorityHoldTransport['prepareChun
 
 const proof = process.env.UTS_WEB_AUTHORITY_LOCAL_HOLD_RECEIVER === 'on' ? describe : describe.skip;
 const issuer = 'http://127.0.0.1:8806';
+const usesDevBearer = process.env.UTS_WEB_HOLD_LOCAL_DEV_STS === 'on';
 let signingKey: KeyObject;
-async function signedToken(scope: string) {
+async function fixtureToken(scope: string) {
+  if (usesDevBearer) return `uts-dev-sts:web:${scope}`;
   const now = Math.floor(Date.now() / 1000);
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const jwt = `${encode({ alg: 'EdDSA', typ: 'at+jwt', kid: 'web-hold-proof' })}.${encode({
@@ -78,8 +84,8 @@ async function signedToken(scope: string) {
   })}`;
   return `${jwt}.${sign(null, Buffer.from(jwt), signingKey).toString('base64url')}`;
 }
-const transport = createWebAuthorityHoldTransport({ issuer, mint: signedToken });
-const sendHeartbeat = createUtsAuthorityHeartbeat(issuer, ({ scope }) => signedToken(scope));
+const transport = createWebAuthorityHoldTransport({ issuer, mint: fixtureToken });
+const sendHeartbeat = createUtsAuthorityHeartbeat(issuer, ({ scope }) => fixtureToken(scope));
 async function heartbeat(signal: AbortSignal) {
   const { rows } = await db.execute<{ generation: string }>(
     sql`SELECT txid_current()::text AS generation`
@@ -150,7 +156,7 @@ async function setup(addGithub?: string, passkeys: string[] = []) {
   const imported = await fetch(new URL('/internal/accounts/import', issuer), {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${await signedToken(STS_UTS_ACCOUNTS_IMPORT.scope)}`,
+      Authorization: `Bearer ${await fixtureToken(STS_UTS_ACCOUNTS_IMPORT.scope)}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(source.snapshot),
@@ -252,9 +258,11 @@ async function proveRefusals(
 
 proof('Web hold source adapters with a real UTS receiver', () => {
   beforeAll(() => {
-    const keyPath = process.env.UTS_WEB_HOLD_LOCAL_PRIVATE_KEY;
-    if (!keyPath) throw new Error('The signed HTTP proof requires an ephemeral fixture key');
-    signingKey = createPrivateKey(readFileSync(keyPath));
+    if (!usesDevBearer) {
+      const keyPath = process.env.UTS_WEB_HOLD_LOCAL_PRIVATE_KEY;
+      if (!keyPath) throw new Error('The signed HTTP proof requires an ephemeral fixture key');
+      signingKey = createPrivateKey(readFileSync(keyPath));
+    }
     jest.isolateModules(() => {
       jest.doMock('@kilocode/web-shared/lib/drizzle', () => sharedDrizzle);
       jest.doMock('@kilocode/web-shared/lib/bouncer/client', () => ({
@@ -381,6 +389,98 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
     await expect(blockUser({ kiloUserId: subject, reason: 'fixture' })).resolves.toBe(true);
     await converge(subject);
+  }, 15_000);
+
+  it('acknowledges and converges a real guarded hold with a poolful of waiting writers', async () => {
+    const subject = await setup();
+    const { pool } = sharedDrizzle;
+    const max = pool.options.max;
+    if (max === undefined || max < 2) throw new Error('Expected a bounded writer pool');
+    const stopWriters = new AbortController();
+    const writerWork = jest.fn(async () => undefined);
+    let waiters: Promise<unknown> | undefined;
+    let fenceId: string | undefined;
+    const effects = [
+      { kind: 'revoke', body: { actor: 'system:fixture', reason: 'access_block' } },
+    ] as const;
+    try {
+      const hold = runHeldWebAuthorityMutation(
+        {
+          subject,
+          async plan() {
+            return { mutation: ['pool-contention-block', subject], effects };
+          },
+          async apply(tx) {
+            await tx
+              .update(kilocode_users)
+              .set({ blocked_reason: 'fixture' })
+              .where(eq(kilocode_users.id, subject));
+            return { value: true, effects };
+          },
+        },
+        {
+          ...transport,
+          async command(action, request) {
+            if (action !== 'prepare') return transport.command(action, request);
+            return (
+              (await withWebAuthorityReadiness(
+                AbortSignal.timeout(6000),
+                deadline => transport.command(action, request, deadline),
+                { stream: 'user', intentId: request.intent_id },
+                async () => undefined,
+                async (signal, pulse) => {
+                  const { rows } = await db.execute<{ renewal_id: string }>(sql`
+                    SELECT renewal_id FROM web_uts_authority.uts_web_authority_sender_fences
+                    WHERE held_until = to_timestamp(${pulse.accept_by + 1_000} / 1000.0)
+                  `);
+                  fenceId = rows[0].renewal_id;
+                  let acquisitions = 0;
+                  const attempted = Promise.withResolvers<void>();
+                  const observe = () => {
+                    if (++acquisitions === max) attempted.resolve();
+                  };
+                  pool.on('acquire', observe);
+                  try {
+                    const settled = Promise.allSettled(
+                      Array.from({ length: max }, () =>
+                        withWebAuthorityWriter(writerWork, { signal: stopWriters.signal })
+                      )
+                    );
+                    waiters = settled;
+                    await Promise.race([
+                      attempted.promise,
+                      settled.then(() => {
+                        throw new Error('Poolful of writers did not reach the active fence');
+                      }),
+                    ]);
+                  } finally {
+                    pool.off('acquire', observe);
+                  }
+                  return sendHeartbeat(signal, pulse);
+                }
+              )) ?? null
+            );
+          },
+        }
+      );
+      await expect(hold).resolves.toBe(true);
+      expect(writerWork).not.toHaveBeenCalled();
+      const { ref } = await committedIntent(subject);
+      await converge(subject);
+      await expect(transport.command('status', ref)).resolves.toMatchObject({
+        outcome: 'committed',
+        applied_count: 1,
+      });
+    } finally {
+      stopWriters.abort();
+      await waiters;
+      if (fenceId !== undefined) {
+        await db.execute(sql`
+          DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+          WHERE renewal_id = ${fenceId}::uuid
+        `);
+      }
+    }
   }, 15_000);
 
   it('holds the direct access block before committing source and drains the exact effect', async () => {

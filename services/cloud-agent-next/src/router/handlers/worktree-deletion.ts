@@ -14,6 +14,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { getPgDb } from '../../db/pg';
+import { assertHostedTenant } from '../../hosted-tenant';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub';
 import { getSandboxControlStub } from '../../sandbox-control/stub';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub';
@@ -117,6 +118,8 @@ export async function deleteWorktreeResources(
 ): Promise<z.infer<typeof DeleteWorktreeOutput>> {
   if (ctx.botId !== undefined)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+  // Session ingest refuses a worktree outside the named organization (or outside personal).
+  assertHostedTenant(ctx.hostedTenant, input.kilocodeOrganizationId);
   const params: CloudAgentWorktreeDeletionParams = {
     worktreeId: input.worktreeId,
     kiloUserId: ctx.userId,

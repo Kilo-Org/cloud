@@ -3,25 +3,67 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { z } from 'zod';
 
 import type { Env } from '../env';
+import { interruptTicketSchema, type InterruptTicket } from '../types/tenant-roster';
+
+/**
+ * The verified grant a relay ticket was minted for. `sid` is the UTS grant (a browser or device
+ * session), `issuedAt` and `expiresAt` are its access token's UTC seconds, and `sub` the owner.
+ */
+const ticketSessionSchema = z.object({
+  sub: z.string().min(1),
+  sid: z.string().min(1),
+  issuedAt: z.number().int(),
+  expiresAt: z.number().int(),
+});
 
 const ticketStateSchema = z.object({
+  // The account this ticket relays for. The relay is account-wide by contract, so the tenant is
+  // explicit and never inferred from a heartbeat.
+  tenant: z.literal('account').default('account'),
   userId: z.string().min(1),
   expiresAt: z.number().int(),
   secret: z.string().min(1),
+  // Present when the mint verified a UTS `live.connect` grant; absent on the legacy internal
+  // token path, which names only the account.
+  session: ticketSessionSchema.optional(),
 });
 
 type TicketState = z.infer<typeof ticketStateSchema>;
 export type TicketMintRequest = TicketState;
-export type ConnectionTicketConsumeResponse = { userId: string };
+export type ConnectionTicketConsumeResponse = {
+  userId: string;
+  tenant: TicketState['tenant'];
+  session?: z.infer<typeof ticketSessionSchema>;
+};
 
 export class ConnectionTicketDO extends DurableObject<Env> {
+  async mintInterrupt(ticket: InterruptTicket): Promise<void> {
+    await this.ctx.storage.put('interrupt', ticket);
+    await this.ctx.storage.setAlarm(ticket.expiresAt);
+  }
+
+  async consumeInterrupt(secret: string): Promise<InterruptTicket | null> {
+    return this.ctx.storage.transaction(async txn => {
+      const ticket = interruptTicketSchema.safeParse(await txn.get('interrupt'));
+      await txn.delete('interrupt');
+      if (
+        !ticket.success ||
+        ticket.data.expiresAt <= Date.now() ||
+        !timingSafeEqual(ticket.data.secret, secret)
+      ) {
+        return null;
+      }
+      return ticket.data;
+    });
+  }
+
   async mint(input: TicketMintRequest): Promise<void> {
     await this.ctx.storage.put<TicketState>('ticket', input);
     await this.ctx.storage.setAlarm(input.expiresAt);
   }
 
   async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {
-    const userId = await this.ctx.storage.transaction(async txn => {
+    const stored = await this.ctx.storage.transaction(async txn => {
       const stored = await txn.get<TicketState>('ticket');
       // Any attempt burns the ticket, so a wrong secret cannot be retried.
       await txn.delete('ticket');
@@ -33,15 +75,19 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       ) {
         return null;
       }
-      return parsed.data.userId;
+      return parsed.data;
     });
 
-    if (!userId) {
+    if (!stored) {
       return null;
     }
 
     await this.ctx.storage.deleteAlarm();
-    return { userId } satisfies ConnectionTicketConsumeResponse;
+    return {
+      userId: stored.userId,
+      tenant: stored.tenant,
+      ...(stored.session ? { session: stored.session } : {}),
+    } satisfies ConnectionTicketConsumeResponse;
   }
 
   async alarm(): Promise<void> {
@@ -49,6 +95,10 @@ export class ConnectionTicketDO extends DurableObject<Env> {
     const parsed = ticketStateSchema.safeParse(stored);
     if (!parsed.success || parsed.data.expiresAt <= Date.now()) {
       await this.ctx.storage.delete('ticket');
+    }
+    const interrupt = interruptTicketSchema.safeParse(await this.ctx.storage.get('interrupt'));
+    if (interrupt.success && interrupt.data.expiresAt <= Date.now()) {
+      await this.ctx.storage.delete('interrupt');
     }
   }
 }

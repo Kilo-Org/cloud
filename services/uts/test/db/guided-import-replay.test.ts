@@ -5,12 +5,13 @@ import {
   type ImportReplayMode,
   UTS_EXACT_IMPORT_REPLAY,
   UTS_EXACT_MAILBOX_REPLAY,
+  UTS_EXACT_PORTABLE_REPLAY,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects } from '../../src/subjects/store';
-import { TestDatabase } from './harness';
+import { TestDatabase, renewWebReadiness } from './harness';
 
 const environment = 'development';
 const workload = 'web';
@@ -89,6 +90,39 @@ function key(): AccountImportRequest['passkeys'][number] {
   };
 }
 
+it('confirms replay only while the same active account still holds the portable proofs', async () => {
+  const passkey = key();
+  const base = snapshot({ passkeys: [passkey] });
+  const identities = base.verified_identities.map(identity => ({
+    ...identity,
+    verified_email: base.primary_email,
+  }));
+  const request = { ...base, verified_identities: identities };
+  const replay = UTS_EXACT_PORTABLE_REPLAY;
+  await expect(ingest(request, replay)).resolves.toMatchObject({ outcome: 'imported' });
+  await expect(ingest(request, replay)).resolves.toMatchObject({ outcome: 'replayed_exact' });
+  await expect(
+    ingest({ ...request, passkeys: [{ ...passkey, public_key: key().public_key }] }, replay)
+  ).resolves.toEqual(stale);
+  await expect(
+    ingest(
+      {
+        ...request,
+        verified_identities: identities.map(identity => ({
+          ...identity,
+          provider_subject: randomUUID(),
+        })),
+      },
+      replay
+    )
+  ).resolves.toEqual(stale);
+  await owner.query(
+    "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
+    [base.app_user_id]
+  );
+  await expect(ingest(request, replay)).resolves.toEqual(stale);
+});
+
 /** The advisory locks one session holds or waits for under the hash of `keyText`. */
 async function advisoryLocks(pid: number, keyText: string) {
   return (
@@ -120,7 +154,7 @@ describe('guided primary proof', () => {
   it('first confirms an exact version-bound primary and never installs a mailbox sign-in method', async () => {
     const request = snapshot();
     expect(await ingest(request, mailbox, [])).toEqual({ outcome: 'not_ready' });
-    await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+    await renewWebReadiness(owner, environment);
     try {
       expect(await ingest(request, mailbox, [])).toEqual({ outcome: 'imported_mailbox' });
       expect(await proofCount(request.app_user_id)).toBe(1);
@@ -284,6 +318,27 @@ describe('guided primary proof', () => {
         UTS_EXACT_IMPORT_REPLAY
       )
     ).toEqual(stale);
+
+    const portableEmail = `portable@${domain}`;
+    const portable = snapshot({
+      primary_email: portableEmail,
+      sso_authority: authority,
+      verified_identities: [
+        {
+          provider: 'workos',
+          provider_subject: randomUUID(),
+          verified_email: portableEmail,
+          workos_connection_id: connection,
+          linked_at: '2025-01-02T00:00:00Z',
+        },
+      ],
+    });
+    const replay = UTS_EXACT_PORTABLE_REPLAY;
+    expect(await ingest(portable, replay)).toEqual({ outcome: 'imported' });
+    expect(await ingest(portable, replay)).toEqual({ outcome: 'replayed_exact' });
+    expect(
+      await ingest({ ...portable, sso_authority: { ...authority, role: 'owner' } }, replay)
+    ).toEqual(company);
   });
 
   it('refuses a mailbox snapshot carrying an email identity before importing anything', async () => {
@@ -481,7 +536,7 @@ describe('guided primary proof', () => {
 
   it('rechecks bulk freshness after waiting for the account row lock before attesting', async () => {
     const request = snapshot();
-    await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+    await renewWebReadiness(owner, environment);
     const rowHolder = await db.connectAsOwner();
     const pending: Promise<unknown>[] = [];
     try {
@@ -516,7 +571,7 @@ describe('guided primary proof', () => {
       await expect(replay).resolves.toEqual({ outcome: 'not_ready' });
       expect(await proofCount(request.app_user_id)).toBe(1);
       // The same replay attests again once the authority is fresh.
-      await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+      await renewWebReadiness(owner, environment);
       expect(await ingest(request, mailbox, [])).toEqual({ outcome: 'replayed_mailbox' });
     } finally {
       await rowHolder.query('ROLLBACK').catch(() => {});

@@ -45,6 +45,7 @@ import {
 import { SandboxStatusSessionIdSchema } from '../shared/sandbox-status.js';
 import { GetEgressAuditInputSchema } from '../shared/egress-audit.js';
 import { mcpServersRecordSchema } from '../shared/prepare-session-limits.js';
+import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
 
 export { GetEgressAuditResponseSchema as GetEgressAuditOutput } from '../shared/egress-audit.js';
 export type { GetEgressAuditResponse } from '../shared/egress-audit.js';
@@ -505,6 +506,15 @@ const PrepareSessionSharedFields = {
     .uuid()
     .optional()
     .describe('GitHub platform integration ID that must authorize the selected repository'),
+  githubRepositoryId: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .optional()
+    .describe(
+      'Internal: immutable GitHub repository ID set only by the Security Agent; sandbox credentials are then minted for this ID on every issue'
+    ),
   githubToken: z
     .string()
     .optional()
@@ -535,7 +545,7 @@ const PrepareSessionSharedFields = {
     .regex(/^[A-Za-z0-9_.-]+$/)
     .optional(),
   bitbucketIntegrationId: z.string().uuid().optional(),
-  bitbucketPullRequestId: z.number().int().positive().safe().optional(),
+  bitbucketPullRequestId: bitbucketReviewTargetSchema.shape.pullRequestId.optional(),
   githubPullRequestNumber: z
     .number()
     .int()
@@ -550,10 +560,7 @@ const PrepareSessionSharedFields = {
     .safe()
     .optional()
     .describe('GitLab merge request IID the code review must publish its summary to'),
-  bitbucketExpectedHeadSha: z
-    .string()
-    .regex(/^[0-9a-f]{40}$/)
-    .optional(),
+  bitbucketExpectedHeadSha: bitbucketReviewTargetSchema.shape.expectedHeadSha.optional(),
 
   envVars: envVarsSchema.optional().describe('Environment variables to inject into the session'),
   encryptedSecrets: EncryptedSecretsSchema.optional().describe(
@@ -758,6 +765,21 @@ export const PrepareSessionInput = z
         code: 'custom',
         path: ['sandboxAllocation'],
         message: 'Sandbox allocation cannot be combined with code review',
+      });
+    }
+
+    if (
+      data.githubRepositoryId !== undefined &&
+      (data.githubRepo === undefined ||
+        data.githubIntegrationId === undefined ||
+        (data.createdOnPlatform !== 'security-agent' &&
+          data.createdOnPlatform !== 'security-remediation'))
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['githubRepositoryId'],
+        message:
+          'A GitHub repository ID is only accepted from the Security Agent with a GitHub integration',
       });
     }
 

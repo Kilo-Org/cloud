@@ -28,6 +28,8 @@ type CloudAgentScope = { audience: 'cloud-agent-next'; scope: `cloud-agent-next:
 type SenderSwitch = 'CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH' | 'CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH';
 type ResolvedSender = 'legacy' | 'sts' | 'local-sts';
 
+export const CLOUD_AGENT_NEXT_CANONICAL_URL = 'https://cloud-agent-next.kilosessions.ai';
+
 const localWorkerOrigin = resourceOriginOf('development', 'cloud-agent-next');
 
 function localStsIssuer(): string | null {
@@ -47,7 +49,7 @@ function resolveSender(variable: SenderSwitch, url: string): ResolvedSender {
   if (
     process.env.VERCEL_ENV === 'production' &&
     process.env.VERCEL_TARGET_ENV === 'production' &&
-    url === 'https://cloud-agent-next.kilosessions.ai'
+    url === CLOUD_AGENT_NEXT_CANONICAL_URL
   ) {
     return 'sts';
   }

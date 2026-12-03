@@ -54,6 +54,7 @@ vi.mock('./ingest/metadata', () => ({ applyMetadataChanges: vi.fn() }));
 
 import { getWorkerDb } from '@kilocode/db/client';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_worktrees,
   organization_memberships,
@@ -170,9 +171,11 @@ describe('SessionIngestRPC caller authorization', () => {
         { props } as ExecutionContext,
         { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
       );
-      expect(methods).toHaveLength(22);
+      expect(methods).toHaveLength(29);
       for (const method of methods) {
-        await expect(rpc[method]({} as never)).rejects.toThrow('Session Ingest RPC caller refused');
+        await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
+          'Session Ingest RPC caller refused'
+        );
       }
     }
   );
@@ -477,6 +480,7 @@ function makeRootWriteDb(params: {
   created?: Record<string, unknown>;
   existing?: Record<string, unknown>;
   member?: boolean;
+  retired?: boolean;
 }) {
   const values = vi.fn(() => insert);
   const insert = {
@@ -495,19 +499,25 @@ function makeRootWriteDb(params: {
     where: vi.fn(() => select),
     limit: vi.fn(() => select),
     for: vi.fn(async () =>
-      selectedTable === cloud_agent_worktrees
-        ? worktree
-          ? [worktree]
+      selectedTable === cli_session_retirements
+        ? params.retired
+          ? [{ session_id: 'retired' }]
           : []
-        : params.existing
-          ? [params.existing]
-          : []
+        : selectedTable === cloud_agent_worktrees
+          ? worktree
+            ? [worktree]
+            : []
+          : params.existing
+            ? [params.existing]
+            : []
     ),
     then: (resolve: (rows: unknown[]) => unknown) =>
       resolve(
         selectedTable === organization_memberships && params.member !== false
           ? [{ id: 'membership' }]
-          : []
+          : selectedTable === cli_session_retirements && params.retired === true
+            ? [{ session_id: 'retired' }]
+            : []
       ),
   };
   const worktreeInsert = {
@@ -528,6 +538,7 @@ function makeRootWriteDb(params: {
     returning: vi.fn(async () => (params.existing ? [params.existing] : [])),
   };
   const tx = {
+    execute: vi.fn(),
     insert: vi.fn((table: unknown) => (table === cloud_agent_worktrees ? worktreeInsert : insert)),
     select: vi.fn(() => select),
     update: vi.fn(() => update),
@@ -1014,7 +1025,7 @@ describe('createSessionForCloudAgent', () => {
     expect(fake.values).not.toHaveBeenCalled();
   });
 
-  it('keeps create available when the ingest probe fails', async () => {
+  it('refuses an ID with a committed retirement', async () => {
     const row = {
       session_id: params.sessionId,
       kilo_user_id: params.kiloUserId,
@@ -1024,18 +1035,36 @@ describe('createSessionForCloudAgent', () => {
       parent_session_id: null,
       updated_at: '2026-01-01T00:00:00.000Z',
     };
-    const fake = makeRootWriteDb({ created: row });
+    const fake = makeRootWriteDb({ created: row, retired: true });
     const rpc = makeRpc(fake.db as never);
-    vi.mocked(getSessionIngestDO).mockImplementation(() => {
-      throw new Error('probe unavailable');
-    });
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     await expect(rpc.createSessionForCloudAgent(params)).resolves.toEqual({
-      status: 'ready',
-      clone: { sessionId: params.sessionId, copiedItemCount: 0 },
+      status: 'rejected',
+      code: 'session_retired',
     });
-    error.mockRestore();
+    expect(fake.values).not.toHaveBeenCalled();
+  });
+
+  it('keeps root creation available on a DO probe outage', async () => {
+    const fake = makeRootWriteDb({ created: { session_id: params.sessionId } });
+    const rpc = makeRpc(fake.db as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      isRetired: vi.fn(async () => {
+        throw new Error('probe unavailable');
+      }),
+    } as never);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(rpc.createSessionForCloudAgent(params)).resolves.toEqual({
+        status: 'ready',
+        clone: { sessionId: params.sessionId, copiedItemCount: 0 },
+      });
+      expect(fake.values).toHaveBeenCalledWith(
+        expect.objectContaining({ session_id: params.sessionId })
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 });
 
@@ -1540,15 +1569,18 @@ describe('createSessionForCloudAgent clone path', () => {
     });
 
     const stageCloneBatch = vi.fn(
-      (params: {
-        sourceSessionId: string;
-        destinationSessionId: string;
-        upToMessageId?: string;
-        rows: CloneItem[];
-        nextCursor: { ingestedAt: number | null; id: number } | null;
-        rollingDigest: string;
-        copiedItemCount: number;
-      }) => {
+      (
+        _owner: string,
+        params: {
+          sourceSessionId: string;
+          destinationSessionId: string;
+          upToMessageId?: string;
+          rows: CloneItem[];
+          nextCursor: { ingestedAt: number | null; id: number } | null;
+          rollingDigest: string;
+          copiedItemCount: number;
+        }
+      ) => {
         if (state.kind === 'complete') {
           if (
             state.sourceSessionId === params.sourceSessionId &&
@@ -1598,12 +1630,15 @@ describe('createSessionForCloudAgent clone path', () => {
     );
 
     const finalizeCloneStage = vi.fn(
-      (params: {
-        sourceSessionId: string;
-        destinationSessionId: string;
-        finalDigest: string;
-        finalItemCount: number;
-      }) => {
+      (
+        _owner: string,
+        params: {
+          sourceSessionId: string;
+          destinationSessionId: string;
+          finalDigest: string;
+          finalItemCount: number;
+        }
+      ) => {
         if (state.kind === 'empty') return { status: 'empty' };
         if (
           state.sourceSessionId !== params.sourceSessionId ||
@@ -1644,14 +1679,17 @@ describe('createSessionForCloudAgent clone path', () => {
     );
 
     const stageCloneVerification = vi.fn(
-      (params: {
-        sourceSessionId: string;
-        destinationSessionId: string;
-        upToMessageId?: string;
-        verifyCursor: { ingestedAt: number | null; id: number } | null;
-        verifyChain: string;
-        verifyRows: number;
-      }) => {
+      (
+        _owner: string,
+        params: {
+          sourceSessionId: string;
+          destinationSessionId: string;
+          upToMessageId?: string;
+          verifyCursor: { ingestedAt: number | null; id: number } | null;
+          verifyChain: string;
+          verifyRows: number;
+        }
+      ) => {
         if (
           state.kind !== 'in_progress' ||
           state.sourceSessionId !== params.sourceSessionId ||
@@ -1688,6 +1726,9 @@ describe('createSessionForCloudAgent clone path', () => {
     return {
       stub: {
         isDeleted: vi.fn(async () => false),
+        stageCloneR2Object: vi.fn(
+          async (_owner: string, _id: string, _key: string, _body: string) => true
+        ),
         inspectCloneStage,
         stageCloneBatch,
         stageCloneVerification,
@@ -1704,6 +1745,7 @@ describe('createSessionForCloudAgent clone path', () => {
     created?: Record<string, unknown>;
     existing?: Record<string, unknown>;
     insertError?: Error;
+    retired?: boolean;
   }) {
     // Join shape identifies the query: the membership lookup inner-joins
     // organizations, the source ownership lookup left-joins, and the
@@ -1729,6 +1771,7 @@ describe('createSessionForCloudAgent clone path', () => {
       where: vi.fn(() => select),
       orderBy: vi.fn(() => select),
       limit: vi.fn(() => select),
+      for: vi.fn(async () => (options.retired ? [{ sessionId: destinationSessionId }] : [])),
       then: vi.fn((resolve: (value: unknown) => unknown) =>
         resolve(joined === 'membership' ? [{ id: 'membership' }] : selectResult())
       ),
@@ -1746,7 +1789,16 @@ describe('createSessionForCloudAgent clone path', () => {
       from: vi.fn(() => txSelect),
       where: vi.fn(() => txSelect),
       limit: vi.fn(() => txSelect),
-      for: vi.fn(async () => (options.existing ? [options.existing] : [])),
+      for: vi.fn(async (mode: string) =>
+        mode === 'key share'
+          ? options.retired
+            ? [{ sessionId: destinationSessionId }]
+            : []
+          : options.existing
+            ? [options.existing]
+            : []
+      ),
+      then: (resolve: (rows: unknown[]) => unknown) => resolve([]),
     };
     const update = {
       set: vi.fn(() => update),
@@ -1754,6 +1806,7 @@ describe('createSessionForCloudAgent clone path', () => {
       returning: vi.fn(async () => (options.existing ? [options.existing] : [])),
     };
     const tx = {
+      execute: vi.fn(),
       insert: vi.fn(() => insert),
       select: vi.fn(() => txSelect),
       update: vi.fn(() => update),
@@ -1897,13 +1950,37 @@ describe('createSessionForCloudAgent clone path', () => {
       clone: { sessionId: destinationSessionId, copiedItemCount: 2 },
     });
 
-    const destinationKey = `clone/${destinationSessionId}/message/msg_r2_01`;
-    expect(put).toHaveBeenCalledWith(
+    const destinationKey = `items/${kiloUserId}/${destinationSessionId}/clone/message/msg_r2_01`;
+    expect(dest.stub.stageCloneR2Object).toHaveBeenCalledWith(
+      kiloUserId,
+      destinationSessionId,
       destinationKey,
       expect.stringContaining(`"sessionID":"${destinationSessionId}"`)
     );
     const stagedMessage = dest.state.stagedRows.find(row => row.itemId === 'message/msg_r2_01');
     expect(stagedMessage).toMatchObject({ itemData: '{}', itemDataR2Key: destinationKey });
+  });
+
+  it('rejects a retired clone destination before reading the source or touching the destination', async () => {
+    const sourceStub = makePagedSourceStub([sourceSessionItem()], 1);
+    const dest = makeDestinationStub();
+    const { db } = makeCloneDb({
+      sourceRows: [{ sessionId: sourceSessionId, organizationId }],
+      retired: true,
+    });
+    const rpc = makeCloneRpc({
+      db,
+      sourceStub,
+      destStub: dest.stub,
+      r2: { get: vi.fn(), put: vi.fn() },
+    });
+
+    await expect(rpc.createSessionForCloudAgent(cloneParams())).resolves.toEqual({
+      status: 'rejected',
+      code: 'session_retired',
+    });
+    expect(sourceStub.exportCloneBatch).not.toHaveBeenCalled();
+    expect(dest.stub.inspectCloneStage).not.toHaveBeenCalled();
   });
 
   it('rejects with source_access_denied and leaves no row when the source is not owned', async () => {
@@ -2519,7 +2596,9 @@ describe('createSessionForCloudAgent clone path', () => {
       status: 'rejected',
       code: 'malformed_source_data',
     });
-    expect(deleteFn).toHaveBeenCalledWith([`clone/${destinationSessionId}/message/msg_r2_01`]);
+    expect(deleteFn).toHaveBeenCalledWith([
+      `items/${kiloUserId}/${destinationSessionId}/clone/message/msg_r2_01`,
+    ]);
     expect(values).not.toHaveBeenCalled();
   });
 
@@ -2665,6 +2744,7 @@ describe('createSessionForCloudAgent clone path', () => {
         upToMessageId: 'msg_02',
       });
       expect(dest.stub.finalizeCloneStage).toHaveBeenCalledWith(
+        kiloUserId,
         expect.objectContaining({ upToMessageId: 'msg_02', finalItemCount: 5 })
       );
       expect(sourceStub.hasMessageItem).toHaveBeenCalledWith('msg_02');

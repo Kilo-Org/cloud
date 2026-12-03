@@ -158,9 +158,23 @@ it('admits only the signed Worker credential for the exact scope and issuer', as
   expect(await check({}, await token('web'))).toBe(403);
   expect(await check({}, await token('cloud-agent-next', 'web:bot-session.callback'))).toBe(403);
   expect(await check({}, await token('cloud-agent-next', scope, 'https://issuer.invalid'))).toBe(
-    403
+    401
   );
-  expect(await check({}, 'not-an-STS-credential')).toBe(403);
+  expect(await check({}, 'not-an-STS-credential')).toBe(401);
+});
+
+it('answers a refused credential with the verifier challenge for this route', async () => {
+  const response = await POST(
+    new Request(url, {
+      method: 'POST',
+      headers: { authorization: 'Bearer not-an-STS-credential' },
+      body: JSON.stringify(body),
+    })
+  );
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toContain(
+    'resource_metadata="http://localhost:3000/.well-known/oauth-protected-resource/api/internal"'
+  );
 });
 
 it('refuses cross-grant, cross-tenant, purpose, payer, and missing-model substitutions', async () => {

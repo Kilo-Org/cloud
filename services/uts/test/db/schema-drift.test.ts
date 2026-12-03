@@ -43,6 +43,9 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'work_sources.environment': 'development',
   'work_sources.kind': 'run',
   'work_sources.principal': 'session',
+  'session_ingest_runtime_parents.kind': 'bot_lease',
+  'session_ingest_runtime_parents.environment': 'development',
+  'session_ingest_runtime_parents.root_session_id': 'ses_00000000000000000000000000',
 };
 
 const SCALAR_SAMPLES: Record<string, string> = {

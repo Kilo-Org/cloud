@@ -1,18 +1,30 @@
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   DISCORD_RUN_STREAM_PATHS,
+  SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_GUIDED_CLAIM_SCOPE,
   UTS_GUIDED_RESUME_SCOPE,
+  UTS_GRANTS_LIVE_SCOPE,
+  UTS_GRANTS_LIVE_WORKLOADS,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
+  UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_EXCHANGE_POLICY,
+  UTS_PREVIEW_SESSION_ISSUE_SCOPE,
+  UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+  UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
+  UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_TOKEN_MINT_SCOPE,
+  UTS_SANDBOX_WORKLOAD,
   UTS_SUBJECT_OPERATIONS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
@@ -61,19 +73,34 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
 ]);
 const discordStreamScopes = Object.values(DISCORD_RUN_STREAM_PATHS);
 
+/** The sandbox grant and runtime handle route scopes: Cloud Agent only, and only while on. */
+const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
+  UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+  UTS_SANDBOX_TOKEN_MINT_SCOPE,
+  UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
+  UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+]);
+
 /** Work-source revocation and guided sign-in require their exact caller and scope. */
 function internalAdmission(
   environment: UtsEnvironment,
   workload: string,
   routeScope: string,
   tokenScope: string,
-  webAuthorityEnabled: boolean
+  webAuthorityEnabled: boolean,
+  sandboxGrantsEnabled: boolean
 ): boolean {
+  if (routeScope === UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
   if (discordStreamScopes.some(scope => scope === routeScope)) {
     return (
       environment !== 'staging' &&
       tokenScope === routeScope &&
-      workload === (routeScope === 'uts:discord-stream.issue' ? 'web' : 'cloud-agent-next')
+      workload ===
+        (routeScope === DISCORD_RUN_STREAM_PATHS['/internal/discord-stream/issue']
+          ? 'web'
+          : 'cloud-agent-next')
     );
   }
   if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
@@ -99,11 +126,30 @@ function internalAdmission(
         ))
     );
   }
+  // The grant liveness read admits exactly the notifications Worker and the web app, in every
+  // environment.
+  if (routeScope === UTS_GRANTS_LIVE_SCOPE) {
+    return (
+      UTS_GRANTS_LIVE_WORKLOADS.some(allowed => allowed === workload) && tokenScope === routeScope
+    );
+  }
+  if (SANDBOX_SCOPES.has(routeScope)) {
+    return sandboxGrantsEnabled && workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+  }
+  if (
+    routeScope === UTS_PREVIEW_SESSION_ISSUE_SCOPE ||
+    routeScope === UTS_PREVIEW_SESSION_VERIFY_SCOPE
+  ) {
+    return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+  }
   if (
     routeScope === UTS_GUIDED_START_SCOPE ||
     routeScope === UTS_GUIDED_CLAIM_SCOPE ||
     routeScope === UTS_GUIDED_RESUME_SCOPE
   ) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
+  if (routeScope === UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
@@ -135,7 +181,17 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+    UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
     UTS_BOT_RUNTIME_ISSUE_SCOPE,
+    UTS_GRANTS_LIVE_SCOPE,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    UTS_SANDBOX_TOKEN_MINT_SCOPE,
+    UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
+    UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+    UTS_PREVIEW_SESSION_ISSUE_SCOPE,
+    UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+    SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
     ...discordStreamScopes,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
     UTS_WORK_GRANT_DERIVE_SCOPE,
@@ -219,7 +275,8 @@ export function deployedStsCallers(
   config: UtsConfig,
   ctx: ExecutionContext,
   jwks: (issuer: string) => JwksSource = httpJwksSource,
-  webAuthorityEnabled = false
+  webAuthorityEnabled = false,
+  sandboxGrantsEnabled = false
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
@@ -254,7 +311,14 @@ export function deployedStsCallers(
     };
   return {
     serviceTokens: serviceTokenCheck((workload, routeScope, tokenScope) =>
-      internalAdmission(config.environment, workload, routeScope, tokenScope, webAuthorityEnabled)
+      internalAdmission(
+        config.environment,
+        workload,
+        routeScope,
+        tokenScope,
+        webAuthorityEnabled,
+        sandboxGrantsEnabled
+      )
     ),
     botTokenCallers: serviceTokenCheck(() => true),
     runtimeDelegationCallers: serviceTokenCheck(

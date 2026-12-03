@@ -79,7 +79,10 @@ import { PreparationDrawer } from './PreparationDrawer';
 import { WorkspaceSnapshotRecovery } from './WorkspaceSnapshotRecovery';
 import { EnvironmentBuildRecovery } from './EnvironmentBuildRecovery';
 import { environmentBuildRecoveryOffered } from './environment-build-recovery';
-import { workspaceSnapshotRecoveryOffered } from './workspace-snapshot-recovery';
+import {
+  workspaceSnapshotRecoveryHint,
+  workspaceSnapshotRecoveryOffered,
+} from './workspace-snapshot-recovery';
 import { failedMessageRetryTarget, type FailedMessageRetryTarget } from './failed-message-retry';
 import { QuestionToolCard } from './QuestionToolCard';
 import { QuestionContextProvider } from './QuestionContext';
@@ -2088,9 +2091,10 @@ export default function CloudChatPage({
                                       message={sessionErrorMessage}
                                       hint={
                                         workspaceSnapshotRecoveryState !== null
-                                          ? failedMessageRetry !== null
-                                            ? 'Retry usually fixes this. Start fresh discards the snapshot.'
-                                            : 'Send your message again to retry. Start fresh discards the snapshot.'
+                                          ? workspaceSnapshotRecoveryHint(
+                                              workspaceSnapshotRecoveryState,
+                                              failedMessageRetry !== null
+                                            )
                                           : environmentBuildRecoveryId !== null
                                             ? 'Send your message again once the environment snapshot is ready.'
                                             : undefined

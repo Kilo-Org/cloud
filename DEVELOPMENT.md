@@ -154,11 +154,62 @@ STS-backed secrets live in Infisical Cloud EU, project `kilo`: add or rotate the
 read it; a GitHub Actions workload uses `/ci/<workload>`. Granting the name is not enough on its
 own: add it to the target environment's `secrets:` in `services/sts/policy/<workload>.yaml`, enroll
 it in the workload's runtime (for Web, `apps/web/src/runtime-secrets.ts` installs the list
-in `apps/web/src/production-secret-names.ts`, read only under `SECRETS_SOURCE=sts`), and use
+in `apps/web/src/production-secret-names.ts`), and use
 an STS-backed read path. A credential that has not been migrated
 stays where its reader reads it; non-secret configuration may still be set on the Vercel project.
 Never commit a secret value to a dotenv file. See
 [`services/sts/README.md`](services/sts/README.md) for the folder and grant rules.
+
+#### c. Wire the internal Factory PoC
+
+Use the dedicated Neon and Private Blob stores in `kilocode-app` Production only.
+Leave `FACTORY_ENABLED` unset until provisioning is complete. Do not connect the
+Neon integration to the app or change `POSTGRES_URL`.
+
+1. In the dedicated Neon project, create a database named `factory` and a login
+   role `factory_app` with no owner or administrative role membership. Keep the
+   direct owner connection for this database in 1Password. Supply it to the
+   operator shell as `FACTORY_MIGRATION_DATABASE_URL` and run:
+
+   ```bash
+   pnpm --filter web factory:migrate --apply
+   ```
+
+2. As the Factory database owner, give the app role only the runtime grants:
+
+   ```sql
+   REVOKE CONNECT ON DATABASE factory FROM PUBLIC;
+   REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+   GRANT CONNECT ON DATABASE factory TO factory_app;
+   GRANT USAGE ON SCHEMA factory TO factory_app;
+   GRANT SELECT ON factory.access_grants TO factory_app;
+   GRANT INSERT ON factory.journal TO factory_app;
+   GRANT SELECT, INSERT ON factory.attempt_instructions TO factory_app;
+   GRANT SELECT, INSERT, DELETE ON factory.instruction_versions TO factory_app;
+   GRANT UPDATE (state) ON factory.instruction_versions TO factory_app;
+   ```
+
+   Put the pooled TLS connection for `factory_app` in Infisical Cloud EU, project
+   `kilo`, production `/workloads/web`, as `FACTORY_DATABASE_URL`. The production
+   Web STS policy must include the name. Never deploy the owner URL.
+3. In the private store's **Projects** tab, connect it to `kilocode-app` for
+   **Production only**. Use the `FACTORY_BLOB` prefix and leave the static
+   read-write token unchecked. Confirm `FACTORY_BLOB_STORE_ID` is set for
+   Production. Do not provide a static token or put either store in staging,
+   previews, Development, or the AI gateway.
+4. In the operator shell with the Factory owner credential, use the exact Kilo
+   account IDs. The grant command checks both accounts through the existing
+   script database configuration (`POSTGRES_SCRIPT_URL`); it does not write there.
+
+   ```bash
+   pnpm --filter web script:run factory access grant '<user-id>' '<operator-id>'
+   pnpm --filter web script:run factory access revoke '<user-id>' '<operator-id>'
+   ```
+
+5. Set `FACTORY_ENABLED=true` in `kilocode-app` Production and redeploy. Verify
+   an enrolled account can open `/factory` and an unenrolled account cannot.
+   Unset the switch and redeploy to turn off new Factory browser access. This
+   slice does not start any dispatch or create any instruction content in the UI.
 
 ### 4. Prepare the database
 

@@ -285,7 +285,12 @@ describe('Cloud Agent Next Web sender', () => {
       prepare(
         new CloudAgentNextClient(userBearer, { skipBalanceCheck: true, delegatedAuthority: true })
       )
-    ).rejects.toThrow('No STS service token');
+    ).rejects.toMatchObject({
+      cause: {
+        name: 'ServiceSenderCredentialError',
+        failure: { kind: 'unavailable', reason: 'mint_failed' },
+      },
+    });
     expect(mint).toHaveBeenCalledTimes(2);
     expect(legacyRead).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
@@ -330,6 +335,51 @@ describe('Cloud Agent Next Web sender', () => {
       server.close();
     }
   });
+
+  it.each(['legacy', 'sts'])('refuses an unpinned native destination in %s mode', sender => {
+    const { fetch, CloudAgentNextClient } = harness({
+      CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH: sender,
+      CLOUD_AGENT_NEXT_API_URL: 'https://cloud-agent-next.example.test',
+    });
+    expect(() => new CloudAgentNextClient(userBearer, { forwardedUtsBearer: true })).toThrow(
+      'Cloud Agent is unavailable'
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'sts'])(
+    'never follows a native user-bearer redirect in %s mode',
+    async sender => {
+      const nativeFetch = globalThis.fetch;
+      const { fetch, mint, legacyRead, CloudAgentNextClient } = harness({
+        CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH: sender,
+      });
+      const paths: (string | undefined)[] = [];
+      const server = createServer((request, response) => {
+        paths.push(request.url);
+        response.writeHead(request.url === '/unexpected' ? 204 : 307, { location: '/unexpected' });
+        response.end();
+      });
+      server.listen(0, '127.0.0.1');
+      try {
+        await once(server, 'listening');
+        const address = server.address();
+        if (address === null || typeof address === 'string') throw new Error('No loopback address');
+        fetch.mockImplementation((input, init) => {
+          const target = new URL(String(input));
+          expect(target.origin).toBe(base);
+          return nativeFetch(`http://127.0.0.1:${address.port}${target.pathname}`, init);
+        });
+        const client = new CloudAgentNextClient(userBearer, { forwardedUtsBearer: true });
+        await expect(client.getSession(sessionId)).rejects.toThrow('fetch failed');
+        expect(paths).toEqual(['/trpc/getSession']);
+        expect(legacyRead).not.toHaveBeenCalled();
+        expect(mint).not.toHaveBeenCalled();
+      } finally {
+        server.close();
+      }
+    }
+  );
 });
 
 const billingReads = [

@@ -265,6 +265,7 @@ export async function signMinted(
     issuedAtSeconds: number;
     deadlineSeconds: number;
     ended: () => Response;
+    cloudSession?: string;
   }
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
@@ -305,6 +306,9 @@ export async function signMinted(
     issuedAtSeconds,
     browserSession?.deadlineSeconds
   );
+  if (browserSession?.cloudSession !== undefined) {
+    claims[0].cloud_session = browserSession.cloudSession;
+  }
   const signed = await deps.sign(grantId, claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') {

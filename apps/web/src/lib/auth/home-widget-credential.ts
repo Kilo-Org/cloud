@@ -10,11 +10,13 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getResourceDelegationAuthority } from './resource-delegation';
+import { authenticateUtsHomeWidget, type HomeWidgetPrincipal } from './home-widget-uts-receiver';
 
 export const HOME_WIDGET_AUDIENCE = 'kilo-home-widget';
 export const HOME_WIDGET_CREDENTIAL_SECONDS = 30 * 24 * 60 * 60;
@@ -35,7 +37,6 @@ const claimsSchema = z
   })
   .strict();
 type WidgetClaims = z.infer<typeof claimsSchema>;
-export type HomeWidgetPrincipal = { userId: string; organizationId: string | null };
 
 function unauthorized(): never {
   throw new TRPCError({
@@ -139,8 +140,21 @@ export async function issueHomeWidgetCredential(
 export async function authenticateHomeWidget(
   requestHeaders: Headers
 ): Promise<HomeWidgetPrincipal> {
-  const bearer = requestHeaders.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
-  if (!bearer) unauthorized();
+  const authorization = requestHeaders.get('authorization');
+  const bearer = authorization?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!authorization || !bearer) unauthorized();
+  if (process.env.UTS_HOME_WIDGET_RECEIVER === 'on') {
+    const principal = await authenticateUtsHomeWidget(authorization, bearer);
+    if (principal !== null) return principal;
+  } else if (kiloApiBearerFamily(bearer) === 'uts') {
+    // The UTS receiver is off: a UTS credential is retryable, not refused, so a
+    // widget that already holds one keeps its snapshot and retries after the
+    // receiver is activated.
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Home widget UTS receiver is not enabled',
+    });
+  }
   let claims: WidgetClaims;
   try {
     claims = claimsSchema.parse(
@@ -163,5 +177,11 @@ export async function authenticateHomeWidget(
     unauthorized();
   }
   await assertCurrentPrincipal(claims);
-  return { userId: claims.widgetUserId, organizationId: claims.organizationId };
+  return {
+    userId: claims.widgetUserId,
+    organizationId: claims.organizationId,
+    grantId: null,
+    grantRevision: null,
+    grantExpiresAt: null,
+  };
 }

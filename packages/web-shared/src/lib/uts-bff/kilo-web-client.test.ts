@@ -41,6 +41,46 @@ function answer(scope: string) {
   );
 }
 
+it('signs the exact local grant endpoint and preserves both fixed work scopes', async () => {
+  const issuer = 'http://127.0.0.1:9417';
+  const target = 'security-config:7bf2d16d-3d8e-4e31-b0a2-7483db33d1e1';
+  const org = '2b08af10-b705-4a89-8b05-2f423b497ab5';
+  const grant = '414c4c0a-f89f-4e37-b545-3ef644a4d144';
+  const key = await signingKey();
+  const scopes = [
+    'cloud-agent-next:security-analysis.control',
+    'kilo-gateway:security-analysis.inference',
+  ] as const;
+  const endpoint = `${issuer}/account/workflow-grants`;
+  const client = createKiloWebClient({
+    issuer,
+    environment: 'development',
+    signingKey: async () => key,
+    fetch: async (url, init) => {
+      expect(url).toBe(endpoint);
+      expect(init?.redirect).toBe('manual');
+      const body = init?.body;
+      if (!(body instanceof URLSearchParams)) throw new Error('Expected an OAuth form');
+      expect(body.getAll('scope')).toEqual(scopes);
+      expect(body.get('session_handle')).toBe(HANDLE);
+      expect(body.get('org')).toBe(org);
+      expect(body.get('target')).toBe(target);
+      expect(body.get('purpose')).toBe('security-auto-analysis');
+      expect(body.get('client_assertion')).toBe('test-assertion');
+      expect(mockSignClientAssertion).toHaveBeenLastCalledWith(key.key, endpoint, undefined);
+      return Response.json({ grant_id: grant }, { headers: { 'Cache-Control': 'no-store' } });
+    },
+  });
+  await expect(
+    client.createWorkflowGrant(HANDLE, {
+      purpose: 'security-auto-analysis',
+      scopes: [...scopes],
+      target,
+      org,
+    })
+  ).resolves.toEqual({ kind: 'ok', value: grant });
+});
+
 it('names the canonical Kilo Chat origin for its one chat target in production', async () => {
   let sent: URLSearchParams | undefined;
   const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
@@ -192,35 +232,51 @@ it('refuses the chat target where the environment table names no Kilo Chat origi
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
-describe.each(['session-ingest:sessions.read', 'session-ingest:sessions.share'] as const)(
-  'Session Ingest target %s',
-  scope => {
-    it.each([
-      ['production', 'https://ingest.kilosessions.ai'],
-      ['development', 'http://localhost:8821'],
-    ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
-      const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
-        const form = init.body;
-        if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
-        expect(form.get('scope')).toBe(scope);
-        expect(form.get('resource')).toBe(origin);
-        expect(form.has('org')).toBe(false);
-        return answer(scope);
-      });
-      await expect(
-        clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
-      ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
-    });
+it('mints the Event subscription scope for the canonical Event Service resource', async () => {
+  const scope = 'event-service:events.subscribe';
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(scope);
+  });
 
-    it('refuses before calling the issuer where no resource is registered', async () => {
-      const fetchImpl = jest.fn();
-      await expect(
-        clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-      ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
-      expect(fetchImpl).not.toHaveBeenCalled();
+  await expect(
+    clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  expect(sent?.get('scope')).toBe(scope);
+  expect(sent?.get('resource')).toBe('http://localhost:8809');
+});
+
+describe.each([
+  'session-ingest:sessions.read',
+  'session-ingest:sessions.share',
+  'session-ingest:sessions.delete-personal',
+] as const)('Session Ingest target %s', scope => {
+  it.each([
+    ['production', 'https://ingest.kilosessions.ai'],
+    ['development', 'http://localhost:8821'],
+  ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
+    const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+      const form = init.body;
+      if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
+      expect(form.get('scope')).toBe(scope);
+      expect(form.get('resource')).toBe(origin);
+      expect(form.has('org')).toBe(false);
+      return answer(scope);
     });
-  }
-);
+    await expect(
+      clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  });
+
+  it('refuses before calling the issuer where no resource is registered', async () => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
 
 it.each([
   ['production', 'https://user-data-export.kilosessions.ai', USER_DATA_EXPORT_DOWNLOAD_SCOPE],
@@ -304,4 +360,61 @@ it.each([
     clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
   ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it.each([
+  'cloud-agent-next:allocation-offers.read',
+  'cloud-agent-next:org-message-result.read',
+] as const)('requests the Cloud Agent resource and tenant for %s', async scope => {
+  const org = '11111111-1111-4111-8111-111111111111';
+  const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+    expect(body).toBeInstanceOf(URLSearchParams);
+    if (body instanceof URLSearchParams) {
+      expect(body.get('scope')).toBe(scope);
+      expect(body.get('org')).toBe(org);
+      expect(body.get('resource')).toBe('http://localhost:8794');
+    }
+    return answer(scope);
+  });
+  await expect(
+    clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope, org })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+});
+
+function ticketAnswer(audience: string) {
+  return Response.json(
+    { ticket: 'ticket-value', expires_in: 60, purpose: 'stream', audience },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
+const TICKET_TARGET = {
+  scope: 'cloud-agent-next:stream',
+  purpose: 'stream' as const,
+  resource: 'cloud-agent-stream',
+  resource_id: 'stream:session-1',
+};
+
+describe('mintAccountTicket', () => {
+  it('accepts an answer for the requested purpose and audience', async () => {
+    const fetchImpl = jest.fn(async () => ticketAnswer('cloud-agent-stream'));
+    await expect(
+      clientWith('development', fetchImpl).mintAccountTicket(HANDLE, TICKET_TARGET)
+    ).resolves.toMatchObject({
+      kind: 'ok',
+      value: { ticket: 'ticket-value', purpose: 'stream', audience: 'cloud-agent-stream' },
+    });
+  });
+
+  it('refuses an answer whose audience is not the requested resource', async () => {
+    const fetchImpl = jest.fn(async () => ticketAnswer('cloud-agent-terminal'));
+    await expect(
+      clientWith('development', fetchImpl).mintAccountTicket(HANDLE, TICKET_TARGET)
+    ).resolves.toEqual({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+  });
 });

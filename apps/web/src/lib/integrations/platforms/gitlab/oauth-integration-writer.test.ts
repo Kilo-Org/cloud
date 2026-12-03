@@ -201,7 +201,7 @@ describe('GitLab OAuth integration writer', () => {
     expect(JSON.stringify(credential)).not.toContain(input.oauthClientSecret);
   });
 
-  it('records the sync time of a stored project list and clears it for a missing list', async () => {
+  it('retains the last project list but marks it stale when the reconnect fetch fails', async () => {
     const user = await insertTestUser();
     const owner = { type: 'user', id: user.id } as const;
     const input = {
@@ -233,7 +233,7 @@ describe('GitLab OAuth integration writer', () => {
       .select()
       .from(platform_integrations)
       .where(eq(platform_integrations.id, stored.integrationId));
-    expect(withoutList?.repositories).toBeNull();
+    expect(withoutList?.repositories).toEqual(withList?.repositories);
     expect(withoutList?.repositories_synced_at).toBeNull();
   });
 

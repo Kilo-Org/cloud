@@ -142,6 +142,7 @@ import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocati
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
+import { lockActivityToken } from '@/lib/activity-token-lock';
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
@@ -506,10 +507,6 @@ function capitalizeFirst(s: string): string {
 // Scope key for the per-(user, organization) activity-token registration lock.
 // The empty organization stands for the personal scope, matching the `coalesce`
 // in `UQ_user_activity_tokens_live_ios_activity`.
-function activityTokenLockKey(token: string): string {
-  return `user-activity-token:${token}`;
-}
-
 function activityTokenScopeLockKey(userId: string, organizationId: string | null): string {
   return `user-activity-token-scope:${userId}:${organizationId ?? ''}`;
 }
@@ -2366,9 +2363,7 @@ export const userRouter = createTRPCRouter({
         // Every registration of one token takes this lock before any row
         // changes, and before the scope lock below, so an owner check across
         // all of the token's sessions cannot race another first write.
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${activityTokenLockKey(input.token)}, 0))`
-        );
+        await lockActivityToken(tx, input.token);
         // A legacy bearer keeps reassigning another account's row to the caller
         // until legacy retires. A UTS delivery grant never crosses accounts, in
         // any session: the device releases the token with the old account's

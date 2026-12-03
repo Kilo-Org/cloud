@@ -86,6 +86,8 @@ const FUNCTION_ONLY_TABLES = [
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
   'code_attestations',
+  // Migration 0046: only the sandbox grant end and issue functions reach it.
+  'retired_sandbox_sessions',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */

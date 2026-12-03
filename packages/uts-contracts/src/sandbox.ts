@@ -20,6 +20,13 @@ import { UtsAudienceSchema, UtsScopeSchema } from './token';
  * the grant, `org` = the grant's organization, `client_id` and `req` = the workload, and
  * `act: { sub: "cloud-agent-next" }`; at most 5 minutes, renewed by minting again.
  *
+ * The issue answer names the grant and its persisted expiry; a repeated issue with the same binding
+ * answers both unchanged.
+ *
+ * End: `DELETE <issuer>/internal/sandbox-grants` with the issue scope and the reserved session key
+ * with its authorization and allocation. UTS retires the key whether or not a grant was issued for
+ * it, so an issue for a retired key is refused; a repeat with the same binding answers the same.
+ *
  * Ending the grant (session end, termination, account block) puts its id on the revocation feed as
  * a `sandbox_grant` entry and ends every token the broker minted from it. The broker never forwards
  * a token for a scope the request did not select.
@@ -48,10 +55,16 @@ export const UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS = 300;
 /** An opaque service-object id: the session, authorization or allocation it binds. */
 const ResourceIdSchema = z.string().min(1).max(256);
 
+/**
+ * A reserved sandbox session key, `<sessionId>:<generation>`: the Cloud Agent routing session id
+ * and the decimal generation of the reservation. Every grant is issued under one.
+ */
+export const SandboxSessionKeySchema = ResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/);
+
 export const SandboxGrantRequestSchema = z.strictObject({
   /** The account the sandbox acts for. */
   sub: SubjectSchema,
-  session_id: ResourceIdSchema,
+  session_id: SandboxSessionKeySchema,
   authorization_id: ResourceIdSchema,
   allocation_id: ResourceIdSchema,
   org: z.uuid().optional(),
@@ -64,8 +77,20 @@ export const SandboxGrantRequestSchema = z.strictObject({
 });
 export type SandboxGrantRequest = z.infer<typeof SandboxGrantRequestSchema>;
 
-export const SandboxGrantResponseSchema = z.strictObject({ grant_id: z.uuid() });
+/** `expires_at` is the grant's persisted expiry in epoch seconds. */
+export const SandboxGrantResponseSchema = z.strictObject({
+  grant_id: z.uuid(),
+  expires_at: z.number().int().positive(),
+});
 export type SandboxGrantResponse = z.infer<typeof SandboxGrantResponseSchema>;
+
+/** The end body: the reserved session key and the binding it was reserved for. */
+export const SandboxGrantEndRequestSchema = SandboxGrantRequestSchema.pick({
+  session_id: true,
+  authorization_id: true,
+  allocation_id: true,
+});
+export type SandboxGrantEndRequest = z.infer<typeof SandboxGrantEndRequestSchema>;
 
 export const SandboxTokenRequestSchema = z.strictObject({
   grant_id: z.uuid(),
@@ -89,7 +114,8 @@ export type SandboxTokenResponse = z.infer<typeof SandboxTokenResponseSchema>;
  * * `account_inactive`: the account is missing or blocked.
  * * `membership_denied`: the body names an organization the account is not an active member of.
  * * `session_conflict`: the session already holds a grant with another binding, or an ended or
- *   expired one, so a retry can never rewrite or extend the authority one launch recorded.
+ *   expired one, or its key was retired, so a retry can never rewrite or extend the authority one
+ *   launch recorded.
  * * `subject_reset`: the account's tokens were reset after this request arrived; the launch it
  *   carries predates the reset.
  *

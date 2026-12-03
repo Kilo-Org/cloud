@@ -740,6 +740,12 @@ export const IDENTITY_STORE_TABLES = {
   org_bot_keys: OrgBotKeyRowSchema,
   ci_trust_policies: CiTrustPolicyRowSchema,
   sandbox_grants: SandboxGrantRowSchema,
+  retired_sandbox_sessions: z.strictObject({
+    sandbox_session_id: z.string(),
+    authorization_id: z.string(),
+    allocation_id: z.string(),
+    retired_at: timestamp,
+  }),
   revocations: RevocationRowSchema,
   dpop_proofs: DpopProofRowSchema,
   notices: NoticeRowSchema,

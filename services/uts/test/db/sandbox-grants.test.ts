@@ -47,7 +47,7 @@ function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
   return {
     accountId: ACCOUNT,
     orgId: null,
-    sessionId: `session-${randomUUID()}`,
+    sessionId: `session-${randomUUID()}:0`,
     authorizationId: `auth-${randomUUID()}`,
     allocationId: `alloc-${randomUUID()}`,
     scopes: SCOPES,
@@ -97,7 +97,7 @@ describe('uts.issue_sandbox_grant', () => {
     if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
     const row = await owner.query(
       `SELECT account_id, authorization_id, allocation_id, allowed_scopes, org_id, status,
-              expires_at > now() AS live
+              expires_at > now() AS live, extract(epoch FROM expires_at)::float8 AS expiry
        FROM uts.sandbox_grants WHERE id = $1`,
       [result.grantId]
     );
@@ -110,23 +110,26 @@ describe('uts.issue_sandbox_grant', () => {
         org_id: ORG,
         status: 'active',
         live: true,
+        expiry: result.expiresAt,
       },
     ]);
   });
 
-  it('answers the same grant id for a retried launch with the same binding', async () => {
+  it('answers the same grant id and persisted expiry for a retried launch with the same binding', async () => {
     const grant = input();
     const first = await store.issue(grant);
     const again = await store.issue(grant);
-    expect(first).toMatchObject({ outcome: 'issued' });
-    expect(again).toEqual({ outcome: 'existing', grantId: expect.any(String) });
     if (first.outcome !== 'issued' || again.outcome !== 'existing') throw new Error('unreachable');
-    expect(again.grantId).toBe(first.grantId);
-    const count = await owner.query(
-      'SELECT count(*)::int AS count FROM uts.sandbox_grants WHERE sandbox_session_id = $1',
+    expect(again).toEqual({
+      outcome: 'existing',
+      grantId: first.grantId,
+      expiresAt: first.expiresAt,
+    });
+    const rows = await owner.query(
+      'SELECT extract(epoch FROM expires_at)::float8 AS expiry FROM uts.sandbox_grants WHERE sandbox_session_id = $1',
       [grant.sessionId]
     );
-    expect(count.rows[0].count).toBe(1);
+    expect(rows.rows).toEqual([{ expiry: first.expiresAt }]);
   });
 
   it('refuses a second binding for the same session and writes nothing', async () => {
@@ -140,6 +143,18 @@ describe('uts.issue_sandbox_grant', () => {
     );
     expect(row.rows).toEqual([{ allocation_id: grant.allocationId }]);
     expect(first).toMatchObject({ outcome: 'issued' });
+  });
+
+  it('refuses a session key that is not <session>:<generation> and writes nothing', async () => {
+    const session = `session-${randomUUID()}`;
+    for (const sessionId of [session, `${session}:`, `${session}:01`, `${session}:x`, ':0']) {
+      await expect(store.issue(input({ sessionId }))).rejects.toMatchObject({ sqlState: '22023' });
+    }
+    const rows = await owner.query(
+      'SELECT count(*)::int AS count FROM uts.sandbox_grants WHERE sandbox_session_id LIKE $1',
+      [`${session}%`]
+    );
+    expect(rows.rows).toEqual([{ count: 0 }]);
   });
 
   it('refuses a grant for an organization the account is not an active member of', async () => {
@@ -406,7 +421,7 @@ describe('uts.mint_sandbox_token', () => {
     const binding = input();
     const issued = await store.issue(binding);
     if (issued.outcome !== 'issued') throw new Error('expected issued');
-    const end = { ...binding, grantId: issued.grantId, environment: 'development' };
+    const end = { ...binding, environment: 'development' };
     expect(await store.end({ ...end, authorizationId: 'wrong' })).toBeNull();
     const other = identityStoreSandboxGrants(new IdentityStore(await db.connect('uts_app_a')));
     const [first, retry] = await Promise.all([store.end(end), other.end(end)]);
@@ -426,9 +441,8 @@ describe('uts.mint_sandbox_token', () => {
     const ender = await db.connect('uts_app_a');
     try {
       await ender.query('BEGIN');
-      await ender.query('SELECT uts.end_sandbox_grant($1, $2, $3, $4, $5)', [
+      await ender.query('SELECT uts.end_sandbox_grant($1, $2, $3, $4)', [
         'development',
-        issued.grantId,
         binding.sessionId,
         binding.authorizationId,
         binding.allocationId,
@@ -440,6 +454,85 @@ describe('uts.mint_sandbox_token', () => {
       expect(await minted).toEqual({ outcome: 'grant_ended' });
     } finally {
       await ender.end();
+    }
+  });
+
+  it('retires a key before its first issue commits, so a late issue is refused', async () => {
+    const binding = input();
+    const end = { ...binding, environment: 'development' };
+    expect(await store.end(end)).toEqual([]);
+    expect(await store.end(end)).toEqual([]);
+    expect(await store.end({ ...end, allocationId: 'another-allocation' })).toBeNull();
+    expect(await store.issue(binding)).toEqual({ outcome: 'session_conflict' });
+    const grants = await owner.query(
+      'SELECT count(*)::int AS count FROM uts.sandbox_grants WHERE sandbox_session_id = $1',
+      [binding.sessionId]
+    );
+    expect(grants.rows).toEqual([{ count: 0 }]);
+    const retired = await owner.query(
+      'SELECT authorization_id, allocation_id FROM uts.retired_sandbox_sessions WHERE sandbox_session_id = $1',
+      [binding.sessionId]
+    );
+    expect(retired.rows).toEqual([
+      { authorization_id: binding.authorizationId, allocation_id: binding.allocationId },
+    ]);
+  });
+
+  it('refuses retiring a key whose grant holds another binding and leaves the grant live', async () => {
+    const binding = input();
+    const issued = await store.issue(binding);
+    if (issued.outcome !== 'issued') throw new Error('expected issued');
+    const end = { ...binding, environment: 'development' };
+    for (const other of [{ authorizationId: 'other-auth' }, { allocationId: 'other-allocation' }]) {
+      expect(await store.end({ ...end, ...other })).toBeNull();
+    }
+    expect(await store.issue(binding)).toEqual({
+      outcome: 'existing',
+      grantId: issued.grantId,
+      expiresAt: issued.expiresAt,
+    });
+    expect(await store.end(end)).toEqual([
+      expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId }),
+    ]);
+    expect(await store.issue(binding)).toEqual({ outcome: 'session_conflict' });
+  });
+
+  it('serializes a delayed first issue behind an uncommitted retirement of its key', async () => {
+    const binding = input();
+    const connection = await db.connect('uts_app_a');
+    try {
+      const retiring = identityStoreSandboxGrants(new IdentityStore(connection));
+      await connection.query('BEGIN');
+      expect(await retiring.end({ ...binding, environment: 'development' })).toEqual([]);
+      const late = store.issue(binding);
+      await untilBlocked(1, late);
+      await connection.query('COMMIT');
+      expect(await late).toEqual({ outcome: 'session_conflict' });
+    } finally {
+      await connection.end();
+    }
+  });
+
+  it('ends a grant whose issue was still uncommitted when the retirement arrived', async () => {
+    const binding = input();
+    const connection = await db.connect('uts_app_a');
+    try {
+      const issuing = identityStoreSandboxGrants(new IdentityStore(connection));
+      await connection.query('BEGIN');
+      const issued = await issuing.issue(binding);
+      if (issued.outcome !== 'issued') throw new Error('expected issued');
+      const ending = store.end({ ...binding, environment: 'development' });
+      await untilBlocked(1, ending);
+      await connection.query('COMMIT');
+      expect(await ending).toEqual([
+        expect.objectContaining({ kind: 'sandbox_grant', id: issued.grantId }),
+      ]);
+      const row = await owner.query('SELECT status FROM uts.sandbox_grants WHERE id = $1', [
+        issued.grantId,
+      ]);
+      expect(row.rows).toEqual([{ status: 'ended' }]);
+    } finally {
+      await connection.end();
     }
   });
 

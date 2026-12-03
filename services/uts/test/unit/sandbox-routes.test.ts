@@ -88,7 +88,7 @@ function deps(stub: Stub = {}) {
         async issue(input) {
           issues.push(input);
           if (stub.issue instanceof Error) throw stub.issue;
-          return stub.issue ?? { outcome: 'issued', grantId: GRANT };
+          return stub.issue ?? { outcome: 'issued', grantId: GRANT, expiresAt: NOW + 3600 };
         },
         async mint(input) {
           mints.push(input);
@@ -115,7 +115,7 @@ function deps(stub: Stub = {}) {
 
 const issueBody = {
   sub: ACCOUNT,
-  session_id: 'sess-1',
+  session_id: 'sess-1:0',
   authorization_id: 'auth-1',
   allocation_id: 'alloc-1',
   scopes: [PERSONAL, 'kilo-api:auto-routing.read'],
@@ -187,12 +187,12 @@ describe('the sandbox grant routes', () => {
       { status: 'on', deps: value }
     );
     expect(response?.status).toBe(200);
-    expect(await response?.json()).toEqual({ grant_id: GRANT });
+    expect(await response?.json()).toEqual({ grant_id: GRANT, expires_at: NOW + 3600 });
     expect(issues).toEqual([
       {
         accountId: ACCOUNT,
         orgId: null,
-        sessionId: 'sess-1',
+        sessionId: 'sess-1:0',
         authorizationId: 'auth-1',
         allocationId: 'alloc-1',
         scopes: ['kilo-api:auto-routing.read', PERSONAL],
@@ -200,14 +200,14 @@ describe('the sandbox grant routes', () => {
       },
     ]);
 
-    const existing = deps({ issue: { outcome: 'existing', grantId: GRANT } });
+    const existing = deps({ issue: { outcome: 'existing', grantId: GRANT, expiresAt: NOW + 60 } });
     const again = await handleSandboxRequest(
       request(UTS_SANDBOX_GRANT_PATH, { ...body(issueBody), headers }),
       UTS_SANDBOX_GRANT_PATH,
       { status: 'on', deps: existing.value }
     );
     expect(again?.status).toBe(200);
-    expect(await again?.json()).toEqual({ grant_id: GRANT });
+    expect(await again?.json()).toEqual({ grant_id: GRANT, expires_at: NOW + 60 });
   });
 
   it('pass the organization the body names', async () => {
@@ -235,6 +235,20 @@ describe('the sandbox grant routes', () => {
       { status: 'on', deps: value }
     );
     expect(malformed?.status).toBe(400);
+
+    const { value: bareValue, issues: bareIssues } = deps();
+    for (const session_id of ['sess-1', 'sess-1:', 'sess-1:01']) {
+      const bare = await handleSandboxRequest(
+        request(UTS_SANDBOX_GRANT_PATH, {
+          ...body({ ...issueBody, session_id }),
+          headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+        }),
+        UTS_SANDBOX_GRANT_PATH,
+        { status: 'on', deps: bareValue }
+      );
+      expect(bare?.status).toBe(400);
+    }
+    expect(bareIssues).toEqual([]);
 
     for (const outcome of [
       'account_inactive',
@@ -364,19 +378,23 @@ describe('the sandbox grant routes', () => {
       .fn<FeedPublish>()
       .mockResolvedValueOnce('unpublished')
       .mockResolvedValueOnce('published');
+    const ends: unknown[] = [];
     const { value } = deps({
       publish,
-      end: async input => (input.allocationId === 'alloc-1' ? [...entries] : null),
+      end: async input => {
+        ends.push(input);
+        return input.allocationId === 'alloc-1' ? [...entries] : null;
+      },
     });
-    const send = (scope: string, allocation_id = 'alloc-1') =>
+    const send = (scope: string, allocation_id = 'alloc-1', extra = {}) =>
       handleSandboxRequest(
         request(UTS_SANDBOX_GRANT_PATH, {
           method: 'DELETE',
           body: JSON.stringify({
-            grant_id: GRANT,
-            session_id: 'sess-1',
+            session_id: 'sess-1:0',
             authorization_id: 'auth-1',
             allocation_id,
+            ...extra,
           }),
           headers: { Authorization: `Bearer cloud-agent-next ${scope}` },
         }),
@@ -384,10 +402,39 @@ describe('the sandbox grant routes', () => {
         { status: 'on', deps: value }
       );
     expect((await send(UTS_SANDBOX_TOKEN_MINT_SCOPE))?.status).toBe(403);
+    expect(
+      (await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE, 'alloc-1', { grant_id: GRANT }))?.status
+    ).toBe(400);
     expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE, 'wrong'))?.status).toBe(403);
     expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE))?.status).toBe(503);
     expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE))?.status).toBe(204);
     expect(publish.mock.calls).toEqual([[entries], [entries]]);
+    expect(ends.at(-1)).toEqual({
+      environment: 'development',
+      sessionId: 'sess-1:0',
+      authorizationId: 'auth-1',
+      allocationId: 'alloc-1',
+    });
+  });
+
+  it('answers 204 for retiring a key that never had a grant', async () => {
+    const publish = vi.fn<FeedPublish>().mockResolvedValue('published');
+    const { value } = deps({ publish, end: async () => [] });
+    const response = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, {
+        method: 'DELETE',
+        body: JSON.stringify({
+          session_id: 'sess-1:0',
+          authorization_id: 'auth-1',
+          allocation_id: 'alloc-1',
+        }),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+      }),
+      UTS_SANDBOX_GRANT_PATH,
+      { status: 'on', deps: value }
+    );
+    expect(response?.status).toBe(204);
+    expect(publish.mock.calls).toEqual([[[]]]);
   });
 
   it('answer every statement denial as access_denied with a reason of the closed list', async () => {

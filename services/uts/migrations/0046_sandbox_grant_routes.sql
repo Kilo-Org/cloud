@@ -107,6 +107,25 @@ BEGIN
 END
 $$;
 
+-- A sandbox session key the Cloud Agent retired, with the binding it reserved the key for. The
+-- Cloud Agent reserves a fresh key (`<session>:<generation>`) for every allocation and retires it
+-- when the allocation ends, whether or not its issue ever committed; an issue for a retired key is
+-- refused, so a delayed first issue can never create a grant after the stop.
+CREATE TABLE uts.retired_sandbox_sessions (
+  sandbox_session_id text PRIMARY KEY CHECK (length(sandbox_session_id) BETWEEN 1 AND 256),
+  authorization_id text NOT NULL CHECK (length(authorization_id) BETWEEN 1 AND 256),
+  allocation_id text NOT NULL CHECK (length(allocation_id) BETWEEN 1 AND 256),
+  retired_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Issue and end of one session key run one at a time, whichever account the key belongs to.
+CREATE FUNCTION uts.lock_sandbox_session(p_session_id text) RETURNS void
+LANGUAGE sql
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT pg_advisory_xact_lock(hashtextextended('uts.sandbox_session:' || $1, 0))
+$$;
+
 CREATE FUNCTION uts.end_removed_member_sandbox_grants() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -166,13 +185,18 @@ CREATE TRIGGER sandbox_grants_feed_end
 -- POST /internal/sandbox-grants: one grant per sandbox session. Outcomes:
 --
 -- * `issued`: a new active grant bound to the account, session, authorization, allocation,
---   scopes and organization, expiring `p_ttl_seconds` from now.
+--   scopes and organization, expiring `p_ttl_seconds` from now (whole seconds).
 -- * `existing`: the session already holds a live grant with exactly this binding, so a repeated
---   launch step answers the same grant id and writes nothing.
+--   launch step answers the same grant id and expiry and writes nothing.
 -- * `account_inactive`: the account is missing or blocked.
+-- * `subject_reset`: the account's tokens were reset after this request started.
 -- * `membership_denied`: the body names an organization the account is not an active member of.
--- * `session_conflict`: the session already holds a grant with another binding, or an ended one;
---   a relaunch never rewrites the authority an earlier launch recorded.
+-- * `scope_denied`: a scope is outside the sandbox destination allowlist or the member's role.
+-- * `session_conflict`: the session already holds a grant with another binding, or an ended or
+--   expired one, or the key was retired; a relaunch never rewrites the authority an earlier
+--   launch recorded.
+--
+-- `expires_at` is the persisted expiry of the issued or existing grant, in epoch seconds.
 CREATE FUNCTION uts.issue_sandbox_grant(
   p_account_id text,
   p_org_id uuid,
@@ -181,7 +205,7 @@ CREATE FUNCTION uts.issue_sandbox_grant(
   p_allocation_id text,
   p_scopes text[],
   p_ttl_seconds integer
-) RETURNS TABLE (outcome text, grant_id uuid)
+) RETURNS TABLE (outcome text, grant_id uuid, expires_at integer)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -191,6 +215,7 @@ DECLARE
   membership_state uts.membership_status;
   member_role uts.org_role;
   new_id uuid;
+  new_expiry timestamptz;
   held uts.sandbox_grants%ROWTYPE;
   cutoff timestamptz;
 BEGIN
@@ -212,7 +237,19 @@ BEGIN
     RAISE EXCEPTION 'the session, authorization and allocation ids are 1 to 256 characters'
       USING ERRCODE = '22023';
   END IF;
+  IF p_session_id !~ '^.+:(0|[1-9][0-9]*)$' THEN
+    RAISE EXCEPTION 'a sandbox session key is <session>:<generation>' USING ERRCODE = '22023';
+  END IF;
 
+  PERFORM uts.lock_sandbox_session(p_session_id);
+  IF EXISTS (
+    SELECT FROM uts.retired_sandbox_sessions AS retired
+    WHERE retired.sandbox_session_id = p_session_id
+  ) THEN
+    outcome := 'session_conflict';
+    RETURN NEXT;
+    RETURN;
+  END IF;
   PERFORM uts.lock_subject(p_account_id);
   SELECT account.status, account.revoked_before INTO account_state, cutoff
   FROM uts.accounts AS account
@@ -246,19 +283,20 @@ BEGIN
     RETURN;
   END IF;
 
-  INSERT INTO uts.sandbox_grants (
+  INSERT INTO uts.sandbox_grants AS sandbox (
     account_id, sandbox_session_id, authorization_id, allocation_id, allowed_scopes, org_id,
     expires_at
   )
   VALUES (
     p_account_id, p_session_id, p_authorization_id, p_allocation_id, p_scopes, p_org_id,
-    statement_timestamp() + make_interval(secs => p_ttl_seconds)
+    date_trunc('second', statement_timestamp()) + make_interval(secs => p_ttl_seconds)
   )
   ON CONFLICT (sandbox_session_id) DO NOTHING
-  RETURNING id INTO new_id;
+  RETURNING sandbox.id, sandbox.expires_at INTO new_id, new_expiry;
 
   IF new_id IS NOT NULL THEN
     grant_id := new_id;
+    expires_at := floor(extract(epoch FROM new_expiry))::integer;
     outcome := 'issued';
     RETURN NEXT;
     RETURN;
@@ -276,6 +314,7 @@ BEGIN
     AND held.allowed_scopes = p_scopes
   THEN
     grant_id := held.id;
+    expires_at := floor(extract(epoch FROM held.expires_at))::integer;
     outcome := 'existing';
   ELSE
     outcome := 'session_conflict';
@@ -382,9 +421,14 @@ BEGIN
 END
 $$;
 
+-- DELETE /internal/sandbox-grants: retire one reserved session key. The key and its binding are
+-- recorded as retired whether or not a grant was ever issued for them, and a live grant with the
+-- key ends. A key whose grant or retirement holds another binding is refused (NULL). A repeat
+-- writes nothing and answers the grant's live feed entry again, so a failed publication can be
+-- retried; a key that never had a grant answers no entries. The grant row lock also makes a
+-- concurrent mint, which reads the row with a share lock, wait for the end or see it ended.
 CREATE FUNCTION uts.end_sandbox_grant(
-  p_environment text, p_grant_id uuid, p_session_id text, p_authorization_id text,
-  p_allocation_id text
+  p_environment text, p_session_id text, p_authorization_id text, p_allocation_id text
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -392,29 +436,50 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   held uts.sandbox_grants%ROWTYPE;
+  ended uts.sandbox_grants%ROWTYPE;
 BEGIN
-  SELECT * INTO held FROM uts.sandbox_grants AS sandbox
-  WHERE sandbox.id = p_grant_id AND sandbox.sandbox_session_id = p_session_id
-    AND sandbox.authorization_id = p_authorization_id AND sandbox.allocation_id = p_allocation_id
-  FOR UPDATE;
-  IF NOT FOUND THEN
+  PERFORM uts.require_inputs(
+    'uts.end_sandbox_grant',
+    num_nulls(p_environment, p_session_id, p_authorization_id, p_allocation_id) = 0
+  );
+  PERFORM uts.lock_sandbox_session(p_session_id);
+  IF EXISTS (
+    SELECT FROM uts.retired_sandbox_sessions AS retired
+    WHERE retired.sandbox_session_id = p_session_id
+      AND (retired.authorization_id <> p_authorization_id
+        OR retired.allocation_id <> p_allocation_id)
+  ) THEN
     RETURN NULL;
+  END IF;
+  SELECT * INTO held FROM uts.sandbox_grants AS sandbox
+  WHERE sandbox.sandbox_session_id = p_session_id
+  FOR UPDATE;
+  IF FOUND AND (held.authorization_id <> p_authorization_id
+    OR held.allocation_id <> p_allocation_id)
+  THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO uts.retired_sandbox_sessions (sandbox_session_id, authorization_id, allocation_id)
+  VALUES (p_session_id, p_authorization_id, p_allocation_id)
+  ON CONFLICT (sandbox_session_id) DO NOTHING;
+  IF held.id IS NULL THEN
+    RETURN '[]'::jsonb;
   END IF;
   UPDATE uts.sandbox_grants AS sandbox SET status = 'ended', ended_at = statement_timestamp()
   WHERE sandbox.id = held.id AND sandbox.status = 'active'
-  RETURNING * INTO held;
+  RETURNING * INTO ended;
   IF FOUND THEN
     PERFORM uts.write_system_audit_event(
-      p_environment, 'ai.kilo.uts.grant.revoked', 3002, 2, held.account_id,
-      jsonb_build_object('grantId', held.id, 'reason', 'sandbox_ended', 'org', held.org_id)
+      p_environment, 'ai.kilo.uts.grant.revoked', 3002, 2, ended.account_id,
+      jsonb_build_object('grantId', ended.id, 'reason', 'sandbox_ended', 'org', ended.org_id)
     );
   END IF;
-  RETURN uts.live_feed_entries('sandbox_grant', p_grant_id::text);
+  RETURN uts.live_feed_entries('sandbox_grant', held.id::text);
 END
 $$;
 
 GRANT EXECUTE ON FUNCTION
   uts.issue_sandbox_grant(text, uuid, text, text, text, text[], integer),
   uts.mint_sandbox_token(uuid, text),
-  uts.end_sandbox_grant(text, uuid, text, text, text)
+  uts.end_sandbox_grant(text, text, text, text)
 TO uts_app;

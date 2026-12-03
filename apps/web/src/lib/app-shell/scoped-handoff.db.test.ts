@@ -1,8 +1,10 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { RequestCookiesAdapter } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { eq } from 'drizzle-orm';
-import { kilocode_users, organizations } from '@kilocode/db/schema';
+import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -18,6 +20,7 @@ import type * as BrowserCallback from '@/app/api/auth/uts/callback/route';
 import type * as BrowserEnd from '@/app/api/auth/uts/end/route';
 import type * as HandoffStart from '@/app/(app-shell)/app-shell/handoff/start/route';
 import type * as Handoff from '@/app/(app-shell)/app-shell/handoff/route';
+import type * as GithubAppPage from '@/app/(app-shell)/app-shell/github-app/page';
 import type * as Session from './session';
 import { createAppShellHandoff } from './handoff-token';
 
@@ -25,6 +28,11 @@ jest.mock('next/headers', () => ({ headers: jest.fn(), cookies: jest.fn() }));
 jest.mock('@/lib/auth/auth-audit', () => ({
   ...jest.requireActual<typeof AuthAudit>('@/lib/auth/auth-audit'),
   recordAuthEvent: jest.fn(() => Promise.resolve()),
+}));
+jest.mock('@/components/integrations/GitHubIntegrationDetails', () => ({
+  GitHubIntegrationDetails: jest.fn(() =>
+    React.createElement('button', null, 'Open GitHub setup')
+  ),
 }));
 
 const { headers, cookies } = jest.requireMock<typeof NextHeaders>('next/headers');
@@ -40,6 +48,9 @@ const { GET: mint } = jest.requireActual<typeof HandoffStart>(
 );
 const { GET: redeem } = jest.requireActual<typeof Handoff>(
   '@/app/(app-shell)/app-shell/handoff/route'
+);
+const { default: AppShellGitHubAppPage } = jest.requireActual<typeof GithubAppPage>(
+  '@/app/(app-shell)/app-shell/github-app/page'
 );
 const { APP_SHELL_SESSION_COOKIE, requireAppShellUser, verifyAppShellSessionToken } =
   jest.requireActual<typeof Session>('./session');
@@ -369,5 +380,64 @@ describe('app-shell start from the system browser', () => {
     const repeated = `${START_PATH}&page=github-app`;
     expect(location(await mint(browserRequest(repeated, browser)))).toBe(EXPIRED_PATH);
     expect(location(await mint(browserRequest(repeated, '', CUSTOM_TAB_OPEN)))).toBe(EXPIRED_PATH);
+  });
+});
+
+/**
+ * Walks the system-browser path the app opens for an organization's GitHub App:
+ * the Custom Tab lands on Continue, its tap mints, and the hand-off lands on the
+ * shell page. Returns the cookie jar the page then reads.
+ */
+async function openGithubAppAfterContinue(browser: string, organizationId: string) {
+  const query = new URLSearchParams({ page: 'github-app', organizationId });
+  const open = `/app-shell/handoff/start?${query}`;
+  expect(
+    location(await mint(browserRequest(open, browser, { 'sec-fetch-site': 'cross-site' })))
+  ).toBe(`/app-shell/handoff/continue?${query}`);
+  const handoff = location(await mint(browserRequest(open, browser)));
+  const opened = await redeem(browserRequest(handoff, browser));
+  expect(location(opened)).toBe(`/app-shell/github-app?organizationId=${organizationId}`);
+  const token = opened.cookies.get(APP_SHELL_SESSION_COOKIE)?.value;
+  if (!token) throw new Error('Missing shell cookie');
+  return `${browser}; ${APP_SHELL_SESSION_COOKIE}=${token}`;
+}
+
+async function renderGithubAppPage(cookie: string, organizationId: string) {
+  const request = browserRequest(`/app-shell/github-app?organizationId=${organizationId}`, cookie);
+  jest.mocked(headers).mockResolvedValue(request.headers);
+  jest.mocked(cookies).mockResolvedValue(RequestCookiesAdapter.seal(request.cookies));
+  return renderToStaticMarkup(
+    await AppShellGitHubAppPage({ searchParams: Promise.resolve({ organizationId }) })
+  );
+}
+
+describe('app-shell GitHub App page role gate', () => {
+  test('a member who continued is refused with no install action; an owner is permitted', async () => {
+    const uts = await installIssuer();
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const organization = await createTestOrganization('Shell GitHub App organization', owner.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+
+    const memberMarkup = await renderGithubAppPage(
+      await openGithubAppAfterContinue(await signIn(uts, member.id), organization.id),
+      organization.id
+    );
+    expect(memberMarkup).toContain('Ask an organization owner or admin');
+    expect(memberMarkup).toContain(
+      'Only an organization owner or admin can install the Kilo GitHub App'
+    );
+    expect(memberMarkup).not.toContain('Open GitHub setup');
+
+    const ownerMarkup = await renderGithubAppPage(
+      await openGithubAppAfterContinue(await signIn(uts, owner.id), organization.id),
+      organization.id
+    );
+    expect(ownerMarkup).toContain('Open GitHub setup');
+    expect(ownerMarkup).not.toContain('Ask an organization owner or admin');
   });
 });

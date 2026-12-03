@@ -482,6 +482,78 @@ describe('POST /internal/workflow-tokens', () => {
     });
     expect(store.mints).toHaveLength(1);
   });
+
+  it('creates and signs the account-only git-forge GitHub credential grant for the web app', async () => {
+    const forgeScope = 'git-token-service:github-user-authorizations.read';
+    const forgePolicies = workflowTokenPolicies(
+      {
+        WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+          { workload: WORKLOAD, purpose: 'git-forge', scopes: [forgeScope] },
+        ]),
+      },
+      utsScopeEntry
+    );
+    if (forgePolicies.status !== 'on') throw new Error('policies did not load');
+    const create = async (fields: Record<string, string>, grants: WorkflowGrantAccess) =>
+      handleWorkflowGrantRequest(
+        formRequest(UTS_WORKFLOW_GRANTS_PATH, {
+          session_handle: handleOf(),
+          purpose: 'git-forge',
+          scope: forgeScope,
+          ...(await assertionFields(`${config.endpoints.issuer}${UTS_WORKFLOW_GRANTS_PATH}`)),
+          ...fields,
+        }),
+        UTS_WORKFLOW_GRANTS_PATH,
+        grantDeps({ grants, policies: forgePolicies })
+      );
+    const created = recordingGrants();
+    expect((await create({}, created.access)).status).toBe(200);
+    expect(created.creates[0]).toMatchObject({
+      purpose: 'git-forge',
+      requestingWorkload: WORKLOAD,
+      scopes: [forgeScope],
+      orgId: null,
+    });
+    const orgBound = recordingGrants();
+    expect((await create({ org: ORG }, orgBound.access)).status).toBe(400);
+    expect(orgBound.creates).toHaveLength(0);
+
+    const store = recordingGrants(undefined, async () => ({
+      outcome: 'issued',
+      tokenId: crypto.randomUUID(),
+      subjectId: 'app-user-42',
+      orgId: null,
+      purpose: 'git-forge',
+      grantId: GRANT,
+    }));
+    const response = await handleWorkflowTokenRequest(
+      mintRequest({ grant_id: GRANT, scope: forgeScope }, await stsToken(WORKLOAD)),
+      tokenDeps({ grants: store.access, policies: forgePolicies })
+    );
+    expect(response.status).toBe(200);
+    expect(store.mints[0]).toMatchObject({ workload: WORKLOAD, purposes: ['git-forge'] });
+    const body = WorkflowTokenResponseSchema.parse(await response.json());
+    const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
+    expect(claims).toMatchObject({
+      aud: 'git-token-service',
+      scope: forgeScope,
+      sub: 'app-user-42',
+      client_id: 'kilo-web',
+      act: { sub: WORKLOAD },
+      req: WORKLOAD,
+      sid: GRANT,
+      workflow_grant: true,
+    });
+    expect(claims.org).toBeUndefined();
+    expect(claims.exp - claims.iat).toBe(300);
+
+    // Another workload holds no git-forge policy and cannot mint from the web app's grant.
+    const other = await handleWorkflowTokenRequest(
+      mintRequest({ grant_id: GRANT, scope: forgeScope }, await stsToken('security-auto-analysis')),
+      tokenDeps({ grants: store.access, policies: forgePolicies, sign: unexpectedSigner })
+    );
+    expect(other.status).toBe(403);
+  });
 });
 
 describe('the served routes', () => {

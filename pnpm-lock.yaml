@@ -3623,12 +3623,6 @@ importers:
       '@kilocode/db':
         specifier: workspace:*
         version: link:../../packages/db
-      '@kilocode/encryption':
-        specifier: workspace:*
-        version: link:../../packages/encryption
-      '@kilocode/secrets-client':
-        specifier: workspace:*
-        version: link:../../packages/secrets-client
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts

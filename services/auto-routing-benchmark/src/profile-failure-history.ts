@@ -198,6 +198,8 @@ export const PROFILE_ATTEMPT_SKIP_REASONS = [
   'cancelled',
   /** Billing admission failed for the new paid flow: no model call happened. */
   'payer_failure',
+  /** The Gateway configuration refused dispatch, so there is no model outcome. */
+  'server_misconfigured',
   /** Operator-fenced legacy work: not this flow's attempt. */
   'fenced',
   /** The run only reused earlier results; a copy is not new progress. */
@@ -395,6 +397,8 @@ export type SettleProfileAttempt = {
   cancelled?: boolean;
   /** Paid admission/billing failed before inference: not an attempt, not a model failure. */
   payerFailure?: boolean;
+  /** A Gateway configuration stop counts only if another case produced fresh progress. */
+  gatewayMisconfigured?: boolean;
   fenced?: boolean;
 };
 
@@ -478,20 +482,49 @@ export async function settleProfileRunAttempts(
       variant,
       engineIdentity: input.engineIdentity,
     };
+    const ownedProfile = () =>
+      and(
+        eq(benchmarkProfiles.router, input.router),
+        eq(benchmarkProfiles.model, attempt.entry.model),
+        eq(benchmarkProfiles.variant, variant),
+        eq(benchmarkProfiles.engine_identity, input.engineIdentity),
+        eq(benchmarkProfiles.repetitions, input.repetitions),
+        eq(benchmarkProfiles.run_id, input.runId),
+        eq(benchmarkProfiles.status, 'running')
+      );
     const classification = classifyProfileAttempt({
       enqueued: attempt.enqueued !== false,
       cancelled: attempt.cancelled === true,
       payerFailure: attempt.payerFailure === true,
       fenced: attempt.fenced === true,
-      failure: attempt.failure,
+      failure: attempt.gatewayMisconfigured ? null : attempt.failure,
       freshValid,
       copiedValid,
     });
     if (classification.kind === 'skip') {
+      if (attempt.gatewayMisconfigured && attempt.failure) {
+        // Do not advance either counter or permit the ready sweep to publish a partial pair.
+        updates.push(
+          orm
+            .update(benchmarkProfiles)
+            .set({
+              status: 'failed',
+              failure_class: 'server_misconfigured',
+              failure_reason: attempt.failure.reason.slice(
+                0,
+                BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH
+              ),
+              completed_at: nowIso,
+              updated_at: nowIso,
+              retry_after: sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${nowIso}, '+1 hour')`,
+            })
+            .where(ownedProfile())
+        );
+      }
       settled.push({
         entry: attempt.entry,
         outcome: 'skip',
-        reason: classification.reason,
+        reason: attempt.gatewayMisconfigured ? 'server_misconfigured' : classification.reason,
         freshValid,
         copiedValid,
         permanent: false,
@@ -514,17 +547,7 @@ export async function settleProfileRunAttempts(
         orm
           .update(benchmarkProfiles)
           .set(profileFailureAssignments(classification.failure, nowIso, streak))
-          .where(
-            and(
-              eq(benchmarkProfiles.router, input.router),
-              eq(benchmarkProfiles.model, attempt.entry.model),
-              eq(benchmarkProfiles.variant, variant),
-              eq(benchmarkProfiles.engine_identity, input.engineIdentity),
-              eq(benchmarkProfiles.repetitions, input.repetitions),
-              eq(benchmarkProfiles.run_id, input.runId),
-              eq(benchmarkProfiles.status, 'running')
-            )
-          )
+          .where(ownedProfile())
       );
     } else if (attempt.failure) {
       // The entry still fails, but the run completed new valid cases: the streak restarts
@@ -535,18 +558,9 @@ export async function settleProfileRunAttempts(
           .set({
             ...profileFailureResetAssignments,
             ...profileFailureAssignments(attempt.failure, nowIso, 0),
+            ...(attempt.gatewayMisconfigured ? { failure_class: 'server_misconfigured' } : {}),
           })
-          .where(
-            and(
-              eq(benchmarkProfiles.router, input.router),
-              eq(benchmarkProfiles.model, attempt.entry.model),
-              eq(benchmarkProfiles.variant, variant),
-              eq(benchmarkProfiles.engine_identity, input.engineIdentity),
-              eq(benchmarkProfiles.repetitions, input.repetitions),
-              eq(benchmarkProfiles.run_id, input.runId),
-              eq(benchmarkProfiles.status, 'running')
-            )
-          )
+          .where(ownedProfile())
       );
     }
     settled.push({

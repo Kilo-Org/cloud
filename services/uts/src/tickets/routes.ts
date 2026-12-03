@@ -9,6 +9,11 @@ import {
   UtsTicketResourceSchema,
   audienceOfResource,
 } from '@kilocode/uts-contracts';
+import {
+  SESSION_SYNC_LIVE_AUDIENCE,
+  SESSION_SYNC_LIVE_PURPOSE,
+  sessionSyncLiveResourceSchema,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { UtsConfig } from '../env';
 import { requestFirstPartyClient } from '../oauth/clients';
 import { classifyFailure, failureResponse, oauthError } from '../oauth/errors';
@@ -74,6 +79,13 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
   if (ticketResource !== null && !ticketResource.success) {
     return oauthError('invalid_request', 400, 'resource_id is malformed');
   }
+  if (
+    audience === SESSION_SYNC_LIVE_AUDIENCE &&
+    (purpose.data !== SESSION_SYNC_LIVE_PURPOSE ||
+      !sessionSyncLiveResourceSchema.safeParse(ticketResource?.data).success)
+  ) {
+    return oauthError('invalid_request', 400, 'A role-bound live socket resource is required');
+  }
   const grantId = grantIdOfFirstPartyRefreshToken(token);
   if (grantId === null) return grantError('invalid_grant');
   const proof = await firstPartyProof(request, ticketsUrl(deps.config));
@@ -111,16 +123,19 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
 /**
  * The services that may redeem tickets, by the deployed name their service binding carries as
  * `props.caller`, with the audiences each may redeem for. A ticket opens one service, so a caller
- * redeems only tickets minted for its own audiences. Production and staging list no caller yet:
- * every redemption there is refused until a surface that takes tickets moves to UTS (phase 4) and
- * adds itself here; `test/repo` keeps every other config from binding the redeemer.
+ * redeems only tickets minted for its own audiences. Session Sync redeems its live sockets'
+ * one-use tickets in production; staging lists none; `test/repo` keeps every other config from
+ * binding the redeemer.
  */
 export const TICKET_REDEEMERS: Readonly<
   Record<UtsEnvironment, Readonly<Record<string, readonly string[]>>>
 > = {
-  production: {},
+  production: { 'session-sync': [SESSION_SYNC_LIVE_AUDIENCE] },
   staging: {},
-  development: { 'uts-ticket-test': ['gateway', 'kilo-chat', 'event-service'] },
+  development: {
+    'uts-ticket-test': ['gateway', 'kilo-chat', 'event-service'],
+    'session-sync-local': [SESSION_SYNC_LIVE_AUDIENCE],
+  },
 };
 
 /**
@@ -157,7 +172,10 @@ export async function redeemTicket(
     !parsedAudience.success ||
     !allowed.includes(parsedAudience.data) ||
     !parsedPurpose.success ||
-    !parsedResource.success
+    !parsedResource.success ||
+    (parsedAudience.data === SESSION_SYNC_LIVE_AUDIENCE &&
+      (parsedPurpose.data !== SESSION_SYNC_LIVE_PURPOSE ||
+        !sessionSyncLiveResourceSchema.safeParse(parsedResource.data).success))
   ) {
     console.error(JSON.stringify({ event: 'uts.tickets.redeem_refused', caller }));
     return { status: 'refused' };

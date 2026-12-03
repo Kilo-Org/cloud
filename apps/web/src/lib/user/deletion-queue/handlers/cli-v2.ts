@@ -1,6 +1,6 @@
-import { and, eq, notExists, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_session_retirements, cli_sessions_v2 } from '@kilocode/db/schema';
 import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import {
   STS_SESSION_INGEST_ACCOUNT_ERASURE,
@@ -273,6 +273,17 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
       if (await anySessionExists(userId)) {
         return { kind: 'needs_attention', errorCode: 'cyclic_session_graph', progress };
       }
+      const [pendingErase] = await db
+        .select({ sessionId: cli_session_retirements.session_id })
+        .from(cli_session_retirements)
+        .where(
+          and(
+            eq(cli_session_retirements.kilo_user_id, userId),
+            isNotNull(cli_session_retirements.erase_after)
+          )
+        )
+        .limit(1);
+      if (pendingErase) return { kind: 'continue', progress };
       return { kind: 'succeeded', progress };
     }
 

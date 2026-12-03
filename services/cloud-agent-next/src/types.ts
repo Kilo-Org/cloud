@@ -585,6 +585,7 @@ export type Env = {
   BYOC_LOOKUP_SENDER_AUTH?: string;
   PR_REFRESH_SENDER_AUTH?: string;
   CALLBACK_SENDER_AUTH_WEB?: string;
+  CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
   CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
   CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   /** Runtime startup requires this private artifact bucket; missing configuration fails preflight. */

@@ -23,7 +23,7 @@ import {
   type MirrorPayload,
 } from '@kilocode/auto-routing-contracts';
 import type { OrganizationRole } from '@kilocode/db';
-import { formatError, getCachedSecret } from '@kilocode/worker-utils';
+import { formatError } from '@kilocode/worker-utils';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import type { Context, Handler } from 'hono';
@@ -341,14 +341,7 @@ export const publicDecideHandler = publicHandler(async c => {
           }
         : {}),
     },
-    // A lazy binding, not an eager read: `getCachedSecret` keeps the resolved value for the
-    // isolate, so one read serves every later request whichever source `SECRETS_SOURCE` selects.
-    await getCachedSecret(
-      {
-        get: () => readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c)),
-      },
-      'AUTO_ROUTING_DECISION_SECRET'
-    )
+    await readAutoRoutingSecret(c.env, 'AUTO_ROUTING_DECISION_SECRET', requestContext(c))
   );
   return c.json({ decision, decisionId } satisfies CustomRouterDecideResponse);
 });

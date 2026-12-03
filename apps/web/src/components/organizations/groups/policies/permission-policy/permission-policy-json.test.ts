@@ -178,6 +178,15 @@ describe('Kilo permissions import', () => {
     });
   });
 
+  it('reports nested configurations that exceed the parser stack limit', () => {
+    const depth = 20_000;
+    const input = `{"extra":${'['.repeat(depth)}0${']'.repeat(depth)},"permission":{"glob":"deny"}}`;
+    expect(parseKiloPermissions(input)).toEqual({
+      ok: false,
+      error: 'The JSON document is nested too deeply.',
+    });
+  });
+
   it('adds new tools without changing existing permissions or other OS scopes', () => {
     const document = {
       tools: { read: 'deny' },

@@ -9,9 +9,9 @@ import { localStsIdentity } from './sts-local-identity';
 
 /**
  * The STS transport of the internal API secret read of `apps/web` and `apps/ai-gateway`.
- * `sts-secret-reader.ts` imports this module only on the first read under `SECRETS_SOURCE=sts`, so
- * a deployment on `env` never loads the secrets client, the Vercel OIDC exchange or the Runtime
- * Cache.
+ * `sts-secret-reader.ts` imports this module only on the first read, so a server that never
+ * reads an enrolled name never loads the secrets client, the Vercel OIDC exchange or the
+ * Runtime Cache.
  */
 
 /** Reads one secret from the deployment's STS bundle and returns it as stored. */

@@ -393,7 +393,7 @@ async function main() {
     ...(GUIDED
       ? {
           SIGNIN_LINKEDIN_CLIENT_ID: 'e2e-linkedin',
-          UTS_GUIDED_ACCOUNT_MIGRATION: 'on',
+          UTS_BROWSER_SESSIONS: 'on',
           UTS_GUIDED_WEB_ORIGIN: WEB,
           UTS_EXTENSION_REDIRECT_URIS: EXTENSION_REDIRECT,
           UTS_AUTHORITY_SYNC_MODE: 'on',

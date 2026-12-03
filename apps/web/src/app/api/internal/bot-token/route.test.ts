@@ -351,6 +351,34 @@ describe('POST /api/internal/bot-token', () => {
     );
   });
 
+  describe('UTS cutover', () => {
+    it('answers 410 on both credential arms without a database or credential read', async () => {
+      process.env.INTERNAL_BOT_TOKEN_MINT_ISSUER = 'uts';
+      mockUserRows.push(eligibleBot());
+      mockMembershipRows.push(membership('member'));
+      const previous = globalThis.__kilocodeServerSecretRead;
+      const read = jest.fn(async (_name: string, fallback: string) => fallback);
+      installServerSecretRead(read);
+      try {
+        const headers = [AUTH, await watchBearer(signingKey), await benchmarkBearer(signingKey)];
+        const responses = await Promise.all(
+          headers.map(value => POST(createRequest(validBody, value)))
+        );
+        for (const response of responses) {
+          expect(response.status).toBe(410);
+          await expect(response.json()).resolves.toEqual({
+            error: 'use_uts_bot_token',
+            path: '/internal/bot-tokens',
+          });
+        }
+        expect(mockSelectCallCount).toBe(0);
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previous;
+      }
+    });
+  });
+
   describe('auth', () => {
     it.each([
       ['missing', {}],

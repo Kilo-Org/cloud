@@ -11,8 +11,8 @@
  * - POST /reviews/:reviewId/retry-fresh - Retry a review on a fresh session
  * - GET /health - Health check endpoint
  *
- * Every route needs web's credential (`src/backend-auth.ts`): the `BACKEND_AUTH_TOKEN` bearer, or
- * under `BACKEND_CREDENTIAL_ACCEPT` an STS service token for the route's scope.
+ * Every review route needs web's STS service token (`src/backend-auth.ts`) for the route's scope;
+ * `/health` and unmatched paths keep the `BACKEND_AUTH_TOKEN` bearer.
  *
  * Features:
  * - Durable Objects dispatch Cloud Agent Next sessions with callback completion

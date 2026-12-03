@@ -220,8 +220,9 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
 
   /**
    * `POST /internal/subjects/end-browser-sessions` with an STS bearer, as UTS answers the Web
-   * workload: only `sign_out` asked by the subject itself ends every browser session of the
-   * subject. A repeated operation id replays its committed batch (`already_applied`).
+   * workload: `sign_out` asked by the subject itself, or one of the outbox's reasons, ends every
+   * browser session of the subject. A repeated operation id replays its committed batch
+   * (`already_applied`).
    */
   function endSubjectSessions(headers: Headers, rawBody: unknown): Response {
     if (!headers.get('authorization')?.startsWith('Bearer ')) {
@@ -233,9 +234,11 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
     if (!request.success) return json(400, { error: 'invalid_request' });
     const { operation_id, subject, reason, actor } = request.data;
     subjectOperations.push(operation_id);
-    if (reason !== 'sign_out' || actor !== `user:${subject}`) {
-      return json(409, { outcome: 'refused', error: 'reason_not_allowed' });
-    }
+    const allowed =
+      reason === 'sign_out'
+        ? actor === `user:${subject}`
+        : reason === 'apple_consent_revoked' || reason === 'workos_relink';
+    if (!allowed) return json(409, { outcome: 'refused', error: 'reason_not_allowed' });
     let outcome: 'applied' | 'already_applied' = 'already_applied';
     if (!committed.has(operation_id)) {
       committed.add(operation_id);

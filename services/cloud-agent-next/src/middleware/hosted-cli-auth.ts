@@ -94,12 +94,13 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   if (!route) return refusal(403, 'Credential does not permit this hosted operation');
   const ctx = requestContext(c);
   try {
-    const decision = await gate.decide(
+    const verify = () => gate.decide(
       token,
       { mode, environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED },
       route,
       promise => ctx?.waitUntil(promise)
     );
+    const decision = await verify();
     if (decision.kind === 'refused') return decision.response;
     if (decision.kind !== 'uts' || decision.caller.clientId !== CLI_CLIENT) {
       return refusal(403, 'Credential does not permit this hosted operation');
@@ -139,8 +140,58 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
         },
       },
     });
-    return { userId, token: control.token };
+    const stream = url.pathname === '/kilo/event' || url.pathname === '/kilo/cloud-agent/event';
+    return {
+      userId,
+      token: control.token,
+      bindStream: stream
+        ? (response: Response) => bindStream(response, decision.claims.exp * 1000, async () =>
+            (await verify()).kind === 'uts'
+          )
+        : undefined,
+    };
   } catch {
     return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
   }
+}
+
+function bindStream(response: Response, expiresAt: number, active: () => Promise<boolean>): Response {
+  if (!response.ok || !response.body) return response;
+  const reader = response.body.getReader();
+  let stopped = false;
+  let expiry: ReturnType<typeof setTimeout>;
+  let recheck: ReturnType<typeof setTimeout>;
+  function stop() {
+    if (stopped) return false;
+    stopped = true;
+    clearTimeout(expiry);
+    clearTimeout(recheck);
+    void reader.cancel().catch(() => undefined);
+    return true;
+  }
+  return new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      const close = () => { if (stop()) controller.close(); };
+      const check = async () => {
+        if (!(await active().catch(() => false))) close();
+        if (!stopped) recheck = setTimeout(check, 1000);
+      };
+      expiry = setTimeout(close, Math.max(0, expiresAt - Date.now()));
+      recheck = setTimeout(check, 1000);
+    },
+    async pull(controller) {
+      try {
+        const result = await reader.read();
+        if (stopped) return;
+        if (result.done || Date.now() >= expiresAt || !(await active())) {
+          if (stop()) controller.close();
+        } else if (!stopped) {
+          controller.enqueue(result.value);
+        }
+      } catch (error) {
+        if (stop()) controller.error(error);
+      }
+    },
+    cancel() { stop(); },
+  }, { highWaterMark: 0 }), response);
 }

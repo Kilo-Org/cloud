@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { trpcServer } from '@hono/trpc-server';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -13,6 +14,12 @@ import {
 import type * as ValidateKiloTokenModule from '../validate-kilo-token.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
+import { hostedCliAuth } from './hosted-cli-auth.js';
+import { handleKiloFacadeRequest } from '../kilo-facade/user-kilo-facade.js';
+import { listHostedWorkspaces } from '../router/handlers/hosted-workspace-list.js';
+import { router } from '../router/auth.js';
+
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 vi.mock('../validate-kilo-token.js', async () => {
   const actual = await vi.importActual<typeof ValidateKiloTokenModule>('../validate-kilo-token.js');
@@ -269,18 +276,51 @@ describe('UTS session-reader admission', () => {
     return { response, secret, internalToken };
   }
 
-  it('admits a managed CLI scoped read and derives only an internal audience-bound credential', async () => {
+  it('keeps the derived credential out of real hosted tRPC and native facade responses', async () => {
     const bearer = await mint({ client_id: 'kilo-cli' });
-    const { response, internalToken } = await request(bearer, { path: '/trpc/listHostedWorkspaces' });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ userId: claims.sub, hasToken: true });
-    expect(internalToken).toBeDefined();
-    expect(internalToken).not.toBe(bearer);
-    const verified = await verifyKiloTokenForPolicy(internalToken!, 'synthetic-legacy-secret', {
-      audience: 'cloud-agent-next',
-      mode: 'required',
+    const env = {
+      NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      SESSION_INGEST: {
+        listCloudAgentRootSessions: async () => ({ items: [], nextCursor: null }),
+        listCloudAgentWorkspaces: async () => ({ items: [], nextCursor: null }),
+      },
+    } as Env;
+    const app = new Hono<HonoContext>();
+    let internalToken: string | undefined;
+    app.use('/trpc/*', authMiddleware);
+    app.use('/trpc/*', trpcServer({
+      endpoint: '/trpc',
+      router: router({ listHostedWorkspaces }),
+      createContext: (_, c) => {
+        internalToken = c.get('authToken');
+        return { env: c.env, request: c.req.raw, userId: c.get('userId'), authToken: internalToken };
+      },
+    }));
+    app.get('/kilo/session', async c => {
+      const hosted = await hostedCliAuth(c, new URL(c.req.url));
+      if (!hosted) return c.notFound();
+      if (hosted instanceof Response) return hosted;
+      internalToken = hosted.token;
+      return handleKiloFacadeRequest({ request: c.req.raw, env: c.env, userId: hosted.userId, authToken: hosted.token });
     });
-    expect(verified.claims).toMatchObject({ kiloUserId: claims.sub, credentialExchange: false });
+    for (const path of ['/trpc/listHostedWorkspaces?input=%7B%7D', '/kilo/session']) {
+      internalToken = undefined;
+      const response = await app.request(path, { headers: { authorization: `Bearer ${bearer}` } }, env);
+      expect(response.status, path).toBe(200);
+      const derived = z.string().min(1).parse(internalToken);
+      expect(derived).not.toBe(bearer);
+      expect(await response.text()).not.toContain(derived);
+      expect(JSON.stringify([...response.headers])).not.toContain(derived);
+      const verified = await verifyKiloTokenForPolicy(derived, 'synthetic-legacy-secret', {
+        audience: 'cloud-agent-next',
+        mode: 'required',
+      });
+      expect(verified.claims).toMatchObject({ kiloUserId: claims.sub, credentialExchange: false });
+    }
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
@@ -830,4 +870,44 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
     expect((await request(await mint())).status).toBe(401);
   });
+});
+
+it('closes an admitted hosted event stream when its session is revoked', async () => {
+  vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  const fixture = await utsFixture;
+  const sid = 'hosted-stream-fixture';
+  const token = await fixture.mint({ aud: 'cloud-agent-next', scope: 'cloud-agent-next:sessions.read', sid });
+  const cancelled = vi.fn();
+  const upstream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode('data: connected\n\n')); },
+    cancel: cancelled,
+  });
+  const app = new Hono<HonoContext>();
+  app.get('/kilo/event', async c => {
+    const hosted = await hostedCliAuth(c, new URL(c.req.url));
+    if (hosted instanceof Response) return hosted;
+    if (!hosted?.bindStream) return c.notFound();
+    return hosted.bindStream(new Response(upstream, { headers: { 'Content-Type': 'text/event-stream' } }));
+  });
+  const response = await app.request('/kilo/event', { headers: { Authorization: `Bearer ${token}` } }, {
+    NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+    HYPERDRIVE: { connectionString: 'postgres://fixture' },
+    USER_BEARER_ACCEPT: 'uts-only',
+    ENVIRONMENT: 'development',
+    UTS_FEED: fixture.feed,
+  } as Env);
+  expect(response.status).toBe(200);
+  if (!response.body) throw new Error('Expected a stream');
+  const reader = response.body.getReader();
+  try {
+    expect(await reader.read()).toMatchObject({ done: false });
+    await fixture.revokeSession(sid);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 31_000);
+    expect(await reader.read()).toMatchObject({ done: true });
+    expect(cancelled).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+    await reader.cancel();
+  }
 });

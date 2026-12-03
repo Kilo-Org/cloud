@@ -318,6 +318,8 @@ describe('the UTS scope registry', () => {
     ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.preview', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.delete', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:stream', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:terminal', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:pending-interactions.read', ['kilo-web'], true, 600, false],
     ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile'], true, 600, false],
     ['kilo-api:cloud-agent.sessions.write', ['kilo-extension'], true, 600, false],

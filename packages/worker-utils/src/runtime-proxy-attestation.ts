@@ -8,7 +8,10 @@ export const RUNTIME_PROXY_ATTESTATION_HEADER = 'X-Kilo-Runtime-Proxy-Attestatio
 export const RUNTIME_PROXY_ATTESTATION_ISSUER = 'kilocode-runtime-proxy';
 export const RUNTIME_PROXY_ATTESTATION_TYPE = 'cloud-agent-next-runtime-proxy';
 export const RUNTIME_PROXY_ATTESTATION_VERSION = 1;
-/** Issuers mint proofs with a 120-second lifetime; verifiers accept lifetimes of at most 120 seconds. */
+/**
+ * Deploy all verifiers with the higher bound before increasing the issued lifetime.
+ * Roll back issuers first: older verifiers reject proofs with a lifetime above their bound.
+ */
 export const RUNTIME_PROXY_ATTESTATION_MAX_AGE_SECONDS = 120;
 /** Sanity bound on the untrusted header value in characters, checked before any JWT parsing runs. */
 export const RUNTIME_PROXY_ATTESTATION_MAX_VALUE_LENGTH = 4096;

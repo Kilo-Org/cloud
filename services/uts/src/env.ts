@@ -49,6 +49,8 @@ const EnvVarsSchema = z
       .optional(),
     /** Registers the released extension builds' callbacks (design 5.5). Off unless `on`. */
     UTS_EXTENSION_RELEASE_CLIENT: z.enum(['on', 'off']).optional(),
+    /** Admits the extension's selected-organization Cloud Agent grant. Off unless `on`. */
+    UTS_EXTENSION_SELECTED_ORG: z.enum(['on', 'off']).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -128,7 +130,13 @@ export type UtsConfig = {
   extensionRedirectUris?: readonly string[];
   /** Admits the released Chrome and Firefox extension callbacks; only production can set it. */
   extensionReleaseClient: boolean;
-  /** When enabled, unknown subjects cannot attach or create. A missing Web origin fails closed. */
+  /** Admits the extension's selected-organization Cloud Agent grant; absent is personal only. */
+  extensionSelectedOrg?: true;
+  /**
+   * The Web browser sign-in cutover (`UTS_BROWSER_SESSIONS=on`, the switch Web reads under the same
+   * name): the `kilo-web` authorization is served, and an unknown subject cannot attach or create.
+   * A missing Web origin fails closed.
+   */
   guidedMigration?: { webOrigin: string | null };
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
@@ -151,6 +159,8 @@ export type Env = {
   UTS_EXTENSION_REDIRECT_URIS?: string;
   /** `on` registers the released extension builds' callbacks; absent is off. */
   UTS_EXTENSION_RELEASE_CLIENT?: string;
+  /** `on` admits the extension's selected-organization Cloud Agent grant; absent is off. */
+  UTS_EXTENSION_SELECTED_ORG?: string;
   /** Required in staging and production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
@@ -209,7 +219,11 @@ export type Env = {
    * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
    */
   UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
-  UTS_GUIDED_ACCOUNT_MIGRATION?: string;
+  /**
+   * `on` serves the `kilo-web` browser sign-in with guided account migration (`guidedMigration`);
+   * anything else leaves the `kilo-web` authorization unavailable. Web reads the same name.
+   */
+  UTS_BROWSER_SESSIONS?: string;
   UTS_GUIDED_WEB_ORIGIN?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
@@ -299,7 +313,7 @@ export function readConfig(env: Env): UtsConfig {
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
-    ...(env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
+    ...(env.UTS_BROWSER_SESSIONS === 'on'
       ? {
           guidedMigration: {
             webOrigin: guidedWebOrigin(env.UTS_GUIDED_WEB_ORIGIN, vars.UTS_ENVIRONMENT),
@@ -312,6 +326,7 @@ export function readConfig(env: Env): UtsConfig {
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
     extensionReleaseClient: vars.UTS_EXTENSION_RELEASE_CLIENT === 'on',
+    ...(vars.UTS_EXTENSION_SELECTED_ORG === 'on' ? { extensionSelectedOrg: true as const } : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

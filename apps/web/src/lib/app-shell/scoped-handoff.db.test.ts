@@ -48,10 +48,13 @@ const APP_ORIGIN = 'http://localhost:3000';
 const START_PATH = '/app-shell/handoff/start?page=connected-accounts';
 const EXPIRED_PATH = '/app-shell/expired';
 
-function browserRequest(path: string, cookie = '', headers: Record<string, string> = {}) {
-  return new NextRequest(new URL(path, APP_ORIGIN), {
-    headers: { cookie, 'sec-fetch-site': 'none', ...headers },
+/** A request the route reads both directly and through `next/headers`. */
+function browserRequest(path: string, cookie = '', extra: Record<string, string> = {}) {
+  const request = new NextRequest(new URL(path, APP_ORIGIN), {
+    headers: { cookie, 'sec-fetch-site': 'none', ...extra },
   });
+  jest.mocked(headers).mockResolvedValue(request.headers);
+  return request;
 }
 
 function location(response: Response): string {
@@ -59,6 +62,8 @@ function location(response: Response): string {
   if (!value) throw new Error(`Missing redirect, status ${response.status}`);
   return value;
 }
+
+const SIGN_IN_PATH = `/users/sign_in?${new URLSearchParams({ callbackPath: START_PATH })}`;
 
 async function signIn(uts: FakeUts, subject: string): Promise<string> {
   const startPath = '/api/auth/uts/start';
@@ -160,7 +165,7 @@ describe('app-shell hand-off with scoped sign-in', () => {
     const user = await insertTestUser({ web_session_pepper: 'original-pepper' });
     const original = await signIn(uts, user.id);
     const other = await signIn(uts, user.id);
-    expect(location(await mint(browserRequest(START_PATH)))).toBe(EXPIRED_PATH);
+    expect(location(await mint(browserRequest(START_PATH)))).toBe(SIGN_IN_PATH);
     expect(
       location(
         await mint(browserRequest(START_PATH, original, { authorization: 'Bearer synthetic' }))
@@ -278,5 +283,27 @@ describe('app-shell hand-off with scoped sign-in', () => {
     expect(location(await mint(browserRequest(START_PATH, browser)))).toBe(EXPIRED_PATH);
     expect(location(await redeem(browserRequest(pending, browser)))).toBe(EXPIRED_PATH);
     await expect(readShell(browser, `${APP_SHELL_SESSION_COOKIE}=${cookie}`)).resolves.toBeNull();
+  });
+});
+
+describe('app-shell start from the system browser', () => {
+  test('sends a signed-out browser to sign in, then mints there without the issuer selector', async () => {
+    const uts = await installIssuer();
+    delete process.env.APP_SHELL_HANDOFF_ISSUER;
+    const user = await insertTestUser();
+    expect(location(await mint(browserRequest(START_PATH)))).toBe(SIGN_IN_PATH);
+
+    const browser = await signIn(uts, user.id);
+    const handoff = location(await mint(browserRequest(START_PATH, browser)));
+    expect(new URL(handoff, APP_ORIGIN).pathname).toBe('/app-shell/handoff');
+    expect(location(await redeem(browserRequest(handoff, browser)))).toBe(
+      '/app-shell/connected-accounts'
+    );
+  });
+
+  test('refuses a navigation from another site without asking the browser to sign in', async () => {
+    await installIssuer();
+    const request = browserRequest(START_PATH, '', { 'sec-fetch-site': 'cross-site' });
+    expect(location(await mint(request))).toBe(EXPIRED_PATH);
   });
 });

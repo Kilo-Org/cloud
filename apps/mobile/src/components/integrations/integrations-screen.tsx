@@ -185,8 +185,8 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
   const noteKey = blockedNoteKey(blockedConnectionRoles({ rows, scope, role }));
 
   // A GitHub row whose installations the hub cannot name is the only row with a
-  // web management link, and it opens the app-shell integration page through a
-  // one-time hand-off. A Bitbucket row has no web page here: its connect sheet
+  // web management link, and it opens the app-shell integration page in the
+  // system browser. A Bitbucket row has no web page here: its connect sheet
   // is the app's own surface for that provider, and it states the connection's
   // state and the roles that may change it for a viewer without them.
   const manageRowOnWeb = (provider: IntegrationProvider) => {

@@ -1,6 +1,9 @@
 import type { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
-import { readScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
+import {
+  getBrowserSessionState,
+  readScopedUtsBrowserSession,
+} from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAppShellHandoff } from '@/lib/app-shell/handoff-token';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
@@ -13,13 +16,15 @@ import {
 } from '@/lib/app-shell/shell-paths';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 
+/**
+ * The native app opens this URL in the system browser. The browser's own UTS
+ * session mints the hand-off, so the URL carries no credential. A signed-out
+ * browser signs in first and comes back here; any other refusal lands on the
+ * terminal shell page.
+ */
 export async function GET(request: NextRequest) {
   let destination = APP_SHELL_EXPIRED_PATH;
-  if (
-    process.env.APP_SHELL_HANDOFF_ISSUER === 'uts' &&
-    !request.headers.has('authorization') &&
-    isSameOriginNavigation(request)
-  ) {
+  if (!request.headers.has('authorization') && isSameOriginNavigation(request)) {
     const target = appShellTargetSchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
     if (target.success) {
       const browser = await readScopedUtsBrowserSession(request.headers.get('cookie'));
@@ -36,6 +41,12 @@ export async function GET(request: NextRequest) {
         } catch (error) {
           const code = error instanceof TRPCError ? error.code : null;
           if (code !== 'UNAUTHORIZED' && code !== 'NOT_FOUND') throw error;
+        }
+      } else if (browser === null) {
+        const state = await getBrowserSessionState();
+        if (state.status === 'signed_out' || state.status === 'ended') {
+          const callbackPath = `${request.nextUrl.pathname}${request.nextUrl.search}`;
+          destination = `/users/sign_in?${new URLSearchParams({ callbackPath })}`;
         }
       }
     }

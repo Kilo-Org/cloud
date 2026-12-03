@@ -22,7 +22,7 @@ const HANDOFF_URL = 'https://app.example.com/app-shell/handoff?token=handoff-tok
 const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
-  handoffUrl: vi.fn((_target: unknown): Promise<string> => Promise.resolve(HANDOFF_URL)),
+  handoffUrl: vi.fn((_target: unknown): string => HANDOFF_URL),
   launch: vi.fn<(url: string) => Promise<unknown>>(),
   role: 'member' as string | undefined,
   push: vi.fn<(href: string) => void>(),
@@ -89,7 +89,7 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
   },
 }));
 
-vi.mock('@/lib/app-shell-handoff', () => ({ appShellHandoffUrl: mocks.handoffUrl }));
+vi.mock('@/lib/app-shell-handoff', () => ({ appShellStartUrl: mocks.handoffUrl }));
 
 // `use-integrations` also owns the provider reads and disconnects, which build
 // their queries and call the uninstall procedures; this suite drives only the
@@ -187,7 +187,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.role = 'member';
   mocks.mutation = null;
-  mocks.handoffUrl.mockImplementation(() => Promise.resolve(HANDOFF_URL));
+  mocks.handoffUrl.mockImplementation(() => HANDOFF_URL);
   mocks.launch.mockImplementation(() =>
     Promise.resolve({ reported: Promise.resolve({ type: 'dismiss' }), settledByLaunch: true })
   );
@@ -234,15 +234,15 @@ describe('useIntegrationConnect', () => {
     expect(mocks.launch).toHaveBeenCalledWith(HANDOFF_URL);
   });
 
-  it('reports a failed mint and opens nothing', async () => {
-    mocks.handoffUrl.mockRejectedValueOnce(new Error('handoff failed'));
+  it('reports a failed launch and keeps the row idle', async () => {
+    mocks.launch.mockRejectedValueOnce(new Error('browser failed'));
     const onReturned = vi.fn(() => Promise.resolve());
     const resultRef = mountHook('org_1', onReturned);
 
     await connect(resultRef, 'github');
 
     expect(mocks.toastError).toHaveBeenCalledWith('integrations.connectFailed');
-    expect(mocks.launch).not.toHaveBeenCalled();
+    expect(mocks.launch).toHaveBeenCalledWith(HANDOFF_URL);
     expect(onReturned).not.toHaveBeenCalled();
     expect(requireHook(resultRef).pendingProvider).toBeNull();
   });

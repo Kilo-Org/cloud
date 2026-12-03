@@ -48,9 +48,7 @@ const webhookWarning = vi.hoisted(() => ({ shown: false }));
 const saveMutation = vi.hoisted(() => ({ isPending: false, mutate: vi.fn() }));
 
 const handoffUrl = vi.hoisted(() =>
-  vi.fn((_target: unknown): Promise<string> =>
-    Promise.resolve('https://app.kilo.ai/app-shell/handoff?token=handoff-token')
-  )
+  vi.fn((_target: unknown): string => 'https://app.kilo.ai/app-shell/handoff?token=handoff-token')
 );
 const launchBrowser = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const routerPush = vi.hoisted(() => vi.fn());
@@ -118,7 +116,7 @@ vi.mock('@/components/agents/model-selector', () => ({
   openModelPicker: openPicker,
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
-vi.mock('@/lib/app-shell-handoff', () => ({ appShellHandoffUrl: handoffUrl }));
+vi.mock('@/lib/app-shell-handoff', () => ({ appShellStartUrl: handoffUrl }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: openExternal }));
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
   openAuthorizationAndWaitForReturn: launchBrowser,

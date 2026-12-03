@@ -131,7 +131,7 @@ vi.mock('@/lib/config', () => ({
 }));
 
 vi.mock('@/lib/app-shell-handoff', () => ({
-  appShellHandoffUrl: handoffUrlMock,
+  appShellStartUrl: handoffUrlMock,
 }));
 
 vi.mock('@/components/agents/session-list-screen', () => ({
@@ -263,7 +263,7 @@ describe('Agents tab return-outcome rendering', () => {
   beforeEach(() => {
     alertMock.mockReset();
     handoffUrlMock.mockReset();
-    handoffUrlMock.mockResolvedValue('https://web.test/app-shell/handoff?token=fresh-token');
+    handoffUrlMock.mockReturnValue('https://web.test/app-shell/handoff/start?page=github-app');
     openAuthSessionMock.mockReset();
     openAuthSessionMock.mockResolvedValue(undefined);
     openBrowserMock.mockReset();
@@ -297,7 +297,7 @@ describe('Agents tab return-outcome rendering', () => {
     });
   });
 
-  it('retryable state: pressing Try again mints a fresh token and reopens the flow', async () => {
+  it('retryable state: pressing Try again reopens the shell start in the system browser', async () => {
     setGitHubInstallReturnOutcome({ kind: 'error', code: 'installation_failed' });
     const renderer = mountRoute();
 
@@ -311,7 +311,7 @@ describe('Agents tab return-outcome rendering', () => {
 
     expect(handoffUrlMock).toHaveBeenCalledWith({ page: 'github-app' });
     expect(openAuthSessionMock).toHaveBeenCalledWith(
-      'https://web.test/app-shell/handoff?token=fresh-token'
+      'https://web.test/app-shell/handoff/start?page=github-app'
     );
     expect(openBrowserMock).not.toHaveBeenCalled();
     act(() => {
@@ -340,18 +340,18 @@ describe('Agents tab return-outcome rendering', () => {
       organizationId: 'org-123',
     });
     expect(openAuthSessionMock).toHaveBeenCalledWith(
-      'https://web.test/app-shell/handoff?token=fresh-token'
+      'https://web.test/app-shell/handoff/start?page=github-app'
     );
     act(() => {
       renderer.unmount();
     });
   });
 
-  it('retryable state: mint failure keeps a working Try again in the failure alert', async () => {
+  it('retryable state: a browser failure keeps a working Try again in the failure alert', async () => {
     setGitHubInstallReturnOutcome({ kind: 'error', code: 'installation_failed' });
     const renderer = mountRoute();
 
-    handoffUrlMock.mockRejectedValueOnce(new Error('network'));
+    openAuthSessionMock.mockRejectedValueOnce(new Error('browser'));
     const tryAgain = lastAlertButtons()?.find(button => button.text === 'Try again');
     act(() => {
       tryAgain?.onPress?.();
@@ -362,14 +362,14 @@ describe('Agents tab return-outcome rendering', () => {
     expect(failureButtons?.[0]?.text).toBe('Try again');
     expect(failureButtons?.[0]?.onPress).toBeDefined();
 
-    // Pressing the failure alert retry re-mints and reopens the flow.
+    // Pressing the failure alert retry reopens the flow.
     act(() => {
       failureButtons?.[0]?.onPress?.();
     });
     await flushMicrotasks();
-    expect(handoffUrlMock).toHaveBeenCalledTimes(2);
-    expect(openAuthSessionMock).toHaveBeenCalledWith(
-      'https://web.test/app-shell/handoff?token=fresh-token'
+    expect(openAuthSessionMock).toHaveBeenCalledTimes(2);
+    expect(openAuthSessionMock).toHaveBeenLastCalledWith(
+      'https://web.test/app-shell/handoff/start?page=github-app'
     );
     act(() => {
       renderer.unmount();

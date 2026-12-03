@@ -2023,8 +2023,7 @@
       "reauthorizeButton": "Pahintulutan muli ang GitHub App",
       "reauthorizeDescription": "Kailangan ng Ahente sa seguridad ng pahintulot para basahin ang mga alerto ng Dependabot. Pahintulutan muli ang GitHub App para ibigay ang pahintulot na ito.",
       "reauthorizeTitle": "Kailangan ng mga karagdagang pahintulot",
-      "retryFailed": "Hindi pa rin ma-load ang Ahente sa seguridad. Pakisuri ang iyong koneksyon at subukang muli.",
-      "setupFailed": "Hindi masimulan ang setup ng GitHub. Pakisubukang muli."
+      "retryFailed": "Hindi pa rin ma-load ang Ahente sa seguridad. Pakisuri ang iyong koneksyon at subukang muli."
     },
     "queuedActionUntracked": "Hindi na masubaybayan ang isang nakapilang aksiyon. I-refresh para makita ang pinakabagong katayuan.",
     "initialSyncAdmissionFailed": "Pinagana ang Ahente sa seguridad, pero hindi maipila ang unang pag-sync. I-sync muli.",

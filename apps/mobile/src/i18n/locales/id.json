@@ -1402,8 +1402,7 @@
       "reauthorizeButton": "Otorisasi ulang aplikasi GitHub",
       "reauthorizeDescription": "Agen keamanan memerlukan izin untuk membaca peringatan Dependabot. Otorisasi ulang aplikasi GitHub untuk memberikan izin ini.",
       "reauthorizeTitle": "Perlu izin tambahan",
-      "retryFailed": "Masih tidak dapat memuat Agen keamanan. Periksa koneksi Anda dan coba lagi.",
-      "setupFailed": "Tidak dapat memulai penyiapan GitHub. Coba lagi."
+      "retryFailed": "Masih tidak dapat memuat Agen keamanan. Periksa koneksi Anda dan coba lagi."
     },
     "settingsOverview": {
       "analysisModeSubtitle": "Analisis {{mode}}",

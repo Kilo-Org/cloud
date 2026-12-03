@@ -2023,8 +2023,7 @@
       "reauthorizeButton": "Baimendu berriro GitHub aplikazioa",
       "reauthorizeDescription": "Segurtasun-agenteak baimena behar du Dependabot-en abisuak irakurtzeko. Baimendu berriro GitHub aplikazioa baimen hori emateko.",
       "reauthorizeTitle": "Baimen gehigarriak behar dira",
-      "retryFailed": "Oraindik ezin izan da segurtasun-agentea kargatu. Egiaztatu konexioa eta saiatu berriro.",
-      "setupFailed": "Ezin izan da GitHub konfiguratzeko prozesua hasi. Saiatu berriro."
+      "retryFailed": "Oraindik ezin izan da segurtasun-agentea kargatu. Egiaztatu konexioa eta saiatu berriro."
     },
     "queuedActionUntracked": "Jada ezin da ilaran jarritako ekintza baten jarraipena egin. Eguneratu azken egoera ikusteko.",
     "initialSyncAdmissionFailed": "Segurtasun-agentea gaitu da, baina ezin izan da hasierako sinkronizazioa ilaran jarri. Sinkronizatu berriro.",

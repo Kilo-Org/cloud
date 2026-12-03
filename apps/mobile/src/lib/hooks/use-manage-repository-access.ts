@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
-import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
+import { appShellStartUrl } from '@/lib/app-shell-handoff';
 import { type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import {
   type AuthorizationWait,
@@ -133,29 +133,18 @@ export function useManageRepositoryAccess(
     };
 
     if (platform === 'github') {
-      try {
-        const url = await appShellHandoffUrl({
-          page: 'github-app',
-          ...(orgScope ? { organizationId: orgScope } : {}),
-        });
-        return await openSettings(url);
-      } catch {
-        toast.error(t('prReview.couldNotOpenGitHubAppSettings'));
-        return false;
-      }
+      return openSettings(
+        appShellStartUrl({ page: 'github-app', ...(orgScope ? { organizationId: orgScope } : {}) })
+      );
     }
     if (platform === 'gitlab') {
-      try {
-        const url = await appShellHandoffUrl({
+      return openSettings(
+        appShellStartUrl({
           page: 'integration',
           platform: 'gitlab',
           ...(orgScope ? { organizationId: orgScope } : {}),
-        });
-        return await openSettings(url);
-      } catch {
-        couldNotOpen();
-        return false;
-      }
+        })
+      );
     }
     return false;
   }, [orgScope, platform, t]);

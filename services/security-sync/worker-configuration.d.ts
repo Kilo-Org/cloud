@@ -32,6 +32,16 @@ declare type GitTokenService = {
   ): Promise<string>;
 };
 
+/** The dismissal path also mints tokens restricted to one repository ID. */
+declare type DismissTokenService = GitTokenService & {
+  getRepositoryToken(
+    installationId: string,
+    appType: 'standard' | 'lite',
+    expectedIntegrationId: string,
+    repositoryId: number
+  ): Promise<string>;
+};
+
 declare type SecretBinding = {
   get(): Promise<string>;
 };
@@ -63,7 +73,7 @@ declare type CloudflareEnv = {
   SYNC_QUEUE: Queue<import('./src/index').SecuritySyncQueueMessage>;
   DISMISS_QUEUE: Queue<import('./src/index').SecurityDismissMessage>;
   HYPERDRIVE: Hyperdrive;
-  GIT_TOKEN_SERVICE: GitTokenService;
+  GIT_TOKEN_SERVICE: DismissTokenService;
   ENVIRONMENT: string;
   MANUAL_SYNC_COMMAND_ROUTING_ENABLED: string | undefined;
   DISMISS_FINDING_COMMAND_ROUTING_ENABLED: string | undefined;

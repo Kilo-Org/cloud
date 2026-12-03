@@ -1645,6 +1645,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.claim': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
+    'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
+    'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1885,6 +1887,16 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       .forEnvironment(environment)
       .filter(policy => policy.scopes.some(scope => guided.includes(scope)));
     expect(grants).toEqual([]);
+  });
+
+  it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
+    const sandbox = ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'];
+    expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(sandbox));
+    expect(
+      policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.some(scope => sandbox.includes(scope)))
+    ).toEqual([]);
   });
 
   it('keeps preview and the custom staging environment on staging, which grants neither', () => {

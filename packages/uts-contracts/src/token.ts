@@ -83,6 +83,7 @@ export const UtsAccessTokenClaimsSchema = z
     amr: z.array(z.string().min(1)).min(1).max(8).optional(),
     env: UtsEnvironmentSchema,
     bot_user: z.literal(true).optional(),
+    sandbox_grant: z.literal(true).optional(),
     root_session_id: SessionIngestRootSessionIdSchema.optional(),
     workflow_grant: z.literal(true).optional(),
   })

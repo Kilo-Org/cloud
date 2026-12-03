@@ -476,6 +476,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:message-result.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // One page of a personal session's history. Effectful: a first read imports the session's
+  // stored history from Session Ingest into the session's own store, bound to the session's
+  // canonical owner. It never starts or reconciles a sandbox.
+  'cloud-agent-next:session-history.hydrate': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   // The Worker's preview host template for one personal session or worktree. It grants no preview
   // entry: opening one still needs the ticket. The organization-bound read keeps the legacy token.
   'cloud-agent-next:preview-options.read': firstPartyScope('cloud-agent-next', [BFF], {

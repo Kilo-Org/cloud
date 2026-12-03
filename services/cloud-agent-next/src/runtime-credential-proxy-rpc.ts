@@ -236,6 +236,8 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   sandboxSessionKey?: string;
   /** The session's handle issuer, chosen by its runtime kind; defaults to the selected one. */
   issuer?: 'legacy' | 'uts' | null;
+  /** The session verified its stored bot reservation: the Worker-signed handle says so. */
+  botRuntime?: boolean;
   now?: number;
 }): Promise<RuntimeProxyGrantIssuance> {
   const now = input.now ?? Date.now();
@@ -347,7 +349,13 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       return persistUtsHandle(refreshed, existingIssuedAt);
     }
     if (refreshed !== stored) await input.storage.put(RUNTIME_PROXY_GRANT_KEY, refreshed);
-    return issueRuntimeCredentialProxyHandle(input.env, refreshed, existingIssuedAt, input.ctx);
+    return issueRuntimeCredentialProxyHandle(
+      input.env,
+      refreshed,
+      existingIssuedAt,
+      input.ctx,
+      input.botRuntime
+    );
   }
   const issuedAt = now;
   const { fence, ...identity } = current;
@@ -365,7 +373,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     return persistUtsHandle(grant, issuedAt);
   }
   await input.storage.put(RUNTIME_PROXY_GRANT_KEY, grant);
-  return issueRuntimeCredentialProxyHandle(input.env, grant, issuedAt, input.ctx);
+  return issueRuntimeCredentialProxyHandle(input.env, grant, issuedAt, input.ctx, input.botRuntime);
 }
 
 export async function resolvePersistedRuntimeProxyCredential(input: {

@@ -1805,8 +1805,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // C5: the allocation admits its sandbox grant before the handle exists; a failed write fails it.
     // It runs in the serial queue, so a stop or delete either ends what it reserved or runs first.
     let sandboxSessionKey: string | undefined;
-    const issuer = await this.runtimeHandleIssuer();
-    if (await this.sandboxGrantSelected()) {
+    const botRuntime = await this.isReservedBot();
+    const issuer = botRuntime ? 'legacy' : localCredentialIssuer(this.env.RUNTIME_HANDLE_ISSUER);
+    if (!botRuntime && sandboxGrantSelected(this.env)) {
       const attemptId = issuance?.attemptId;
       if (attemptId === undefined) return null;
       const admission = await this.enqueue(async () => {
@@ -1851,6 +1852,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       mode: 'contained',
       ...(sandboxSessionKey === undefined ? {} : { sandboxSessionKey }),
       issuer,
+      botRuntime,
     });
   }
 

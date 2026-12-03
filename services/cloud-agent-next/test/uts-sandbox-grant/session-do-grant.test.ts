@@ -1328,6 +1328,10 @@ describe('C5 sandbox grant through the Session DO', () => {
         Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'uts' });
       });
       try {
+        // Ingress refuses it: only a handle signed as a bot runtime's verifies with the Worker key.
+        const verifierEnv = await runInDurableObject(stub, instance => instance.env);
+        expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toBeNull();
+        expect(await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)).toBeNull();
         peer.runtimeCredentialProxyFence = fence('alloc_1');
         await expect(
           stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')

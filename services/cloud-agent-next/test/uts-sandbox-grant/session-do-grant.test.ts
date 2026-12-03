@@ -1085,22 +1085,28 @@ describe('C5 sandbox grant through the Session DO', () => {
 
     // A Stop naming B settles while B's announcement is held.
     await session.onWorkspaceStopped({ stopEpoch: 1, requestedAt: Date.now(), attemptId: attemptB });
-    const posts: string[] = [];
-    const realFetch = globalThis.fetch;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/internal/sandbox-grants') && (init?.method ?? 'GET') === 'POST')
-        posts.push(url);
-      return realFetch(input, init);
-    });
+    // Every reservation for B would be a grant POST made under B's admission: record its outcome.
+    const forB: unknown[] = [];
+    const issue = SandboxSessionV2.prototype.issueRuntimeCredentialProxyGrant;
+    vi.spyOn(SandboxSessionV2.prototype, 'issueRuntimeCredentialProxyGrant').mockImplementation(
+      async function (this: SandboxSessionV2, fenceArg, issuance) {
+        const result = await issue.call(this, fenceArg, issuance);
+        if (issuance?.attemptId === attemptB) forB.push(result);
+        return result;
+      }
+    );
     release();
     await waitFor(() => expect(announced).toBe(1));
     await new Promise(resolve => setTimeout(resolve, 300));
-    expect(posts).toEqual([]);
+    expect(forB.filter(result => typeof result === 'string')).toEqual([]);
     const after = await runInDurableObject(session, (_instance, state) =>
       state.storage.get<{ attempt: string | null } & GrantState>(UTS_SANDBOX_GRANT_KEY)
     );
     expect(after?.attempt).not.toBe(attemptB);
+    const reservedForB = [after?.current, ...(after?.retiring ?? [])].filter(
+      binding => (binding as { attemptId?: string } | null | undefined)?.attemptId === attemptB
+    );
+    expect(reservedForB).toEqual([]);
   });
 
   it('ends every stored grant on an unnamed stop, whatever attempt it belongs to', async () => {

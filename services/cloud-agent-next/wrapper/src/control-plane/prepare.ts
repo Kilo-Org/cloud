@@ -24,6 +24,7 @@ import {
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
+import { commitReadTimeoutSubtypeEnabled } from '../../../src/shared/runtime-environment.js';
 import type { Harness } from './harness.js';
 import { isPermanentRulesetFailure, SessionRulesetError } from '../kilo-api.js';
 import {
@@ -369,7 +370,19 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     (async (directory: string, stamp: WorkspaceStamp) =>
       writeWorkspaceStamp(directory, await hasGit(directory), stamp));
   const mkdir = deps.mkdir ?? (dir => fs.mkdir(dir, { recursive: true }).then(() => undefined));
-  const repository = createRepositoryPreparation({ runGit, runSetup, sleep, mkdir, hasGit, log });
+  const repository = createRepositoryPreparation({
+    runGit,
+    runSetup,
+    sleep,
+    mkdir,
+    hasGit,
+    log,
+    // Launch-owned gate, read from this wrapper's trusted startup env before any
+    // per-session merge. Off (or not exactly `1`) keeps the legacy subtype.
+    headCommitTimeoutSubtype: commitReadTimeoutSubtypeEnabled(inheritedEnv)
+      ? 'commit_read_timeout'
+      : 'workspace_setup_unknown',
+  });
   const { runNetworkGit, headCommit } = repository;
 
   function emitProgress(

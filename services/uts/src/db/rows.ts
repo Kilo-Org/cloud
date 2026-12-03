@@ -223,6 +223,8 @@ export const RefreshGrantRowSchema = z.strictObject({
   parent_grant_id: uuid.nullable(),
   /** The environment a widget grant's audit rows name (migration 0024); null for any other grant. */
   audit_environment: z.enum(['development', 'staging', 'production']).nullable(),
+  /** The widget grant's issuer revision, allocated at insert (migration 0041). */
+  widget_revision: z.bigint().nullable(),
 });
 
 export const ThirdPartyClientRowSchema = z.strictObject({
@@ -749,6 +751,28 @@ export const IDENTITY_STORE_TABLES = {
   gate_passes: GatePassRowSchema,
   step_ups: StepUpRowSchema,
   refresh_grants: RefreshGrantRowSchema,
+  runtime_delegation_pepper_generations: z.strictObject({
+    environment: z.enum(['production', 'development']),
+    generation: z.number().int().positive(),
+  }),
+  runtime_delegation_revoked_keys: z.strictObject({ kid: z.string() }),
+  runtime_delegations: z.strictObject({
+    id: uuid,
+    actor: z.literal('cloud-agent-next'),
+    environment: z.string(),
+    account_id: z.string(),
+    grant_id: uuid,
+    client_id: z.string(),
+    org_id: uuid.nullable(),
+    subject_scope: z.string(),
+    subject_issued_at: timestamp,
+    subject_token_id: uuid,
+    subject_kid: z.string(),
+    scope: z.literal('kilo-gateway:inference'),
+    deadline: timestamp,
+    pepper_generation: z.number().int().positive(),
+    pepper_tag: sha256,
+  }),
   third_party_clients: ThirdPartyClientRowSchema,
   third_party_consents: ThirdPartyConsentRowSchema,
   third_party_grant_families: ThirdPartyGrantFamilyRowSchema,

@@ -24,3 +24,7 @@ secrets:
   - UTS_MAILGUN_SENDING_KEY
   - UTS_TURNSTILE_SECRET_KEY
   - ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
+environmentGrants:
+  production:
+    secrets:
+      - UTS_RUNTIME_DELEGATION_PEPPER

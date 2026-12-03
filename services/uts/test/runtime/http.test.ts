@@ -1,5 +1,9 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { AuthorizationServerMetadataSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  AuthorizationServerMetadataSchema,
+  UTS_ENDPOINTS,
+  UTS_RUNTIME_DELEGATION_PATHS,
+} from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -135,4 +139,22 @@ describe('development signing route', () => {
     const response = await handleDevRequest(request(METADATA_PATH), env, createExecutionContext());
     expect(response.status).toBe(200);
   });
+});
+
+describe('Cloud Agent runtime delegation routes', () => {
+  it.each(Object.values(UTS_RUNTIME_DELEGATION_PATHS))(
+    'serve %s only when UTS_RUNTIME_DELEGATION_MODE is on',
+    async path => {
+      const post = () => request(path, { method: 'POST' });
+      const off = await fetchMint(post());
+      expect(off.status).toBe(404);
+      expect(await off.json()).toEqual({ error: 'not_found' });
+      const disabled = await fetchMint(post(), { ...env, UTS_RUNTIME_DELEGATION_MODE: 'off' });
+      expect(disabled.status).toBe(404);
+      // On, the route exists and asks the caller for its STS credential.
+      const on = await fetchMint(post(), { ...env, UTS_RUNTIME_DELEGATION_MODE: 'on' });
+      expect(on.status).toBe(401);
+      expect(await on.json()).toEqual({ error: 'invalid_client' });
+    }
+  );
 });

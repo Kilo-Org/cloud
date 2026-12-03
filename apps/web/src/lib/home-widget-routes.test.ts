@@ -26,6 +26,9 @@ const token = 'ab'.repeat(32);
 const principal = {
   userId: 'oauth/widget-user',
   organizationId: '11111111-1111-4111-8111-111111111111',
+  grantId: null,
+  grantRevision: null,
+  grantExpiresAt: null,
 };
 const auth = jest.mocked(authenticateHomeWidget);
 const source = jest.mocked(buildHomeWidgetResponseForUser);

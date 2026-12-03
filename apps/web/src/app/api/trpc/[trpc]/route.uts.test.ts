@@ -5,7 +5,7 @@ const mockBrowserSessionSetup = jest.fn();
 const mockReadBrowserSession = jest.fn();
 const mockSsoDecision = jest.fn();
 const mockSetTag = jest.fn();
-const mockWidgetPrincipal = jest.fn();
+const mockWidgetPrincipal = jest.fn<Promise<HomeWidgetPrincipal>, []>();
 const mockGrantLiveness = jest.fn();
 let mockDeadlineMs: number | undefined;
 /** Account ids whose read runs a real query that fails in the database. */
@@ -101,6 +101,7 @@ import { GET as notificationsGet } from '@/app/api/users/notifications/route';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { GRANT_LIVENESS_DEADLINE_MS, lockPushToken } from '@/lib/delivery-registration-owners';
+import type { HomeWidgetPrincipal } from '@/lib/auth/home-widget-uts-receiver';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_UTS_SCOPES,
@@ -1623,7 +1624,13 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
 
   describe('beside the home widget registration', () => {
     const widgetRegister = (userId: string, widgetToken: string): Promise<Response> => {
-      mockWidgetPrincipal.mockResolvedValue({ userId, organizationId: null });
+      mockWidgetPrincipal.mockResolvedValue({
+        userId,
+        organizationId: null,
+        grantId: null,
+        grantRevision: null,
+        grantExpiresAt: null,
+      });
       return widgetPushToken(
         new NextRequest('http://localhost:3000/api/mobile/widgets/push-token', {
           method: 'POST',
@@ -1897,7 +1904,13 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
           await generateApiToken(legacyOwner, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
         )
       );
-      mockWidgetPrincipal.mockResolvedValue({ userId: widgetOwner.id, organizationId: null });
+      mockWidgetPrincipal.mockResolvedValue({
+        userId: widgetOwner.id,
+        organizationId: null,
+        grantId: null,
+        grantRevision: null,
+        grantExpiresAt: null,
+      });
       const widget = await widgetPushToken(
         new NextRequest('http://localhost:3000/api/mobile/widgets/push-token', {
           method: 'POST',
@@ -1922,6 +1935,64 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
       ).toBe('CONFLICT');
       expect(mockGrantLiveness).not.toHaveBeenCalled();
       expect(await pushRow(push)).toEqual([{ userId: legacyOwner.id, utsSid: null }]);
+    });
+
+    test('a grant-bound widget row keeps its widget grant, never takes a delivery SID, and is never taken over', async () => {
+      const widgetOwner = await insertTestUser();
+      const second = await insertTestUser();
+      const widgetToken = crypto.randomUUID().replaceAll('-', '');
+      const widgetGrant = crypto.randomUUID();
+      const widgetExpiry = Math.floor(Date.now() / 1000) + 3600;
+      mockWidgetPrincipal.mockResolvedValue({
+        userId: widgetOwner.id,
+        organizationId: null,
+        grantId: widgetGrant,
+        grantRevision: 3,
+        grantExpiresAt: widgetExpiry,
+      });
+      const widget = await widgetPushToken(
+        new NextRequest('http://localhost:3000/api/mobile/widgets/push-token', {
+          method: 'POST',
+          headers: { authorization: 'Bearer synthetic-widget-credential' },
+          body: JSON.stringify({ token: widgetToken, enabled: true, sequence: 1 }),
+        })
+      );
+      expect(widget.status).toBe(200);
+      const widgetRow = () =>
+        db
+          .select({
+            userId: user_activity_tokens.user_id,
+            kind: user_activity_tokens.kind,
+            grantId: user_activity_tokens.grant_id,
+            grantRevision: user_activity_tokens.grant_revision,
+            grantExpiresAt: user_activity_tokens.grant_expires_at,
+            utsSid: user_activity_tokens.uts_sid,
+          })
+          .from(user_activity_tokens)
+          .where(eq(user_activity_tokens.token, widgetToken));
+      const bound = [
+        {
+          userId: widgetOwner.id,
+          kind: 'ios_widget',
+          grantId: widgetGrant,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          utsSid: null,
+        },
+      ];
+      expect(await widgetRow()).toEqual(bound);
+
+      expect(
+        await errorCode(
+          await mutate(
+            'user.registerActivityToken',
+            sessionCard(widgetToken, await ownSession(second.id)),
+            await mobileToken(second.id, { sid: SID_B })
+          )
+        )
+      ).toBe('CONFLICT');
+      expect(mockGrantLiveness).not.toHaveBeenCalled();
+      expect(await widgetRow()).toEqual(bound);
     });
 
     test('refuses a takeover when the old row changed after UTS was asked', async () => {

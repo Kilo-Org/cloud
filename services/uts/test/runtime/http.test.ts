@@ -170,9 +170,11 @@ describe('bot runtime lease routes', () => {
       botStore: false,
       botIssue: false,
     });
-    expect(
-      runtimeDelegationSurface({ UTS_BOT_RUNTIME_DELEGATIONS: 'on' }, 'production')
-    ).toEqual({ runtime: false, botStore: true, botIssue: false });
+    expect(runtimeDelegationSurface({ UTS_BOT_RUNTIME_DELEGATIONS: 'on' }, 'production')).toEqual({
+      runtime: false,
+      botStore: true,
+      botIssue: false,
+    });
     const all = {
       UTS_RUNTIME_DELEGATION_MODE: 'on',
       UTS_BOT_RUNTIME_DELEGATIONS: 'on',

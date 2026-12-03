@@ -326,7 +326,10 @@ function probeDeps(env: Env, ctx: ExecutionContext, config: UtsConfig): PatProbe
  * a lease stays revocable with work-source issuance off. `botIssue` needs all three selectors.
  */
 export function runtimeDelegationSurface(
-  env: Pick<Env, 'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'>,
+  env: Pick<
+    Env,
+    'UTS_RUNTIME_DELEGATION_MODE' | 'UTS_BOT_RUNTIME_DELEGATIONS' | 'UTS_WORK_SOURCES'
+  >,
   environment: UtsConfig['environment']
 ): { runtime: boolean; botStore: boolean; botIssue: boolean } {
   const runtime = env.UTS_RUNTIME_DELEGATION_MODE === 'on';

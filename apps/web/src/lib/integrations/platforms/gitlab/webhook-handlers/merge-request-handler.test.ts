@@ -1,9 +1,11 @@
+const mockCreateVerifiedGitLabWebhookReview = jest.fn();
 const mockGetBotUserId = jest.fn();
 const mockGetAgentConfigForOwner = jest.fn();
 const mockCreateCodeReview = jest.fn();
 const mockCancelActiveCodeReviewsById = jest.fn();
 const mockCancelSupersededReviewsForPR = jest.fn();
 const mockFindExistingReview = jest.fn();
+const mockFindActiveProviderPublishingReview = jest.fn();
 const mockFindActiveReviewsForPR = jest.fn();
 const mockUpdateReviewHeadShaAndCheckRun = jest.fn();
 const mockTryDispatchPendingReviews = jest.fn();
@@ -14,6 +16,7 @@ const mockIsMergeCommit = jest.fn();
 const mockGetIntegrationById = jest.fn();
 const mockGetOrCreateProjectAccessToken = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
+const mockFetchGitLabMergeRequest = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
 
 jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
@@ -31,8 +34,12 @@ jest.mock('@/lib/agent-config/db/agent-configs', () => ({
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   cancelActiveCodeReviewsById: (...args: unknown[]) => mockCancelActiveCodeReviewsById(...args),
   createCodeReview: (...args: unknown[]) => mockCreateCodeReview(...args),
+  createVerifiedGitLabWebhookReview: (...args: unknown[]) =>
+    mockCreateVerifiedGitLabWebhookReview(...args),
   cancelSupersededReviewsForPR: (...args: unknown[]) => mockCancelSupersededReviewsForPR(...args),
   findExistingReview: (...args: unknown[]) => mockFindExistingReview(...args),
+  findActiveProviderPublishingReview: (...args: unknown[]) =>
+    mockFindActiveProviderPublishingReview(...args),
   findActiveReviewsForPR: (...args: unknown[]) => mockFindActiveReviewsForPR(...args),
   updateReviewHeadShaAndCheckRun: (...args: unknown[]) =>
     mockUpdateReviewHeadShaAndCheckRun(...args),
@@ -50,6 +57,7 @@ jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
 
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   addReactionToMR: (...args: unknown[]) => mockAddReactionToMR(...args),
+  fetchGitLabMergeRequest: (...args: unknown[]) => mockFetchGitLabMergeRequest(...args),
   isMergeCommit: (...args: unknown[]) => mockIsMergeCommit(...args),
   setCommitStatus: (...args: unknown[]) => mockSetCommitStatus(...args),
 }));
@@ -68,6 +76,7 @@ import {
   shouldSkipUpdateForMergeCommit,
 } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler';
 import type { MergeRequestPayload } from '@/lib/integrations/platforms/gitlab/webhook-schemas';
+import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { GitLabWebhookIntegration } from '@/lib/integrations/db/platform-integrations';
 
 function mergeRequestPayload(overrides: Partial<MergeRequestPayload> = {}): MergeRequestPayload {
@@ -132,8 +141,10 @@ beforeEach(() => {
   mockGetAgentConfigForOwner.mockResolvedValue(null);
   mockCancelActiveCodeReviewsById.mockResolvedValue([]);
   mockCreateCodeReview.mockResolvedValue('review-1');
+  mockCreateVerifiedGitLabWebhookReview.mockResolvedValue({ reviewId: 'review-1', cancelled: [] });
   mockCancelSupersededReviewsForPR.mockResolvedValue([]);
   mockFindExistingReview.mockResolvedValue(null);
+  mockFindActiveProviderPublishingReview.mockResolvedValue(null);
   mockFindActiveReviewsForPR.mockResolvedValue([]);
   mockUpdateReviewHeadShaAndCheckRun.mockResolvedValue(undefined);
   mockTryDispatchPendingReviews.mockResolvedValue({
@@ -151,6 +162,149 @@ beforeEach(() => {
   });
   mockGetOrCreateProjectAccessToken.mockResolvedValue('prat-token');
   mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+});
+
+describe('project-bound GitLab webhook reviews', () => {
+  const instanceUrl = 'https://gitlab.example.com/gitlab';
+  const row = platformIntegration({ owned_by_user_id: 'user-1', owned_by_organization_id: null });
+  const integration: PlatformIntegration = {
+    ...row,
+    platform: 'gitlab',
+    metadata: { gitlab_instance_url: instanceUrl },
+    created_by_user_id: null,
+    integration_type: 'pat',
+    platform_installation_id: null,
+    platform_account_id: null,
+    platform_account_login: null,
+    permissions: null,
+    scopes: null,
+    repository_access: null,
+    repositories: null,
+    repositories_synced_at: null,
+    auth_invalid_at: null,
+    auth_invalid_reason: null,
+    platform_requester_account_id: null,
+    suspended_by: null,
+    github_app_type: null,
+    github_installation_id: null,
+    github_disconnected_at: null,
+    github_connection_role: null,
+    github_authorized_by_user_id: null,
+    github_authorized_user_id: null,
+    github_authorized_at: null,
+    installed_at: '2026-01-01T00:00:00.000Z',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+  const payload = mergeRequestPayload();
+  payload.object_attributes = {
+    ...payload.object_attributes,
+    action: 'update',
+    url: `${instanceUrl}/acme/widgets/-/merge_requests/42`,
+    source_project_id: 999,
+  };
+  const provider = {
+    iid: 42,
+    state: 'opened',
+    web_url: payload.object_attributes.url,
+    source_project_id: 999,
+    target_project_id: 123,
+    source_branch: 'feature/widgets',
+    target_branch: 'main',
+    sha: 'abc123',
+  };
+  const claimDelivery = jest.fn().mockResolvedValue(true);
+  const binding = { projectId: 123, integration, instanceUrl, claimDelivery };
+
+  beforeEach(() => {
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: { selected_repository_ids: [123] },
+    });
+  });
+
+  it('records the verified fork checkout even when the first verified update is a merge commit', async () => {
+    mockIsMergeCommit.mockResolvedValue(true);
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+
+    const response = await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(response.status).toBe(202);
+    expect(mockCreateVerifiedGitLabWebhookReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerRepositoryId: `${instanceUrl}/-/projects/123`,
+        headRef: 'refs/merge-requests/42/head',
+      })
+    );
+  });
+
+  it('retires the exact older legacy publisher without creating a review for a verified excluded branch', async () => {
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: { selected_repository_ids: [123], excluded_base_branches: ['main'] },
+    });
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+    mockCancelSupersededReviewsForPR.mockImplementation(async (scope, excludeSha) =>
+      scope.providerRepositoryId === null &&
+      scope.gitLabInstanceUrl === instanceUrl &&
+      scope.platformProjectId === 123 &&
+      scope.platformIntegrationId === row.id &&
+      scope.repoFullName === 'acme/widgets' &&
+      scope.prNumber === 42 &&
+      excludeSha === 'abc123'
+        ? [
+            {
+              id: 'legacy-review',
+              prevStatus: 'running',
+              sessionId: 'legacy-session',
+              latestActiveAttemptId: 'legacy-attempt',
+              checkRunId: null,
+              headSha: 'old-head',
+              platform: 'gitlab',
+              platformProjectId: 123,
+              platformIntegrationId: row.id,
+            },
+          ]
+        : []
+    );
+
+    const response = await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ message: 'Skipped excluded branch' });
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      'legacy-review',
+      'Superseded by new push',
+      'legacy-attempt'
+    );
+    expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'old-head',
+      'canceled',
+      expect.anything(),
+      instanceUrl
+    );
+    expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { web_url: `${instanceUrl}/acme/other/-/merge_requests/42` },
+    { target_project_id: 456 },
+    { source_branch: 'different-branch' },
+    { sha: 'different-head' },
+    { draft: true },
+  ])('does not queue a review when GitLab reports a different checkout (%j)', async difference => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce({ ...provider, ...difference });
+
+    await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(claimDelivery).not.toHaveBeenCalled();
+    expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
+    expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
+  });
 });
 
 describe('shouldSkipUpdateForMergeCommit', () => {
@@ -202,6 +356,32 @@ describe('shouldSkipUpdateForMergeCommit', () => {
 });
 
 describe('handleMergeRequestCodeReview', () => {
+  it.each([null, 'https://other.gitlab.example.com'])(
+    'acknowledges a legacy duplicate without identifiers (%s)',
+    async gitlab_instance_url => {
+      mockGetBotUserId.mockResolvedValue('bot-user-1');
+      mockGetAgentConfigForOwner.mockResolvedValue({
+        is_enabled: true,
+        config: { selected_repository_ids: [123] },
+      });
+      mockFindExistingReview.mockImplementation(async scope =>
+        scope.gitLabInstanceUrl === undefined && scope.providerRepositoryId === null
+          ? { id: 'historical-review', session_id: 'historical-session', gitlab_instance_url }
+          : null
+      );
+
+      const response = await handleMergeRequestCodeReview(
+        mergeRequestPayload(),
+        platformIntegration()
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review already exists for this commit',
+      });
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    }
+  );
+
   it('cancels superseded DB rows, interrupts queued/running only, and creates the new review', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({
@@ -262,6 +442,8 @@ describe('handleMergeRequestCodeReview', () => {
         },
         platform: 'gitlab',
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
+        providerRepositoryId: null,
+        gitLabInstanceUrl: 'https://gitlab.example.com',
         prNumber: 42,
         repoFullName: 'acme/widgets',
       },
@@ -310,6 +492,7 @@ describe('handleMergeRequestCodeReview', () => {
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
         repoFullName: 'acme/widgets',
         platformProjectId: 123,
+        providerRepositoryId: undefined,
         triggerSource: 'webhook',
       })
     );

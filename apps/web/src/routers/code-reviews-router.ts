@@ -454,7 +454,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
                 );
                 const { result, updatedWebhooks } = await syncWebhooksForRepositories(
                   accessToken,
-                  webhookSecret,
+                  { secret: webhookSecret, integrationId: integration.id },
                   selectedRepositoryIds,
                   previousSelectedRepositoryIds,
                   configuredWebhooks,
@@ -699,7 +699,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
                 );
                 const { result, updatedWebhooks } = await syncWebhooksForRepositories(
                   accessToken,
-                  webhookSecret,
+                  { secret: webhookSecret, integrationId: integration.id },
                   selectedRepositoryIds,
                   previousSelectedRepositoryIds,
                   configuredWebhooks,

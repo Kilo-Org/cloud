@@ -32,6 +32,8 @@ import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
+import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';
 import {
   admitPersonalRuntimeControl,
   personalRuntimeControlRoutes,
@@ -263,6 +265,29 @@ const soleWorktreeDeleteReaderGate = createUtsUserGate({
   routes: { deleteWorktree: soleWorktreeDelete },
 });
 
+/**
+ * A worktree chat create is a browser launch: the Web BFF mints this one exact scope for the
+ * current browser session, personal or bound to the source session's organization. The Worker
+ * admits it under `UTS_WORKTREE_CHAT_ACCEPT` and seals the destination runtime authority from
+ * the verified caller, so the browser admission never becomes a Kilo credential.
+ */
+const worktreeChatCreateRoutes = {
+  personal: {
+    scope: WORKTREE_CHAT_SCOPE,
+    requiresSession: true,
+    org: 'forbidden',
+  },
+  organization: {
+    scope: WORKTREE_CHAT_SCOPE,
+    requiresSession: true,
+    org: 'required',
+  },
+} as const satisfies Record<string, UtsUserRoute>;
+const worktreeChatCreateGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: worktreeChatCreateRoutes,
+});
+
 function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
   return (
     env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true' && env.USER_BEARER_ACCEPT === 'legacy-and-uts'
@@ -298,6 +323,10 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
+  }
+  if (env.UTS_WORKTREE_CHAT_ACCEPT === 'true') {
+    routes.worktreeChatCreatePersonal = worktreeChatCreateRoutes.personal;
+    routes.worktreeChatCreateOrganization = worktreeChatCreateRoutes.organization;
   }
   if (env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true') {
     Object.assign(routes, personalRuntimeControlRoutes);
@@ -476,6 +505,66 @@ export const authMiddleware = createMiddleware<HonoContext>(
           c.set('personalRuntimeControl', admission);
           return next();
         }
+      }
+      const worktreeChatCreate =
+        c.env.UTS_WORKTREE_CHAT_ACCEPT === 'true' &&
+        family === 'uts' &&
+        token !== null &&
+        c.req.method === 'POST' &&
+        pathname === '/trpc/createWorktreeChat' &&
+        url.search === '';
+      if (worktreeChatCreate) {
+        const decision = await worktreeChatCreateGate.decide(
+          token,
+          sessionReaderEnv(c.env),
+          requestOrg === undefined ? 'personal' : 'organization',
+          promise => executionCtx?.waitUntil(promise),
+          requestOrg ?? undefined
+        );
+        if (decision.kind === 'refused') {
+          logger.withFields({ reason: decision.reason }).warn('Worktree chat admission refused');
+          return sessionReaderRefusal(decision.response, procedureName ?? undefined);
+        }
+        if (decision.kind !== 'uts') {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
+        // The shared verifier tolerates a 60 s clock skew, so refuse an already-expired token
+        // here: a worktree create must not run on a credential past its own `exp`.
+        if (decision.claims.exp <= Math.floor(Date.now() / 1000)) {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
+        const { userId, org } = decision.caller;
+        const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+        // A null pepper cannot seal the destination authority; refuse it before the handler so no
+        // session or ownership row is written first.
+        if (!account || account.blocked || account.pepper === null) {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
+        // The verified account, its pepper and the proved organization travel only as this
+        // in-process admission. No bearer exists for another procedure to accept, and the handler
+        // seals the destination runtime authority from the admission directly.
+        c.set('userId', userId);
+        c.set(
+          'worktreeChatAdmission',
+          createWorktreeChatAdmission({
+            userId,
+            pepper: account.pepper,
+            organizationId: org ?? null,
+          })
+        );
+        return next();
       }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
       const pendingInteractionsReadRoute =

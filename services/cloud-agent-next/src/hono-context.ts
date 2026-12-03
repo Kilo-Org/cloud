@@ -3,6 +3,7 @@ import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-aut
 import type { BotWorkGrant } from './bot-work-grant.js';
 import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
 import type { HostedTenant } from './hosted-tenant.js';
+import type { WorktreeChatAdmission } from './worktree-chat-admission.js';
 
 export type HonoContext = {
   Bindings: Env;
@@ -19,6 +20,8 @@ export type HonoContext = {
     utsAllocationOffersUserId?: string;
     utsAllocationOffersOrganizationId?: string;
     utsSoleWorktreeDeleteUserId?: string;
+    /** The in-process browser admission of one worktree chat create; it carries no credential. */
+    worktreeChatAdmission?: WorktreeChatAdmission;
     personalRuntimeControl?: PersonalRuntimeControlAuthority;
     utsSessionDeleteUserId?: string;
     utsHostedWorkspaceDeleteUserId?: string;

@@ -432,11 +432,11 @@ export class NotificationChannelDO extends DurableObject<Env> {
     const admit = async (candidates: ExpoPushMessage[]) =>
       (
         await deliverableRows(
-          candidates.map(message => ({
-            message,
-            userId: input.userId,
-            utsSid: grantOf.get(String(message.to))?.utsSid ?? 'unlisted',
-          })),
+          candidates.map(message => {
+            const row = grantOf.get(String(message.to));
+            // Every message was built from a token row; one that was not is never sent.
+            return { message, userId: input.userId, utsSid: row === undefined ? 'unlisted' : row.utsSid };
+          }),
           liveness
         )
       ).map(row => row.message);

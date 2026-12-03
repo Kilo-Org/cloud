@@ -290,7 +290,7 @@ describe('execution callback under STS', () => {
   });
 
   it('answers 500 without STS_ENVIRONMENT and updates nothing', async () => {
-    const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode });
+    const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only' });
     const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
     expect(response.status).toBe(500);
     expect(h.updateRequest).not.toHaveBeenCalled();

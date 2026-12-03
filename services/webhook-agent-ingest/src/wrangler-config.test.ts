@@ -52,6 +52,7 @@ describe('webhook-agent-ingest wrangler.jsonc secrets', () => {
     expect(dev.name).toBe('cloudflare-webhook-agent-ingest-dev');
     expect(dev.vars).toEqual({
       ENVIRONMENT: 'development',
+      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only',
       KILOCODE_BACKEND_BASE_URL: 'http://localhost:3000',
       KILOCLAW_API_URL: 'http://localhost:8795',
       WEBHOOK_AGENT_URL: 'http://localhost:8793',

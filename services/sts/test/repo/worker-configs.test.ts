@@ -325,6 +325,7 @@ describe('Worker-to-Worker caller props', () => {
     service: 'cloudflare-webhook-agent-ingest',
     props: { caller: 'cloud-agent-next' },
   };
+  const webhookDev = { ...webhook, service: 'cloudflare-webhook-agent-ingest-dev' };
   const security = {
     binding: 'SECURITY_AUTO_ANALYSIS',
     service: 'security-auto-analysis',
@@ -343,7 +344,7 @@ describe('Worker-to-Worker caller props', () => {
   };
   const agent = (
     services: unknown[] = [webhook, security, session],
-    devServices: unknown[] = [session],
+    devServices: unknown[] = [session, webhookDev],
     previews?: unknown
   ) =>
     parseWorkerConfig('services/cloud-agent-next/wrangler.jsonc', {
@@ -373,7 +374,7 @@ describe('Worker-to-Worker caller props', () => {
       problemsOf(
         agent(
           [webhook, { ...security, props: { caller: 'cloud-agent-next', extra: true } }, session],
-          [{ ...session, props: { caller: 'cloud-agent-next-dev' } }]
+          [{ ...session, props: { caller: 'cloud-agent-next-dev' } }, webhookDev]
         )
       )
     ).toEqual(
@@ -384,14 +385,14 @@ describe('Worker-to-Worker caller props', () => {
     );
   });
 
-  it('rejects a missing edge, wrong entrypoint, or callback binding in dev', () => {
+  it('rejects a missing edge, wrong entrypoint, or production callback binding in dev', () => {
     expect(
       problemsOf(agent([{ ...security, entrypoint: 'Unexpected' }, session], [session, webhook]))
     ).toEqual(
       expect.arrayContaining([
         'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next',
         'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next',
-        'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block',
+        'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest-dev as cloud-agent-next',
       ])
     );
   });
@@ -403,7 +404,7 @@ describe('Worker-to-Worker caller props', () => {
     expect(problemsOf(agent([alias, security, session]))).toContain(expected);
     expect(problemsOf(agent([webhook, security, session, alias]))).toContain(expected);
     expect(problemsOf(agent(undefined, [session, alias]))).toContain(
-      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block'
+      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest-dev as cloud-agent-next'
     );
   });
 
@@ -442,7 +443,7 @@ describe('Worker-to-Worker caller props', () => {
         webhookConfig
       )
     ).toContain(
-      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block'
+      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest-dev as cloud-agent-next'
     );
   });
 

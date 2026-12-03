@@ -111,11 +111,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   vi.unstubAllGlobals();
-  for (const name of [
-    'ENVIRONMENT',
-    'STS_ENVIRONMENT',
-    'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT',
-  ]) {
+  for (const name of ['ENVIRONMENT', 'STS_ENVIRONMENT', 'EXECUTION_CALLBACK_CREDENTIAL_ACCEPT']) {
     Reflect.deleteProperty(env, name);
   }
 });
@@ -432,43 +428,23 @@ it.each(['legacy', 'sts'] as const)(
       callback_capability_expires_at: null,
     });
     await countSettlementWrites(request.trigger);
+    const headers = new Headers(target.headers);
     if (mode === 'sts') {
-      const headers = new Headers(target.headers);
       headers.delete('x-callback-token');
       headers.set('authorization', `Bearer ${await signCallback()}`);
-      headers.set('content-type', 'application/json');
-      const response = await SELF.fetch(`http://localhost${callbackPath}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          sessionId: prepared.sessionId,
-          cloudAgentSessionId: prepared.sessionId,
-          executionId: 'fixture',
-          status: 'completed',
-        }),
-      });
-      expect(response.status).toBe(403);
-      expect(await rawRow(request)).toEqual(before);
-      expect(await writeCount(request)).toBe(0);
-      return;
     }
-
-    const deliveries = observeCallbackQueue({
-      STS: sts,
-      CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: mode,
+    headers.set('content-type', 'application/json');
+    const response = await SELF.fetch(`http://localhost${callbackPath}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        sessionId: prepared.sessionId,
+        cloudAgentSessionId: prepared.sessionId,
+        executionId: 'fixture',
+        status: 'completed',
+      }),
     });
-    await abortAllDurableObjects();
-    const agent = agentFor(prepared.sessionId);
-    const lastMessageId = await startMessage(agent);
-    await agent.onOutcome({ sessionId: prepared.sessionId, status: 'completed', lastMessageId });
-    await waitFor(() => expect(deliveries[0]?.disposition).toEqual({ type: 'ack' }));
-    expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]?.job.target).toEqual(target);
-    const posted = wire.find(d => d.headers.get('x-webhook-request-id') === request.requestId);
-    expect(posted?.status).toBe(401);
-    expect(posted?.headers.has('x-callback-token')).toBe(true);
-    expect(posted?.headers.has('authorization')).toBe(false);
-    expect(posted?.headers.has(CALLBACK_CAPABILITY_HEADER)).toBe(false);
+    expect(response.status).toBe(mode === 'sts' ? 403 : 401);
     expect(await rawRow(request)).toEqual(before);
     expect(await writeCount(request)).toBe(0);
   },

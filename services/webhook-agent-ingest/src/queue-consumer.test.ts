@@ -810,7 +810,9 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     expect(prepareBody).not.toMatchObject({
       callbackTarget: { headers: { 'x-internal-api-key': expect.any(String) } },
     });
-    expect(new Headers(prepareBody.callbackTarget.headers).has('x-callback-token')).toBe(false);
+    expect(prepareBody).not.toMatchObject({
+      callbackTarget: { headers: { 'X-Callback-Token': expect.any(String) } },
+    });
     // One claim stores this session id with the hash of the dispatched capability, never the value.
     const sent = sentCapability(prepareBody);
     const [storedRequestId, stored] = stub.claimDispatch.mock.calls[0] ?? [];

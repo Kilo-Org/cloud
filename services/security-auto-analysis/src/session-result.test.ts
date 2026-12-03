@@ -117,10 +117,12 @@ it('fails a scoped read on a redirect without requesting its target', async () =
   await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toThrow(
     'Session ingest result read failed with 307'
   );
+  expect(fetchStub).toHaveBeenCalledTimes(1);
   expect(fetchStub).toHaveBeenCalledWith(
     `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
     expect.objectContaining({ redirect: 'manual' })
   );
+  expect(readLegacy).not.toHaveBeenCalled();
 });
 
 it.each([401, 403, 404])('ends a scoped read after a receiver refusal (%s)', async status => {

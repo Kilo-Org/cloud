@@ -88,6 +88,7 @@ const FUNCTION_ONLY_TABLES = [
   'code_attestations',
   'runtime_handles',
   'preview_sessions',
+  'retired_sandbox_sessions',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */

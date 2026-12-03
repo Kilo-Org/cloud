@@ -66,7 +66,7 @@ async function verify(hash: Buffer, expiryOnly = false) {
 
 describe('UTS runtime handles', () => {
   it('binds the live grant and does not extend the deadline or replay a retired connection', async () => {
-    const { binding, accountId, sandboxGrantId } = await grant();
+    const { binding, accountId } = await grant();
     const firstHash = randomHash();
     const denied = await issue({ ...binding, allocationId: randomUUID() }, firstHash);
     expect(denied.rows).toEqual([]);
@@ -95,8 +95,7 @@ describe('UTS runtime handles', () => {
     expect(await verify(firstHash)).toBeNull();
     expect((await issue(binding, randomHash(), firstHash)).rows).toEqual([]);
 
-    await app.query("SELECT uts.end_sandbox_grant('development', $1, $2, $3, $4)", [
-      sandboxGrantId,
+    await app.query("SELECT uts.end_sandbox_grant('development', $1, $2, $3)", [
       binding.sessionId,
       binding.authorizationId,
       binding.allocationId,

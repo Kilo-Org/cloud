@@ -778,9 +778,13 @@ async function applyDirectoryUserChanges(
   const effect = movedMailbox
     ? primaryEmailAuthorityEvent(input.email, 'system:scim-mailbox-move')
     : undefined;
-  const endSessions = effect && webAccountCopyEnabled()
-    ? { kind: 'end-browser-sessions', body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' } } as const
-    : undefined;
+  const endSessions =
+    effect && webAccountCopyEnabled()
+      ? ({
+          kind: 'end-browser-sessions',
+          body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
+        } as const)
+      : undefined;
   const apply = async (tx: DrizzleTransaction, capture = true) => {
     const updated = await tx
       .update(kilocode_users)

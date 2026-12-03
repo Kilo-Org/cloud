@@ -1006,16 +1006,16 @@ describe('User', () => {
       );
       if (!created.success) throw new Error(created.error);
       try {
-      expect(created.isNew).toBe(true);
-      const link = await db.query.user_auth_provider.findFirst({
-        where: eq(user_auth_provider.kilo_user_id, created.user.id),
-      });
-      const marker = await db.query.uts_account_import_outbox.findFirst({
-        where: eq(uts_account_import_outbox.user_id, created.user.id),
-      });
-      expect(link?.provider_account_id).toBe(email);
-      expect(marker).toMatchObject({ status: 'pending', source_version: expect.any(Number) });
-      expect(fetch).not.toHaveBeenCalled();
+        expect(created.isNew).toBe(true);
+        const link = await db.query.user_auth_provider.findFirst({
+          where: eq(user_auth_provider.kilo_user_id, created.user.id),
+        });
+        const marker = await db.query.uts_account_import_outbox.findFirst({
+          where: eq(uts_account_import_outbox.user_id, created.user.id),
+        });
+        expect(link?.provider_account_id).toBe(email);
+        expect(marker).toMatchObject({ status: 'pending', source_version: expect.any(Number) });
+        expect(fetch).not.toHaveBeenCalled();
       } finally {
         await clearUtsCopyFixtures([created.user.id]);
       }

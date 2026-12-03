@@ -1,4 +1,8 @@
 import 'server-only';
+import type {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+} from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import type { OrgPendingInteractionsScope } from '@kilocode/uts-contracts';
@@ -96,6 +100,8 @@ export const KILO_API_UTS_SCOPES = {
 } as const;
 export type KiloApiUtsScope =
   | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
+  | typeof KILO_API_MCP_READ_SCOPE
+  | typeof KILO_API_MCP_CALL_SCOPE
   | OrgPendingInteractionsScope;
 
 /**
@@ -114,10 +120,18 @@ export type KiloApiUtsRoute = {
    * The organization the route acts in, read by route code from its own path or query. It is the
    * only organization context of a UTS request: without it the route is personal, and neither a
    * signed `org` claim nor the organization header selects one.
+   * The two global MCP reads are the exception: their signed org is used only to recheck access.
    */
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /**
+   * The one procedure path a target-bound MCP call token must name. Present only for the
+   * exchange-only call scope; the resolver refuses a token whose signed `target` differs.
+   */
+  target?: string;
+  /** Whether the verified MCP call token matches the procedure's actual tenant selection. */
+  acceptsOrganization?: (signedOrganizationId: string | null) => boolean | Promise<boolean>;
   /**
    * The client ids this receiver admits, enforced here after the UTS verification. The shared
    * verifier must not enforce a registry client list itself: the Gateway applies its own CI

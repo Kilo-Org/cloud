@@ -9,6 +9,7 @@ import {
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_ENDPOINTS,
+  UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
   UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   SelectedOrganizationCurrentResponseSchema,
   resourceOriginOf,
@@ -20,8 +21,6 @@ import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/in
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
-
-const MCP_CURRENT_PATH = '/internal/selected-organization-grants/mcp/current';
 
 export async function queryOrgPendingInteractions(
   { environment, ...grant }: OrgPendingInteractionsGrant & { environment: UtsEnvironment },
@@ -65,7 +64,7 @@ export async function queryOrgPendingInteractions(
     const path =
       grant.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
         ? UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
-        : MCP_CURRENT_PATH;
+        : UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH;
     const lookupProof = await untilAborted(
       mint(STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT),
       signal

@@ -8,6 +8,7 @@ import { rootRouter } from '@/routers/root-router';
 import {
   kiloApiUtsProcedurePolicy,
   kiloApiUtsResponseMeta,
+  presentedUtsScope,
 } from '@/lib/trpc/kilo-api-uts-procedures';
 import { orgPendingInteractionsUtsPolicy } from '@/lib/trpc/org-pending-interactions-policy';
 
@@ -87,7 +88,15 @@ const handler = async (req: Request): Promise<Response> => {
         const ctx = await createTRPCContext({
           ...opts,
           uts:
-            orgPendingInteractionsUtsPolicy(req, opts.info) ?? kiloApiUtsProcedurePolicy(opts.info),
+            orgPendingInteractionsUtsPolicy(req, opts.info) ??
+            kiloApiUtsProcedurePolicy(
+              {
+                ...opts.info,
+                method: req.method,
+                methodOverride: req.headers.get('x-http-method-override'),
+              },
+              presentedUtsScope(req.headers.get('authorization'))
+            ),
         });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;

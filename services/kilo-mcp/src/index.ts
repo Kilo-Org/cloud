@@ -1,4 +1,9 @@
 import {
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  mcpInvokeProcedureV1,
+} from '@kilocode/uts-contracts';
+import {
   ENVIRONMENT_SETUP_INSTRUCTIONS,
   ENVIRONMENT_SETUP_TOOL_NAMES,
   environmentSetupTools,
@@ -30,9 +35,10 @@ import {
   callCatalogEndpoint,
   executeProtectedCall,
   MAX_RESULT_BYTES,
-  MCP_DELEGATED_READ_PATHS,
   requestProtectedCall,
 } from './call';
+import { MCP_DELEGATED_READ_PATHS, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
+import { isGuardedRow } from './search';
 import { createDefaultHandler } from './oauth/consent';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
 import { onError, tokenExchangeCallback } from './oauth/provider-hooks';
@@ -71,6 +77,7 @@ import {
   mcpAuthorizationRoute,
   readUtsRequest,
   delegationRefusalResponse,
+  usesOrgPendingInteractions,
   usesUts,
   utsChallenge,
   type McpUtsEnv,
@@ -104,10 +111,23 @@ import {
 
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
-const utsCatalog: Catalog = {};
-for (const path of Object.keys(MCP_DELEGATED_READ_PATHS)) {
-  const row = catalog[path];
-  if (row?.kind === 'query') utsCatalog[path] = row;
+/** Delegated callers see only the procedures covered by their consent. */
+const utsReadCatalog: Catalog = {};
+const utsPersonalInvokeCatalog: Catalog = {};
+const utsOrgInvokeCatalog: Catalog = {};
+const utsOrgPendingInteractionsCatalog: Catalog = {};
+for (const [path, row] of Object.entries(catalog)) {
+  if (isGuardedRow(row)) continue;
+  const procedure = mcpInvokeProcedureV1(path);
+  if (procedure?.kind === row.kind) {
+    if (procedure.tenant !== 'organizationId') utsPersonalInvokeCatalog[path] = row;
+    if (procedure.tenant !== 'personal') utsOrgInvokeCatalog[path] = row;
+  }
+  if (Object.hasOwn(MCP_DELEGATED_READ_PATHS, path) && row.kind === 'query')
+    utsReadCatalog[path] = row;
+  if (path === MCP_ORG_PENDING_INTERACTIONS_PATH && row.kind === 'query') {
+    utsOrgPendingInteractionsCatalog[path] = row;
+  }
 }
 
 /** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
@@ -308,6 +328,7 @@ function unknownTool(name: string): JsonRpcFailure {
 type McpHandlerDeps = {
   catalog: Catalog;
   webBaseUrl: string;
+  requireOrgPendingInteractionsConsent?: boolean;
   fetchImpl?: typeof fetch;
   /**
    * The pending protected-request store (o2). A guarded call without it is
@@ -599,6 +620,16 @@ async function runTool(
       );
     }
     const { path, input } = parsed.data;
+    if (
+      deps.requireOrgPendingInteractionsConsent === true &&
+      auth.credential !== 'uts' &&
+      path === MCP_ORG_PENDING_INTERACTIONS_PATH
+    ) {
+      throw new JsonRpcFailure(
+        UNAUTHORIZED,
+        'Reconnect with organization consent for this procedure.'
+      );
+    }
     const outcome = await callCatalogEndpoint({
       catalog: deps.catalog,
       path,
@@ -947,7 +978,7 @@ export function createMcpHandler(deps: McpHandlerDeps) {
       return await handleRpcMessage(parsed.data, auth, deps);
     } catch (error) {
       if (auth.credential === 'uts' && error instanceof DelegationRefused) {
-        return withCorsHeaders(delegationRefusalResponse(request, error.refusal));
+        return withCorsHeaders(delegationRefusalResponse(request, error.refusal, auth.catalogScope));
       }
       throw error;
     }
@@ -1031,6 +1062,7 @@ export const apiHandler = {
     const handler = createMcpHandler({
       catalog,
       webBaseUrl: env.WEB_BASE_URL,
+      requireOrgPendingInteractionsConsent: usesOrgPendingInteractions(env),
       semanticCandidates: createSemanticCandidates(env),
       // The per-account allowance for the paid semantic stage. Resolved only
       // when the binding is present so a handler built without one (tests)
@@ -1118,6 +1150,10 @@ export async function resolveExternalToken(
  */
 const defaultHandler: ExportedHandler<Env> = {
   async fetch(request, env, ctx): Promise<Response> {
+    // In UTS mode the legacy consent UI (and its apps/web device pairing) is
+    // never served, for the canonical routes or any alias that reaches the
+    // provider without a UTS-specific route.
+    if (usesUts(env)) return new Response('Not found', { status: 404 });
     const analytics = createMcpAnalytics({ env, ctx });
     const consent = createDefaultHandler({
       store: getKiloMcpOAuthStoreStub(env),
@@ -1210,7 +1246,18 @@ async function serve(
     const auth = await readUtsRequest(request, env, ctx);
     if (auth instanceof Response) return withCorsHeaders(auth);
     if (auth !== null) {
-      return createMcpHandler({ catalog: utsCatalog, webBaseUrl: env.WEB_BASE_URL })(request, auth);
+      const catalog =
+        auth.catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+          ? utsOrgPendingInteractionsCatalog
+          : auth.catalogScope !== KILO_MCP_CATALOG_INVOKE_SCOPE
+            ? utsReadCatalog
+            : auth.organizationId === undefined
+              ? utsPersonalInvokeCatalog
+              : utsOrgInvokeCatalog;
+      return createMcpHandler({
+        catalog,
+        webBaseUrl: env.WEB_BASE_URL,
+      })(request, auth);
     }
     const response = await fetchWithProvider(request, env, ctx);
     return response.status === 401

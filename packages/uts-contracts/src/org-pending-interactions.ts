@@ -47,11 +47,15 @@ export function orgPendingInteractionsGrant(
         act?.sub !== UTS_TOKEN_EXCHANGE_ACTOR ||
         act.client_id !== undefined ||
         act.act !== undefined ||
-        req !== UTS_TOKEN_EXCHANGE_ACTOR ||
-        !URL.canParse(clientId)
+        req !== UTS_TOKEN_EXCHANGE_ACTOR
       )
         return null;
-      const client = new URL(clientId);
+      let client: URL;
+      try {
+        client = new URL(clientId);
+      } catch {
+        return null;
+      }
       if (
         client.protocol !== 'https:' ||
         client.href !== clientId ||

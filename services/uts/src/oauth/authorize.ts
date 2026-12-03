@@ -1,5 +1,6 @@
 import {
   KILO_EXTENSION_CLIENT_ID,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   type OAuthErrorCode,
   UTS_AUTHORIZE_PATH,
@@ -334,6 +335,15 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
   if (client.clientId === KILO_EXTENSION_CLIENT_ID && orgHint !== null) {
     return refuse('invalid_request', 'extension authorization is personal only');
+  }
+  if (
+    scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    (client.kind !== 'third_party' || scopes.length !== 1 || orgHint === null)
+  ) {
+    return refuse(
+      'invalid_scope',
+      'request organization pending interactions separately for one organization'
+    );
   }
   if (
     scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&

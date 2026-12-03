@@ -1,11 +1,14 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
+  UTS_TOKEN_EXCHANGE_TARGET_PARAM,
   UTS_TOKEN_PATH,
   TokenExchangeResponseSchema,
   TokenExchangeSlowDownSchema,
+  UtsProcedureTargetSchema,
   resourceOriginOf,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -111,7 +114,15 @@ export function createUtsTokenExchange(options: UtsTokenExchangeOptions): KiloAp
   const endpoint = `${UTS_ENDPOINTS[options.environment].issuer}${UTS_TOKEN_PATH}`;
   const fetchImpl = options.fetch ?? fetch;
 
-  return async ({ subjectToken, signal }) => {
+  return async ({ subjectToken, signal, target, scope: dedicatedScope }) => {
+    if (
+      target !== undefined &&
+      (dedicatedScope !== undefined || !UtsProcedureTargetSchema.safeParse(target).success)
+    ) {
+      return failed(null, 'other');
+    }
+    const scope =
+      dedicatedScope ?? (target === undefined ? KILO_API_MCP_READ_SCOPE : KILO_API_MCP_CALL_SCOPE);
     const caller = await options.callerToken(signal);
     if (caller.status === 'denied') return failed(null, 'caller_denied');
     if (caller.status === 'unavailable') {
@@ -124,7 +135,8 @@ export function createUtsTokenExchange(options: UtsTokenExchangeOptions): KiloAp
       ['subject_token_type', UTS_ACCESS_TOKEN_TYPE_URN],
       ['requested_token_type', UTS_ACCESS_TOKEN_TYPE_URN],
       ['resource', resource],
-      ['scope', KILO_API_MCP_READ_SCOPE],
+      ['scope', scope],
+      ...(target === undefined ? [] : [[UTS_TOKEN_EXCHANGE_TARGET_PARAM, target]]),
     ]);
     const response = await fetchImpl(endpoint, {
       method: 'POST',
@@ -145,7 +157,7 @@ export function createUtsTokenExchange(options: UtsTokenExchangeOptions): KiloAp
 
     if (response.status === 200) {
       const success = TokenExchangeResponseSchema.safeParse(parsed);
-      if (!success.success || success.data.scope !== KILO_API_MCP_READ_SCOPE) {
+      if (!success.success || success.data.scope !== scope) {
         return failed(200, 'other');
       }
       return {

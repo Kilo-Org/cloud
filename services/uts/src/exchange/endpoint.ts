@@ -1,5 +1,10 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_AUDIENCE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_TOKEN_EXCHANGE_TARGET_PARAM,
+  UtsProcedureTargetSchema,
   type TokenExchangeResponse,
   type TokenExchangeSlowDown,
   type UtsAccessTokenClaims,
@@ -12,6 +17,7 @@ import {
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
   audienceOfScope,
+  mcpInvokeProcedureV1,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
@@ -196,6 +202,8 @@ export async function handleTokenExchange(
   const requestedType = params.one('requested_token_type');
   const resource = one(params, 'resource');
   const scope = one(params, 'scope');
+  const targetParam = params.one(UTS_TOKEN_EXCHANGE_TARGET_PARAM);
+  const target = targetParam.status === 'present' ? targetParam.value : null;
   if (
     subjectToken === null ||
     one(params, 'subject_token_type') !== UTS_ACCESS_TOKEN_TYPE_URN ||
@@ -217,6 +225,17 @@ export async function handleTokenExchange(
   }
   if (resourceOriginOf(config.environment, audienceOfScope(scope)) !== resource) {
     return oauthError('invalid_target', 400, 'resource must be the exact resource of the scope');
+  }
+  if (scope === KILO_API_MCP_CALL_SCOPE) {
+    if (target === null || !UtsProcedureTargetSchema.safeParse(target).success) {
+      return oauthError('invalid_request', 400, 'the call scope requires one procedure target');
+    }
+  } else if (targetParam.status !== 'absent') {
+    return oauthError('invalid_request', 400, 'only the call scope accepts a target');
+  }
+  const procedure = target === null ? undefined : mcpInvokeProcedureV1(target);
+  if (target !== null && procedure === undefined) {
+    return oauthError('invalid_target', 400, 'the procedure is not in the consented catalog');
   }
 
   // 3. The subject token.
@@ -243,6 +262,18 @@ export async function handleTokenExchange(
   }
   const client = identifyClient(claims.client_id);
   if (
+    scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
+    (claims.scope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+      client.kind !== 'third_party' ||
+      claims.org === undefined)
+  ) {
+    return oauthError(
+      'invalid_grant',
+      400,
+      'an organization pending-interactions consent is required'
+    );
+  }
+  if (
     client.kind === 'unknown' ||
     clientScopeRefusal(
       [claims.scope],
@@ -251,6 +282,12 @@ export async function handleTokenExchange(
     ) !== null
   ) {
     return oauthError('invalid_grant', 400, 'the subject token is invalid, expired or revoked');
+  }
+  if (
+    (procedure?.tenant === 'personal' && claims.org !== undefined) ||
+    (procedure?.tenant === 'organizationId' && claims.org === undefined)
+  ) {
+    return oauthError('invalid_target', 400, 'the procedure does not act in the grant tenant');
   }
 
   // 5. The lifetime.
@@ -306,6 +343,7 @@ export async function handleTokenExchange(
     ...(claims.org === undefined ? {} : { org: claims.org }),
     act: { sub: actor },
     req: actor,
+    ...(target === null ? {} : { target }),
     sid: claims.sid,
     ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
     ...(claims.amr === undefined ? {} : { amr: claims.amr }),

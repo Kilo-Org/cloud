@@ -96,6 +96,7 @@ import {
   readBrowserAuthority,
   type BrowserAuthorityFamily,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { KILO_API_MCP_CALL_SCOPE, KILO_API_MCP_READ_SCOPE, UTS_TOKEN_EXCHANGE_ACTOR } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -1474,10 +1475,8 @@ type LegacyBearerPath = 'legacy-only' | 'legacy-and-uts';
  * bearer. It runs only for a request that carries an `Authorization` header. A bearer of a family
  * the mode refuses gets 401 on every opted-in request, so a request needing more than one scope
  * cannot pass a legacy bearer under `uts-only` or `disabled`. A UTS bearer reaches only the UTS
- * verifier, loaded on first use; no route accepts a delegated token, so any actor is refused. A
- * UTS request's only organization is the one the route names: a personal route refuses a token
- * bound to an organization and any organization header. A database failure while the account is
- * read is a retryable 503 that carries no part of the failure.
+ * verifier, loaded on first use. Only the exchange-only MCP scope admits a delegated actor.
+ * A database failure while the account is read is a retryable 503 that carries no part of the failure.
  */
 async function resolveKiloApiBearer(
   opts: RequiredPermissions,
@@ -1554,6 +1553,14 @@ async function resolveKiloApiBearer(
     );
   }
   const { subject, org, actor } = verified.caller;
+  const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
+  const mcpDelegation = mcpCall || uts.scope === KILO_API_MCP_READ_SCOPE;
+  const actorAllowed = mcpDelegation
+    ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
+      actor.client_id === undefined &&
+      actor.act === undefined &&
+      verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+    : actor === null;
   let pendingGrant: (OrgPendingInteractionsGrant & { environment: UtsEnvironment }) | undefined;
   if (uts.orgPendingInteractions === true) {
     const grant = orgPendingInteractionsGrant(verified.claims);
@@ -1567,8 +1574,20 @@ async function resolveKiloApiBearer(
     }
     routeOrganizationId = grant.organizationId;
     pendingGrant = { ...grant, environment: verified.claims.env };
-  } else if (actor !== null) {
+  } else if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
+  }
+  // A call token names exactly the one procedure the policy resolved from this request; a read
+  // token names none. The issuer signs the target, so a batch, another path or a raw actor value
+  // can never substitute one.
+  if (
+    mcpCall
+      ? typeof verified.claims.target !== 'string' ||
+        uts.target === undefined ||
+        verified.claims.target !== uts.target
+      : verified.claims.target !== undefined
+  ) {
+    return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
@@ -1576,14 +1595,18 @@ async function resolveKiloApiBearer(
   if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
-  // A signed `org` must equal the route's organization, so an org-bound token never reaches a
-  // personal route, and an organization header may only repeat it, so a header never upgrades a
-  // personal route. Refused before any database read.
+  // MCP delegates from the signed tenant and checks membership below. For all other scopes the
+  // route selects the tenant. A request header can repeat it but cannot add or substitute one.
+  const signedOrganizationId = org === null ? null : canonicalOrganizationId(org);
+  const organizationId = mcpDelegation ? signedOrganizationId : routeOrganizationId;
+  if (mcpCall && (await uts.acceptsOrganization?.(signedOrganizationId)) !== true) {
+    return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
+  }
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (
-    (org === null ? null : canonicalOrganizationId(org)) !== routeOrganizationId ||
+    signedOrganizationId !== organizationId ||
     (headerOrganizationId !== null &&
-      canonicalOrganizationId(headerOrganizationId) !== routeOrganizationId)
+      canonicalOrganizationId(headerOrganizationId) !== organizationId)
   ) {
     return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
   }
@@ -1599,8 +1622,10 @@ async function resolveKiloApiBearer(
       opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
       organizationId:
-        organizationMembership === 'replica' ? (routeOrganizationId ?? undefined) : undefined,
-      fromDb: readDb,
+        mcpDelegation || organizationMembership === 'replica'
+          ? (organizationId ?? undefined)
+          : undefined,
+      fromDb: mcpDelegation && organizationId !== null ? db : readDb,
       anonymousTelemetry: true,
     });
   } catch (error) {

@@ -30,6 +30,20 @@ export const UtsAudienceSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 /** One permission on one service, `<audience>:<permission>`, such as `gateway:models.read`. */
 export const UtsScopeSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/);
 
+/** Longest procedure target the exchange accepts: far above the longest catalog path. */
+export const UTS_PROCEDURE_TARGET_MAX_LENGTH = 200;
+
+/**
+ * One exact catalog procedure path: two or more dotted camelCase segments, such as
+ * `activeSessions.createWebTicket`. Only the shape is checked here; the receiver matches the
+ * value against its own router.
+ */
+export const UtsProcedureTargetSchema = z
+  .string()
+  .min(3)
+  .max(UTS_PROCEDURE_TARGET_MAX_LENGTH)
+  .regex(/^[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)+$/u);
+
 /** The audience a scope belongs to: the part before the first colon. */
 export function audienceOfScope(scope: string): string {
   return scope.slice(0, scope.indexOf(':'));
@@ -49,9 +63,10 @@ const NumericDateSchema = z.number().int().positive();
 
 /**
  * The claims of a UTS access token, exactly (design 5.3, RFC 9068): `iss exp aud sub client_id iat
- * jti scope org act req sid auth_time amr env bot_user`, one audience and one scope of that
+ * jti scope org act req target sid auth_time amr env bot_user`, one audience and one scope of that
  * audience. `org` names the one bound organization; `act` appears only on a delegated token (RFC
- * 8693) and `req` on a delegated token or a bot token; `sid`, `auth_time` and `amr` appear on
+ * 8693) and `req` on a delegated token or a bot token; `target` appears only on a delegated
+ * `kilo-api:mcp.call` token (the one exact procedure path); `sid`, `auth_time` and `amr` appear on
  * every token minted from a grant; `bot_user` is `true` on a bot token (`bot-token.ts`) and
  * absent on every other token.
  *
@@ -72,6 +87,7 @@ export const UtsAccessTokenClaimsSchema = z
     org: z.uuid().optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
+    target: UtsProcedureTargetSchema.optional(),
     sid: z.uuid().optional(),
     auth_time: NumericDateSchema.optional(),
     amr: z.array(z.string().min(1)).min(1).max(8).optional(),

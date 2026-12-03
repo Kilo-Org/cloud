@@ -65,6 +65,12 @@ const disconnectGate = createUtsUserGate({
       requiresSession: true,
       org: 'forbidden',
     },
+    // The interactive Bitbucket repository listing: one organization-bound browser proof.
+    bitbucketRepositories: {
+      scope: 'git-token-service:bitbucket.repositories.read',
+      requiresSession: true,
+      org: 'required',
+    },
   },
 });
 
@@ -130,22 +136,45 @@ export async function admitGitAssertion(
   if (workload === undefined) return legacy;
   if (!assertion) return refused(401, 'unauthorized');
   if (assertion.length <= 2048 && userBearerFamily(assertion) === 'uts') {
-    if (path !== '/internal/github-user-authorizations/disconnect')
-      return refused(401, 'unauthorized');
+    const browserRoute =
+      path === '/internal/github-user-authorizations/disconnect'
+        ? ('disconnect' as const)
+        : path === '/internal/bitbucket/repositories'
+          ? ('bitbucketRepositories' as const)
+          : null;
+    if (browserRoute === null) return refused(401, 'unauthorized');
     const decision = await disconnectGate.decide(
       assertion,
       disconnectGateEnv(env),
-      'disconnect',
+      browserRoute,
       promise => ctx?.waitUntil(promise)
     );
     if (decision.kind === 'refused') return { kind: 'refused', response: decision.response };
     if (
       decision.kind !== 'uts' ||
-      decision.claims.scope !== 'git-token-service:github-user-authorizations.disconnect' ||
+      decision.claims.scope !==
+        (browserRoute === 'disconnect'
+          ? 'git-token-service:github-user-authorizations.disconnect'
+          : 'git-token-service:bitbucket.repositories.read') ||
       decision.claims.req !== undefined ||
       decision.claims.bot_user !== undefined
     )
       return refused(401, 'unauthorized');
+    if (browserRoute === 'bitbucketRepositories') {
+      // The proof carries no body digest, so this route admits it only for an empty body.
+      if (decision.caller.org === null) return refused(401, 'unauthorized');
+      const bytes =
+        request.body === null
+          ? new Uint8Array()
+          : await readBoundedBytes(request.body, GIT_TOKEN_REQUEST_MAX_BYTES).catch(() => null);
+      if (!bytes || bytes.length !== 0) return refused(400, 'invalid_request');
+      observeInternalAuth('git-token-service', route.label, 'sts', workload);
+      return {
+        kind: 'uts',
+        actor: { kiloUserId: decision.caller.userId, organizationId: decision.caller.org },
+        expiresAt: decision.claims.exp,
+      };
+    }
     observeInternalAuth('git-token-service', route.label, 'sts', workload);
     return {
       kind: 'uts',

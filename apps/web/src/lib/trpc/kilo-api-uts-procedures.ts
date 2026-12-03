@@ -6,6 +6,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_UTS_PROCEDURE_SCOPES,
   KILO_CLI_CLIENT_ID,
   mcpInvokeProcedureV1,
   mcpInvokeTenantMatches,
@@ -29,66 +30,10 @@ import {
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 
 /**
- * The `/api/trpc` procedures that accept a UTS token, each with the one scope it needs. First-party
- * scopes are for ordinary self-scoped procedures whose scope is already registered: never an admin,
- * step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
- * cost-incurring procedure — except the Cloud Agent and session reads that appear only where the
- * registry entry itself admits the mobile client, and those routes stay personal. The delegated
- * Kilo MCP read scope covers only the two global model queries its consent names; the
- * exchange-only call scope is the target-bound invoke below, never a listed path. Every other
- * procedure takes the legacy bearer only.
+ * The one procedure table lives in `@kilocode/uts-contracts` so the Web receiver and the mobile
+ * client cannot drift. Its policy comment sits beside the table there.
  */
-export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
-  'user.getMe': KILO_API_UTS_SCOPES.profileRead,
-  'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
-  'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
-  'user.lookupDeliveryRegistrations': KILO_API_UTS_SCOPES.deliveryManage,
-  'user.registerActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
-  'user.unregisterActivityToken': KILO_API_UTS_SCOPES.deliveryManage,
-  'user.getMyPushTokens': KILO_API_UTS_SCOPES.deliveryManage,
-  'user.registerPushToken': KILO_API_UTS_SCOPES.deliveryManage,
-  'user.unregisterPushToken': KILO_API_UTS_SCOPES.deliveryManage,
-  'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
-  'models.preferred': KILO_API_MCP_READ_SCOPE,
-  'models.providerNames': KILO_API_MCP_READ_SCOPE,
-
-  'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cliSessionsV2.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cliSessionsV2.search': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cliSessionsV2.get': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cliSessionsV2.getWithRuntimeState': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cliSessionsV2.getSessionMessages': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
-  'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cloudAgentNext.listGitHubRepositories': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'organizations.cloudAgentNext.listGitHubRepositories': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-
-  'activeSessions.createWebTicket': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'cloudAgentNext.initiateFromPreparedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.initiateFromPreparedSession':
-    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'modelPreferences.get': KILO_API_UTS_SCOPES.modelPreferencesRead,
-  'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
-  'modelPreferences.clearLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
-  'modelPreferences.addFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
-  'modelPreferences.removeFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
-  'modelPreferences.setFavorites': KILO_API_UTS_SCOPES.modelPreferencesWrite,
-};
+export { KILO_API_UTS_PROCEDURE_SCOPES };
 
 /**
  * The scopes whose tRPC receiver admits only the registry's clients. Other procedures keep

@@ -613,7 +613,7 @@ describe('Session Ingest personal rename relay', () => {
     expect((await notify(id, title, shareBearer)).status).toBe(403);
     expect((await notify(id, 'Uncommitted title')).status).toBe(404);
     expect((await notify(foreign)).status).toBe(404);
-    expect((await notify(org)).status).toBe(409);
+    expect((await notify(org)).status).toBe(404);
     expect(put).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
 
@@ -628,13 +628,52 @@ describe('Session Ingest personal rename relay', () => {
       JSON.stringify({ type: 'system', event: 'session.renamed', data: { sessionId: id, title } })
     );
 
-    // The title committed above; only the tenant moved. The receiver refuses the stale-tenant
-    // notification and the committed title is left committed, never reverted.
+    // The title committed above; only the tenant moved. The scoped personal rename no longer
+    // resolves the row, nothing is redelivered, and the committed title is left committed.
     await reclassify(id);
-    const drifted = await notify(id);
-    expect(drifted.status).toBe(409);
-    expect(await drifted.json()).toEqual({ success: false, error: 'tenant_changed' });
+    expect((await notify(id)).status).toBe(404);
     expect(send).toHaveBeenCalledTimes(1);
+    const [committed] = await client.db
+      .select({ title: cli_sessions_v2.title })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, id));
+    expect(committed?.title).toBe(title);
+  });
+
+  it('refuses an explicit-organization notification for a personal row without reverting the title', async () => {
+    const title = 'Committed tenant-bound title';
+    const id = await seedSession();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title })
+      .where(eq(cli_sessions_v2.session_id, id));
+    const env = renameEnv();
+    const service = await renameServiceBearer();
+    const put = vi.fn(async (): Promise<void> => undefined);
+    const send = vi.fn();
+    const connection = new UserConnection(
+      {
+        getWebSockets: () => [],
+        storage: { put, kv: { get: () => undefined } },
+      } as never,
+      env
+    );
+    notifyPersonalSessionRenamed.mockImplementation(
+      connection.notifyPersonalSessionRenamed.bind(connection)
+    );
+
+    const response = await request(
+      `/api/session/${id}/rename-notify`,
+      purposeBearer,
+      { ...rename(title, orgId), service },
+      env
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ success: false, error: 'tenant_changed' });
+    expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     const [committed] = await client.db
       .select({ title: cli_sessions_v2.title })
       .from(cli_sessions_v2)

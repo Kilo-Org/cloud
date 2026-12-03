@@ -4506,13 +4506,41 @@ describe('api routes', () => {
         new Request(`http://local/session/${sessionId}/rename-notify`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ title: 'x'.repeat(2000) }),
+          body: JSON.stringify({ title: 'x'.repeat(5000) }),
         }),
         makeTestEnv()
       );
 
       expect(res.status).toBe(413);
       expect(notifySessionRenamed).not.toHaveBeenCalled();
+    });
+
+    it('accepts a maximally escaped valid title with the tenant field inside the bound', async () => {
+      // 100 emoji are 200 UTF-16 units, the schema maximum, and serialize to 12 bytes each.
+      const maximal = '\u{1F600}'.repeat(100);
+      expect(maximal.length).toBe(200);
+      const body = JSON.stringify({ title: maximal, organization_id: null });
+      expect(new TextEncoder().encode(body).length).toBeGreaterThan(1024);
+
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+        kind: 'owned',
+      } as never);
+      const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionRenamed } as never);
+
+      const app = makeApiApp();
+      const res = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ delivered: true });
+      expect(notifySessionRenamed).toHaveBeenCalledWith(sessionId, maximal);
     });
   });
 

@@ -716,7 +716,9 @@ export const controlPlaneCredentialSourceSchema = z
     kiloToken: z
       .string()
       .min(1)
-      .max(64 * 1024),
+      .max(64 * 1024)
+      .optional(),
+    runtimeCredentialKind: z.literal('uts-inference').optional(),
     orgId: z
       .string()
       .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
@@ -752,7 +754,14 @@ export const controlPlaneCredentialSourceSchema = z
     scopeId: z.string().min(1).max(256).optional(),
     workspaceId: cloudAgentWorktreeIdSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    source =>
+      (source.kiloToken === undefined) === (source.runtimeCredentialKind === 'uts-inference'),
+    {
+      message: 'Exactly one runtime credential source is required',
+    }
+  );
 
 /**
  * Session DO -> Sandbox DO `prepare` input (spec §10). The DO-only credential

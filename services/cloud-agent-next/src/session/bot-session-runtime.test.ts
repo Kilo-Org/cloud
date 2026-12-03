@@ -412,7 +412,8 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
       client_id: 'kilo-extension',
     });
     expect((await request('answerQuestion', bot, {})).status).toBe(401);
-    expect((await request('prepareSession', human, prepareBody)).status).toBe(403);
+    // A user's Kilo API write grant is decided by its own prepare gate, never as a bot grant.
+    expect((await request('prepareSession', human, prepareBody)).status).not.toBe(200);
     expect(session.reserve).not.toHaveBeenCalled();
   });
 

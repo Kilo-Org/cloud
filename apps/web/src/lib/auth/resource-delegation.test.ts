@@ -1,4 +1,5 @@
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { afterEach, describe, expect, test } from '@jest/globals';
 import {
   device_sessions,
@@ -15,6 +16,15 @@ import { POST as organizationResourcePost } from '@/app/api/organizations/[id]/u
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
 const shared = { enabled: true };
+const mockBearerFamily = jest.fn((_token: string) => 'legacy');
+const mockVerifyUts = jest.fn();
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-bearer-family', () => ({
+  kiloApiBearerFamily: (token: string) => mockBearerFamily(token),
+}));
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
+  kiloApiUserVerifier: () => ({ status: 'ready', verifier: {} }),
+  verifyKiloApiUtsBearer: (...args: unknown[]) => mockVerifyUts(...args),
+}));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isResourceTokenIssuanceEnabled: jest.fn(() => shared.enabled),
 }));
@@ -26,6 +36,15 @@ jest.mock('@/lib/organizations/organization-auth', () => ({ getAuthorizedOrgCont
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(),
 }));
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual = jest.requireActual('@/lib/auth/kilo-token-signing');
+  return {
+    ...actual,
+    generateApiToken: jest.fn((...args: Parameters<typeof actual.generateApiToken>) =>
+      actual.generateApiToken(...args)
+    ),
+  };
+});
 jest.mock('../../../../../services/ai-attribution/src/util/logger', () => ({ logger: {} }));
 
 import {
@@ -34,6 +53,7 @@ import {
   createDelegatedResourceToken,
   getResourceDelegationAuthority,
 } from './resource-delegation';
+import * as kiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   getUserFromAuth,
@@ -139,6 +159,7 @@ test('rejects the retired html-deploy resource on both issuance routes', async (
 
 beforeEach(() => {
   process.env = { ...originalEnv, NEXTAUTH_SECRET: secret };
+  mockBearerFamily.mockReturnValue('legacy');
 });
 
 afterEach(async () => {
@@ -843,4 +864,131 @@ describe('explicit delegated organization authority', () => {
       });
     }
   );
+});
+
+describe('UTS Cloud Agent control tokens', () => {
+  function utsBearer(claims: Record<string, unknown>): string {
+    return jwt.sign(claims, secret);
+  }
+
+  function verifiedCaller(subject: string, org: string | null, exp: number) {
+    return {
+      ok: true as const,
+      credential: 'access_token' as const,
+      issuerKind: 'uts' as const,
+      claims: { exp },
+      caller: {
+        kind: 'user' as const,
+        subject,
+        clientId: 'kilo-extension',
+        org,
+        sessionId: crypto.randomUUID(),
+        actor: null,
+      },
+    };
+  }
+
+  test('forwards the verified bearer unchanged and never mints a legacy API token', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: current.id,
+      role: 'member',
+    });
+    const callerExp = Math.floor(Date.now() / 1000) + 600;
+    const token = utsBearer({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      exp: callerExp,
+      org: organization.id,
+    });
+    mockBearerFamily.mockReturnValue('uts');
+    mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, organization.id, callerExp));
+
+    const forwarded = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: bearer(token),
+      organizationId: organization.id,
+      tokenSource: 'cloud-agent',
+    });
+
+    expect(jest.mocked(kiloTokenSigning.generateApiToken)).not.toHaveBeenCalled();
+    expect(forwarded.token).toBe(token);
+    expect(forwarded.expiresAt).toBe(new Date(callerExp * 1000).toISOString());
+    expect(mockVerifyUts).toHaveBeenCalledWith(
+      expect.anything(),
+      `Bearer ${token}`,
+      { scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, requiresSession: true },
+      expect.any(Function)
+    );
+  });
+
+  test('a personal grant reaches a server-named organization only through a real membership', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: current.id,
+      role: 'member',
+    });
+    const callerExp = Math.floor(Date.now() / 1000) + 600;
+    const token = utsBearer({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, exp: callerExp });
+    mockBearerFamily.mockReturnValue('uts');
+    mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, null, callerExp));
+
+    const forwarded = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: bearer(token),
+      organizationId: organization.id,
+    });
+
+    expect(forwarded.token).toBe(token);
+    expect(jest.mocked(kiloTokenSigning.generateApiToken)).not.toHaveBeenCalled();
+  });
+
+  test('refuses a signed organization that does not match the target', async () => {
+    const current = await user();
+    const callerExp = Math.floor(Date.now() / 1000) + 600;
+    const token = utsBearer({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, exp: callerExp });
+    mockBearerFamily.mockReturnValue('uts');
+    mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, crypto.randomUUID(), callerExp));
+
+    await expect(
+      createControlTokenForRequest(current, 'cloud-agent-next', {
+        headers: bearer(token),
+        organizationId: crypto.randomUUID(),
+      })
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  test('forwards the same write bearer to every Cloud Agent call of one request', async () => {
+    const current = await user();
+    const callerExp = Math.floor(Date.now() / 1000) + 600;
+    const token = utsBearer({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, exp: callerExp });
+    mockBearerFamily.mockReturnValue('uts');
+    mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, null, callerExp));
+
+    const first = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: bearer(token),
+    });
+    // `sendMessage` reads the session before it writes, and both calls share the one grant.
+    const second = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: bearer(token),
+    });
+
+    expect(first.token).toBe(token);
+    expect(second.token).toBe(token);
+  });
+
+  test('refuses a UTS bearer without a Cloud Agent session scope before verification', async () => {
+    const current = await user();
+    const token = utsBearer({
+      scope: KILO_API_UTS_SCOPES.profileRead,
+      exp: Math.floor(Date.now() / 1000) + 600,
+    });
+    mockBearerFamily.mockReturnValue('uts');
+
+    await expect(
+      createControlTokenForRequest(current, 'cloud-agent-next', { headers: bearer(token) })
+    ).rejects.toMatchObject({ status: 401 });
+    expect(mockVerifyUts).not.toHaveBeenCalled();
+  });
 });

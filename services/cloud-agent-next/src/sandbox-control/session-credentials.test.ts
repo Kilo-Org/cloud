@@ -68,6 +68,24 @@ describe('contained runtime organization projection', () => {
     expect(payload.kilo).not.toHaveProperty('organizationId');
     expect(payload.env).not.toHaveProperty('KILOCODE_ORGANIZATION_ID');
   });
+
+  it('prepares UTS inference without a stored API bearer and refuses a sibling chat', async () => {
+    const input = localPreparation();
+    delete input.source.kiloToken;
+    input.source.runtimeCredentialKind = 'uts-inference';
+    const { grant, payload } = await prepareCredentialGrant(input);
+
+    expect(grant.kilo).not.toHaveProperty('token');
+    expect(payload.kilo.token).toBe(grant.kilo.alias);
+    await expect(
+      prepareCredentialGrant({
+        ...input,
+        existing: grant,
+        sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+        source: { ...input.source, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbb' },
+      })
+    ).rejects.toThrow();
+  });
 });
 
 describe('Bitbucket review target projection', () => {

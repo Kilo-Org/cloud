@@ -19,6 +19,8 @@ export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
 export const KILO_API_AUDIENCE = 'kilo-api';
+export const KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE =
+  'kilo-api:runtime-organization-models.read';
 export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
@@ -140,6 +142,11 @@ export const UTS_SECURITY_READ_SCOPE = 'uts:security.read';
  * (status, sign-in time and methods, expiry), with no account change.
  */
 export const UTS_BROWSER_SESSION_READ_SCOPE = 'uts:browser-session.read';
+/** The exact scope pair of an extension grant for one selected organization's Cloud Agents. */
+export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
+  'kilo-api:cloud-agent.sessions.read',
+  'kilo-api:cloud-agent.sessions.write',
+] as const;
 
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */
 export const KILO_MCP_AUDIENCE = 'kilo-mcp';
@@ -151,6 +158,8 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
+export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
+  'kilo-api:cloud-agent.pending-interactions.read';
 /**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
@@ -394,15 +403,44 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
     requiresSession: true,
   }),
+  // The mobile app's personal Cloud Agent history hydration. Separate from the passive read
+  // scope, and account-only so an organization grant is refused at issuance.
+  'kilo-api:cloud-agent.session-history.hydrate': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    accountOnly: true,
+  }),
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
     delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
   }),
+  [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
   'kilo-api:cloud-agent.repositories.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: true,
     accountOnly: true,
   }),
+  // A Cloud Agent runtime's read of its one organization's model catalog: minted only by the
+  // worktree runtime exchange for a stored org-bound runtime parent, never by a grant or a PAT, so
+  // it lists no OAuth client. The receiver binds the route's organization and live membership.
+  [KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE]: {
+    audience: KILO_API_AUDIENCE,
+    maxLifetimeSeconds: 120,
+    allowedClients: [],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: false,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: true,
+    requiresOrgClaim: false,
+    delegable: true,
+    issuance: 'runtime_lease',
+    delegatesTo: [],
+    consentText: null,
+  },
   [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
@@ -560,6 +598,16 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     [BFF],
     { requiresSession: true }
   ),
+  // Personal and organization workspaces both mint these. An `org` binding is optional, and the
+  // browser-session mint checks membership whenever one is requested.
+  'cloud-agent-next:worktrees.chat.create': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
+  'cloud-agent-next:workspaces.parent.register': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+  }),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

@@ -736,6 +736,11 @@ export function CustomLlmsContent() {
                     any of these, nobody can use the model.
                   </li>
                   <li>
+                    A free public model also serves anonymous callers; add{' '}
+                    <code>&quot;require_authentication&quot;: true</code> to <code>public</code> to
+                    require sign-in. This also keeps it out of <code>kilo-auto/free</code>.
+                  </li>
+                  <li>
                     <code>&quot;is_enabled&quot;: false</code> treats the custom LLM as deleted
                     until it is enabled again; a disabled partner falls back to the gateway. Unset
                     means enabled.

@@ -23,6 +23,10 @@ import { triageSecurityFinding } from './triage.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
 import { securityBindingTarget } from './callback-credential.js';
 import {
+  CloudAgentPrepareAuthError,
+  cloudAgentPrepareHeaders,
+} from './cloud-agent-prepare-auth.js';
+import {
   SESSION_CLEANUP_TIMEOUT_MS,
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
@@ -123,10 +127,10 @@ type StartSecurityAnalysisParams = {
   analysisModel: string;
   analysisMode: AnalysisMode;
   nextAuthSecret: string;
-  internalApiSecret: string;
   callbackTokenSecret: string;
   forceSandbox?: boolean;
   retrySandboxOnly?: boolean;
+  manualCommandId?: string;
   /**
    * True when the caller already claimed the per-finding lease (the web
    * admission reservation flipped the finding to `pending` before the command
@@ -137,7 +141,7 @@ type StartSecurityAnalysisParams = {
   lifecycleClaim: AnalysisStartLifecycleClaim;
 };
 
-export function buildSecurityAnalysisCallbackTarget(
+export async function buildSecurityAnalysisCallbackTarget(
   env: Pick<
     CloudflareEnv,
     | 'SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE'
@@ -145,18 +149,28 @@ export function buildSecurityAnalysisCallbackTarget(
     | 'SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL'
   >,
   findingId: string,
-  callbackToken: string,
+  callbackTokenSecret: string,
   attemptToken: string
-): {
-  url: string;
-  headers: { 'X-Callback-Token': string };
-} {
+): Promise<{ url: string; headers: Record<string, string> }> {
+  const resourceParts = [findingId, attemptToken];
+  const headers: Record<string, string> = {
+    'X-Callback-Token': await deriveCallbackToken({
+      secret: callbackTokenSecret,
+      scope: 'security-analysis-callback',
+      resourceParts,
+    }),
+  };
   const encodedAttemptToken = encodeURIComponent(attemptToken);
   if (env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE === 'web') {
     const baseUrl = env.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL.replace(/\/$/, '');
+    headers['X-Security-Analysis-Attempt-Proof'] = await deriveCallbackToken({
+      secret: callbackTokenSecret,
+      scope: 'security-analysis-attempt-proof',
+      resourceParts,
+    });
     return {
       url: `${baseUrl}/api/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-      headers: { 'X-Callback-Token': callbackToken },
+      headers,
     };
   }
 
@@ -169,7 +183,7 @@ export function buildSecurityAnalysisCallbackTarget(
 
   return {
     url: `${baseUrl}/internal/security-analysis-callback/${findingId}?attempt=${encodedAttemptToken}`,
-    headers: { 'X-Callback-Token': callbackToken },
+    headers,
   };
 }
 
@@ -211,8 +225,11 @@ export async function startSecurityAnalysis(
     return { started: false, error: 'Analysis already in progress' };
   }
 
-  const existingTriage = params.retrySandboxOnly ? finding.analysis?.triage : undefined;
-  const skipTriage = params.retrySandboxOnly === true && existingTriage !== undefined;
+  const replayingManualTriage =
+    params.manualCommandId !== undefined &&
+    finding.analysis?.manualTriageCommandId === params.manualCommandId;
+  const existingTriage =
+    params.retrySandboxOnly || replayingManualTriage ? finding.analysis?.triage : undefined;
 
   let controlToken: string | undefined;
   let preparedAttempt: { cloudAgentSessionId: string; kiloSessionId: string } | null = null;
@@ -266,7 +283,7 @@ export async function startSecurityAnalysis(
     const pending = await setFindingPending(
       params.db,
       params.lifecycleClaim,
-      skipTriage ? (finding.analysis ?? null) : null,
+      existingTriage !== undefined ? (finding.analysis ?? null) : null,
       { phase: 'reserve', selector }
     );
     if (pending === 'stale') {
@@ -282,26 +299,25 @@ export async function startSecurityAnalysis(
       };
     }
 
-    const triageToken = await generateTriageToken(
-      params.actorUser,
-      params.nextAuthSecret,
-      environment,
-      params.env.SHARED_RESOURCE_TOKENS_ENABLED,
-      finding.owned_by_organization_id ?? undefined
-    );
-    const triage = skipTriage
-      ? existingTriage
-      : await triageSecurityFinding({
-          finding,
-          authToken: triageToken,
-          model: params.triageModel,
-          backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
-          organizationId: finding.owned_by_organization_id ?? undefined,
-        });
+    const triage =
+      existingTriage ??
+      (await triageSecurityFinding({
+        finding,
+        authToken: await generateTriageToken(
+          params.actorUser,
+          params.nextAuthSecret,
+          environment,
+          params.env.SHARED_RESOURCE_TOKENS_ENABLED,
+          finding.owned_by_organization_id ?? undefined
+        ),
+        model: params.triageModel,
+        backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
+        organizationId: finding.owned_by_organization_id ?? undefined,
+      }));
 
     const runSandbox =
       params.forceSandbox === true ||
-      skipTriage ||
+      (params.retrySandboxOnly === true && existingTriage !== undefined) ||
       params.analysisMode === 'deep' ||
       (params.analysisMode === 'auto' && triage.needsSandboxAnalysis);
 
@@ -337,7 +353,7 @@ export async function startSecurityAnalysis(
       return { started: true, triageOnly: true };
     }
 
-    const partialAnalysis: SecurityFindingAnalysis = {
+    const partialAnalysis: NonNullable<SecurityFindingRecord['analysis']> = {
       triage,
       findingDataSnapshot,
       analyzedAt: new Date().toISOString(),
@@ -345,6 +361,7 @@ export async function startSecurityAnalysis(
       triageModel: params.triageModel,
       analysisModel: params.analysisModel,
       triggeredByUserId: params.actorUser.id,
+      manualTriageCommandId: params.manualCommandId,
       correlationId,
     };
 
@@ -360,16 +377,12 @@ export async function startSecurityAnalysis(
     const attemptToken = params.lifecycleClaim.claimToken;
     const callbackTarget =
       securityBindingTarget(params.env, 'analysis', params.findingId, attemptToken) ??
-      buildSecurityAnalysisCallbackTarget(
+      (await buildSecurityAnalysisCallbackTarget(
         params.env,
         params.findingId,
-        await deriveCallbackToken({
-          secret: params.callbackTokenSecret,
-          scope: 'security-analysis-callback',
-          resourceParts: [params.findingId, attemptToken],
-        }),
+        params.callbackTokenSecret,
         attemptToken
-      );
+      ));
 
     const prepareInput = {
       prompt: buildAnalysisPrompt(finding),
@@ -390,6 +403,18 @@ export async function startSecurityAnalysis(
         : {}),
     };
 
+    let prepareHeaders: HeadersInit;
+    try {
+      prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken);
+    } catch (error) {
+      if (!(error instanceof CloudAgentPrepareAuthError)) throw error;
+      return {
+        started: false,
+        error: error.message,
+        failureNeedsLifecycleTransition: true,
+        failureCode: error.failureCode,
+      };
+    }
     if (
       params.lifecycleClaim.source === 'scheduled' &&
       !(await markScheduledAnalysisRegistrationUnconfirmed(params.db, params.lifecycleClaim))
@@ -399,11 +424,8 @@ export async function startSecurityAnalysis(
     const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(
       new Request('https://cloud-agent-next/trpc/prepareSession', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${controlToken}`,
-          'x-internal-api-key': params.internalApiSecret,
-        },
+        headers: prepareHeaders,
+        redirect: 'manual',
         body: JSON.stringify(prepareInput),
       })
     );

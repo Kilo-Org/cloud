@@ -696,6 +696,14 @@ export const uts_web_authority_outbox = web_uts_authority_schema.table(
   ]
 );
 
+export const uts_web_authority_sender_fences = web_uts_authority_schema.table(
+  'uts_web_authority_sender_fences',
+  {
+    renewal_id: uuid().primaryKey(),
+    held_until: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  }
+);
+
 export const uts_web_authority_intents = web_uts_authority_schema.table(
   'uts_web_authority_intents',
   {
@@ -4947,6 +4955,29 @@ export const source_embeddings = pgTable(
 );
 
 export type SourceEmbedding = typeof source_embeddings.$inferSelect;
+
+export const platform_bot_grants = pgTable(
+  'platform_bot_grants',
+  {
+    grant_id: uuid().primaryKey(),
+    environment: text().notNull(),
+    platform_integration_id: uuid().notNull(),
+    platform: text().notNull(),
+    provider_installation_id: text().notNull(),
+    provider_account_id: text(),
+    kilo_user_id: text().references(() => kilocode_users.id, { onDelete: 'set null' }),
+    organization_id: uuid(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  t => [
+    uniqueIndex('platform_bot_grants_active_actor_idx')
+      .on(t.environment, t.platform_integration_id, t.provider_account_id)
+      .where(sql`${t.revoked_at} IS NULL`),
+    index('platform_bot_grants_integration_idx').on(t.platform_integration_id),
+    index('platform_bot_grants_user_idx').on(t.kilo_user_id),
+  ]
+);
 
 export const platform_integrations = pgTable(
   'platform_integrations',

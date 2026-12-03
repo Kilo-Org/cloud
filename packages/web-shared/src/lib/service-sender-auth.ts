@@ -53,6 +53,25 @@ export type ServiceSenderAuth =
   | { kind: 'sts'; environment: ServiceSenderStsEnvironment }
   | { kind: 'refused'; reason: ServiceSenderRefusal };
 
+/**
+ * Why no credential headers were produced. `refused` is a configuration or policy decision that a
+ * retry cannot change; `unavailable` is a mint that failed or was denied now, where a later attempt
+ * may succeed. Either way the request was never sent.
+ */
+export type ServiceSenderCredentialFailure = {
+  kind: 'refused' | 'unavailable';
+  /** A stable token for logs and the caller's retry decision; never a message or a token. */
+  reason: string;
+};
+
+/** The typed error of a credential read, so a caller can tell a permanent refusal from a retry. */
+export class ServiceSenderCredentialError extends Error {
+  constructor(readonly failure: ServiceSenderCredentialFailure) {
+    super(`Service credential ${failure.kind}: ${failure.reason}`);
+    this.name = 'ServiceSenderCredentialError';
+  }
+}
+
 const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
 
 /**
@@ -72,6 +91,7 @@ function urlCarriesToken(url: string, environment: ServiceSenderStsEnvironment):
 export function resolveServiceSenderAuth(config: {
   auth: string | undefined;
   url: string;
+  productionOrigin?: string;
   runtime: VercelRuntime;
 }): ServiceSenderAuth {
   const auth = ServiceSenderAuthSchema.safeParse(config.auth);
@@ -79,7 +99,12 @@ export function resolveServiceSenderAuth(config: {
   if (auth.data === 'legacy') return { kind: 'legacy' };
   const environment = stsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
-  if (!urlCarriesToken(config.url, environment)) return { kind: 'refused', reason: 'insecure_url' };
+  const origin = environment === 'production' ? config.productionOrigin : undefined;
+  const allowed =
+    origin === undefined
+      ? urlCarriesToken(config.url, environment)
+      : config.url === origin || config.url === `${origin}/`;
+  if (!allowed) return { kind: 'refused', reason: 'insecure_url' };
   return { kind: 'sts', environment };
 }
 
@@ -94,7 +119,7 @@ export function serviceSenderRefusalMessage(
     case 'sts_production_only':
       return `${variable}=sts is for Vercel production and local development only`;
     case 'insecure_url':
-      return `${variable}=sts needs an https receiver URL (loopback in local development)`;
+      return `${variable}=sts needs an allowed https receiver URL (loopback in local development)`;
     case 'not_web_workload':
       return `${variable}=sts is for the web app only; STS grants its scopes only to web`;
   }
@@ -122,7 +147,7 @@ export async function serviceSenderHeaders(config: {
       console.error(`${config.label}: invalid sender configuration; request refused`, {
         reason: sender.reason,
       });
-      throw new Error(serviceSenderRefusalMessage(config.variable, sender.reason));
+      throw new ServiceSenderCredentialError({ kind: 'refused', reason: sender.reason });
     case 'sts': {
       // A dynamic import on purpose (as in o11y-client.ts): a `legacy` deployment never evaluates
       // the token client or the Vercel OIDC exchange, which a static import would load.
@@ -135,7 +160,12 @@ export async function serviceSenderHeaders(config: {
       );
       if (read.kind === 'failed') {
         console.error(`${config.label}: no STS token; request refused`, read.failure);
-        throw new Error(`No STS service token for ${config.request.scope}; try again`);
+        throw new ServiceSenderCredentialError({
+          // A denial is STS policy and cannot be retried; every other failure is a mint that may
+          // succeed on a later attempt.
+          kind: read.failure.deniedReason === undefined ? 'unavailable' : 'refused',
+          reason: read.failure.deniedReason ?? read.failure.reason ?? 'mint_failed',
+        });
       }
       return { [config.authorizationHeader ?? 'Authorization']: `Bearer ${read.token}` };
     }

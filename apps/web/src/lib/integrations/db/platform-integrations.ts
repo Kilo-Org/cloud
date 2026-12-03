@@ -3,6 +3,7 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
+import { retireInstallationBotGrants } from '@/lib/bot-grants';
 import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
 import {
   organizationWorkflowGitHubConnectionSql,
@@ -749,6 +750,7 @@ export async function deleteGitHubInstallationRecords(
       const ids = associations.map(association => association.id);
       await fenceInstallationWorkGrants(tx, ids);
       await tx.delete(platform_integrations).where(inArray(platform_integrations.id, ids));
+      await retireInstallationBotGrants(tx, ids);
     }
     return cancelled;
   });
@@ -1240,14 +1242,6 @@ export async function deleteIntegrationForOwner(
 ) {
   const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
-  if (
-    platform !== PLATFORM.GITHUB &&
-    platform !== PLATFORM.GITLAB &&
-    platform !== PLATFORM.BITBUCKET
-  ) {
-    await db.delete(platform_integrations).where(and(...conditions));
-    return;
-  }
   await db.transaction(async tx => {
     const matches = await tx
       .select({ id: platform_integrations.id })
@@ -1257,8 +1251,15 @@ export async function deleteIntegrationForOwner(
       .for('update');
     const ids = matches.map(row => row.id);
     if (!ids.length) return;
-    await fenceInstallationWorkGrants(tx, ids);
+    if (
+      platform === PLATFORM.GITHUB ||
+      platform === PLATFORM.GITLAB ||
+      platform === PLATFORM.BITBUCKET
+    ) {
+      await fenceInstallationWorkGrants(tx, ids);
+    }
     await tx.delete(platform_integrations).where(inArray(platform_integrations.id, ids));
+    await retireInstallationBotGrants(tx, ids);
   });
 }
 
@@ -1289,16 +1290,15 @@ export async function suspendIntegrationForOwner(
       })
       .where(and(...conditions))
       .returning({ id: platform_integrations.id });
+    const ids = suspended.map(({ id }) => id);
     if (
       platform === PLATFORM.GITHUB ||
       platform === PLATFORM.GITLAB ||
       platform === PLATFORM.BITBUCKET
     ) {
-      await fenceInstallationWorkGrants(
-        tx,
-        suspended.map(row => row.id)
-      );
+      await fenceInstallationWorkGrants(tx, ids);
     }
+    await retireInstallationBotGrants(tx, ids);
   });
 }
 

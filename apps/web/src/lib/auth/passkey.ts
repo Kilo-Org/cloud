@@ -36,6 +36,7 @@ import {
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   runHeldWebAuthorityMutation,
@@ -407,7 +408,7 @@ async function verifyRegistrationWithAuthorization(
 
   const { credential, credentialDeviceType, credentialBackedUp, aaguid } = registrationInfo;
 
-  return db.transaction(async tx => {
+  return withWebAuthorityWriter(async tx => {
     const [owner] = await tx
       .select({ web_session_pepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)
@@ -704,6 +705,22 @@ export async function verifyGuidedPasskey(
   return credential.credential_id;
 }
 
+export async function verifyPreviousGuidedPasskey(
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  appOrigin: string
+) {
+  const { credential, newCounter } = await verifyAuthenticationAssertion(
+    challengeId,
+    response,
+    undefined,
+    appOrigin,
+    true
+  );
+  await commitAuthenticationCounter(credential, newCounter, db);
+  return { userId: credential.kilo_user_id, credentialId: credential.credential_id };
+}
+
 /**
  * Derive the stored digest of a sign-in ticket. The ticket itself is never
  * stored: issuance writes this digest and redemption looks the row up by it,
@@ -864,7 +881,7 @@ export async function deletePasskey(
     return deleted ?? null;
   }
   return webAuthorityEnabled() && !('rollback' in fromDb)
-    ? fromDb.transaction(remove)
+    ? withWebAuthorityWriter(remove, { database: fromDb })
     : remove(fromDb);
 }
 

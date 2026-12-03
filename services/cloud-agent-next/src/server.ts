@@ -1,3 +1,5 @@
+import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
+import { registerAwsEgressRoutes } from './egress/aws-route.js';
 import { byocVercelOwnerSchema } from './byoc/vercel-owner.js';
 import { Hono } from 'hono';
 import { billingSubjectSchema } from '@kilocode/container-usage';
@@ -373,6 +375,7 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
 });
 
 registerVercelEgressRoute(app);
+registerAwsEgressRoutes(app);
 
 // RFC 9728 metadata of the STS service-token resource; 404 unless some guard admits STS.
 app.get(
@@ -392,6 +395,8 @@ app.get('/health', (c: Context<HonoContext>) => {
 // Handle authentication is bearer-only; the URL contains neither a credential
 // nor an upstream authority. Register before the broad facade routes.
 app.all('/api/runtime-credential-proxy/:route/*', routeRuntimeCredentialProxy);
+
+registerAwsSetupRoutes(app);
 
 registerControlLogRoutes(app);
 registerWorkspaceArtifactRoutes(app);

@@ -7,10 +7,6 @@ const mockSupportCard = jest.fn(() => null);
 const mockCustomRoutersCard = jest.fn(() => null);
 const mockAccountCredentialsCard = jest.fn(() => null);
 const mockGetCredentialCardReference = jest.fn();
-const mockBrowserSessionSetupChoice = jest.fn(async () => ({
-  path: '/api/auth/uts/cohort-start',
-  allowed: true,
-}));
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -53,9 +49,6 @@ jest.mock('@/components/support/SupportCard', () => ({
 }));
 jest.mock('@/components/auth/AccountCredentialsCard', () => ({
   AccountCredentialsCard: mockAccountCredentialsCard,
-}));
-jest.mock('@/lib/auth/browser-session-cohort-setup', () => ({
-  browserSessionSetupChoice: mockBrowserSessionSetupChoice,
 }));
 jest.mock('@/components/profile/ProfileOrganizationsSection', () => ({
   ProfileOrganizationsSection: () => null,
@@ -182,7 +175,7 @@ describe('ProfilePage', () => {
             allowCreate: mode === 'uts',
             canSignIn: true,
             utsSetupAllowed: true,
-            freshSetupPath: '/api/auth/uts/cohort-start',
+            freshSetupPath: '/api/auth/uts/start',
             sessionRef: 'render-session-reference',
           },
         ]);

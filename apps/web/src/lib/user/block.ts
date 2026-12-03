@@ -1,11 +1,12 @@
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db/schema';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import {
   enqueueUserAuthorities,
   userAuthorityActor,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -125,5 +126,5 @@ export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
     return blockedIds;
   }
 
-  return params.tx ? run(params.tx) : db.transaction(run);
+  return params.tx ? run(params.tx) : withWebAuthorityWriter(run);
 }

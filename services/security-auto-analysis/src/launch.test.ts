@@ -26,6 +26,7 @@ import {
 } from './session-interrupt.js';
 import { triageSecurityFinding } from './triage.js';
 import { logger } from './logger.js';
+import { FIXTURE_PREPARE_TOKEN, mintPrepareToken } from './sts-token.test-fixture.js';
 
 vi.mock('./db/queries.js', () => ({
   clearSupersededAnalysisStatus: vi.fn(),
@@ -180,6 +181,7 @@ function createParams(retrySandboxOnly: boolean, cloudAgentFetch: typeof fetch, 
       SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai',
       SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test',
       CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
+      STS: { mintTokens: vi.fn(mintPrepareToken) },
       GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
     } as unknown as CloudflareEnv,
     findingId: finding.id,
@@ -189,7 +191,6 @@ function createParams(retrySandboxOnly: boolean, cloudAgentFetch: typeof fetch, 
     analysisModel: 'analysis/model',
     analysisMode: 'auto' as const,
     nextAuthSecret: 'next-auth-secret',
-    internalApiSecret: 'internal-api-secret',
     callbackTokenSecret: CALLBACK_SECRET,
     retrySandboxOnly,
     lifecycleClaim: {
@@ -215,8 +216,8 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
     );
   });
 
-  it('routes callback delivery to configured Worker HTTP ingress', () => {
-    expect(
+  it('routes callback delivery to configured Worker HTTP ingress', async () => {
+    await expect(
       buildSecurityAnalysisCallbackTarget(
         {
           SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
@@ -224,17 +225,23 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test/',
         },
         finding.id,
-        'callback-token',
+        CALLBACK_SECRET,
         'attempt-token'
       )
-    ).toEqual({
+    ).resolves.toEqual({
       url: `https://security-analysis.test/internal/security-analysis-callback/${finding.id}?attempt=attempt-token`,
-      headers: { 'X-Callback-Token': 'callback-token' },
+      headers: {
+        'X-Callback-Token': await deriveCallbackToken({
+          secret: CALLBACK_SECRET,
+          scope: 'security-analysis-callback',
+          resourceParts: [finding.id, 'attempt-token'],
+        }),
+      },
     });
   });
 
-  it('routes callback delivery through the compatibility web ingress when configured', () => {
-    expect(
+  it('adds an independent attempt proof to web callback targets', async () => {
+    await expect(
       buildSecurityAnalysisCallbackTarget(
         {
           SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',
@@ -242,17 +249,28 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: '',
         },
         finding.id,
-        'callback-token',
+        CALLBACK_SECRET,
         'attempt-token'
       )
-    ).toEqual({
+    ).resolves.toEqual({
       url: `https://app.kilo.ai/api/internal/security-analysis-callback/${finding.id}?attempt=attempt-token`,
-      headers: { 'X-Callback-Token': 'callback-token' },
+      headers: {
+        'X-Callback-Token': await deriveCallbackToken({
+          secret: CALLBACK_SECRET,
+          scope: 'security-analysis-callback',
+          resourceParts: [finding.id, 'attempt-token'],
+        }),
+        'X-Security-Analysis-Attempt-Proof': await deriveCallbackToken({
+          secret: CALLBACK_SECRET,
+          scope: 'security-analysis-attempt-proof',
+          resourceParts: [finding.id, 'attempt-token'],
+        }),
+      },
     });
   });
 
-  it('requires a public Worker base URL for Worker callback routing', () => {
-    expect(() =>
+  it('requires a public Worker base URL for Worker callback routing', async () => {
+    await expect(
       buildSecurityAnalysisCallbackTarget(
         {
           SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
@@ -260,10 +278,10 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: '',
         },
         'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-        'callback-token',
+        CALLBACK_SECRET,
         'attempt-token'
       )
-    ).toThrow('SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL');
+    ).rejects.toThrow('SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL');
   });
 });
 
@@ -287,7 +305,8 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
     vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
     const requests: Request[] = [];
-    const cloudAgentFetch = vi.fn(async (request: Request) => {
+    const cloudAgentFetch = vi.fn<typeof fetch>(async input => {
+      const request = new Request(input);
       requests.push(request);
       if (request.url.includes('/trpc/prepareSession')) {
         return Response.json({
@@ -297,13 +316,24 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       return Response.json({ result: { data: { executionId: 'exec-123', status: 'running' } } });
     });
 
-    await expect(
-      startSecurityAnalysis(createParams(false, cloudAgentFetch as never))
-    ).resolves.toEqual({
+    const params = createParams(false, cloudAgentFetch);
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
       started: true,
       triageOnly: false,
     });
 
+    expect(params.env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith({
+      tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
+    });
+    const prepare = requests[0];
+    expect(prepare?.headers.get('authorization')).toBe('Bearer control-token');
+    expect(prepare?.headers.get('x-kilo-service-authorization')).toBe(
+      `Bearer ${FIXTURE_PREPARE_TOKEN}`
+    );
+    expect(prepare?.headers.has('x-internal-api-key')).toBe(false);
+    expect(prepare?.headers.has('x-skip-balance-check')).toBe(false);
+    expect(prepare?.redirect).toBe('manual');
+    expect(requests[1]?.headers.has('x-kilo-service-authorization')).toBe(false);
     const prepareBody = await requests[0]?.json();
     const expectedCallbackToken = await deriveCallbackToken({
       secret: CALLBACK_SECRET,
@@ -319,6 +349,47 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       callbackTarget: { headers: { 'X-Internal-Secret': expect.any(String) } },
     });
   });
+
+  it.each([
+    {
+      mintTokens: async () => ({ status: 'identity_rejected' as const }),
+      failureCode: 'PERMISSION_DENIED_PERMANENT',
+      error: 'Cloud Agent preparation credentials were denied',
+    },
+    {
+      mintTokens: async () => {
+        throw new Error('test transport failure details');
+      },
+      failureCode: 'REQUEUE_TEMPORARY_PRECONDITION',
+      error: 'Cloud Agent preparation credentials are temporarily unavailable',
+    },
+  ])(
+    'does not prepare a session or fence a registration on $failureCode',
+    async ({ mintTokens, failureCode, error }) => {
+      vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+      vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+      const cloudAgentFetch = vi.fn<typeof fetch>();
+      const params = createParams(false, cloudAgentFetch);
+      await expect(
+        startSecurityAnalysis({
+          ...params,
+          env: { ...params.env, STS: { getBundle: vi.fn(), mintTokens } },
+          lifecycleClaim: {
+            ...params.lifecycleClaim,
+            source: 'scheduled',
+            queueRowId: 'queue-row',
+          },
+        })
+      ).resolves.toMatchObject({
+        started: false,
+        failureNeedsLifecycleTransition: true,
+        failureCode,
+        error,
+      });
+      expect(markScheduledAnalysisRegistrationUnconfirmed).not.toHaveBeenCalled();
+      expect(cloudAgentFetch).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([false, true])(
     'keeps a new binding proof out of URLs and launch errors (%s)',

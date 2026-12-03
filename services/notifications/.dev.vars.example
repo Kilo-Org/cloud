@@ -10,6 +10,9 @@ WORKER_ENV=development
 # @override
 INTERNAL_CREDENTIAL_ACCEPT=legacy-only
 
+# @override
+GLANCEABLE_SNAPSHOT_SENDER_AUTH=legacy
+
 # Opt-in local dev / E2E push sink mode. When set to "log", the
 # NotificationChannelDO records outgoing agent-push payloads (token
 # redacted) instead of calling Expo, so simulator E2E can drive the full

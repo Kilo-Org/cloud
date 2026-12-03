@@ -417,31 +417,37 @@ describe('handleManagedScmOutbound', () => {
     await expect(response.text()).resolves.toBe(body);
   });
 
-  it('does not inspect or warn for a successful GitHub response', async () => {
-    const redeemGitHubSessionCapability = vi.fn().mockResolvedValue({
-      success: true,
-      authorization: REDEEMED_GIT_AUTHORIZATION,
-    });
-    const clone = vi.spyOn(Response.prototype, 'clone');
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('forwarded', { status: 200 })));
+  it.each([CAPABILITY, 'kgh3.opaque'])(
+    'does not inspect or warn for a successful redeemed GitHub response (%s)',
+    async capability => {
+      const redeemGitHubSessionCapability = vi.fn().mockResolvedValue({
+        success: true,
+        authorization: REDEEMED_GIT_AUTHORIZATION,
+      });
+      const clone = vi.spyOn(Response.prototype, 'clone');
+      const forward = vi.fn().mockResolvedValue(new Response('forwarded', { status: 200 }));
+      vi.stubGlobal('fetch', forward);
 
-    const response = await handleOutbound(
-      new Request('https://api.github.com/repos/acme/repo/pulls/1', {
-        headers: {
-          Authorization: `Bearer ${CAPABILITY}`,
-          'User-Agent': 'GitHub CLI 2.82.1',
-        },
-      }),
-      createEnv(redeemGitHubSessionCapability)
-    );
+      const response = await handleOutbound(
+        new Request('https://api.github.com/repos/acme/repo/pulls/1', {
+          headers: {
+            Authorization: `Bearer ${capability}`,
+            'User-Agent': 'GitHub CLI 2.82.1',
+          },
+        }),
+        createEnv(redeemGitHubSessionCapability)
+      );
 
-    expect(response.status).toBe(200);
-    expect(clone).not.toHaveBeenCalled();
-    expect(logging.logger.warn).not.toHaveBeenCalledWith(
-      'Managed GitHub upstream rate-limit response'
-    );
-    clone.mockRestore();
-  });
+      expect(response.status).toBe(200);
+      const forwarded = forward.mock.calls[0]?.[0] as Request;
+      expect(forwarded.headers.get('Authorization')).toBe(REDEEMED_GIT_AUTHORIZATION);
+      expect(clone).not.toHaveBeenCalled();
+      expect(logging.logger.warn).not.toHaveBeenCalledWith(
+        'Managed GitHub upstream rate-limit response'
+      );
+      clone.mockRestore();
+    }
+  );
 
   it('distinguishes upstream forwarding failures without logging their messages', async () => {
     const redeemGitHubSessionCapability = vi.fn().mockResolvedValue({
@@ -715,7 +721,7 @@ describe('handleManagedScmOutbound', () => {
   });
 
   it.each([
-    ['GitHub Git Basic', { Authorization: basicCredential('kgh3.opaque') }],
+    ['GitHub Git Basic', { Authorization: basicCredential('kgh42.opaque') }],
     ['GitHub API bearer', { Authorization: 'Bearer kgh42.opaque' }],
     ['GitLab Git Basic', { Authorization: basicCredential('kgl3.opaque', 'Basic', 'oauth2') }],
     ['GitLab API bearer', { Authorization: 'Bearer kgl42.opaque' }],

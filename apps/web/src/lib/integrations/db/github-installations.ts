@@ -1,3 +1,4 @@
+import { retireInstallationBotGrants } from '@/lib/bot-grants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
@@ -645,6 +646,7 @@ export async function disconnectGitHubInstallation(
       .returning({ id: platform_integrations.id });
     if (disconnected.length !== 1) throw new Error('GitHub connection not found');
     await fenceInstallationWorkGrants(tx, [integrationId]);
+    await retireInstallationBotGrants(tx, [integrationId]);
     // Terminalize this association's own active review work as part of the
     // same disconnect: otherwise a queued/running review keeps its dispatch
     // reservation and never reaches a terminal status, leaving it (and the
@@ -745,6 +747,7 @@ export async function uninstallExclusiveGitHubInstallation(input: {
       tx
     );
     await tx.delete(platform_integrations).where(eq(platform_integrations.id, input.integrationId));
+    await retireInstallationBotGrants(tx, [input.integrationId]);
     return cancelled;
   });
   // Settle only after this transaction has committed — see the
@@ -831,7 +834,7 @@ export async function observeGitHubInstallationLifecycle(
       )
     );
     if (input.state !== 'active') {
-      const affected = await tx
+      const suspended = await tx
         .update(platform_integrations)
         .set({
           integration_status: INTEGRATION_STATUS.SUSPENDED,
@@ -847,10 +850,9 @@ export async function observeGitHubInstallationLifecycle(
           )
         )
         .returning({ id: platform_integrations.id });
-      await fenceInstallationWorkGrants(
-        tx,
-        affected.map(row => row.id)
-      );
+      const suspendedIds = suspended.map(({ id }) => id);
+      await fenceInstallationWorkGrants(tx, suspendedIds);
+      await retireInstallationBotGrants(tx, suspendedIds);
     } else {
       await tx
         .update(platform_integrations)

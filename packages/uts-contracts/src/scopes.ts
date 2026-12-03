@@ -267,6 +267,29 @@ function benchmarkCatalogScope(audience: string): UtsScopeEntry {
 /** The account-wide live relay ticket mint; its `sid` is the browser/device grant that minted it. */
 export const SESSION_INGEST_LIVE_CONNECT_SCOPE = 'session-ingest:live.connect';
 
+export const PERSONAL_RUNTIME_CONTROL_SCOPES = {
+  interruptSession: 'cloud-agent-next:sessions.interrupt',
+  cancelQueuedMessage: 'cloud-agent-next:queue.cancel',
+  answerQuestion: 'cloud-agent-next:questions.answer',
+  rejectQuestion: 'cloud-agent-next:questions.reject',
+  answerPermission: 'cloud-agent-next:permissions.answer',
+} as const;
+export type PersonalRuntimeControl = keyof typeof PERSONAL_RUNTIME_CONTROL_SCOPES;
+export type PersonalRuntimeControlScope =
+  (typeof PERSONAL_RUNTIME_CONTROL_SCOPES)[PersonalRuntimeControl];
+
+export const PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS = 60;
+
+export function isPersonalRuntimeControlScope(scope: string): scope is PersonalRuntimeControlScope {
+  return Object.values<string>(PERSONAL_RUNTIME_CONTROL_SCOPES).includes(scope);
+}
+
+const personalRuntimeControlScope = firstPartyScope('cloud-agent-next', [BFF], {
+  requiresSession: true,
+  accountOnly: true,
+  lifetimeSeconds: PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
+});
+
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_GATEWAY_AUDIENCE),
   [KILO_API_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_API_AUDIENCE),
@@ -447,6 +470,11 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  [PERSONAL_RUNTIME_CONTROL_SCOPES.interruptSession]: personalRuntimeControlScope,
+  [PERSONAL_RUNTIME_CONTROL_SCOPES.cancelQueuedMessage]: personalRuntimeControlScope,
+  [PERSONAL_RUNTIME_CONTROL_SCOPES.answerQuestion]: personalRuntimeControlScope,
+  [PERSONAL_RUNTIME_CONTROL_SCOPES.rejectQuestion]: personalRuntimeControlScope,
+  [PERSONAL_RUNTIME_CONTROL_SCOPES.answerPermission]: personalRuntimeControlScope,
   // Deletes one personal hosted workspace session and its owned descendants. The mint names no
   // organization, and the Worker refuses an organization session before any teardown.
   'cloud-agent-next:hosted-workspace-sessions.delete-personal': firstPartyScope(

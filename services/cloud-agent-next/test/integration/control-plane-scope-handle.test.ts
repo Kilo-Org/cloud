@@ -48,7 +48,9 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 
-const { failNextIssue } = vi.hoisted(() => ({ failNextIssue: new Set<string>() }));
+const { issueFaults } = vi.hoisted(() => ({
+  issueFaults: new Map<string, { status: 'denied' | 'unavailable'; attempts: number }>(),
+}));
 
 vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
   const real = await importOriginal<typeof LocalCredentialTransport>();
@@ -60,7 +62,8 @@ vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
   ) => {
     if (path === UTS_RUNTIME_HANDLE_PATH) {
       const { binding } = RuntimeHandleIssueSchema.parse(body);
-      if (failNextIssue.delete(binding.sessionId)) return { status: 'unavailable' };
+      const fault = issueFaults.get(binding.sessionId);
+      if (fault && ++fault.attempts === 1) return { status: fault.status };
       const claims = {
         ...binding,
         aud: UTS_RUNTIME_HANDLE_AUDIENCE,
@@ -562,9 +565,13 @@ describe('rolling runtime compatibility', () => {
   });
 });
 
-it.each(['shared', 'per-session'] as const)(
-  'rebinds ready %s credentials on reconnect without a prompt',
-  async mode => {
+it.each([
+  { mode: 'shared', status: null },
+  { mode: 'per-session', status: 'unavailable' },
+  { mode: 'per-session', status: 'denied' },
+] as const)(
+  'reconciles ready $mode credentials on reconnect with issuer outcome $status',
+  async ({ mode, status }) => {
     const { sandbox, provider, sandboxId, wrapper, members } = await createSharedScope(
       1,
       mode === 'shared' ? {} : { wrapper: 'legacy' }
@@ -590,8 +597,8 @@ it.each(['shared', 'per-session'] as const)(
     const { credential, allocationId } = launchIdentity(provider);
     try {
       for (let offset = 1; offset <= 2; offset += 1) {
-        const injectFailure = mode === 'per-session' && offset === 2;
-        if (injectFailure) failNextIssue.add(member.sessionId);
+        const fault = status !== null && offset === 2 ? { status, attempts: 0 } : null;
+        if (fault) issueFaults.set(member.sessionId, fault);
         activeWrapper.close();
         activeWrapper = await FakeWrapper.connect({
           sandboxId,
@@ -601,8 +608,14 @@ it.each(['shared', 'per-session'] as const)(
         expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
           type: 'welcome',
         });
+        if (fault?.status === 'denied') {
+          const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 2_500);
+          expect(fault.attempts).toBe(1);
+          expect(frame).toBeNull();
+          continue;
+        }
         const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 5_000);
-        if (injectFailure) expect(failNextIssue.has(member.sessionId)).toBe(false);
+        if (fault) expect(fault.attempts).toBe(2);
         if (frame?.type !== 'session.credentials' || !frame.proxy?.handle) {
           throw new Error(`Expected credentials, got ${frame?.type}`);
         }
@@ -617,7 +630,7 @@ it.each(['shared', 'per-session'] as const)(
         activeHandle = frame.proxy.handle;
       }
     } finally {
-      failNextIssue.delete(member.sessionId);
+      issueFaults.delete(member.sessionId);
       activeWrapper.close();
       await runInDurableObject(sandbox, instance => {
         delete instance.env.RUNTIME_HANDLE_ISSUER;

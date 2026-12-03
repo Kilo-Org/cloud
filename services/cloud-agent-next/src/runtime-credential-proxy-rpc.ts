@@ -47,7 +47,11 @@ export type RuntimeProxyAuthorizationDenial = {
   reason: 'revoked' | 'expired';
 };
 
-export type RuntimeProxyGrantIssuance = string | RuntimeProxyAuthorizationDenial | null;
+export type RuntimeProxyGrantDenial =
+  | RuntimeProxyAuthorizationDenial
+  | { type: 'denied'; reason: 'issuer_refused' };
+
+export type RuntimeProxyGrantIssuance = string | RuntimeProxyGrantDenial | null;
 
 export type RuntimeProxyCredential = {
   token: string;
@@ -211,7 +215,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   token: string | null;
   mode: RuntimeProxyGrant['mode'];
   now?: number;
-}): Promise<string | null> {
+}): Promise<RuntimeProxyGrantIssuance> {
   const now = input.now ?? Date.now();
   const current = input.metadata && input.fence ? context(input.metadata, input.fence) : null;
   const tokenExpiresAt = input.token ? tokenExpiry(input.token) : null;
@@ -252,7 +256,8 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       },
       input.ctx
     );
-    if (answer.status !== 'ok') return null;
+    if (answer.status === 'denied') return { type: 'denied', reason: 'issuer_refused' } as const;
+    if (answer.status === 'unavailable') return null;
     const response = RuntimeHandleIssueResultSchema.safeParse(answer.body);
     if (!response.success) return null;
     const { credential } = response.data;

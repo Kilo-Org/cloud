@@ -354,6 +354,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       'this scope requires one selected organization and no other scope'
     );
   }
+  if (scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) && !state?.trim()) {
+    return refuse('invalid_request', 'state is required for selected organization authorization');
+  }
 
   let recoveryRequest: string | undefined;
   let freshAfterMs: number | undefined;

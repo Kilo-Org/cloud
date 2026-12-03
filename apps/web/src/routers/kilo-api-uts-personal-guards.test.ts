@@ -6,6 +6,17 @@ import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import type { Organization, User } from '@kilocode/db/schema';
 
+const getSession = jest.fn();
+const getPreparationAttempts = jest.fn();
+const createCloudAgentNextClient = jest.fn(() => ({
+  getSession,
+  getPreparationAttempts,
+}));
+jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
+  ...jest.requireActual('@/lib/cloud-agent-next/cloud-agent-client'),
+  createCloudAgentNextClient: (...args: unknown[]) => createCloudAgentNextClient(...args),
+}));
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual: Record<string, unknown> = jest.requireActual(
     '@kilocode/web-shared/lib/config.server'
@@ -143,5 +154,65 @@ describe('UTS personal-only Agent history guards', () => {
     expect(fetchSpy).toHaveBeenCalled();
     expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('/api/instances/active');
     expect(JSON.stringify(result)).not.toMatch(/ses_|organization/i);
+  });
+});
+
+describe('native UTS runtime reads at the procedure boundary', () => {
+  const RUNTIME_ID = 'agent_native_uts_runtime_01';
+
+  beforeAll(async () => {
+    await db.insert(cli_sessions_v2).values({
+      session_id: 'ses_native_uts_runtime_proc',
+      kilo_user_id: user.id,
+      title: TITLE,
+      created_on_platform: 'cli',
+      cloud_agent_session_id: RUNTIME_ID,
+    });
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, 'ses_native_uts_runtime_proc'));
+  });
+
+  beforeEach(() => {
+    getSession.mockReset();
+    getPreparationAttempts.mockReset();
+    createCloudAgentNextClient.mockClear();
+  });
+
+  afterEach(() => {
+    delete process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER;
+    delete process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER;
+  });
+
+  it('forwards the caller Authorization and refuses when the selector is off', async () => {
+    const uts = await createUtsBearerCallerForUser(user.id, {
+      headers: { Authorization: 'Bearer native-uts-runtime-token' },
+    });
+    await expect(
+      uts.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_native_uts_runtime_proc' })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(createCloudAgentNextClient).not.toHaveBeenCalled();
+
+    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
+    getSession.mockResolvedValue({
+      sessionId: RUNTIME_ID,
+      userId: user.id,
+      orgId: undefined,
+      title: TITLE,
+      mode: 'code',
+    });
+    await uts.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_native_uts_runtime_proc' });
+    expect(createCloudAgentNextClient).toHaveBeenCalledWith('native-uts-runtime-token');
+  });
+
+  it('fails closed when the native request has no bearer', async () => {
+    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
+    const uts = await createUtsBearerCallerForUser(user.id, { headers: {} });
+    await expect(
+      uts.cliSessionsV2.getWithRuntimeState({ session_id: 'ses_native_uts_runtime_proc' })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 });

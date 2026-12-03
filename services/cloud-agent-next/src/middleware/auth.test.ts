@@ -1202,7 +1202,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
           path: '/trpc/getSessionMessagesPage',
           acceptHistoryHydrate: true,
         })
-      ).response.status
+      ).status
     ).toBe(200);
     // The passive read scope never selects the effectful hydrator.
     expect(
@@ -1211,11 +1211,11 @@ describe('UTS kilo-api forwarded-grant admission', () => {
           path: '/trpc/getSessionMessagesPage',
           acceptHistoryHydrate: true,
         })
-      ).response.status
+      ).status
     ).toBe(403);
     // The switch off refuses the same signed hydrate token.
     expect(
-      (await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).response.status
+      (await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status
     ).toBe(401);
   });
 
@@ -1230,7 +1230,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
           path: '/trpc/getSessionMessagesPage',
           acceptHistoryHydrate: true,
         })
-      ).response.status
+      ).status
     ).toBe(403);
   });
 

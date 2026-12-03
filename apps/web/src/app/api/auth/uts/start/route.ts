@@ -123,6 +123,11 @@ export async function GET(request: NextRequest): Promise<Response> {
         text: 'Could not check your sign-in. Your current session has not ended.',
       });
     }
+    // Computed once, before any early answer, so a stray authority cookie whose binding is
+    // gone is expired on every response, not only when a new binding is minted.
+    if (isAppOriginRequest(setup, request, new URL(request.url))) {
+      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
+    }
     if (
       reauth.length > 0 &&
       (reauth.length !== 1 ||
@@ -134,6 +139,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 409,
         text: 'Your sign-in has changed. Reload the account page.',
+        setCookies: expiryCookies,
       });
     }
     let verified: VerifiedCohortLaunch | null = null;
@@ -153,23 +159,29 @@ export async function GET(request: NextRequest): Promise<Response> {
         return browserSessionResponse({
           status: 503,
           text: 'A new sign-in is unavailable. Your current session has not ended.',
+          setCookies: expiryCookies,
         });
       }
       const result = await cohortLaunch(request, secure, cookieHeader, selected, keys);
-      if (result instanceof Response) return result;
+      if (result instanceof Response) {
+        for (const cookie of expiryCookies) result.headers.append('Set-Cookie', cookie);
+        return result;
+      }
       if (result === null) {
-        return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
+        return browserSessionResponse({
+          status: 403,
+          text: 'Start the sign-in from the app.',
+          setCookies: expiryCookies,
+        });
       }
       verified = result;
-    }
-    if (isAppOriginRequest(setup, request, new URL(request.url))) {
-      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
     }
     if (selected.kind === 'unbound') {
       if (verified !== null && verified.sessionId === undefined) {
         return browserSessionResponse({
           status: 409,
           text: 'Your sign-in has changed. Reload the account page.',
+          setCookies: expiryCookies,
         });
       }
       return browserSessionResponse({

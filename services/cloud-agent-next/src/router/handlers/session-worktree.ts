@@ -1802,6 +1802,13 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
   .input(CreateWorktreeChatInput)
   .output(CreateWorktreeChatOutput)
   .mutation(async ({ input, ctx }) => {
+    if (
+      ctx.utsWorktreeChatUserId !== undefined &&
+      (ctx.utsWorktreeChatUserId !== ctx.userId ||
+        (ctx.utsWorktreeChatOrganizationId ?? null) !== (input.kilocodeOrganizationId ?? null))
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
     const db = getPgDb(ctx.env);
     const source = await loadWorktreeSource(db, ctx, input);
     const sourceFingerprint = await worktreeIntentFingerprint(input, source);

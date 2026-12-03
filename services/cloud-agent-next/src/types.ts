@@ -540,6 +540,8 @@ export type Env = {
   UTS_SESSION_DELETE_ACCEPT?: string;
   UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
   UTS_WORKSPACE_SIDEBAR_ACCEPT?: string;
+  /** Opts only `POST /trpc/createWorktreeChat` into the exact browser worktree-chat scope. */
+  UTS_WORKTREE_CHAT_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /** `true` redeems UTS one-use stream and terminal tickets beside the legacy ones; unset is off. */
   UTS_ENTRY_TICKET_ACCEPT?: string;
@@ -778,6 +780,10 @@ export type TRPCContext = {
   /** The organization that scope names; `null` never reaches this procedure. */
   utsAllocationOffersOrganizationId?: string;
   utsSoleWorktreeDeleteUserId?: string;
+  /** Set only for a Worktree chat create admitted from the exact browser scope. */
+  utsWorktreeChatUserId?: string;
+  /** The verified organization of that admission; `null` for a personal create. */
+  utsWorktreeChatOrganizationId?: string | null;
   personalRuntimeControl?: PersonalRuntimeControlAuthority;
   utsSessionDeleteUserId?: string;
   utsHostedWorkspaceDeleteUserId?: string;

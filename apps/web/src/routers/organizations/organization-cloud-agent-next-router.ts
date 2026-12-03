@@ -654,6 +654,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         operationKey: input.operationKey,
         kiloSessionId: input.kiloSessionId,
         organizationId: input.organizationId,
+        browser: ctx,
       })
     ),
 

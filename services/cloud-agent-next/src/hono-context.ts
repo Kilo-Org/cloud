@@ -19,6 +19,10 @@ export type HonoContext = {
     utsAllocationOffersUserId?: string;
     utsAllocationOffersOrganizationId?: string;
     utsSoleWorktreeDeleteUserId?: string;
+    /** Set only for a Worktree chat create admitted from the exact browser scope; the verified
+     * organization is `null` for a personal create. */
+    utsWorktreeChatUserId?: string;
+    utsWorktreeChatOrganizationId?: string | null;
     personalRuntimeControl?: PersonalRuntimeControlAuthority;
     utsSessionDeleteUserId?: string;
     utsHostedWorkspaceDeleteUserId?: string;

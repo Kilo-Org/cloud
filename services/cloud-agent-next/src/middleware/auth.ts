@@ -27,6 +27,9 @@ import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
+import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import {
   admitPersonalRuntimeControl,
   personalRuntimeControlRoutes,
@@ -258,6 +261,29 @@ const soleWorktreeDeleteReaderGate = createUtsUserGate({
   routes: { deleteWorktree: soleWorktreeDelete },
 });
 
+/**
+ * A worktree chat create is a browser launch: the Web BFF mints this one exact scope for the
+ * current browser session, personal or bound to the source session's organization. The Worker
+ * admits it under `UTS_WORKTREE_CHAT_ACCEPT` and seals the destination runtime authority from
+ * the verified caller, so the browser admission never becomes a Kilo credential.
+ */
+const worktreeChatCreateRoutes = {
+  personal: {
+    scope: WORKTREE_CHAT_SCOPE,
+    requiresSession: true,
+    org: 'forbidden',
+  },
+  organization: {
+    scope: WORKTREE_CHAT_SCOPE,
+    requiresSession: true,
+    org: 'required',
+  },
+} as const satisfies Record<string, UtsUserRoute>;
+const worktreeChatCreateGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: worktreeChatCreateRoutes,
+});
+
 function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
   return (
     env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true' && env.USER_BEARER_ACCEPT === 'legacy-and-uts'
@@ -425,6 +451,94 @@ export const authMiddleware = createMiddleware<HonoContext>(
           c.set('personalRuntimeControl', admission);
           return next();
         }
+      }
+      const worktreeChatCreate =
+        c.env.UTS_WORKTREE_CHAT_ACCEPT === 'true' &&
+        family === 'uts' &&
+        token !== null &&
+        c.req.method === 'POST' &&
+        pathname === '/trpc/createWorktreeChat' &&
+        url.search === '';
+      if (worktreeChatCreate) {
+        const decision = await worktreeChatCreateGate.decide(
+          token,
+          sessionReaderEnv(c.env),
+          requestOrg === undefined ? 'personal' : 'organization',
+          promise => executionCtx?.waitUntil(promise),
+          requestOrg
+        );
+        if (decision.kind === 'refused') {
+          logger.withFields({ reason: decision.reason }).warn('Worktree chat admission refused');
+          return sessionReaderRefusal(decision.response, procedureName ?? undefined);
+        }
+        if (decision.kind !== 'uts') {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
+        const { userId, org } = decision.caller;
+        const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+        if (!account || account.blocked) {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
+        const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', executionCtx);
+        if (!secret) {
+          return buildTrpcErrorResponse(
+            503,
+            'Authentication is temporarily unavailable',
+            procedureName ?? undefined
+          );
+        }
+        const expiresInSeconds = decision.claims.exp - Math.floor(Date.now() / 1000);
+        if (expiresInSeconds <= 0) {
+          return buildTrpcErrorResponse(
+            401,
+            'Invalid or expired token',
+            procedureName ?? undefined
+          );
+        }
+        // The compatibility credential stays inside the Worker: it names the verified account and
+        // carries the runtime admission the destination authority is sealed from. It is never the
+        // UTS bearer, and the browser never sees it.
+        let control: { token: string };
+        try {
+          control = await signModernKiloToken({
+            userId,
+            pepper: account.pepper,
+            secret,
+            env: c.env.ENVIRONMENT,
+            audience: CLOUD_AGENT_NEXT_AUDIENCE,
+            tokenPurpose: 'human-api',
+            credentialExchange: false,
+            expiresInSeconds,
+            extra: {
+              organizationId: org ?? undefined,
+              tokenSource: 'cloud-agent',
+              runtimeAdmission: {
+                source: 'user',
+                authorizationUserId: userId,
+                authorizationPepper: account.pepper,
+              },
+            },
+          });
+        } catch {
+          return buildTrpcErrorResponse(
+            503,
+            'Authentication is temporarily unavailable',
+            procedureName ?? undefined
+          );
+        }
+        c.set('userId', userId);
+        c.set('authToken', control.token);
+        c.set('utsWorktreeChatUserId', userId);
+        c.set('utsWorktreeChatOrganizationId', org);
+        return next();
       }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
       const pendingInteractionsReadRoute =

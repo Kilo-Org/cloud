@@ -76,6 +76,7 @@ import { sessionRetirementForCreation } from '../services/session-creation-fence
 import { drainSessionErases } from '../services/session-erasure';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
+import { observeSessionDelete, type RecordSessionDeleteStage } from './session-delete-observation';
 import {
   runSessionDeleteTransaction,
   SessionDeleteRaceError,
@@ -244,8 +245,10 @@ type SessionDeletedRow = Pick<
 async function resumePersonalSessionEraseIfRetired(
   c: Context<ApiContext>,
   kiloUserId: string,
-  sessionId: string
+  sessionId: string,
+  enterStage: RecordSessionDeleteStage
 ) {
+  enterStage('retirement_lookup');
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const [retirement] = await db
     .select({ rootSessionId: cli_session_retirements.erase_root_session_id })
@@ -259,15 +262,17 @@ async function resumePersonalSessionEraseIfRetired(
     .limit(1)
     .for('key share');
   if (!retirement) return null;
-  return finishPersonalSessionErase(c, kiloUserId, retirement.rootSessionId);
+  return finishPersonalSessionErase(c, kiloUserId, retirement.rootSessionId, enterStage);
 }
 
 async function finishPersonalSessionErase(
   c: Context<ApiContext>,
   kiloUserId: string,
-  rootSessionId: string
+  rootSessionId: string,
+  enterStage: RecordSessionDeleteStage
 ) {
   try {
+    enterStage('erase_worklist');
     if (await drainSessionErases(c.env, Date.now() + 3_000, { kiloUserId, rootSessionId })) {
       return c.json({ success: true }, 200);
     }
@@ -281,11 +286,13 @@ async function deletePersonalSessionTree(
   c: Context<ApiContext>,
   kiloUserId: string,
   sessionId: string,
+  enterStage: RecordSessionDeleteStage,
   expectedCloudSessionId?: z.input<typeof cloudAgentSessionIdSchema>
 ) {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   let deleted: PersonalSessionEraseOutcome;
   try {
+    enterStage('delete_transaction');
     deleted = await commitPersonalSessionErase(db, kiloUserId, sessionId, expectedCloudSessionId);
   } catch (error) {
     if (error instanceof SessionDeleteRaceError) {
@@ -299,12 +306,12 @@ async function deletePersonalSessionTree(
   }
   if (deleted.kind === 'not_found') {
     return (
-      (await resumePersonalSessionEraseIfRetired(c, kiloUserId, sessionId)) ??
+      (await resumePersonalSessionEraseIfRetired(c, kiloUserId, sessionId, enterStage)) ??
       c.json({ success: false, error: 'session_not_found' }, 404)
     );
   }
   notifyDeletedSessionRows(c, kiloUserId, deleted.ids, deleted.rows, true);
-  return finishPersonalSessionErase(c, kiloUserId, sessionId);
+  return finishPersonalSessionErase(c, kiloUserId, sessionId, enterStage);
 }
 
 function notifyDeletedSessionRows(
@@ -337,7 +344,8 @@ async function finishSessionTreeDeletion(
 async function deleteOwnedLeafSession(
   c: Context<ApiContext>,
   sessionId: string,
-  authority: { userId: string } | { requestId: string; claimToken: string }
+  authority: { userId: string } | { requestId: string; claimToken: string },
+  enterStage?: RecordSessionDeleteStage
 ) {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   async function loadCandidate(reader: Pick<typeof db, 'select'>, userId: string) {
@@ -356,17 +364,20 @@ async function deleteOwnedLeafSession(
 
   let legacyRow: SessionDeleteRow | undefined;
   if ('userId' in authority) {
+    enterStage?.('access_checks');
     const candidate = await loadCandidate(db, authority.userId);
     if (candidate.kind === 'worktree_deleting') {
       return c.json({ success: false, error: 'worktree_deleting' }, 409);
     }
     if (!candidate.row) {
+      enterStage?.('durable_object_cleanup');
       await clearSessionLocalState(c.env, authority.userId, sessionId);
       return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
     }
     legacyRow = candidate.row;
   }
   try {
+    enterStage?.('delete_transaction');
     const result = await runSessionDeleteTransaction(db, async tx => {
       const job = 'requestId' in authority ? authority : undefined;
       let kiloUserId = 'userId' in authority ? authority.userId : null;
@@ -491,10 +502,12 @@ async function deleteOwnedLeafSession(
       case 'not_leaf':
         return c.json({ success: false, error: 'session_not_leaf' }, 409);
       case 'gone':
+        enterStage?.('durable_object_cleanup');
         await clearSessionLocalState(c.env, result.kiloUserId, sessionId);
         return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
       case 'deleted':
         notifySessionDeleted(c, result.kiloUserId, result.leaf, new Date().toISOString());
+        enterStage?.('durable_object_cleanup');
         await clearSessionLocalState(c.env, result.kiloUserId, sessionId);
         return c.json({ success: true }, 200);
     }
@@ -725,11 +738,13 @@ api.delete('/session/:sessionId/managed-personal', async c => {
   if (!session.success) return c.json({ success: false, error: 'Invalid session identity' }, 400);
   const kiloUserId = c.get('user_id');
   const { sessionId, cloudAgentSessionId } = session.data;
+  const enterStage = observeSessionDelete(c.req.raw.headers);
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  enterStage('access_checks');
   if (await isWorktreeSessionDeleting(db, kiloUserId, sessionId)) {
     return c.json({ success: false, error: 'worktree_deleting' }, 409);
   }
-  return deletePersonalSessionTree(c, kiloUserId, sessionId, cloudAgentSessionId);
+  return deletePersonalSessionTree(c, kiloUserId, sessionId, enterStage, cloudAgentSessionId);
 });
 
 api.delete('/session/:sessionId', async c => {
@@ -739,17 +754,19 @@ api.delete('/session/:sessionId', async c => {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
   }
 
+  const enterStage = observeSessionDelete(c.req.raw.headers);
   // A scoped browser bearer carries the personal mutation: it owns only personal
   // rows, never a workspace, and never another user's tree.
   if (c.get('userBearer') === 'uts') {
-    return deletePersonalSessionTree(c, c.get('user_id'), parsed.data);
+    return deletePersonalSessionTree(c, c.get('user_id'), parsed.data, enterStage);
   }
 
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
   if (c.get('deletionAudience')) {
-    return deleteOwnedLeafSession(c, parsed.data, { userId: kiloUserId });
+    return deleteOwnedLeafSession(c, parsed.data, { userId: kiloUserId }, enterStage);
   }
+  enterStage('access_checks');
   if (await isWorktreeSessionDeleting(db, kiloUserId, parsed.data)) {
     return c.json({ success: false, error: 'worktree_deleting' }, 409);
   }
@@ -773,14 +790,21 @@ api.delete('/session/:sessionId', async c => {
     if (existingRows[0]) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
-    const resumed = await resumePersonalSessionEraseIfRetired(c, kiloUserId, parsed.data);
+    const resumed = await resumePersonalSessionEraseIfRetired(
+      c,
+      kiloUserId,
+      parsed.data,
+      enterStage
+    );
     if (resumed) return resumed;
+    enterStage('durable_object_cleanup');
     await clearSessionLocalState(c.env, kiloUserId, parsed.data);
     return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
   }
 
   let deleted;
   try {
+    enterStage('delete_transaction');
     deleted = await runSessionDeleteTransaction(db, async tx => {
       // Delete children first (FK is RESTRICT/NO ACTION).
       // This only covers direct/indirect descendants (not arbitrary cycles).
@@ -888,10 +912,11 @@ api.delete('/session/:sessionId', async c => {
   }
   if (!deleted) {
     return (
-      (await resumePersonalSessionEraseIfRetired(c, kiloUserId, parsed.data)) ??
+      (await resumePersonalSessionEraseIfRetired(c, kiloUserId, parsed.data, enterStage)) ??
       c.json({ success: false, error: 'session_not_found' }, 404)
     );
   }
+  enterStage('durable_object_cleanup');
   await finishSessionTreeDeletion(c, kiloUserId, deleted.orderedSessionIds, deleted.deletedRows);
   return c.json({ success: true }, 200);
 });

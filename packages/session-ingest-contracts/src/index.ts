@@ -15,3 +15,4 @@ export * from './background-activity';
 export * from './agent-board';
 
 export const ACTIVE_SESSIONS_REFUSAL_ID_HEADER = 'x-kilo-active-sessions-refusal-id';
+export const SESSION_DELETE_ATTEMPT_ID_HEADER = 'x-kilo-session-delete-attempt-id';

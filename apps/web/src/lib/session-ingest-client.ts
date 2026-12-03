@@ -36,6 +36,7 @@ import {
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
   SESSION_DELETE_RETRY,
+  SESSION_DELETE_ATTEMPT_ID_HEADER,
   type SessionShareOptions,
   type KiloSdkMessageHistory,
   type SessionDiffRead,
@@ -175,6 +176,7 @@ async function fetchSessionIngest(
     return await fetchWithinBudget(requestUrl, init, budgetMs === undefined ? {} : { budgetMs });
   } catch (error) {
     if (error instanceof ServiceFetchTimeoutError) {
+      const deleteAttemptId = new Headers(init.headers).get(SESSION_DELETE_ATTEMPT_ID_HEADER);
       console.log(
         JSON.stringify({
           type: 'session_ingest_timeout',
@@ -183,6 +185,7 @@ async function fetchSessionIngest(
           budget: 'control_plane_upstream',
           durationMs: Date.now() - startedAt,
           outcome: 'timeout',
+          ...(deleteAttemptId === null ? {} : { deleteAttemptId }),
         })
       );
     }
@@ -904,7 +907,10 @@ export async function deleteSession(
 
   const response = await fetchSessionIngest(url, {
     method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      [SESSION_DELETE_ATTEMPT_ID_HEADER]: crypto.randomUUID(),
+    },
     ...transport,
     ...(options === undefined ? {} : { redirect: 'error' as const }),
   });

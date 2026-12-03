@@ -46,7 +46,10 @@ vi.mock('../util/ingest-limits', async importOriginal => {
 });
 
 import { getWorkerDb } from '@kilocode/db/client';
-import { MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH,
+  SESSION_DELETE_ATTEMPT_ID_HEADER,
+} from '@kilocode/session-ingest-contracts';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import type * as IngestLimitsModule from '../util/ingest-limits';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
@@ -2928,6 +2931,107 @@ describe('api routes', () => {
       history: { kind: 'invalid_data' },
     });
   });
+
+  it.each(
+    [
+      ['access_checks'],
+      ['access_checks', 'delete_transaction'],
+      ['access_checks', 'delete_transaction', 'durable_object_cleanup'],
+    ].map(stages => ({ stages, stalledStage: stages.at(-1) }))
+  )(
+    'DELETE /session/:sessionId retains $stalledStage when canceled before completion',
+    async ({ stages, stalledStage }) => {
+      const sessionId = 'ses_12345678901234567890123456';
+      const deleteAttemptId = crypto.randomUUID();
+      const controller = new AbortController();
+      const request = new Request(`http://localhost/session/${sessionId}`, {
+        method: 'DELETE',
+        headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: deleteAttemptId },
+        signal: controller.signal,
+      });
+      const entered = Promise.withResolvers<void>();
+      const stall = () => {
+        entered.resolve();
+        return new Promise<never>((_, reject) => {
+          request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+            once: true,
+          });
+        });
+      };
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.executeResult.mockResolvedValueOnce({
+        rows: [{ session_id: sessionId, has_access: true }],
+      });
+      if (stalledStage === 'access_checks') {
+        vi.mocked(resolveAccessibleKiloSession).mockImplementationOnce(stall);
+      } else if (stalledStage === 'delete_transaction') {
+        fns.transaction.mockImplementationOnce(stall);
+      } else {
+        vi.mocked(getSessionAccessCacheDO).mockReturnValue({ remove: stall } as never);
+      }
+
+      const app = makeApiApp();
+      app.onError(error => {
+        throw error;
+      });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const outcome = Promise.resolve(app.fetch(request, makeTestEnv())).catch(
+          (error: unknown) => error
+        );
+        await Promise.race([
+          entered.promise,
+          outcome.then(() => {
+            throw new Error('Delete completed before the stalled stage');
+          }),
+        ]);
+        controller.abort();
+        expect(await outcome).toBe(request.signal.reason);
+        expect(
+          log.mock.calls
+            .filter(([line]) => String(line).includes('session_ingest_delete_stage_entered'))
+            .map(([line]) => JSON.parse(String(line)))
+        ).toEqual(
+          stages.map((stage, index) => ({
+            event: 'session_ingest_delete_stage_entered',
+            deleteAttemptId,
+            stage,
+            stageSequence: index + 1,
+          }))
+        );
+      } finally {
+        log.mockRestore();
+      }
+    }
+  );
+
+  it.each([undefined, 'not-an-opaque-attempt-id'])(
+    'DELETE /session/:sessionId does not log a missing or invalid attempt ID (%s)',
+    async attemptId => {
+      const sessionId = 'ses_12345678901234567890123456';
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce(null);
+      fns.selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([{ session_id: sessionId }]);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const result = await makeApiApp().fetch(
+          new Request(`http://localhost/session/${sessionId}`, {
+            method: 'DELETE',
+            headers:
+              attemptId === undefined ? {} : { [SESSION_DELETE_ATTEMPT_ID_HEADER]: attemptId },
+          }),
+          makeTestEnv()
+        );
+        expect(result.status).toBe(404);
+        expect(await result.json()).toEqual({ success: false, error: 'session_not_found' });
+        expect(log).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    }
+  );
 
   it('DELETE /session/:sessionId revokes cache, clears DO, and deletes descendants child-first', async () => {
     const parentSessionId = 'ses_12345678901234567890123456';

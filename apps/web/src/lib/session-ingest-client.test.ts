@@ -2,6 +2,7 @@ import { captureException } from '@sentry/nextjs';
 // The client deadline the upstream budget must stay under. Imported from source
 // rather than restated so the two constants can never drift apart.
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
+import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
@@ -263,7 +264,7 @@ describe('deleteSession', () => {
       expect.objectContaining({
         method: 'DELETE',
         redirect: 'error',
-        headers: { Authorization: 'Bearer mock-jwt-token' },
+        headers: expect.objectContaining({ Authorization: 'Bearer mock-jwt-token' }),
       })
     );
   });
@@ -275,7 +276,9 @@ describe('deleteSession', () => {
 
     expect(mockFetch).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ headers: { Authorization: 'Bearer mock-jwt-token' } })
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer mock-jwt-token' }),
+      })
     );
   });
 
@@ -382,7 +385,7 @@ describe('deleteSession', () => {
       'https://ingest.test.example.com/api/session/ses_abc123',
       expect.objectContaining({
         method: 'DELETE',
-        headers: { Authorization: 'Bearer uts-token' },
+        headers: expect.objectContaining({ Authorization: 'Bearer uts-token' }),
         redirect: 'error',
       })
     );
@@ -1353,6 +1356,48 @@ describe('bounded upstream budget', () => {
     expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
     expect((error as ServiceFetchTimeoutError).stage).toBe('response_body');
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins each delete timeout to its outgoing request with a fresh opaque attempt ID', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const attempts: { id: string | null; signal: AbortSignal | null | undefined }[] = [];
+    mockFetch.mockImplementation((_url: string, init: RequestInit) => {
+      attempts.push({
+        id: new Headers(init.headers).get(SESSION_DELETE_ATTEMPT_ID_HEADER),
+        signal: init.signal,
+      });
+      return new Promise<Response>(() => {});
+    });
+
+    const outcomes = [
+      deleteSession('ses_abc123', { token: 'uts-token' }),
+      deleteSession('ses_abc123', { token: 'uts-token' }),
+    ].map(promise => promise.catch((error: unknown) => error));
+    await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+
+    expect(await Promise.all(outcomes)).toEqual([
+      expect.any(ServiceFetchTimeoutError),
+      expect.any(ServiceFetchTimeoutError),
+    ]);
+    expect(attempts).toHaveLength(2);
+    expect(new Set(attempts.map(attempt => attempt.id)).size).toBe(2);
+    for (const attempt of attempts) {
+      expect(attempt.id).toMatch(
+        /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/
+      );
+      expect(attempt.signal?.aborted).toBe(true);
+    }
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual(
+      attempts.map(({ id }) => ({
+        type: 'session_ingest_timeout',
+        route: '/api/session/:sessionId',
+        stage: 'fetch_headers',
+        budget: 'control_plane_upstream',
+        durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+        outcome: 'timeout',
+        deleteAttemptId: id,
+      }))
+    );
   });
 
   it('emits one allow-listed timeout line with no session id, token or query string', async () => {

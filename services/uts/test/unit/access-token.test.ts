@@ -72,6 +72,39 @@ describe('access-token claims', () => {
     expect(claimSet).not.toHaveProperty('req');
   });
 
+  it('carry the issuer grant deadline and revision only on the widget scope', () => {
+    const grantRevision = 7;
+    const grantExpiresAt = new Date('2026-12-05T00:00:00.000Z');
+    const [widget] = accessTokenClaims(
+      config,
+      'kilo-mobile',
+      grantId,
+      minted({
+        scopes: ['kilo-api:home-widget.use'],
+        tokenIds: [crypto.randomUUID()],
+        grantRevision,
+        grantExpiresAt,
+      }),
+      NOW
+    );
+    expect(widget).toMatchObject({
+      sid: grantId,
+      grant_exp: Math.floor(grantExpiresAt.getTime() / 1000),
+      grant_rev: grantRevision,
+    });
+    expect(SignableClaimsSchema.safeParse(widget).success).toBe(true);
+
+    const [other] = accessTokenClaims(
+      config,
+      'kilo-cli',
+      grantId,
+      minted({ grantRevision, grantExpiresAt }),
+      NOW
+    );
+    expect(other).not.toHaveProperty('grant_exp');
+    expect(other).not.toHaveProperty('grant_rev');
+  });
+
   it("live each scope's registered maximum: 5 minutes for a one-shot capability, else 10", () => {
     const scopes = [
       'user-data-export:exports.dispatch',

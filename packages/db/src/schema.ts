@@ -5719,6 +5719,16 @@ export const agent_configs = pgTable(
   ]
 );
 
+export const work_grant_root_retirements = pgTable(
+  'work_grant_root_retirements',
+  {
+    grant_id: uuid().primaryKey(),
+    target: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [index('idx_work_grant_root_retirements_created').on(table.created_at, table.grant_id)]
+);
+
 // Per-organization dismissals of adoption recommendations. The recommendation
 // rules themselves live in code; this table only records which suggestions an
 // organization has explicitly dismissed so we stop showing them.
@@ -11817,6 +11827,23 @@ export const user_activity_tokens = pgTable(
     // `android_session_ongoing` notification; null for every other kind.
     // Server-only lookup key; never sent in an aggregate payload.
     session_id: text(),
+    // The UTS grant (session id) that registered this row, for widget rows that
+    // hold a scoped grant. Null on rows registered through the legacy widget
+    // credential. A registration by a newer grant replaces the installation's
+    // rows bound to any other grant.
+    grant_id: text(),
+    // The verified grant's `grant_exp` and `grant_rev` claims. `grant_revision` is the
+    // installation's ownership order (the grant's immutable creation time);
+    // `grant_expires_at` bounds delivery. Both are null for legacy rows.
+    grant_revision: bigint({ mode: 'number' }),
+    grant_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Set when a registration was removed. The row is a tombstone that keeps the ownership order
+    // and the sequence of the operation that retired it, so a delayed older operation cannot
+    // re-enable the binding.
+    retired_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // The client's per-installation operation counter: it orders a re-add after a retirement and
+    // keeps a delayed enable from undoing one.
+    operation_sequence: bigint({ mode: 'number' }).notNull().default(0),
     // The `sid` (UTS refresh grant id) of the verified `kilo-mobile` delivery grant that wrote
     // this row; not the followed session above. Null for legacy-bearer and WidgetKit rows, which
     // deliver as before. A stamped row is sent to only while UTS answers its (user_id, uts_sid)

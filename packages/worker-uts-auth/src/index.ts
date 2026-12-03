@@ -1,4 +1,6 @@
 import {
+  KILO_WEB_CLIENT_ID,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   WidgetGrantRevocationsSchema,
@@ -6,6 +8,7 @@ import {
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
+  workflowScopeEligible,
   type FeedReaderBinding,
   type UtsEnvironment,
   type UtsScopeEntry as UtsRegistryEntry,
@@ -15,7 +18,11 @@ import {
   PAT_PREFIX,
   createVerifier,
   failureResponse,
+  type BrowserSessionCheckContext,
+  type BrowserSessionRecord,
+  type RecordCheckResult,
   type UtsScopeRegistry,
+  type UtsTokenRecord,
   type Verifier,
   type VerifySuccess,
   type WaitUntil,
@@ -123,11 +130,24 @@ type UtsConfig = { environment: UtsEnvironment; resourceOrigin: string; feed: Ut
  * whatever the registry says. `org` decides the organization claim: `forbidden` for a route that
  * acts for the user alone, `required` for a route that only acts in an organization, or
  * `optional` when the route supports both. A supplied request organization must match either way.
+ *
+ * `runtimeActor` names the one workload of a runtime-lease scope (registry issuance
+ * `runtime_lease`): the route then accepts only a token that this workload holds for the user,
+ * with `client_id`, `req` and the single `act.sub` all naming it. A route without it refuses every
+ * delegated token.
  */
 export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
   org: 'forbidden' | 'required' | 'optional';
+  runtimeActor?: string;
+  /**
+   * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
+   * token for this route, from a fixed per-service list. A delegated token is accepted only when
+   * its one `act.sub` is on this list; every other route refuses a token that acts for a user on
+   * another party's behalf.
+   */
+  actorWorkloads?: readonly string[];
 };
 
 export type UtsUserCaller = {
@@ -171,6 +191,33 @@ export type UtsUserGate<Route extends string> = {
     waitUntil: WaitUntil,
     requestOrg?: string
   ): Promise<UserBearerDecision>;
+  /** Recheck an already authenticated record without retaining its bearer. */
+  checkTokenRecord(
+    record: UtsTokenRecord,
+    env: UserBearerEnv,
+    waitUntil: WaitUntil
+  ): Promise<RecordCheckResult>;
+  /**
+   * Rechecks a token this gate admitted against the held revocation feed, with the 60 s head-age
+   * limit of a long-lived credential and no signature work. `record` comes from that admission
+   * only; a deployment without UTS configuration answers 503.
+   */
+  checkAdmitted(
+    record: UtsTokenRecord,
+    env: UserBearerEnv,
+    waitUntil: WaitUntil
+  ): Promise<RecordCheckResult>;
+  /**
+   * Re-checks a browser session or access-token record the Worker authenticated earlier (a
+   * one-use ticket it redeemed, an attachment it already verified) against the held revocation
+   * feed, with the long-credential head-age limit. Grants nothing: it only says the feed revokes
+   * nothing about the record.
+   */
+  checkSession(
+    record: BrowserSessionRecord,
+    env: UserBearerEnv,
+    ctx: BrowserSessionCheckContext
+  ): Promise<RecordCheckResult>;
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;
 };
@@ -306,8 +353,32 @@ export function createUtsUserGate<Route extends string>(
     }
     const caller = result.caller;
     if (caller.sessionId === null) return challenged('session_required', metadataUrl);
-    // No route of these Workers accepts a token that acts for a user on another party's behalf.
-    if (caller.actor !== null) return challenged('delegation', metadataUrl, route.scope);
+    const entry = registry(route.scope);
+    if (route.runtimeActor !== undefined) {
+      if (
+        entry?.issuance !== 'runtime_lease' ||
+        caller.actor === null ||
+        caller.actor.sub !== route.runtimeActor ||
+        caller.actor.act !== undefined ||
+        result.claims.req !== route.runtimeActor ||
+        caller.clientId !== route.runtimeActor
+      ) {
+        return challenged('runtime_actor', metadataUrl, route.scope);
+      }
+    } else if (caller.actor !== null) {
+      // A delegated token acts for a user at another party's request. Only a route that names the
+      // workloads of its durable workflow grants admits one, and only a single hop.
+      const actor = caller.actor;
+      if (
+        !result.claims.workflow_grant ||
+        result.claims.req !== actor.sub ||
+        route.actorWorkloads === undefined ||
+        actor.act !== undefined ||
+        !route.actorWorkloads.includes(actor.sub)
+      ) {
+        return challenged('delegation', metadataUrl, route.scope);
+      }
+    }
     if (route.org === 'forbidden' && caller.org !== null) {
       return refused(403, 'org_mismatch', 'org_forbidden');
     }
@@ -322,12 +393,27 @@ export function createUtsUserGate<Route extends string>(
     }
     // The registry names the clients that may hold the scope and caps its token lifetime; UTS
     // enforces both at mint, and the route repeats them so a registry change reaches both sides.
-    const entry = registry(route.scope);
-    if (entry === null || !entry.allowedClients.includes(caller.clientId)) {
+    // A runtime-lease scope lists no client: its one workload was checked above.
+    if (
+      entry === null ||
+      (route.runtimeActor === undefined &&
+        (caller.actor === null
+          ? !entry.allowedClients.includes(caller.clientId)
+          : caller.clientId !== KILO_WEB_CLIENT_ID || !workflowScopeEligible(route.scope, entry)))
+    ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }
-    if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
+    const lifetimeLimit =
+      caller.actor === null
+        ? entry.maxLifetimeSeconds
+        : Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
+    if (result.claims.exp - result.claims.iat > lifetimeLimit) {
       return challenged('lifetime', metadataUrl);
+    }
+    // A runtime-lease token never outlives its parent lease, so its expiry gets none of the
+    // verifier's clock-skew grace.
+    if (route.runtimeActor !== undefined && result.claims.exp * 1000 <= Date.now()) {
+      return challenged('expired', metadataUrl);
     }
     return {
       kind: 'uts',
@@ -396,6 +482,35 @@ export function createUtsUserGate<Route extends string>(
       }
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
     },
+    async checkTokenRecord(record, env, waitUntil) {
+      if (!userBearerAcceptance(env.mode)?.uts) {
+        return { ok: false, status: 401, reason: 'invalid_record' };
+      }
+      const configured = utsConfig(env);
+      if ('error' in configured) {
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
+      }
+      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
+    },
+
+    async checkAdmitted(record, env, waitUntil) {
+      const configured = utsConfig(env);
+      if ('error' in configured)
+        return { ok: false, status: 503, reason: 'revocation_unavailable' };
+      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
+    },
+
+    async checkSession(record, env, ctx) {
+      const acceptance = userBearerAcceptance(env.mode);
+      if (acceptance === null || !acceptance.uts) {
+        return { ok: false, status: 401, reason: 'invalid_session_record' };
+      }
+      const configured = utsConfig(env);
+      if ('error' in configured) {
+        return { ok: false, status: 401, reason: 'invalid_session_record' };
+      }
+      return verifierFor(configured).checkBrowserSession(record, ctx);
+    },
 
     metadata(env) {
       const acceptance = userBearerAcceptance(env.mode);
@@ -408,8 +523,13 @@ export function createUtsUserGate<Route extends string>(
           resource: configured.resourceOrigin,
           authorization_servers: [UTS_ENDPOINTS[configured.environment].issuer],
           bearer_methods_supported: ['header'],
+          // A runtime-lease scope is minted for its workload, never requested by a client.
           scopes_supported: [
-            ...new Set(Object.values<UtsUserRoute>(config.routes).map(route => route.scope)),
+            ...new Set(
+              Object.values<UtsUserRoute>(config.routes)
+                .filter(route => route.runtimeActor === undefined)
+                .map(route => route.scope)
+            ),
           ],
         },
         { headers: { 'cache-control': 'public, max-age=300' } }

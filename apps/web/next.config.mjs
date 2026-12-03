@@ -223,6 +223,14 @@ const nextConfig = {
         source: '/auth/verify-magic-link',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       },
+      {
+        // The app shell's Continue page mints on a tap, so no page may frame it.
+        source: '/app-shell/handoff/continue',
+        headers: [
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        ],
+      },
     ];
   },
 

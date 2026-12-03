@@ -12,7 +12,8 @@ import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import { glanceableSnapshotAuth } from './glanceable-snapshot-auth';
-import { sendPushNotifications } from './expo-push';
+import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
+import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
 import { skipProviderPush } from './push-gate';
 import { sessionCardSourceSchema, sessionLiveUpdateExpoMessage } from './session-card-delivery';
@@ -57,6 +58,39 @@ export function glanceableDeliveryDeps(
 ): GlanceableDeliveryDeps {
   let db: ReturnType<typeof getWorkerDb> | undefined;
   const getDbForCall = () => (db ??= getWorkerDb(env.HYPERDRIVE.connectionString));
+  // The grant each listed registration was written under (`uts_sid`), kept beside its token until
+  // that token's provider send. A row a UTS delivery grant wrote is sent to only if UTS answers
+  // its grant live right before each provider batch; nothing answered is reused for a later
+  // batch. A row with no grant sends as before.
+  const grants = new Map<string, DeliveryGrantRow>();
+  const grantKey = (token: string, sessionId: string | null = null) =>
+    `${token}\u0000${sessionId ?? ''}`;
+  const remember = (
+    userId: string,
+    rows: readonly { token: string; utsSid?: string | null; sessionId?: string | null }[],
+    keyed: 'token' | 'session'
+  ) => {
+    for (const row of rows) {
+      grants.set(grantKey(row.token, keyed === 'session' ? (row.sessionId ?? null) : null), {
+        userId,
+        // A read that returned no `uts_sid` column names no grant.
+        utsSid: row.utsSid ?? null,
+      });
+    }
+  };
+  const liveness = utsGrantLiveness(env, ctx);
+  // Every production target comes from a list above. A target no list returned names no row
+  // whose grant could be checked, so it is never sent to.
+  const sendable = async <Item>(items: readonly Item[], keyOf: (item: Item) => string) =>
+    (
+      await deliverableRows(
+        items.flatMap(item => {
+          const grant = grants.get(keyOf(item));
+          return grant === undefined ? [] : [{ item, ...grant }];
+        }),
+        liveness
+      )
+    ).rows.map(row => row.item);
   const iosTargets = new Map<
     string,
     Pick<typeof user_activity_tokens.$inferSelect, 'id' | 'updated_at' | 'kind'>
@@ -174,6 +208,7 @@ export function glanceableDeliveryDeps(
           id: user_activity_tokens.id,
           updated_at: user_activity_tokens.updated_at,
           expired,
+          utsSid: user_activity_tokens.uts_sid,
         })
         .from(user_activity_tokens)
         .where(
@@ -208,6 +243,7 @@ export function glanceableDeliveryDeps(
         )
       );
       const live = rows.filter(row => !row.expired);
+      remember(userId, live, 'token');
       for (const row of live) {
         iosTargets.set(row.token, row);
       }
@@ -218,6 +254,7 @@ export function glanceableDeliveryDeps(
     sendIosSessionLiveActivity: async (send, timestampSeconds, isCurrent) => {
       const credentials = await readApnsCredentials(env, ctx);
       if (credentials === null || (isCurrent && !(await isCurrent()))) return false;
+      if ((await sendable([send], item => grantKey(item.token))).length === 0) return false;
       const nowSeconds = Math.floor(Date.now() / 1000);
       const result = await sendLiveActivityApns({
         credentials,
@@ -240,7 +277,11 @@ export function glanceableDeliveryDeps(
     },
     listAndroidSessionTokens: async (userId, organizationId) => {
       const rows = await getDbForCall()
-        .select({ token: user_activity_tokens.token, sessionId: user_activity_tokens.session_id })
+        .select({
+          token: user_activity_tokens.token,
+          sessionId: user_activity_tokens.session_id,
+          utsSid: user_activity_tokens.uts_sid,
+        })
         .from(user_activity_tokens)
         .where(
           and(
@@ -253,6 +294,7 @@ export function glanceableDeliveryDeps(
             isNotNull(user_activity_tokens.session_id)
           )
         );
+      remember(userId, rows, 'session');
       return rows.flatMap(row =>
         row.sessionId === null ? [] : [{ token: row.token, sessionId: row.sessionId }]
       );
@@ -265,10 +307,12 @@ export function glanceableDeliveryDeps(
         ctx
       );
       if (isCurrent && !(await isCurrent())) return false;
+      // The send checks the grant right before every submission, retries included.
       const result = await sendPushNotifications(
         [sessionLiveUpdateExpoMessage(send)],
         accessToken,
-        isCurrent
+        isCurrent,
+        admitted => sendable(admitted, () => grantKey(send.token, send.sessionId))
       );
       const accepted = result.ticketTokenPairs.length > 0;
       // An accepted end and an unregistered device both leave nothing to
@@ -300,6 +344,7 @@ export function glanceableDeliveryDeps(
           id: user_activity_tokens.id,
           updated_at: user_activity_tokens.updated_at,
           superseded_at: user_activity_tokens.superseded_at,
+          utsSid: user_activity_tokens.uts_sid,
         })
         .from(user_activity_tokens)
         .where(
@@ -312,6 +357,7 @@ export function glanceableDeliveryDeps(
         // Newest registration first, so `apnsSendsForTokens` can pick one live
         // target deterministically and never thrash between two candidates.
         .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id));
+      remember(userId, rows, 'token');
       // Both kinds: an APNs 410 retires whichever registration it names, and a
       // dead push-to-start row would otherwise keep raising rejected starts.
       for (const row of rows) {
@@ -338,9 +384,11 @@ export function glanceableDeliveryDeps(
     ) => {
       const credentials = await readApnsCredentials(env, ctx);
       if (credentials === null || (isCurrent && !(await isCurrent()))) return;
+      const allowed = await sendable(tokens, item => grantKey(item.token));
+      if (allowed.length === 0) return;
       const result = await sendLiveActivityApns({
         credentials,
-        tokens,
+        tokens: allowed,
         contentState,
         startAlert,
         nowSeconds: Math.floor(Date.now() / 1000),
@@ -484,14 +532,23 @@ export function glanceableDeliveryDeps(
     },
     listIosExpoTokens: async userId => {
       const rows = await getDbForCall()
-        .select({ token: user_push_tokens.token, locale: user_push_tokens.locale })
+        .select({
+          token: user_push_tokens.token,
+          locale: user_push_tokens.locale,
+          utsSid: user_push_tokens.uts_sid,
+        })
         .from(user_push_tokens)
         .where(and(eq(user_push_tokens.user_id, userId), eq(user_push_tokens.platform, 'ios')));
+      remember(userId, rows, 'token');
       return rows.map(row => ({ token: row.token, locale: row.locale }));
     },
     listAndroidExpoTokens: async userId => {
       const rows = await getDbForCall()
-        .select({ token: user_push_tokens.token, locale: user_push_tokens.locale })
+        .select({
+          token: user_push_tokens.token,
+          locale: user_push_tokens.locale,
+          utsSid: user_push_tokens.uts_sid,
+        })
         .from(user_push_tokens)
         .where(
           and(
@@ -500,6 +557,7 @@ export function glanceableDeliveryDeps(
             isNotNull(user_push_tokens.app_version)
           )
         );
+      remember(userId, rows, 'token');
       return rows.map(row => ({ token: row.token, locale: row.locale }));
     },
     hasAndroidOngoingToken: async (userId, organizationId) => {
@@ -528,7 +586,11 @@ export function glanceableDeliveryDeps(
         ctx
       );
       if (isCurrent && !(await isCurrent())) return;
-      await sendPushNotifications(messages, accessToken, isCurrent);
+      const keyOf = (message: ExpoPushMessage) => grantKey(String(message.to));
+      // The send checks every grant right before every submission, retries included.
+      await sendPushNotifications(messages, accessToken, isCurrent, admitted =>
+        sendable(admitted, keyOf)
+      );
     },
   };
 }

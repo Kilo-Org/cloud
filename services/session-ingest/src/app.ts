@@ -12,6 +12,9 @@ import {
   kiloJwtAuthMiddleware,
   rejectUnscopedUtsBearer,
   rejectUtsBearerOnInvalidation,
+  selectUtsActiveSessionsRoute,
+  selectRuntimeIngestRoute,
+  selectUtsCliRoute,
   selectUtsUserRoute,
   userBearerMetadata,
   type KiloJwtAuthVariables,
@@ -19,9 +22,13 @@ import {
 import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
+import { tenantRosterApi } from './routes/tenant-roster';
+import { tenantInterruptApi } from './routes/tenant-interrupt';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
+import { getWorkerDb } from '@kilocode/db/client';
+import { clearLiveRosterOrganizationClaims, liveRosterEnabled } from './services/live-roster';
 import { getSessionExport } from './services/session-export';
 import { resolveSessionShareToken } from './services/session-share-token';
 import {
@@ -104,11 +111,10 @@ const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
 });
 
 /**
- * The invalidation route's guard: the shared secret, or under
- * `SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT` web's STS token
+ * The invalidation route's guard: web's STS token
  * (`session-access-invalidate-auth.ts`). The other internal routes keep the shared secret.
  */
-const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>(requireValidInternalSecret);
+const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>();
 
 export const app = new Hono<AppEnv>();
 
@@ -121,7 +127,7 @@ const resourceMetadataSchema = z.object({
 
 app.get(RESOURCE_METADATA_PATH, async (c, next) => {
   const sts = protectedResourceMetadata(c.env);
-  const uts = userBearerMetadata(c.env);
+  const uts = await userBearerMetadata(c.env);
   if (!sts || !uts) return sts ?? uts ?? (await next());
 
   const legacy = resourceMetadataSchema.parse(await sts.clone().json());
@@ -144,10 +150,12 @@ app.get(webRouteCredentialMetadataPath, async (c, next) => {
   return webRouteCredentialMetadata(c.env) ?? (await next());
 });
 
+app.route('/', tenantRosterApi);
+
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
 app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
-app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
+app.on('GET', '/api/user/cli', selectUtsCliRoute());
 app.on(
   'GET',
   [
@@ -162,14 +170,36 @@ app.on(
   ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
   selectUtsUserRoute('share')
 );
+app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
+app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
+// The account-wide relay ticket mint: a UTS `live.connect` grant, personal by construction.
+app.on('POST', '/api/user/web-ticket', selectUtsUserRoute('connect'));
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+// The tenant-scoped roster is a UTS user read and has no service-credential or
+// account-wide fallback: it never reaches the legacy `/api/sessions/active` arm.
+app.on('GET', '/api/sessions/active/scoped', selectUtsActiveSessionsRoute());
+app.on(
+  'POST',
+  ['/api/sessions/active/scoped/interrupt-ticket', '/api/sessions/active/scoped/interrupt'],
+  selectUtsUserRoute('live-command')
+);
 app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',
   '/api/session/:sessionId/rename-notify',
+  selectUtsUserRoute('renameNotify'),
   requireWebRouteCredential('rename', 'POST')
 );
+// After the user routes above, so a runtime Session Ingest token replaces their choice on its four
+// routes (src/runtime-ingest.ts).
+app.on(
+  'POST',
+  ['/api/session', '/api/session/:sessionId/ingest', '/api/session/:sessionId/title'],
+  selectRuntimeIngestRoute('POST')
+);
+app.on('GET', '/api/session/:sessionId/export', selectRuntimeIngestRoute('GET'));
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
+app.route('/api', tenantInterruptApi);
 app.route('/api', api);
 app.route('/', accountErasureApi);
 
@@ -277,6 +307,18 @@ app.post(
     );
 
     await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
+
+    if (liveRosterEnabled(c.env)) {
+      const cleanup = Promise.resolve()
+        .then(() =>
+          clearLiveRosterOrganizationClaims(
+            getWorkerDb(c.env.HYPERDRIVE.connectionString),
+            parsed.data
+          )
+        )
+        .catch(() => console.error('Could not clear live roster claims on membership removal'));
+      requestContext(c)?.waitUntil(cleanup);
+    }
 
     return c.body(null, 204);
   }

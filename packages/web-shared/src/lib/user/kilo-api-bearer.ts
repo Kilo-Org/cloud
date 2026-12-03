@@ -69,6 +69,8 @@ export const KILO_API_UTS_SCOPES = {
   profileRead: `${KILO_API_AUDIENCE}:profile.read`,
   /** `GET /api/users/notifications`. */
   notificationsRead: `${KILO_API_AUDIENCE}:notifications.read`,
+  /** This mobile session's push and Live Activity registrations. */
+  deliveryManage: `${KILO_API_AUDIENCE}:delivery.manage`,
   /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
   organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
   /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
@@ -92,6 +94,7 @@ export const KILO_API_UTS_SCOPES = {
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
+  hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
 } as const;
 export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
 
@@ -115,6 +118,8 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
+  benchmarkBotOnly?: true;
   /**
    * The client ids this receiver admits, enforced here after the UTS verification. The shared
    * verifier must not enforce a registry client list itself: the Gateway applies its own CI

@@ -5,7 +5,7 @@ import {
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
 import { getPrObservationSummary } from '@kilocode/worker-utils/pr-observations';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
@@ -64,9 +64,16 @@ export const workspacePullRequestSummarySchema = z
 
 export type WorkspacePullRequestSummary = z.infer<typeof workspacePullRequestSummarySchema>;
 
+/** A workspace in one tenant; the same worktree ID can name workspaces in two tenants. */
 export type WorkspacePullRequestTarget = {
   workspaceId: string;
+  organizationId: string | null;
 };
+
+/** The summaries map key: a workspace's PR belongs to its tenant, never to its ID alone. */
+export function workspacePullRequestKey(target: WorkspacePullRequestTarget): string {
+  return `${target.organizationId ?? 'personal'}/${target.workspaceId}`;
+}
 
 export type WorkspacePullRequestCacheRow = {
   pr_url: string | null;
@@ -184,8 +191,7 @@ export async function readWorkspacePullRequestSummaries(
   params: { userId: string; workspaces: readonly WorkspacePullRequestTarget[] }
 ): Promise<Map<string, WorkspacePullRequestSummary>> {
   const summaries = new Map<string, WorkspacePullRequestSummary>();
-  const workspaceIds = [...new Set(params.workspaces.map(workspace => workspace.workspaceId))];
-  if (workspaceIds.length === 0) return summaries;
+  if (params.workspaces.length === 0) return summaries;
 
   const db: WorkerDb = getPgDb(env);
   const workspaceBranchMatch = sql`
@@ -196,6 +202,7 @@ export async function readWorkspacePullRequestSummaries(
   const rows = await db
     .selectDistinctOn([cloud_agent_worktrees.worktree_id], {
       workspaceId: cloud_agent_worktrees.worktree_id,
+      organizationId: cloud_agent_worktrees.organization_id,
       pr_url: github_branch_pull_requests.pr_url,
       pr_number: github_branch_pull_requests.pr_number,
       pr_state: github_branch_pull_requests.pr_state,
@@ -251,7 +258,16 @@ export async function readWorkspacePullRequestSummaries(
     )
     .where(
       and(
-        inArray(cloud_agent_worktrees.worktree_id, workspaceIds),
+        or(
+          ...params.workspaces.map(target =>
+            and(
+              eq(cloud_agent_worktrees.worktree_id, target.workspaceId),
+              target.organizationId === null
+                ? isNull(cloud_agent_worktrees.organization_id)
+                : eq(cloud_agent_worktrees.organization_id, target.organizationId)
+            )
+          )
+        ),
         eq(cloud_agent_worktrees.kilo_user_id, params.userId),
         isNull(cloud_agent_worktrees.deletion_completed_at)
       )
@@ -265,7 +281,7 @@ export async function readWorkspacePullRequestSummaries(
 
   for (const row of rows) {
     const summary = summarizeWorkspacePullRequest(row);
-    if (summary !== null) summaries.set(row.workspaceId, summary);
+    if (summary !== null) summaries.set(workspacePullRequestKey(row), summary);
   }
   return summaries;
 }

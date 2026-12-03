@@ -23,7 +23,7 @@ function bindings(overrides: Record<string, unknown> = {}): Env & AutoRoutingUts
   return overrides as unknown as Env & AutoRoutingUtsEnv;
 }
 
-const STS_ENV = { INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
+const STS_ENV = { STS_ENVIRONMENT: 'production' };
 const ServedSchema = ProtectedResourceMetadataSchema.omit({ resource_name: true });
 
 describe('the custom-router UTS contracts', () => {

@@ -21,6 +21,74 @@
     ],
     "searchBlob": "activeSessions.getToken Get a short-lived authentication ticket/token for the current user to use with the web session. activesessions gettoken"
   },
+  "activeSessions.interruptScopedSession": {
+    "path": "activeSessions.interruptScopedSession",
+    "kind": "mutation",
+    "summary": "Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "worktreeId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connectionId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "fence": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "sessionId",
+        "worktreeId",
+        "connectionId",
+        "fence"
+      ],
+      "additionalProperties": false
+    },
+    "tags": [
+      "activesessions",
+      "interruptscopedsession",
+      "organizationid",
+      "sessionid",
+      "worktreeid",
+      "connectionid",
+      "fence"
+    ],
+    "searchBlob": "activeSessions.interruptScopedSession Interrupt the running turn of one live CLI session on the selected personal or organization roster. Needs a signed-in browser session and the scoped roster enabled; a session that is no longer live is refused. activesessions interruptscopedsession organizationid sessionid worktreeid connectionid fence organizationId sessionId worktreeId connectionId fence"
+  },
   "activeSessions.list": {
     "path": "activeSessions.list",
     "kind": "query",
@@ -64,6 +132,38 @@
       "listinstances"
     ],
     "searchBlob": "activeSessions.listInstances List the currently active/connected agent instances or devices from the session ingest worker. activesessions listinstances"
+  },
+  "activeSessions.scopedRoster": {
+    "path": "activeSessions.scopedRoster",
+    "kind": "query",
+    "summary": "List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "activesessions",
+      "scopedroster",
+      "organizationid"
+    ],
+    "searchBlob": "activeSessions.scopedRoster List the live CLI sessions on exactly one roster: the caller's personal sessions, or one organization they belong to. Never falls back to the account-wide session list. activesessions scopedroster organizationid organizationId"
   },
   "activeSessions.widgetSnapshot": {
     "path": "activeSessions.widgetSnapshot",
@@ -42048,28 +42148,64 @@
     "summary": "Remove an activity token used for Live Activities or ongoing notifications.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "token": {
-          "type": "string",
-          "minLength": 1
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "token"
+          ]
         },
-        "sessionId": {
-          "type": "string",
-          "minLength": 1
+        {
+          "type": "object",
+          "properties": {
+            "registrations": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "updatedAt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "id",
+                  "updatedAt"
+                ]
+              }
+            }
+          },
+          "required": [
+            "registrations"
+          ]
         }
-      },
-      "required": [
-        "token"
       ]
     },
     "tags": [
       "user",
       "unregisteractivitytoken",
       "token",
-      "sessionid"
+      "sessionid",
+      "registrations"
     ],
-    "searchBlob": "user.unregisterActivityToken Remove an activity token used for Live Activities or ongoing notifications. user unregisteractivitytoken token sessionid token sessionId"
+    "searchBlob": "user.unregisterActivityToken Remove an activity token used for Live Activities or ongoing notifications. user unregisteractivitytoken token sessionid registrations token sessionId registrations"
   },
   "user.unregisterPushToken": {
     "path": "user.unregisterPushToken",
@@ -42077,23 +42213,55 @@
     "summary": "Remove a mobile device push notification token.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "token": {
-          "type": "string",
-          "minLength": 1
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "registration": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "updatedAt": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "id",
+                "updatedAt"
+              ]
+            }
+          },
+          "required": [
+            "registration"
+          ]
         }
-      },
-      "required": [
-        "token"
       ]
     },
     "tags": [
       "user",
       "unregisterpushtoken",
-      "token"
+      "token",
+      "registration"
     ],
-    "searchBlob": "user.unregisterPushToken Remove a mobile device push notification token. user unregisterpushtoken token token"
+    "searchBlob": "user.unregisterPushToken Remove a mobile device push notification token. user unregisterpushtoken token registration token registration"
   },
   "user.updateAutoTopUpAmount": {
     "path": "user.updateAutoTopUpAmount",

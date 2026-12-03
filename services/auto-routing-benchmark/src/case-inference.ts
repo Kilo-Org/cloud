@@ -19,14 +19,18 @@
  * the payer. Only a trusted pre-upstream refusal may rotate to another candidate, and only
  * via the store's `refuse` transition (never a permanent account detach).
  */
+import { withTimeout } from '@kilocode/worker-utils';
 import {
+  BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
+  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_PLATFORM_PROJECT_ID,
   BENCHMARK_CASE_INFERENCE_PATH,
   BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
   BenchmarkCaseAdmitRequestSchema,
+  BenchmarkCaseInferenceMisconfiguredSchema,
   BenchmarkInferenceApiSchema,
   benchmarkGatewayAssignmentParts,
   isVirtualAutoModelId,
@@ -34,6 +38,11 @@ import {
   type BenchmarkGatewayAssignment,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
+import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
+import {
+  resolveWebInternalCredential,
+  webInternalAuthMode,
+} from '@kilocode/worker-utils/web-internal-credential';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -87,6 +96,8 @@ export const BENCHMARK_CASE_STOP_REASONS = [
   // call: nothing was spent, so the case is neither graded nor paused nor counted as a
   // model attempt. The lane retries through normal backoff under the usual admission fence.
   'infra_unavailable',
+  // The Gateway refused before admission because its receiver is misconfigured. Do not retry.
+  'server_misconfigured',
   // The exact model is already terminally failed. Terminal for the pair, without a new
   // attempt or another permanent-failure vote.
   'model_permanently_failed',
@@ -98,6 +109,7 @@ export type BenchmarkCaseStopReason = (typeof BENCHMARK_CASE_STOP_REASONS)[numbe
  * one route serves all three native shapes.
  */
 export const CASE_INFERENCE_GATEWAY_PATH = '/api/gateway/v1/internal/benchmark/case-inference';
+const GATEWAY_STS_CASE_INFERENCE_URL = `https://ai-gateway.kilo.ai/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
 /** Admission facts the gateway always returns. */
 const ADMISSION_HEADERS = [
   'x-kilo-benchmark-admission',
@@ -167,7 +179,7 @@ export type CaseInferencePayer = {
   projectId: string;
   /** The organization a platform-covered call bills; null for any pool payer. */
   platformOrganizationId: string | null;
-  /** Exactly the two identity headers the gateway accepts; nothing else is forwarded. */
+  /** The stored assignment envelope (plus the legacy signature during the drain). */
   headers: Record<string, string>;
 };
 
@@ -225,6 +237,8 @@ export type CaseInferenceDeps = {
   capabilitySecret: string | undefined;
   /** The web origin: its gateway rewrite turns `/api/gateway/v1/*` into the real gateway. */
   gatewayBaseUrl: string;
+  /** Present only on the STS sender lane. A null result must not fall back to legacy. */
+  gatewayToken?: () => Promise<string | null>;
   resolvePayer?: CaseInferencePayerResolver;
   /**
    * Retire an attempt that provably made no provider call so another candidate may be
@@ -386,13 +400,20 @@ export function caseUpstreamHeaders(
   return headers;
 }
 
-function refusalReason(response: Response, body: unknown): string | null {
-  if (response.headers.get('x-kilo-benchmark-admission') !== 'refused') return null;
-  if (typeof body !== 'object' || body === null || !('error' in body)) return 'unknown';
+function refusalReason(body: unknown): string | null {
+  if (typeof body !== 'object' || body === null || !('error' in body)) return null;
   const error = body.error;
-  if (typeof error !== 'object' || error === null || !('reason' in error)) return 'unknown';
+  if (typeof error !== 'object' || error === null || !('reason' in error)) return null;
   const reason = error.reason;
-  return typeof reason === 'string' && reason.length > 0 ? reason : 'unknown';
+  return typeof reason === 'string' && reason.length > 0 ? reason : null;
+}
+
+function unclassifiedRefusal(status: number): Response {
+  return stopResponse(
+    'infra_unavailable',
+    failure('admission_unknown', 'The gateway refused this case without a classifiable reason.'),
+    status >= 400 ? status : 503
+  );
 }
 
 /**
@@ -458,16 +479,39 @@ export function admittedReplyStream(
  * already have yielded usage that the native writer must record.
  */
 export async function forwardCaseInference(
-  deps: Pick<CaseInferenceDeps, 'gatewayBaseUrl' | 'fetchImpl'>,
-  input: { api: BenchmarkInferenceApi; body: string; headers: Record<string, string> }
+  deps: Pick<CaseInferenceDeps, 'gatewayBaseUrl' | 'gatewayToken' | 'fetchImpl' | 'now'>,
+  input: {
+    api: BenchmarkInferenceApi;
+    body: string;
+    headers: Record<string, string>;
+    deadline: number;
+    signal: AbortSignal;
+  }
 ): Promise<Response> {
   const fetchImpl = deps.fetchImpl ?? fetch;
+  const budget = input.deadline - (deps.now?.() ?? Date.now());
+  input.signal.throwIfAborted();
+  if (budget <= 0) throw new Error('benchmark dispatch deadline expired');
+  const serviceToken = deps.gatewayToken
+    ? await withTimeout(deps.gatewayToken(), budget, 'benchmark gateway token deadline expired')
+    : undefined;
+  if (serviceToken === null) throw new Error('benchmark gateway service token is unavailable');
+  const body = JSON.stringify({ api: input.api, request: JSON.parse(input.body) as unknown });
+  input.signal.throwIfAborted();
+  if ((deps.now?.() ?? Date.now()) >= input.deadline) {
+    throw new Error('benchmark dispatch deadline expired');
+  }
   const upstream = await fetchImpl(
-    `${deps.gatewayBaseUrl.replace(/\/+$/, '')}${CASE_INFERENCE_GATEWAY_PATH}`,
+    serviceToken === undefined
+      ? `${deps.gatewayBaseUrl.replace(/\/+$/, '')}${CASE_INFERENCE_GATEWAY_PATH}`
+      : GATEWAY_STS_CASE_INFERENCE_URL,
     {
       method: 'POST',
-      headers: input.headers,
-      body: JSON.stringify({ api: input.api, request: JSON.parse(input.body) as unknown }),
+      headers:
+        serviceToken === undefined
+          ? input.headers
+          : { ...input.headers, authorization: `Bearer ${serviceToken}` },
+      body,
       redirect: 'manual',
     }
   );
@@ -649,6 +693,8 @@ export async function handleCaseInference(
           api: input.api,
           body: body.body,
           headers: caseUpstreamHeaders(input.request.headers, payer),
+          deadline: startTime + PAYER_ATTEMPT_DEADLINE_MS,
+          signal: input.request.signal,
         });
       } catch (error) {
         console.error(
@@ -674,7 +720,7 @@ export async function handleCaseInference(
       // error — carries no admission header at all, and treating that as admitted is what let a
       // pre-provider 503 grade a zero and readify a profile. Only an explicit `admitted` is a
       // provider call this route may stream.
-      const admission = response.headers.get('x-kilo-benchmark-admission');
+      const admission = response.headers.get(BENCHMARK_ADMISSION_HEADER);
       if (admission === 'admitted') {
         if (response.body === null) return response;
         // `Response.body` is `ReadableStream<any>` in the DOM lib; this route only ever forwards
@@ -699,13 +745,18 @@ export async function handleCaseInference(
           response.status >= 400 ? response.status : 503
         );
 
-      const refusal = refusalReason(
-        response,
-        await response
-          .clone()
-          .json()
-          .catch(() => null)
-      );
+      const refusalBody: unknown = await response.json().catch(() => null);
+      if (response.status === 500) {
+        if (!BenchmarkCaseInferenceMisconfiguredSchema.safeParse(refusalBody).success) {
+          return unclassifiedRefusal(500);
+        }
+        return stopResponse(
+          'server_misconfigured',
+          failure('server_misconfigured', 'The benchmark Gateway receiver is misconfigured.'),
+          500
+        );
+      }
+      const refusal = refusalReason(refusalBody);
       if (refusal === 'outstanding_receipt') {
         // The gateway still sees this payer's earlier permit as unbooked, even though we waited
         // for it before forwarding. Do not replay: a second forward would open a provider call
@@ -806,14 +857,7 @@ export async function handleCaseInference(
       // A refusal this route cannot classify: it may already have committed work, so it must
       // not be graded and must not be replayed automatically. Answer our own trusted ambiguous
       // stop instead of forwarding a body the runner would have to interpret.
-      return stopResponse(
-        'infra_unavailable',
-        failure(
-          'admission_unknown',
-          'The gateway refused this case without a classifiable reason.'
-        ),
-        response.status >= 400 ? response.status : 503
-      );
+      return unclassifiedRefusal(response.status);
     }
   }
 }
@@ -822,25 +866,31 @@ export async function handleCaseInference(
 // Production wiring: store-selected payer, signed assignment, admission callback.
 // ---------------------------------------------------------------------------------------------
 
-async function signGatewayAssignment(
-  secret: string,
-  assignment: BenchmarkGatewayAssignment
-): Promise<{ authorization: string; assignmentHeader: string }> {
-  const token = await deriveCallbackToken({
-    secret,
-    scope: BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
-    resourceParts: benchmarkGatewayAssignmentParts(assignment),
-  });
-  return {
-    authorization: `Bearer ${token}`,
-    assignmentHeader: bytesToBase64url(new TextEncoder().encode(JSON.stringify(assignment))),
+async function assignmentHeaders(
+  assignment: BenchmarkGatewayAssignment,
+  legacySecret: string | undefined
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    [BENCHMARK_ASSIGNMENT_HEADER]: bytesToBase64url(
+      new TextEncoder().encode(JSON.stringify(assignment))
+    ),
   };
+  if (legacySecret) {
+    const token = await deriveCallbackToken({
+      secret: legacySecret,
+      scope: BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
+      resourceParts: benchmarkGatewayAssignmentParts(assignment),
+    });
+    headers.authorization = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 export type CaseInferenceBindings = {
   BENCH_DB: D1Database;
   KILO_WEB_API_BASE_URL: string;
-  INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
+  BENCHMARK_CASE_GATEWAY_AUTH?: string;
+  STS?: NonNullable<Env['STS']>;
 };
 
 function selectedModelRequest(
@@ -932,6 +982,8 @@ export async function createCaseInferenceDeps(
   ctx?: SecretsExecutionContext
 ): Promise<CaseInferenceDeps> {
   const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
+  const gatewayMode = webInternalAuthMode(env.BENCHMARK_CASE_GATEWAY_AUTH);
+  const legacySecret = gatewayMode === 'legacy' ? secret : undefined;
   const selectPayer: CaseInferencePayerResolver = async ({ invocation, api, modelRequestId }) => {
     const key = caseKeyFromInvocation(invocation);
     const run = await readPaidCaseRun(env.BENCH_DB, key);
@@ -992,7 +1044,6 @@ export async function createCaseInferenceDeps(
         platformOrganizationId: platformOrgId,
         projectId: BENCHMARK_PLATFORM_PROJECT_ID,
       };
-      const signed = await signGatewayAssignment(secret, platformAssignment);
       return {
         // A platform-covered call has no pool owner: Kilo pays. The two owner fields exist
         // only because this summary type is shared with pool payers, and the refusal path
@@ -1006,10 +1057,7 @@ export async function createCaseInferenceDeps(
         executorUserId: identity.benchmarkUserId,
         projectId: BENCHMARK_PLATFORM_PROJECT_ID,
         platformOrganizationId: platformOrgId,
-        headers: {
-          [BENCHMARK_ASSIGNMENT_HEADER]: signed.assignmentHeader,
-          authorization: signed.authorization,
-        },
+        headers: await assignmentHeaders(platformAssignment, legacySecret),
       };
     }
 
@@ -1045,7 +1093,6 @@ export async function createCaseInferenceDeps(
       platformOrganizationId: null,
       projectId: poolProject,
     };
-    const signed = await signGatewayAssignment(secret, assignment);
     return {
       ownerType: row.owner_type,
       ownerId: row.owner_id,
@@ -1056,10 +1103,7 @@ export async function createCaseInferenceDeps(
       executorUserId: identity.benchmarkUserId,
       projectId: poolProject,
       platformOrganizationId: null,
-      headers: {
-        [BENCHMARK_ASSIGNMENT_HEADER]: signed.assignmentHeader,
-        authorization: signed.authorization,
-      },
+      headers: await assignmentHeaders(assignment, legacySecret),
     };
   };
 
@@ -1116,6 +1160,19 @@ export async function createCaseInferenceDeps(
   return {
     capabilitySecret: secret,
     gatewayBaseUrl: env.KILO_WEB_API_BASE_URL,
+    ...(gatewayMode === 'legacy'
+      ? {}
+      : {
+          gatewayToken: async () => {
+            if (gatewayMode !== 'sts') return null;
+            const credential = await resolveWebInternalCredential(
+              { WEB_INTERNAL_AUTH: 'sts', STS: env.STS },
+              STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
+              async () => undefined
+            );
+            return credential.kind === 'sts' ? credential.token : null;
+          },
+        }),
     resolvePayer: selectPayer,
     refusePayer,
     reconcilePayer,

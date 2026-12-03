@@ -5,6 +5,7 @@ import { and, eq, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_activity_tokens } from '@kilocode/db/schema';
 import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { lockActivityToken } from '@/lib/activity-token-lock';
 import { authenticateHomeWidget } from '@/lib/auth/home-widget-credential';
 import { homeWidgetJson, homeWidgetRequest } from '@/lib/home-widget-http';
 
@@ -72,30 +73,50 @@ export async function POST(request: NextRequest) {
             )
           );
       } else {
-        const registered = await db
-          .insert(user_activity_tokens)
-          .values({
-            token,
-            user_id: principal.userId,
-            organization_id: principal.organizationId,
-            kind: 'ios_widget',
-            platform: 'ios',
-          })
-          .onConflictDoUpdate({
-            target: [user_activity_tokens.token, user_activity_tokens.session_id],
-            set: {
+        await db.transaction(async tx => {
+          await lockActivityToken(tx, token);
+          // The token never splits between accounts: another account's Live Activity
+          // row keeps it. Another account's widget row is reassigned on account switch.
+          const [foreign] = await tx
+            .select({ id: user_activity_tokens.id })
+            .from(user_activity_tokens)
+            .where(
+              and(
+                eq(user_activity_tokens.token, token),
+                ne(user_activity_tokens.user_id, principal.userId),
+                ne(user_activity_tokens.kind, 'ios_widget')
+              )
+            )
+            .limit(1);
+          if (foreign) throw new TRPCError({ code: 'CONFLICT' });
+          // The lock wait can outlast the deadline; a request that already answered
+          // 504 rolls back instead of rebinding the token.
+          signal.throwIfAborted();
+          const registered = await tx
+            .insert(user_activity_tokens)
+            .values({
+              token,
               user_id: principal.userId,
               organization_id: principal.organizationId,
-              updated_at: sql`now()`,
-              superseded_at: null,
-            },
-            setWhere: and(
-              eq(user_activity_tokens.kind, 'ios_widget'),
-              isNull(user_activity_tokens.grant_id)
-            ),
-          })
-          .returning({ id: user_activity_tokens.id });
-        if (registered.length === 0) throw new TRPCError({ code: 'CONFLICT' });
+              kind: 'ios_widget',
+              platform: 'ios',
+            })
+            .onConflictDoUpdate({
+              target: [user_activity_tokens.token, user_activity_tokens.session_id],
+              set: {
+                user_id: principal.userId,
+                organization_id: principal.organizationId,
+                updated_at: sql`now()`,
+                superseded_at: null,
+              },
+              setWhere: and(
+                eq(user_activity_tokens.kind, 'ios_widget'),
+                isNull(user_activity_tokens.grant_id)
+              ),
+            })
+            .returning({ id: user_activity_tokens.id });
+          if (registered.length === 0) throw new TRPCError({ code: 'CONFLICT' });
+        });
       }
       return homeWidgetJson({ success: true, scopeKey: buildOpaqueScopeKey(principal) });
     }
@@ -182,6 +203,22 @@ export async function POST(request: NextRequest) {
               and(ne(user_activity_tokens.grant_id, grantId), newerGrant)
             );
       const registered = await db.transaction(async tx => {
+        await lockActivityToken(tx, token);
+        // The token never splits between accounts: another account's Live Activity
+        // row keeps it. Another account's widget row is reassigned on account switch.
+        const [foreign] = await tx
+          .select({ id: user_activity_tokens.id })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              eq(user_activity_tokens.token, token),
+              ne(user_activity_tokens.user_id, principal.userId),
+              ne(user_activity_tokens.kind, 'ios_widget')
+            )
+          )
+          .limit(1);
+        if (foreign) throw new TRPCError({ code: 'CONFLICT' });
+        signal.throwIfAborted();
         const claimed = await tx
           .insert(user_activity_tokens)
           .values({

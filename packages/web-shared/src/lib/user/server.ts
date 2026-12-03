@@ -76,6 +76,10 @@ import type {
   AdminNetworkRefusal,
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import { z } from 'zod';
+import {
+  guidedWorkosBinding,
+  type GuidedWorkosBinding,
+} from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
 import { v5 as uuidv5 } from 'uuid';
 import {
   isWebSessionCurrent,
@@ -96,7 +100,8 @@ import {
   readBrowserAuthority,
   type BrowserAuthorityFamily,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { KILO_API_AUTO_ROUTING_READ_SCOPE, type UtsEnvironment } from '@kilocode/uts-contracts';
+import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -205,17 +210,17 @@ function acceptsBrowserSessions(): boolean {
  */
 async function readSession(
   cookieHeader: string | null,
-  onVerifiedExpiry?: (exp: unknown) => void
+  onVerifiedToken?: (token: Record<string, unknown>) => void
 ): Promise<Session | null> {
   if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) return null;
   const options = await readSessionAuthOptions();
-  const selectedOptions = onVerifiedExpiry
+  const selectedOptions = onVerifiedToken
     ? {
         ...options,
         callbacks: {
           ...options.callbacks,
           async session(params: Parameters<typeof options.callbacks.session>[0]) {
-            onVerifiedExpiry(params.token.exp);
+            onVerifiedToken(params.token);
             return await options.callbacks.session(params);
           },
         },
@@ -258,8 +263,8 @@ async function readSessionWithVerifiedExpiry(cookieHeader: string | null): Promi
   expires: string;
 } | null> {
   let verifiedExp: unknown;
-  const session = await readSession(cookieHeader, exp => {
-    verifiedExp = exp;
+  const session = await readSession(cookieHeader, token => {
+    verifiedExp = token.exp;
   });
   if (session === null) return null;
   if (typeof verifiedExp !== 'number' || !Number.isFinite(verifiedExp)) {
@@ -492,6 +497,8 @@ type ScopedBrowserSession = {
   handle: string | null;
   ended?: 'none' | 'pending' | null;
   authProvider?: string;
+  guidedMethodKey?: string;
+  guidedWorkos?: GuidedWorkosBinding;
 };
 
 const ScopedLegacyClaims = z.strictObject({
@@ -501,6 +508,11 @@ const ScopedLegacyClaims = z.strictObject({
   authenticatedAt: z.int().nonnegative(),
   isNewUser: z.boolean(),
   authProvider: z.string(),
+  guidedMethodKey: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  guidedWorkos: guidedWorkosBinding.optional(),
   ssoSourceOrganizationId: z.string().optional(),
   iat: z.int(),
   exp: z.int(),
@@ -593,6 +605,8 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     handle: null,
     authProvider: token.data.authProvider,
+    guidedMethodKey: token.data.guidedMethodKey,
+    guidedWorkos: token.data.guidedWorkos,
   };
 }
 
@@ -1049,6 +1063,43 @@ export async function getUserFromSessionForCredentialIssuance(options?: {
   return resolveSessionOnly({ adminOnly: false }, options?.includeVerifiedExpiry);
 }
 
+/** The login time and method come from the same live legacy browser credential. */
+export async function readLegacyMigrationSession() {
+  const requestHeaders = await headers();
+  if (authViaTokenFromHeaders(requestHeaders)) return null;
+  const cookieHeader = requestHeaders.get('cookie');
+  const opts = { adminOnly: false };
+  const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
+  if (scoped !== null) {
+    throwIfSessionCheckUnavailable(scoped.auth);
+    if (scoped.family !== 'nextauth') return null;
+    return {
+      auth: scoped.auth,
+      provider: scoped.authProvider,
+      methodKey: scoped.guidedMethodKey,
+      workos: scoped.guidedWorkos,
+    };
+  }
+  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
+  if (uts !== null) {
+    throwIfSessionCheckUnavailable(uts.auth);
+    return null;
+  }
+  const proof: { methodKey?: string; workos?: GuidedWorkosBinding } = {};
+  const legacy = await readSession(cookieHeader, token => {
+    proof.methodKey = typeof token.guidedMethodKey === 'string' ? token.guidedMethodKey : undefined;
+    proof.workos = guidedWorkosBinding.safeParse(token.guidedWorkos).data;
+  });
+  if (legacy === null) return null;
+  const auth = await resolveNextAuthSession(legacy, opts, db);
+  throwIfSessionCheckUnavailable(auth);
+  return {
+    auth,
+    provider: legacy.authProvider,
+    ...proof,
+  };
+}
+
 /**
  * Session-only read for MFA step-up. It refuses any bearer credential and
  * reads the primary so a proof minted a moment ago is usable immediately. The
@@ -1484,6 +1535,8 @@ async function resolveKiloApiBearer(
     throw new Error(`a UTS route serves ${KILO_API_AUDIENCE} only`);
   }
   const acceptance = kiloApiBearerAcceptance();
+  const benchmarkBotOnly = 'benchmarkBotOnly' in uts && uts.benchmarkBotOnly === true;
+  if (benchmarkBotOnly && acceptance?.uts !== true) return 'legacy-only';
   if (acceptance === null) {
     console.error(`kilo-api bearer: ${KILO_API_BEARER_ACCEPT_ENV} is outside the closed set`);
     return bearerGateRefusal(500, 'acceptance_misconfigured', { error: 'server_error' }, {});
@@ -1498,6 +1551,7 @@ async function resolveKiloApiBearer(
   // every route that imports this module until a mode admits UTS, so the default mode pays none.
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   if (authorization === null || token === null || kiloApiBearerFamily(token) === 'legacy') {
+    if (benchmarkBotOnly) return 'legacy-only';
     if (acceptance.legacy)
       return acceptance.singleLegacyAudience ? 'legacy-and-uts' : 'legacy-only';
     const state = transport.kiloApiUserVerifier();
@@ -1538,7 +1592,7 @@ async function resolveKiloApiBearer(
     );
   }
   // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
-  if (verified.caller.kind !== 'user') {
+  if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
     return bearerGateRefusal(
       401,
       'caller_kind',
@@ -1549,6 +1603,12 @@ async function resolveKiloApiBearer(
   const { subject, org, actor } = verified.caller;
   if (actor !== null) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
+  }
+  const benchmarkGrant =
+    uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
+    (verified.claims.req !== undefined || verified.claims.bot_user !== undefined);
+  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(verified.claims) : benchmarkGrant) {
+    return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
@@ -1573,6 +1633,9 @@ async function resolveKiloApiBearer(
   let result: GetAuthResponse;
   try {
     const user = await findUserById(subject, readDb);
+    if (uts.benchmarkBotOnly && user && !user.is_bot) {
+      return bearerGateRefusal(403, 'benchmark_account', { error: 'access_denied' }, {});
+    }
     result = await validateUserAuthorization({
       kiloUserId: subject,
       user,
@@ -1864,7 +1927,7 @@ async function resolveUserFromAuth(
     opts.adminOnly ? db : readDb,
     cookieHeader,
     false,
-    opts.uts === undefined ? undefined : cookieHeader
+    opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined
   );
 }
 

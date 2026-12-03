@@ -7,6 +7,7 @@ import {
   clearSupersededAnalysisStatus,
   getSecurityAgentConfigForOwner,
   getSecurityFindingById,
+  markScheduledAnalysisRegistrationUnconfirmed,
   setFindingPending,
   tryAcquireAnalysisStartLease,
 } from './db/queries.js';
@@ -30,6 +31,7 @@ vi.mock('./db/queries.js', () => ({
   clearSupersededAnalysisStatus: vi.fn(),
   getSecurityAgentConfigForOwner: vi.fn(),
   getSecurityFindingById: vi.fn(),
+  markScheduledAnalysisRegistrationUnconfirmed: vi.fn(),
   setFindingPending: vi.fn(),
   tryAcquireAnalysisStartLease: vi.fn(),
 }));
@@ -275,7 +277,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       auto_dismiss_enabled: true,
       auto_dismiss_confidence_threshold: 'high',
     } as never);
-    vi.mocked(setFindingPending).mockResolvedValue(undefined);
+    vi.mocked(setFindingPending).mockResolvedValue('written');
     vi.mocked(clearSupersededAnalysisStatus).mockResolvedValue(undefined);
     vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
     vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
@@ -503,14 +505,22 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     });
 
     expect(triageSecurityFinding).not.toHaveBeenCalled();
-    expect(setFindingPending).toHaveBeenNthCalledWith(1, {}, finding.id, previousAnalysis);
+    expect(setFindingPending).toHaveBeenNthCalledWith(
+      1,
+      {},
+      params.lifecycleClaim,
+      previousAnalysis,
+      {
+        phase: 'reserve',
+        selector: 'sts',
+      }
+    );
     expect(setFindingPending).toHaveBeenNthCalledWith(
       2,
       {},
-      finding.id,
+      params.lifecycleClaim,
       expect.objectContaining({
         triage: existingTriage,
-        resultReadAuth: 'sts',
         findingDataSnapshot: expect.objectContaining({
           schemaVersion: 1,
           source: 'dependabot',
@@ -518,7 +528,8 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
           repoFullName: 'kilo/repo',
           packageName: 'package-name',
         }),
-      })
+      }),
+      { phase: 'prepare' }
     );
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
@@ -550,7 +561,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     });
 
     expect(triageSecurityFinding).toHaveBeenCalledTimes(1);
-    expect(setFindingPending).toHaveBeenCalledWith({}, finding.id, null);
+    expect(setFindingPending).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ findingId: finding.id }),
+      null,
+      { phase: 'reserve', selector: undefined }
+    );
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
       expect.objectContaining({
@@ -735,6 +751,43 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       error: 'upstream unavailable',
       failureNeedsLifecycleTransition: true,
     });
+  });
+
+  it('preserves the unconfirmed prepare outcome without requesting initiation', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);
+    vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+    const message = 'Session registration could not be confirmed.';
+    const cloudAgentFetch = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json(
+          { error: { message, data: { code: 'SERVICE_UNAVAILABLE' } } },
+          { status: 503 }
+        )
+      );
+    vi.mocked(markScheduledAnalysisRegistrationUnconfirmed).mockResolvedValue(true);
+
+    await expect(
+      startSecurityAnalysis({
+        ...createParams(false, cloudAgentFetch as never),
+        lifecycleClaim: {
+          source: 'scheduled',
+          findingId: finding.id,
+          queueRowId: 'queue-row-1',
+          claimToken: 'claim-1',
+        },
+      })
+    ).resolves.toEqual({
+      started: false,
+      error: message,
+      registrationUnconfirmed: true,
+      failureNeedsLifecycleTransition: true,
+    });
+    expect(cloudAgentFetch).toHaveBeenCalledOnce();
+    expect(firstCallOrder(vi.mocked(markScheduledAnalysisRegistrationUnconfirmed))).toBeLessThan(
+      firstCallOrder(cloudAgentFetch)
+    );
+    expect(requestsTo(cloudAgentFetch.mock.calls, '/trpc/prepareSession')).toHaveLength(1);
   });
 
   it('returns initiate failures for lifecycle settlement after the running transition', async () => {

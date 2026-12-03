@@ -1,8 +1,8 @@
-import { testSts } from './sts-test-fixture';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { testSts } from './sts-test-fixture';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -39,11 +39,17 @@ vi.mock('./dos/UserConnectionDO', () => ({
 }));
 
 import { app } from './index';
+import { STS_ENV, invalidateBearer, stsOnlyFetch } from './test-support/sts-request-auth';
 import { getWorkerDb } from '@kilocode/db/client';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { signSessionShareToken } from './services/session-share-token';
+import {
+  resolveAccessibleKiloSession,
+  type AccessibleKiloSession,
+} from './services/session-access';
+import type { Env } from './env';
 
 type TestBindings = {
   HYPERDRIVE: { connectionString: string };
@@ -53,6 +59,7 @@ type TestBindings = {
   NEXTAUTH_SECRET_RAW?: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
+  SESSION_INGEST_LIVE_ROSTER?: 'on' | 'off';
 };
 
 function makeDbFakes() {
@@ -76,7 +83,12 @@ function makeDbFakes() {
   return { db, selectResult, selectCondition: () => whereCondition };
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 const defaultEnv: TestBindings = {
+  ...STS_ENV,
   HYPERDRIVE: { connectionString: 'postgres://test' },
   SESSION_INGEST_DO: {},
   SESSION_ACCESS_CACHE_DO: {},
@@ -93,6 +105,7 @@ const defaultEnv: TestBindings = {
 describe('session access invalidation route', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.stubGlobal('fetch', stsOnlyFetch);
   });
 
   it('rejects invalidation without the internal secret', async () => {
@@ -165,7 +178,7 @@ describe('session access invalidation route', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'X-Internal-Secret': 'internal-secret',
+          Authorization: `Bearer ${await invalidateBearer()}`,
         },
         body: JSON.stringify({
           kiloUserId: 'usr_removed',
@@ -184,41 +197,67 @@ describe('session access invalidation route', () => {
     );
   });
 
-  it('closes the removed member viewer sockets', async () => {
-    const cache = { invalidateOrganization: vi.fn(async () => undefined) };
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue(
-      cache as unknown as ReturnType<typeof getSessionAccessCacheDO>
-    );
-    const closeViewerSockets = vi.fn(async () => 1);
-    vi.mocked(getUserConnectionDO).mockReturnValue({
-      closeViewerSockets,
-    } as unknown as ReturnType<typeof getUserConnectionDO>);
-
-    const res = await app.request(
-      '/internal/session-access/invalidate',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'X-Internal-Secret': 'internal-secret',
+  it.each(['on', 'off'] as const)(
+    'refuses a viewer that reconnects during revocation with roster %s',
+    async roster => {
+      const organizationId = '11111111-1111-4111-8111-111111111111';
+      const sessionId = 'ses_12345678901234567890123456';
+      let cached = true;
+      const cache = {
+        async getAccess() {
+          return cached ? { sessionId, organizationId, cloudAgentSessionScopeId: null } : null;
         },
-        body: JSON.stringify({
-          kiloUserId: 'usr_removed',
-          organizationId: '11111111-1111-4111-8111-111111111111',
+        invalidateOrganization: vi.fn(async () => {
+          await Promise.resolve();
+          cached = false;
         }),
-      },
-      defaultEnv
-    );
+      };
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue(
+        cache as unknown as ReturnType<typeof getSessionAccessCacheDO>
+      );
+      const env = { ...defaultEnv, SESSION_INGEST_LIVE_ROSTER: roster };
+      let resumed: AccessibleKiloSession | null | undefined;
+      const closeViewerSockets = vi.fn(async () => {
+        resumed = await resolveAccessibleKiloSession(env as unknown as Env, {
+          kiloUserId: 'usr_removed',
+          kiloSessionId: sessionId,
+        });
+        return 1;
+      });
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        closeViewerSockets,
+      } as unknown as ReturnType<typeof getUserConnectionDO>);
+      const update = vi.fn(() => {
+        throw new Error('Postgres unavailable');
+      });
+      const { db } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue({ ...db, update } as unknown as ReturnType<
+        typeof getWorkerDb
+      >);
 
-    expect(res.status).toBe(204);
-    expect(getUserConnectionDO).toHaveBeenCalledWith(defaultEnv, {
-      kiloUserId: 'usr_removed',
-    });
-    expect(closeViewerSockets).toHaveBeenCalled();
-    expect(cache.invalidateOrganization).toHaveBeenCalledWith(
-      '11111111-1111-4111-8111-111111111111'
-    );
-  });
+      const res = await app.request(
+        '/internal/session-access/invalidate',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${await invalidateBearer()}`,
+          },
+          body: JSON.stringify({
+            kiloUserId: 'usr_removed',
+            organizationId,
+          }),
+        },
+        env
+      );
+
+      expect(res.status).toBe(204);
+      expect(resumed).toBeNull();
+      if (roster === 'off') expect(update).not.toHaveBeenCalled();
+      else expect(closeViewerSockets).toHaveBeenCalledBefore(update);
+      expect(cache.invalidateOrganization).toHaveBeenCalledWith(organizationId);
+    }
+  );
 });
 
 describe('internal-secret middleware', () => {

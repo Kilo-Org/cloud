@@ -865,6 +865,13 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
+    id: 'internal.lib.auth.browserSessionCohort',
+    file: 'apps/web/src/lib/auth/browser-session-cohort.ts',
+    actionClass: 'platform_read',
+    surface: 'rest',
+    reads: [{ snippet: 'user?.is_admin===true?user.id:null', use: 'guard' }],
+  },
+  {
     id: 'internal.lib.auth.signInMethodChange',
     file: 'apps/web/src/lib/auth/sign-in-method-change.ts',
     actionClass: 'sensitive_write',
@@ -1340,11 +1347,6 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
   },
   {
     route: '/api/claw/openclaw-export',
-    method: 'POST',
-    audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
-  },
-  {
-    route: '/api/cloud-agent/sessions/stream-ticket',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },

@@ -545,6 +545,19 @@ export const watchPrProjectionSchema = z.object({
 export type WatchPrProjection = z.infer<typeof watchPrProjectionSchema>;
 type Evidence = z.infer<typeof evidenceSchema>;
 
+export function untrustedThreadFeedback(projection: WatchPrProjection) {
+  return projection.evidence
+    .filter(
+      item =>
+        item.kind === 'feedback' &&
+        item.source === 'review_comment' &&
+        item.trusted === false &&
+        !item.removed &&
+        item.contentFingerprint
+    )
+    .sort((left, right) => left.key.localeCompare(right.key));
+}
+
 export function boundWatchPrPending(projection: WatchPrProjection) {
   if (projection.pending.length > 100) {
     projection.pending = projection.pending.slice(-100);
@@ -838,7 +851,8 @@ export function projectWatchPrEvent(
     const removesKnownFeedback =
       ['deleted', 'dismissed'].includes(event.action) &&
       projection.evidence.some(item => item.key === event.key && item.trusted);
-    if (watch.policy?.version === 2 && !trusted && !removesKnownFeedback) return watch;
+    const resolutionOnly = watch.policy?.version === 2 && !trusted && !removesKnownFeedback;
+    if (resolutionOnly && event.source !== 'review_comment') return watch;
     evidence = {
       kind: 'feedback',
       key: event.key,
@@ -846,12 +860,15 @@ export function projectWatchPrEvent(
       updatedAt: event.updatedAt,
       state: event.state,
       actorId: event.actorId,
-      body: event.body,
+      body: resolutionOnly ? undefined : event.body,
       trusted,
       actorLogin: event.actorLogin,
-      contentFingerprint: event.contentFingerprint ?? watchPrContentFingerprint(event.body),
+      contentFingerprint:
+        resolutionOnly && !event.body.trim()
+          ? undefined
+          : (event.contentFingerprint ?? watchPrContentFingerprint(event.body)),
       source: event.source,
-      bodyTruncated: event.bodyTruncated,
+      bodyTruncated: resolutionOnly ? undefined : event.bodyTruncated,
       sourceId: event.sourceId,
       rootId: event.rootId,
       threadId: event.threadId,
@@ -862,7 +879,11 @@ export function projectWatchPrEvent(
         (event.key.startsWith('review:') && event.state === 'dismissed'),
       ...(event.reviewAction ? { reviewAction: event.reviewAction } : {}),
     };
-    if (event.bodyTruncated && (watch.policy?.version !== 2 || watch.policy.categories.reviews))
+    if (
+      !resolutionOnly &&
+      event.bodyTruncated &&
+      (watch.policy?.version !== 2 || watch.policy.categories.reviews)
+    )
       next.projection.truncated = true;
   } else if (event.kind === 'check') {
     evidence = {
@@ -1040,7 +1061,10 @@ export function projectWatchPrEvent(
       }))
       .sort((left, right) => left.key.localeCompare(right.key));
   if (
-    JSON.stringify(pendingEvidence(next.projection)) !== JSON.stringify(pendingEvidence(projection))
+    JSON.stringify(pendingEvidence(next.projection)) !==
+      JSON.stringify(pendingEvidence(projection)) ||
+    JSON.stringify(untrustedThreadFeedback(next.projection)) !==
+      JSON.stringify(untrustedThreadFeedback(projection))
   )
     next.pending_revision += 1;
   return JSON.stringify(next) === JSON.stringify({ ...watch, projection }) ? watch : next;

@@ -14,9 +14,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
         where: (condition: unknown) => {
           mockWhere(table, condition);
           return {
-            limit: () => Promise.resolve(mockSelect(table)),
+            limit: () => Promise.resolve(mockSelect(table, condition)),
             then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) =>
-              Promise.resolve(mockSelect(table)).then(resolve, reject),
+              Promise.resolve(mockSelect(table, condition)).then(resolve, reject),
           };
         },
       }),
@@ -28,10 +28,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
     }),
     update: (table: unknown) => ({
       set: (data: unknown) => ({
-        where: () => ({
+        where: (condition: unknown) => ({
           then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) =>
-            Promise.resolve(mockUpdate(table, data)).then(resolve, reject),
-          returning: () => Promise.resolve(mockUpdate(table, data)),
+            Promise.resolve(mockUpdate(table, data, condition)).then(resolve, reject),
+          returning: () => Promise.resolve(mockUpdate(table, data, condition)),
         }),
       }),
     }),
@@ -73,7 +73,12 @@ import {
   type CloudAgentPrWatch,
 } from '@kilocode/db/schema';
 import { publishWatchPrReplies, watchPrReplyBody } from './watch-pr-replies';
-import { emptyWatchPrProjection } from './watch-pr-events';
+import {
+  emptyWatchPrProjection,
+  normalizeWatchPrEvent,
+  projectWatchPrEvent,
+} from './watch-pr-events';
+import { collectWatchPrProblems } from './watch-pr-observation';
 import { watchPrMaintenancePolicySchema } from '@kilocode/db/cloud-agent-pr-maintenance';
 import { PgDialect } from 'drizzle-orm/pg-core';
 const now = '2026-11-12T12:00:00Z';
@@ -103,6 +108,7 @@ const watch = {
 let ledger: Record<string, unknown> | null,
   rows: Array<Record<string, unknown>>,
   attempt: Record<string, unknown>;
+const ledgers = new Map<unknown, Record<string, unknown>>();
 function setupRows(threadIds: Array<string | null>) {
   rows = threadIds.map((thread, index) => ({
     id: `disposition-${index}`,
@@ -150,31 +156,37 @@ beforeEach(() => {
   mockAssert.mockResolvedValue({ pendingRevision: watch.pending_revision });
   jest.useFakeTimers().setSystemTime(new Date(now));
   ledger = null;
+  ledgers.clear();
   setupRows(['thread-1']);
   mockBudget.mockResolvedValue({ allowed: true, writeLease: Date.now() + 30000 });
-  mockSelect.mockImplementation(table =>
-    table === cloud_agent_pr_maintenance_attempts
-      ? [attempt]
-      : table === cloud_agent_pr_feedback_dispositions
-        ? rows
-        : table === cloud_agent_pr_watch_activity
-          ? ledger
-            ? [ledger]
-            : []
-          : []
-  );
-  mockInsert.mockImplementation(data => {
-    if (ledger) return [];
-    ledger = { ...data, id: 'ledger-test', created_at: now };
-    return [{ id: 'ledger-test' }];
+  mockSelect.mockImplementation((table, condition) => {
+    if (table === cloud_agent_pr_maintenance_attempts) return [attempt];
+    if (table === cloud_agent_pr_feedback_dispositions) return rows;
+    const selected = ledgers.get(new PgDialect().sqlToQuery(condition).params.at(-1));
+    return selected ? [selected] : [];
   });
-  mockUpdate.mockImplementation((table, data) => {
+  mockInsert.mockImplementation(data => {
+    if (ledgers.has(data.delivery_id)) return [];
+    const id = `ledger-test-${ledgers.size + 1}`;
+    const stored: Record<string, unknown> = { ...data, id, created_at: now };
+    ledger = stored;
+    ledgers.set(data.delivery_id, stored);
+    return [{ id }];
+  });
+  mockUpdate.mockImplementation((table, data, condition) => {
     if (table === cloud_agent_pr_watch_activity) {
-      ledger = { ...ledger, ...data };
-      return [{ id: 'ledger-test' }];
+      const [id] = new PgDialect().sqlToQuery(condition).params;
+      const entry = [...ledgers].find(([, stored]) => stored.id === id);
+      if (!entry) return [];
+      const stored: Record<string, unknown> = { ...entry[1], ...data };
+      ledger = stored;
+      ledgers.set(entry[0], stored);
+      return [{ id }];
     }
-    if (table === cloud_agent_pr_feedback_dispositions)
-      rows = rows.map(row => ({ ...row, ...data }));
+    if (table === cloud_agent_pr_feedback_dispositions) {
+      const { params } = new PgDialect().sqlToQuery(condition);
+      rows = rows.map(row => (params.includes(row.id) ? { ...row, ...data } : row));
+    }
     return [];
   });
   mockRequest.mockResolvedValue({
@@ -402,6 +414,33 @@ describe('durable platform replies', () => {
     expect(mockRequest).not.toHaveBeenCalled();
     expect(rows.every(row => row.reply_comment_id === '99')).toBe(true);
   });
+  it('does not mark a later summary batch replied when its write is paced', async () => {
+    setupRows([null, null]);
+    rows[0].reply_body = 'a'.repeat(4000);
+    rows[1].reply_body = 'Second distinct disposition';
+    const retryAt = new Date(Date.now() + 1000);
+    mockBudget
+      .mockResolvedValueOnce({ allowed: true })
+      .mockResolvedValueOnce({ allowed: false, reason: 'write_pacing', retryAt });
+    expect(await publishWatchPrReplies({ watch, attemptId: 'attempt-test' })).toEqual({
+      status: 'deferred',
+      reason: 'write_pacing',
+      retryAt,
+    });
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    const savedBody = mockCreate.mock.calls[0][0].body;
+    expect(savedBody).toContain('a'.repeat(4000));
+    expect(savedBody).not.toContain(rows[1].reply_body);
+    expect(rows[0].reply_comment_id).toBe('99');
+    expect(rows[1].replied_at).toBeNull();
+    mockCreate.mockResolvedValueOnce({ headers: {}, data: { id: 100 } });
+    expect(await publishWatchPrReplies({ watch, attemptId: 'attempt-test' })).toEqual({
+      status: 'completed',
+    });
+    expect(mockCreate).toHaveBeenCalledTimes(2);
+    expect(mockCreate.mock.calls[1][0].body).toContain('Second distinct disposition');
+    expect(rows.map(row => row.reply_comment_id)).toEqual(['99', '100']);
+  });
   it('reconciles an unknown write by its marker without posting twice', async () => {
     mockRequest.mockRejectedValueOnce(new Error('transport disconnected'));
     expect(await publishWatchPrReplies({ watch, attemptId: 'attempt-test' })).toMatchObject({
@@ -561,6 +600,44 @@ describe('durable platform replies', () => {
       status: 'deferred',
     });
     expect(mockRequest).not.toHaveBeenCalled();
+    expect(rows[0].resolution_status).toBe('open');
+  });
+  it('keeps an addressed thread open after an untrusted contributor replies', async () => {
+    rows[0].replied_at = now;
+    const input = attempt.input as { problems: Array<Record<string, unknown>> };
+    Object.assign(input.problems[0], { sourceId: '1', threadId: 'thread-1' });
+    const result = attempt.result as { problems: Array<{ resolve: boolean }> };
+    result.problems[0].resolve = true;
+    const current = { ...watch, repository_id: '7', pr_number: 7 };
+    const event = normalizeWatchPrEvent('pull_request_review_comment', {
+      installation: { id: 123 },
+      repository: { id: 7 },
+      pull_request: { number: 7 },
+      action: 'created',
+      comment: {
+        id: 2,
+        in_reply_to_id: 1,
+        body: 'The new behavior still needs attention.',
+        commit_id: current.head_sha,
+        updated_at: now,
+        author_association: 'CONTRIBUTOR',
+        user: { id: 42, login: 'contributor', type: 'User' },
+      },
+    });
+    if (!event) throw new Error('Expected review comment');
+    const observed = projectWatchPrEvent(current, event, current.generation);
+    expect(observed.pending_revision).toBe(current.pending_revision + 1);
+    expect(collectWatchPrProblems(observed)).toEqual([]);
+    expect(observed.projection).toMatchObject({
+      evidence: [{ key: 'comment:2', trusted: false, rootId: '1', body: undefined }],
+    });
+    expect(
+      await publishWatchPrReplies({ watch: { ...current, ...observed }, attemptId: 'attempt-test' })
+    ).toEqual({
+      status: 'completed',
+    });
+    expect(mockRequest).not.toHaveBeenCalled();
+    expect(mockCreate).not.toHaveBeenCalled();
     expect(rows[0].resolution_status).toBe('open');
   });
   it('returns a durable retry time when writes are paced and never sleeps', async () => {

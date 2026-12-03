@@ -496,6 +496,24 @@ describe('maintenance Git evidence and rebase ownership', () => {
     expect(git(value.checkout, 'rev-parse', 'HEAD')).toBe(repair);
   });
 
+  it('preserves the observed remote tip when the local repair did not include it', async () => {
+    const value = await fixture();
+    await writeFile(path.join(value.seed, 'user.txt'), 'user change\n');
+    git(value.seed, 'add', 'user.txt');
+    git(value.seed, 'commit', '-m', 'other writer');
+    git(value.seed, 'push', 'origin', 'feature/fix');
+    git(value.checkout, 'fetch', 'origin', 'feature/fix');
+    const commands = createMaintenanceGit({ directory: value.checkout, env });
+    const observed = await commands.observe(value.chat.publication);
+    await writeFile(path.join(value.checkout, 'repair.txt'), 'repair\n');
+    git(value.checkout, 'add', 'repair.txt');
+    git(value.checkout, 'commit', '-m', 'local repair');
+    expect(
+      await commands.publish(value.chat.publication, observed, new AbortController().signal)
+    ).toEqual({ status: 'failed', reason: 'maintenance_observed_head_not_included' });
+    expect(await commands.observe(value.chat.publication)).toBe(observed);
+  });
+
   it('reports unknown when another real writer changes the remote after a successful push', async () => {
     const value = await fixture();
     await writeFile(path.join(value.checkout, 'repair.txt'), 'repair\n');
@@ -562,7 +580,7 @@ describe('maintenance Git evidence and rebase ownership', () => {
     expect(await readFile(value.marker, 'utf8')).toBe(watchId);
   });
 
-  it('publishes a conflict-only normal rebase onto the fetched base tip', async () => {
+  it('refuses to publish a rebase without wrapper-owned evidence', async () => {
     const value = await conflictingRebase();
     await writeFile(value.marker, attemptId);
     await writeFile(path.join(value.checkout, 'conflict.txt'), 'base and feature\n');
@@ -575,9 +593,12 @@ describe('maintenance Git evidence and rebase ownership', () => {
       new AbortController().signal
     );
     expect(publication).toMatchObject({
-      status: 'published',
-      baseSha: git(value.checkout, 'rev-parse', 'origin/main'),
+      status: 'failed',
+      reason: 'maintenance_observed_head_not_included',
     });
+    expect(await commands.observe(value.chat.publication)).toBe(
+      value.chat.publication.observedHeadSha
+    );
     expect(await commands.abortOwnedRebase(attemptId)).toBe('cleared');
   });
 });

@@ -13,6 +13,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   watchPrMaintenancePolicySchema,
+  watchPrPolicyV1Schema,
   type WatchPrMaintenanceResult,
 } from '@kilocode/db/cloud-agent-pr-maintenance';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -327,7 +328,7 @@ it('gives the runtime a per-watch timer for the normalized due time after dispat
 
 it('keeps dispatch progress when the runtime cannot accept the next timer', async () => {
   jest.mocked(scheduleWatchPr).mockRejectedValueOnce(new Error('Synthetic runtime outage'));
-  await expect(dispatchDue()).resolves.toEqual({ scheduled: [] });
+  await expect(dispatchDue()).resolves.toBeUndefined();
   expect((await currentAttempt()).status).toBe('running');
   const current = await db.query.cloud_agent_pr_watches.findFirst({
     where: eq(cloud_agent_pr_watches.id, watch.id),
@@ -375,7 +376,7 @@ it('aligns an arriving event with the live attempt deadline instead of leaving a
     .set({ next_run_at: past, pending_revision: 2 })
     .where(eq(cloud_agent_pr_watches.id, watch.id));
   jest.mocked(maintenanceChatStatus).mockClear();
-  expect(await dispatchWatchPrMaintenance({ watchId: watch.id })).toEqual({ scheduled: [] });
+  expect(await dispatchWatchPrMaintenance({ watchId: watch.id })).toBeUndefined();
   const current = await db.query.cloud_agent_pr_watches.findFirst({
     where: eq(cloud_agent_pr_watches.id, watch.id),
   });
@@ -430,9 +431,9 @@ it('uses one bounded scan per cycle across multiple watches, with no returned qu
         .update(cloud_agent_pr_maintenance_attempts)
         .set({ next_run_at: past })
         .where(eq(cloud_agent_pr_maintenance_attempts.watch_id, other.id));
-      expect(await dispatchWatchPrMaintenance()).toEqual({ scheduled: [] });
-      expect(await dispatchWatchPrMaintenance({ watchId: watch.id })).toEqual({ scheduled: [] });
-      expect(await dispatchWatchPrMaintenance()).toEqual({ scheduled: [] });
+      expect(await dispatchWatchPrMaintenance()).toBeUndefined();
+      expect(await dispatchWatchPrMaintenance({ watchId: watch.id })).toBeUndefined();
+      expect(await dispatchWatchPrMaintenance()).toBeUndefined();
       expect(maintenanceChatStatus).toHaveBeenCalledTimes((cycle + 1) * 2);
     }
   } finally {
@@ -536,7 +537,10 @@ it('retries a dirty-checkout conflict after quiet without suppressing the same f
   ).toHaveLength(2);
 });
 
-it('schedules fresh assessment after an exact lease rejection instead of permanently pausing', async () => {
+it.each([
+  'maintenance_exact_lease_push_failed_fetch_and_reassess',
+  'maintenance_observed_head_not_included',
+])('schedules fresh assessment after publication rejection %s', async reason => {
   await dispatchDue();
   const attempt = await currentAttempt();
   await finishWithResult(
@@ -544,7 +548,7 @@ it('schedules fresh assessment after an exact lease rejection instead of permane
     completedResult(attempt, {
       publication: {
         status: 'failed',
-        reason: 'maintenance_exact_lease_push_failed_fetch_and_reassess',
+        reason,
       },
     })
   );
@@ -557,6 +561,37 @@ it('schedules fresh assessment after an exact lease rejection instead of permane
     lifecycle_reason: 'remote_head_changed_reassessing',
   });
   expect(Date.parse(current?.next_run_at ?? '')).toBeGreaterThan(Date.now());
+});
+
+it('clears an existing observation-only timer without re-arming it on later dispatch ticks', async () => {
+  await db
+    .update(cloud_agent_pr_watches)
+    .set({
+      policy: watchPrPolicyV1Schema.parse({
+        version: 1,
+        model: 'test/model',
+        profileId: null,
+        categories: { reviews: true, failedChecks: true, baseUpdates: true },
+        branchStrategy: 'merge',
+        historyRewriteConsent: false,
+        maxAttemptsPerProblem: 1,
+        maxTotalAttempts: 1,
+        observationOnlyConsent: true,
+        futureEventsOnlyConsent: true,
+        noHardSpendCapConsent: true,
+      }),
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      next_run_at: past,
+    })
+    .where(eq(cloud_agent_pr_watches.id, watch.id));
+  await dispatchWatchPrMaintenance({ watchId: watch.id });
+  await dispatchWatchPrMaintenance({ watchId: watch.id });
+  const current = await db.query.cloud_agent_pr_watches.findFirst({
+    where: eq(cloud_agent_pr_watches.id, watch.id),
+  });
+  expect(current).toMatchObject({ status: 'watching', next_run_at: null, total_attempts: 0 });
+  expect(scheduleWatchPr).not.toHaveBeenCalled();
+  expect(startMaintenanceChat).not.toHaveBeenCalled();
 });
 
 it('shows incomplete verification after a real publication and retains its reviewer reply', async () => {
@@ -758,7 +793,7 @@ it.each(['busy', 'retry', 'question', 'permission'])(
       where: eq(cloud_agent_pr_watches.id, watch.id),
     });
     expect(current).toMatchObject({ status: 'watching', execution_status: 'waiting_for_session' });
-    expect(response.scheduled).toEqual([]);
+    expect(response).toBeUndefined();
   }
 );
 

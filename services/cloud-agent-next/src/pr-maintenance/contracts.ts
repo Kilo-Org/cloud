@@ -64,8 +64,7 @@ export const maintenanceScheduleSchema = z
 
 export const maintenanceDispatchResponseSchema = z
   .object({
-    scheduled: z.array(maintenanceScheduleSchema).max(20),
-    nextDueAt: z.string().datetime().optional(),
+    scheduled: z.tuple([]),
   })
   .strict();
 

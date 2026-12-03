@@ -872,7 +872,10 @@ export async function changeWatchPr(
         ...(canonicalRepoUrl ? { repo_url: canonicalRepoUrl } : {}),
         lifecycle_reason: action === 'resume' ? null : `user_${action}`,
         generation: watch.generation + 1,
-        next_run_at: action === 'resume' ? new Date().toISOString() : null,
+        next_run_at:
+          action === 'resume' && hasWatchPrAutomaticWriteConsent(watch.policy)
+            ? new Date().toISOString()
+            : null,
         finished_at: action === 'stop' ? new Date().toISOString() : null,
         ...(action === 'stop'
           ? {

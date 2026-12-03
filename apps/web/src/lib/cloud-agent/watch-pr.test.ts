@@ -609,10 +609,11 @@ describe('manual PR recheck and resume', () => {
     };
     jest.mocked(db.query.cloud_agent_pr_watches.findFirst).mockResolvedValue(paused);
     jest.mocked(db.query.agent_environment_profiles.findFirst).mockResolvedValue(undefined);
-    mockWatchTransaction(paused, { ...paused, status: 'watching', generation: 2 });
+    const { set } = mockWatchTransaction(paused, { ...paused, status: 'watching', generation: 2 });
     await expect(
       changeWatchPr(ctx, { watchId: watch.id, generation: 1 }, 'resume')
     ).resolves.toMatchObject({ status: 'watching' });
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ next_run_at: null }));
     expect(db.query.agent_environment_profiles.findFirst).not.toHaveBeenCalled();
   });
   it('uses one explicit PR read and preserves pending feedback while paused', async () => {

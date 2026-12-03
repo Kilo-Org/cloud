@@ -191,6 +191,23 @@ describe('installation conflict batch', () => {
       )
     ).toEqual([]);
   });
+  it.each([
+    { headRefOid: 'c'.repeat(40) },
+    { baseRefOid: 'c'.repeat(40) },
+    { baseRefName: 'other-base' },
+  ])('does not cache paths from a stale PR read (%j)', async stale => {
+    mockCandidates.mockResolvedValue([watch(0)]);
+    mockRequest.mockResolvedValue({
+      headers: {},
+      data: { data: { p0: { pullRequest: { ...result().pullRequest, ...stale } } } },
+    });
+    await processWatchPrConflictBatch(scope);
+    expect(mockUpdate.mock.calls[0][0].projection).not.toHaveProperty('files');
+    expect(mockUpdate.mock.calls[0][0].projection.conflict).toMatchObject({
+      state: 'UNKNOWN',
+      retries: 1,
+    });
+  });
   it('uses only simple mergeability fields when the head file list is already cached', () => {
     const current = watch(0);
     current.projection = {

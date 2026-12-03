@@ -1,6 +1,11 @@
 import { POST } from './route';
 import { dispatchWatchPrMaintenance } from '@/lib/cloud-agent/watch-pr-maintenance';
 import { enablePullRequestAutoFixWorkspaces } from '@/lib/cloud-agent/pr-auto-fix';
+import { after } from 'next/server';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+
+jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({ warnExceptInTest: jest.fn() }));
 
 jest.mock('@/lib/cloud-agent/pr-auto-fix', () => ({
   enablePullRequestAutoFixWorkspaces: jest.fn(async () => ({ enabled: 0, unavailable: 0 })),
@@ -10,7 +15,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   INTERNAL_API_SECRET: 'synthetic-internal-secret',
 }));
 jest.mock('@/lib/cloud-agent/watch-pr-maintenance', () => ({
-  dispatchWatchPrMaintenance: jest.fn(async () => ({ scheduled: [] })),
+  dispatchWatchPrMaintenance: jest.fn(async () => undefined),
 }));
 
 function request(body: unknown, authorized = true) {
@@ -43,21 +48,34 @@ it.each([
   expect(dispatchWatchPrMaintenance).not.toHaveBeenCalled();
 });
 
-it('accepts a bounded scheduler request and returns durable due work', async () => {
+it('accepts a bounded scheduler request and returns the compatibility receipt', async () => {
   const watchId = '10000000-0000-4000-8000-000000000001';
-  const dueAt = '2026-11-12T12:00:00.000Z';
-  jest
-    .mocked(dispatchWatchPrMaintenance)
-    .mockResolvedValueOnce({ scheduled: [{ watchId, dueAt }], nextDueAt: dueAt });
   const response = await POST(request({ watchId, limit: 20 }));
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ scheduled: [{ watchId, dueAt }], nextDueAt: dueAt });
+  expect(await response.json()).toEqual({ scheduled: [] });
   expect(dispatchWatchPrMaintenance).toHaveBeenCalledWith({ watchId, limit: 20 });
-  expect(enablePullRequestAutoFixWorkspaces).not.toHaveBeenCalled();
+  expect(after).not.toHaveBeenCalled();
 });
 
-it('defaults the cron batch to twenty without accepting an owner override', async () => {
-  expect((await POST(request({}))).status).toBe(200);
+it('returns the cron receipt before best-effort enrollment, even if enrollment fails', async () => {
+  jest.mocked(enablePullRequestAutoFixWorkspaces).mockRejectedValueOnce(new Error('query failed'));
+  const response = await POST(request({}));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ scheduled: [] });
   expect(dispatchWatchPrMaintenance).toHaveBeenCalledWith({ limit: 20 });
+  expect(enablePullRequestAutoFixWorkspaces).not.toHaveBeenCalled();
+  const callback = jest.mocked(after).mock.calls[0]?.[0];
+  if (typeof callback !== 'function') throw new Error('Missing enrollment callback');
+  await callback();
   expect(enablePullRequestAutoFixWorkspaces).toHaveBeenCalledTimes(1);
+  expect(warnExceptInTest).toHaveBeenCalledWith('pr_maintenance_enrollment_failed');
+});
+
+it('preserves the dispatch receipt if enrollment cannot be scheduled', async () => {
+  jest.mocked(after).mockImplementationOnce(() => {
+    throw new Error('registration failed');
+  });
+  expect((await POST(request({}))).status).toBe(200);
+  expect(enablePullRequestAutoFixWorkspaces).not.toHaveBeenCalled();
+  expect(warnExceptInTest).toHaveBeenCalledWith('pr_maintenance_enrollment_schedule_failed');
 });

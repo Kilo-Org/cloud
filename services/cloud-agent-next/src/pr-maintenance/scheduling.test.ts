@@ -43,11 +43,7 @@ describe('durable maintenance scheduling', () => {
 
   it('calls bounded authenticated Postgres dispatch without creating response chains', async () => {
     const { env, send } = fixture();
-    const fetcher = vi
-      .fn()
-      .mockResolvedValue(
-        Response.json({ scheduled: [{ watchId, dueAt: '2026-11-12T12:03:00.000Z' }] })
-      );
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ scheduled: [] }));
     vi.stubGlobal('fetch', fetcher);
     await dispatchDueMaintenance(env, watchId);
     expect(fetcher).toHaveBeenCalledWith(
@@ -123,7 +119,7 @@ describe('durable maintenance scheduling', () => {
       watchId: id,
       dueAt: new Date(0).toISOString(),
     }));
-    const fetcher = vi.fn().mockImplementation(async () => Response.json({ scheduled }));
+    const fetcher = vi.fn().mockImplementation(async () => Response.json({ scheduled: [] }));
     vi.stubGlobal('fetch', fetcher);
     for (const hint of scheduled) await scheduleMaintenance(env, hint);
     expect(send).toHaveBeenCalledTimes(2);

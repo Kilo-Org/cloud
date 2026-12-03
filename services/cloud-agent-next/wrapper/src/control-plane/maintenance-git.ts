@@ -132,6 +132,12 @@ export function createMaintenanceGit(options: MaintenanceGitOptions) {
         return { status: 'failed', reason: 'maintenance_branch_changed_or_rebase_unfinished' };
       const head = await text(['rev-parse', '--verify', 'HEAD^{commit}'], signal);
       if (!shaPattern.test(head)) throw new Error('maintenance_head_unavailable');
+      const containsObservedHead = await exec(
+        ['merge-base', '--is-ancestor', observedHeadSha, ownedRebase?.previousHeadSha ?? head],
+        signal
+      );
+      if (containsObservedHead.exitCode !== 0 || containsObservedHead.terminationReason)
+        throw new Error('maintenance_observed_head_not_included');
       if (
         ownedRebase &&
         (await exec(['merge-base', '--is-ancestor', ownedRebase.rebasedHeadSha, head], signal))

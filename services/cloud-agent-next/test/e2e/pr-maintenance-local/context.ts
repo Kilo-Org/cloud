@@ -53,40 +53,50 @@ export async function readPrivateJson(file: string): Promise<unknown> {
   return JSON.parse(await readFile(file, 'utf8'));
 }
 
-async function discover(): Promise<LocalStack> {
-  const service = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-  const root = path.resolve(service, '../..');
+export function maintenanceStackPorts(value: unknown) {
   const status = z
     .object({
       services: z.array(
         z.object({
           name: z.string(),
-          port: z.number().int().positive(),
+          port: z.number().int().nonnegative(),
           status: z.string(),
         })
       ),
     })
-    .parse(
-      JSON.parse(
-        execFileSync(
-          'pnpm',
-          ['--config.verify-deps-before-run=false', '-s', 'dev:status', '--json'],
-          { cwd: root, encoding: 'utf8', timeout: 30_000 }
-        )
-      )
-    );
-  const required = [...REQUIRED_STACK_SERVICES, 'cloudflare-session-ingest'];
-  for (const name of required)
-    assert(
-      status.services.some(entry => entry.name === name && entry.status === 'up'),
-      `Local service is not ready: ${name}. Parent must start the required stack.`
-    );
+    .parse(value);
   function port(name: string) {
     const found = status.services.find(entry => entry.name === name && entry.status === 'up');
-    assert(found, `Local service is not ready: ${name}`);
+    assert(
+      found && found.port > 0,
+      `Local service is not ready: ${name}. Expected a positive port.`
+    );
     return found.port;
   }
-  const worker = `http://localhost:${port('cloud-agent-next')}`;
+  for (const name of REQUIRED_STACK_SERVICES) port(name);
+  return {
+    worker: port('cloud-agent-next'),
+    postgres: port('postgres'),
+    web: port('nextjs'),
+    gateway: port('ai-gateway'),
+    fake: port('fake-llm'),
+    sessionIngest: port('cloudflare-session-ingest'),
+  };
+}
+
+async function discover(): Promise<LocalStack> {
+  const service = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+  const root = path.resolve(service, '../..');
+  const ports = maintenanceStackPorts(
+    JSON.parse(
+      execFileSync(
+        'pnpm',
+        ['--config.verify-deps-before-run=false', '-s', 'dev:status', '--json'],
+        { cwd: root, encoding: 'utf8', timeout: 30_000 }
+      )
+    )
+  );
+  const worker = `http://localhost:${ports.worker}`;
   const health = await fetch(`${worker}/health`, {
     redirect: 'error',
     signal: AbortSignal.timeout(10_000),
@@ -95,17 +105,17 @@ async function discover(): Promise<LocalStack> {
   loadRepoEnvFiles(service);
   const database = process.env.POSTGRES_URL;
   assert(database, 'This worktree POSTGRES_URL is required');
-  assertLocalDatabase(database, port('postgres'));
+  assertLocalDatabase(database, ports.postgres);
   return {
     service,
     root,
     worker,
     database,
-    postgres: port('postgres'),
-    web: `http://localhost:${port('nextjs')}`,
-    gateway: `http://localhost:${port('ai-gateway')}`,
-    fake: `http://localhost:${port('fake-llm')}`,
-    sessionIngest: `http://localhost:${port('cloudflare-session-ingest')}`,
+    postgres: ports.postgres,
+    web: `http://localhost:${ports.web}`,
+    gateway: `http://localhost:${ports.gateway}`,
+    fake: `http://localhost:${ports.fake}`,
+    sessionIngest: `http://localhost:${ports.sessionIngest}`,
   };
 }
 

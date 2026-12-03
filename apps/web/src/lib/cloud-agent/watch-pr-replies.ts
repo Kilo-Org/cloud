@@ -17,6 +17,7 @@ import {
   watchPrMaintenanceReplyMarker,
 } from '@kilocode/db/cloud-agent-pr-maintenance';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { toGitHubRateLimitError } from '@/lib/integrations/platforms/github/adapter';
 import {
   claimPrMaintenanceCall,
@@ -29,7 +30,7 @@ import { gitHubGraphQlAuthorSchema } from '@/lib/integrations/platforms/github/p
 import { isRateLimitGraphQlError } from '@/lib/integrations/platforms/github/pr-status';
 import { assertWatchPrGitHubCall, watchPrGitHubClient } from './watch-pr-github-client';
 import { watchPrRepository, type WatchPrAssessmentDeferred } from './watch-pr-assessment';
-import { watchPrProjectionSchema } from './watch-pr-events';
+import { untrustedThreadFeedback, watchPrProjectionSchema } from './watch-pr-events';
 
 const ledgerSchema = z.object({
   state: z.enum(['ready', 'posting', 'unknown', 'posted']),
@@ -81,7 +82,20 @@ function parseGraphResponse(data: unknown, headers: unknown) {
 
 export function watchPrReplyBody(text: string, key: string) {
   const marker = `<!-- kilo-pr-maintenance-reply:${createHash('sha256').update(key).digest('hex')} -->`;
-  return { marker, body: `${text.slice(0, 3800)}\n\n${watchPrMaintenanceReplyMarker}\n${marker}` };
+  return { marker, body: `${text}\n\n${watchPrMaintenanceReplyMarker}\n${marker}` };
+}
+
+function replyBatches(rows: CloudAgentPrFeedbackDisposition[]) {
+  const batches: { rows: CloudAgentPrFeedbackDisposition[]; text: string }[] = [];
+  for (const row of rows) {
+    const text = row.reply_body ?? row.reason;
+    const last = batches.at(-1);
+    if (last && last.text.length + 2 + text.length <= 4_000) {
+      last.rows.push(row);
+      last.text += `\n\n${text}`;
+    } else batches.push({ rows: [row], text });
+  }
+  return batches;
 }
 
 async function recordReply(rows: CloudAgentPrFeedbackDisposition[], commentId: string) {
@@ -149,17 +163,17 @@ async function reconcileReply(
 async function publishReply(
   watch: CloudAgentPrWatch,
   attempt: Pick<CloudAgentPrMaintenanceAttempt, 'id' | 'generation'>,
-  rows: CloudAgentPrFeedbackDisposition[]
+  rows: CloudAgentPrFeedbackDisposition[],
+  key: string,
+  text: string
 ): Promise<PublicationResult> {
   const first = rows[0];
   if (!first) return { status: 'completed' };
   await assertWatchPrGitHubCall(watch);
   const octokit = await watchPrGitHubClient(watch);
   await assertWatchPrGitHubCall(watch);
-  const attemptId = attempt.id;
-  const key = `${attemptId}:${first.thread_id ?? 'summary'}`;
   const deliveryId = `maintenance-reply:${createHash('sha256').update(key).digest('hex')}`;
-  const reply = watchPrReplyBody(rows.map(row => row.reply_body ?? row.reason).join('\n\n'), key);
+  const reply = watchPrReplyBody(text, key);
   const [existing] = await db
     .select()
     .from(cloud_agent_pr_watch_activity)
@@ -179,6 +193,13 @@ async function publishReply(
     };
   if (existing && saved?.success && saved.data.state !== 'ready') {
     const ledger = saved.data;
+    if (ledger.body !== reply.body) {
+      warnExceptInTest('pr_maintenance_reply_receipt_body_mismatch');
+      return {
+        status: 'blocked',
+        reason: 'The saved GitHub reply does not cover this batch. Check the PR before retrying.',
+      };
+    }
     if (ledger.commentId) {
       await recordReply(rows, ledger.commentId);
       return { status: 'completed' };
@@ -460,15 +481,20 @@ export async function publishWatchPrReplies(input: {
     const rows = dispositions.filter(row => row.attempt_id === attemptId);
     const groups = new Map<string, CloudAgentPrFeedbackDisposition[]>();
     for (const row of rows) {
-      if (row.replied_at || !row.reply_body) continue;
+      if (!row.reply_body) continue;
       const source = attempt.input.problems.find(problem => problem.problemKey === row.problem_key);
       if (source?.kind !== 'review') continue;
       const key = row.thread_id ?? 'summary';
       groups.set(key, [...(groups.get(key) ?? []), row]);
     }
-    for (const group of groups.values()) {
-      const published = await publishReply(watch, attempt, group);
-      if (published.status !== 'completed') return published;
+    for (const [groupId, group] of groups) {
+      group.sort((left, right) => left.problem_key.localeCompare(right.problem_key));
+      for (const [index, batch] of replyBatches(group).entries()) {
+        if (batch.rows.every(row => row.replied_at)) continue;
+        const key = `${attempt.id}:${groupId}${index === 0 ? '' : `:part:${index}`}`;
+        const published = await publishReply(watch, attempt, batch.rows, key, batch.text);
+        if (published.status !== 'completed') return published;
+      }
     }
     const resolvable = rows.filter(
       row =>
@@ -492,6 +518,7 @@ export async function publishWatchPrReplies(input: {
         status: 'blocked',
         reason: 'PR feedback is incomplete. Recheck the PR before resolving review threads.',
       };
+    const untrusted = untrustedThreadFeedback(projection.data);
     const ready = resolvable.filter(row => {
       const roots = new Set(
         attempt.input.problems.flatMap(problem =>
@@ -503,6 +530,12 @@ export async function publishWatchPrReplies(input: {
             : []
         )
       );
+      for (const root of projection.data.threads.find(thread => thread.id === row.thread_id)
+        ?.rootIds ?? [])
+        roots.add(root);
+      const inThread = (item: { threadId?: string; rootId?: string; sourceId?: string }) =>
+        item.threadId === row.thread_id || roots.has(item.rootId ?? item.sourceId ?? '');
+      if (untrusted.some(inThread)) return false;
       return projection.data.evidence
         .filter(
           item =>
@@ -510,7 +543,7 @@ export async function publishWatchPrReplies(input: {
             item.trusted &&
             !item.removed &&
             item.body?.trim() &&
-            (item.threadId === row.thread_id || roots.has(item.rootId ?? item.sourceId ?? ''))
+            inThread(item)
         )
         .every(item =>
           dispositions.some(

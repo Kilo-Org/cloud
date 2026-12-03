@@ -1,6 +1,7 @@
 import 'server-only';
 import { and, eq, lt } from 'drizzle-orm';
 import { cloud_agent_pr_maintenance_attempts, cloud_agent_pr_watches } from '@kilocode/db/schema';
+import { hasWatchPrAutomaticWriteConsent } from '@kilocode/db/cloud-agent-pr-maintenance';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { liveAttemptCondition } from './watch-pr-maintenance-store';
 import { scheduleWatchPr } from './watch-pr-maintenance-client';
@@ -45,7 +46,7 @@ export async function normalizeMaintenanceDue(watchId: string): Promise<string |
       );
     return nextRunAt;
   }
-  if (watch.status !== 'watching') {
+  if (watch.status !== 'watching' || !hasWatchPrAutomaticWriteConsent(watch.policy)) {
     await db
       .update(cloud_agent_pr_watches)
       .set({ next_run_at: null })

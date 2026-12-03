@@ -737,7 +737,7 @@ async function dispatchWatch(
 
 export async function dispatchWatchPrMaintenance(
   input: { watchId?: string; limit?: number } = {}
-): Promise<{ scheduled: { watchId: string; dueAt: string }[]; nextDueAt?: string }> {
+): Promise<void> {
   await finishExpiredLegacyWatches(input.watchId);
   const startedAt = Date.now();
   const limit = Math.min(input.limit ?? 20, 20);
@@ -805,5 +805,4 @@ export async function dispatchWatchPrMaintenance(
       if (consumedTimer && nextRunAt) await scheduleMaintenanceTimer(watch.id, nextRunAt);
     }
   }
-  return { scheduled: [] };
 }

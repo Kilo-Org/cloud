@@ -158,6 +158,28 @@ beforeEach(() => {
   });
 });
 describe('initial shared PR assessment', () => {
+  it.each(['rate_limited', 'low_budget', 'pr_assessment_retry'])(
+    'clears %s when a deferred open PR assessment succeeds',
+    async lifecycle_reason => {
+      await expect(assessWatchPr({ ...watch, lifecycle_reason }, 'recheck')).resolves.toMatchObject(
+        {
+          status: 'assessed',
+          state: { lifecycle_reason: null },
+        }
+      );
+    }
+  );
+  it('preserves a paused assessment blocker for the recovery check', async () => {
+    await expect(
+      assessWatchPr(
+        { ...watch, status: 'paused', lifecycle_reason: 'pr_assessment_unavailable' },
+        'recheck'
+      )
+    ).resolves.toMatchObject({
+      status: 'assessed',
+      state: { status: 'paused', lifecycle_reason: 'pr_assessment_unavailable' },
+    });
+  });
   it('uses the existing per-PR throttle and refresh, and includes old unresolved feedback and terminal failures', async () => {
     const assessment = await assessWatchPr(watch, 'recheck');
     expect(mockClaim).toHaveBeenCalledWith(

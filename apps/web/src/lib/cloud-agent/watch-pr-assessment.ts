@@ -31,6 +31,7 @@ import {
   watchPrProjectionSchema,
   truncateWatchPrBody,
   boundWatchPrPending,
+  untrustedThreadFeedback,
   type WatchPrObservationState,
 } from './watch-pr-events';
 import { collectWatchPrProblems } from './watch-pr-observation';
@@ -142,6 +143,18 @@ export async function assessWatchPr(
     });
     let state: WatchPrObservationState = {
       ...watch,
+      lifecycle_reason:
+        watch.status === 'watching' &&
+        [
+          'throttled',
+          'rate_limited',
+          'unavailable',
+          'low_budget',
+          'write_pacing',
+          'pr_assessment_retry',
+        ].includes(watch.lifecycle_reason ?? '')
+          ? null
+          : watch.lifecycle_reason,
       head_sha: pr.head.sha,
       base_sha: pr.base.sha,
       base_ref: pr.base.ref,
@@ -305,6 +318,8 @@ export async function assessWatchPr(
     boundWatchPrPending(projection);
     const changed =
       !prior.success ||
+      JSON.stringify(untrustedThreadFeedback(prior.data)) !==
+        JSON.stringify(untrustedThreadFeedback(projection)) ||
       JSON.stringify(
         prior.data.pending.map(item => [
           item.key,

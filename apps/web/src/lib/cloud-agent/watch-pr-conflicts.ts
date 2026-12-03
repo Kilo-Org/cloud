@@ -277,7 +277,7 @@ export async function processWatchPrConflictBatch(
           state: unknown ? 'UNKNOWN' : pr.mergeable,
           retry: Boolean(unknown && projection.conflict?.retries === 0),
           attention: Boolean(unknown && projection.conflict?.retries === 1),
-          ...(pr?.files
+          ...(!stale && !aliasError && pr?.files
             ? {
                 files: {
                   paths: pr.files.nodes.map(file => file.path),

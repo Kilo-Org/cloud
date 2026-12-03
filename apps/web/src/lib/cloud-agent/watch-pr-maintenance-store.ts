@@ -20,6 +20,7 @@ import {
   type WatchPrPublicationEvidence,
 } from '@kilocode/db/cloud-agent-pr-maintenance';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   boundedMaintenanceInput,
   maintenanceStartAfter,
@@ -393,7 +394,18 @@ export async function finishMaintenanceAttempt(
       ) ?? false;
     const leaseFailure =
       result?.publication.status === 'failed' &&
-      result.publication.reason === 'maintenance_exact_lease_push_failed_fetch_and_reassess';
+      [
+        'maintenance_exact_lease_push_failed_fetch_and_reassess',
+        'maintenance_observed_head_not_included',
+      ].includes(result.publication.reason);
+    if (
+      result?.publication.status === 'failed' &&
+      result.publication.reason === 'maintenance_observed_head_not_included'
+    ) {
+      warnExceptInTest('pr_maintenance_publication_rejected', {
+        reason: result.publication.reason,
+      });
+    }
     const publicationPause = publicationBlocked && !leaseFailure;
     const verificationIncomplete =
       result?.publication.status === 'published' &&

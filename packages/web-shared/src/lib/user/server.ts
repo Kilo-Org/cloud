@@ -19,8 +19,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import type { NextAuthOptions, JWT, LoggerInstance, Session } from 'next-auth';
-import { getServerSession } from 'next-auth';
+import type { NextAuthOptions, JWT, LoggerInstance } from 'next-auth';
 import { decode as decodeNextAuthToken } from 'next-auth/jwt';
 import { guardNextAuthLogger } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 import { IS_DEVELOPMENT, ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
@@ -81,13 +80,11 @@ import {
   type GuidedWorkosBinding,
 } from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
 import { v5 as uuidv5 } from 'uuid';
-import {
-  isWebSessionCurrent,
-  readWebSessionPepper,
-} from '@kilocode/web-shared/lib/web-session-revocation';
+import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   browserSessionCookieNames,
   cookieValues,
+  hasNextAuthSessionCookie,
   isBrowserSessionBindingCurrent,
   SessionCheckUnavailableError,
   throwIfSessionCheckUnavailable,
@@ -200,78 +197,6 @@ function acceptsBrowserSessions(): boolean {
   return process.env.KILO_BROWSER_SESSIONS !== 'disabled';
 }
 
-/**
- * Reads the NextAuth session, treating a session read that throws as no
- * session. With the JWT strategy the read only parses and re-serializes request
- * cookies, so a throw means the cookies are unusable, for example a malformed
- * cookie name that `cookie.serialize` rejects while NextAuth clears an invalid
- * session token. Any other failure is rethrown so it stays visible.
- */
-async function readSession(
-  cookieHeader: string | null,
-  onVerifiedToken?: (token: Record<string, unknown>) => void
-): Promise<Session | null> {
-  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) return null;
-  const options = await readSessionAuthOptions();
-  const selectedOptions = onVerifiedToken
-    ? {
-        ...options,
-        callbacks: {
-          ...options.callbacks,
-          async session(params: Parameters<typeof options.callbacks.session>[0]) {
-            onVerifiedToken(params.token);
-            return await options.callbacks.session(params);
-          },
-        },
-      }
-    : options;
-  try {
-    return await getServerSession(selectedOptions);
-  } catch (error) {
-    if (!isCookieValidationError(error)) throw error;
-    warnExceptInTest(
-      'NextAuth session read failed on malformed cookies; treating request as unauthenticated'
-    );
-    return null;
-  }
-}
-
-/** Reads only the legacy NextAuth session, not a bearer or UTS credential. */
-export async function readNextAuthSession(): Promise<Session | null> {
-  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential((await headers()).get('cookie'))) {
-    return null;
-  }
-  return getServerSession(await readSessionAuthOptions());
-}
-
-const COOKIE_VALIDATION_ERROR_MESSAGE = /^(argument|option) \w+ (is invalid|must be a string)$/;
-
-function isCookieValidationError(error: unknown): boolean {
-  return error instanceof TypeError && COOKIE_VALIDATION_ERROR_MESSAGE.test(error.message);
-}
-
-/**
- * `readSession` with the presented session's own expiry. The Server Component `getServerSession`
- * drops `expires`, which in any case is the renewal NextAuth would sign, not the cookie's expiry.
- * Its session callback receives the token NextAuth just decrypted and verified, so that token's
- * `exp` is when the presented session ends. It is captured for this read only; NextAuth still
- * encodes its rolling token internally, but this read sends no renewed cookie.
- */
-async function readSessionWithVerifiedExpiry(cookieHeader: string | null): Promise<{
-  session: Session;
-  expires: string;
-} | null> {
-  let verifiedExp: unknown;
-  const session = await readSession(cookieHeader, token => {
-    verifiedExp = token.exp;
-  });
-  if (session === null) return null;
-  if (typeof verifiedExp !== 'number' || !Number.isFinite(verifiedExp)) {
-    throw new Error('NextAuth session read returned a session without a verified expiry');
-  }
-  return { session, expires: new Date(verifiedExp * 1000).toISOString() };
-}
-
 type RestrictedUtsBrowserSession = {
   status: 'restricted';
   userId: string;
@@ -300,7 +225,7 @@ type UtsBrowserSessionResolution = {
 };
 
 /**
- * The UTS browser session (design 5.5) of a request where `UTS_BROWSER_SESSIONS=on`. Null when
+ * The UTS browser session (design 5.5) of a request in a deployment that serves them. Null when
  * the request carries no UTS session cookie: the NextAuth session then decides, as before.
  * Otherwise the cookie is selected: the request belongs to the UTS family and this answer is
  * final. An ended, malformed, duplicate, unbound or refused UTS cookie is never replaced by a
@@ -627,8 +552,8 @@ export async function readScopedUtsBrowserSession(
 }
 
 /**
- * The request's browser session as the server decides it, for the app's own pages where
- * `UTS_BROWSER_SESSIONS` is on. A UTS session cookie makes the UTS family answer, and no NextAuth
+ * The request's browser session as the server decides it, for the app's own pages in a deployment
+ * that serves UTS browser sessions. A UTS session cookie makes the UTS family answer, and no NextAuth
  * session of the same browser ever does; otherwise the NextAuth session answers, read without
  * re-signing its cookie. `signed_out` and `ended` mean the request's session cookies hold no
  * session; an `ended` UTS cookie whose `retirement` is `pending` still holds a handle, and is
@@ -674,19 +599,9 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
       if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
       return refusedOrUnavailable(uts.auth);
     }
-    const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
-    const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, db);
-    if (auth.user && legacy !== null) {
-      return {
-        status: 'signed_in',
-        family: 'nextauth',
-        expires: legacy.expires,
-        isNewUser: auth.isNewUser === true,
-      };
-    }
-    // Every NextAuth 401 means no session: none, an unreadable one, no account, a rotated pepper.
-    if (auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
-    return refusedOrUnavailable(auth);
+    // A NextAuth cookie that the app did not bind to a started flow is the retired browser
+    // credential: it names no session here, and only the Reconnect page may offer to replace it.
+    return { status: 'signed_out' };
   } catch (error) {
     if (!(error instanceof SessionCheckUnavailableError)) throw error;
     return { status: 'unavailable', retryAfterSeconds: error.retryAfterSeconds };
@@ -710,21 +625,16 @@ function refusedOrUnavailable(auth: GetAuthResponse): BrowserSessionState {
 }
 
 /**
- * Returns the signed-in user id when the request carries a valid NextAuth
- * session, or null when it does not. This performs no authorization checks and
- * never redirects; it is used to decide where an OAuth callback error lands.
+ * Returns the signed-in user id of an app-bound browser session, or null. A bare NextAuth cookie
+ * is the retired browser credential and never answers; the app-started flow binding is required.
+ * This performs no authorization checks and never redirects.
  */
 export async function getUserFromSession(): Promise<{ id: string } | null> {
   if (!acceptsBrowserSessions()) return null;
   const cookieHeader = (await headers()).get('cookie');
-  if (hasScopedBrowserAuthority(cookieHeader) || hasBrowserBinding(cookieHeader)) {
-    const scoped = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader);
-    if (scoped !== null) {
-      return scoped.family === 'nextauth' && scoped.auth.user ? { id: scoped.auth.user.id } : null;
-    }
-  }
-  const session = await readSession(cookieHeader);
-  return session?.kiloUserId ? { id: session.kiloUserId } : null;
+  if (!hasScopedBrowserAuthority(cookieHeader) && !hasBrowserBinding(cookieHeader)) return null;
+  const scoped = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader);
+  return scoped?.family === 'nextauth' && scoped.auth.user ? { id: scoped.auth.user.id } : null;
 }
 
 export type RequiredPermissions = {
@@ -1083,36 +993,19 @@ export async function getUserFromSessionForCredentialIssuance(options?: {
 export async function readLegacyMigrationSession() {
   const requestHeaders = await headers();
   if (authViaTokenFromHeaders(requestHeaders)) return null;
-  const cookieHeader = requestHeaders.get('cookie');
-  const opts = { adminOnly: false };
-  const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
-  if (scoped !== null) {
-    throwIfSessionCheckUnavailable(scoped.auth);
-    if (scoped.family !== 'nextauth') return null;
-    return {
-      auth: scoped.auth,
-      provider: scoped.authProvider,
-      methodKey: scoped.guidedMethodKey,
-      workos: scoped.guidedWorkos,
-    };
-  }
-  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
-  if (uts !== null) {
-    throwIfSessionCheckUnavailable(uts.auth);
-    return null;
-  }
-  const proof: { methodKey?: string; workos?: GuidedWorkosBinding } = {};
-  const legacy = await readSession(cookieHeader, token => {
-    proof.methodKey = typeof token.guidedMethodKey === 'string' ? token.guidedMethodKey : undefined;
-    proof.workos = guidedWorkosBinding.safeParse(token.guidedWorkos).data;
-  });
-  if (legacy === null) return null;
-  const auth = await resolveNextAuthSession(legacy, opts, db);
-  throwIfSessionCheckUnavailable(auth);
+  const scoped = await resolveScopedBrowserSession(
+    { adminOnly: false },
+    db,
+    requestHeaders.get('cookie')
+  );
+  if (scoped === null) return null;
+  throwIfSessionCheckUnavailable(scoped.auth);
+  if (scoped.family !== 'nextauth' || !scoped.auth.user) return null;
   return {
-    auth,
-    provider: legacy.authProvider,
-    ...proof,
+    auth: scoped.auth,
+    provider: scoped.authProvider,
+    methodKey: scoped.guidedMethodKey,
+    workos: scoped.guidedWorkos,
   };
 }
 
@@ -1294,16 +1187,8 @@ export async function getBrowserSignInOrRedirect(
       ? { user }
       : { user, authProvider: 'workos', ssoSourceOrganizationId };
   }
-  const session = await readSession(cookieHeader);
-  const user = await userOrRedirect(
-    await resolveNextAuthSession(session, opts, db),
-    loggedOutRedirectUrl
-  );
-  return {
-    user,
-    authProvider: session?.authProvider,
-    ssoSourceOrganizationId: session?.ssoSourceOrganizationId,
-  };
+  // A bare NextAuth cookie is the retired browser credential: offer Reconnect, never read it.
+  return { user: await userOrRedirect(authError(401, 'Unauthorized', '?'), loggedOutRedirectUrl) };
 }
 
 async function verifyKiloApiBearer(requestHeaders: Headers) {
@@ -1734,18 +1619,6 @@ function isNextAuthSessionCookie(name: string): boolean {
   return NEXTAUTH_SESSION_COOKIE_NAMES.some(sessionName => name.startsWith(sessionName));
 }
 
-function hasNextAuthSessionCredential(cookieHeader: string | null): boolean {
-  if (cookieHeader === null) return false;
-  return cookieHeader.split(';').some(pair => {
-    const separator = pair.indexOf('=');
-    return (
-      separator !== -1 &&
-      pair.slice(separator + 1).trim() !== '' &&
-      isNextAuthSessionCookie(pair.slice(0, separator).trim())
-    );
-  });
-}
-
 /** The UTS browser session cookie under each environment's name, read here or not. */
 const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
   (['production', 'staging', 'development'] satisfies UtsEnvironment[]).map(
@@ -1922,7 +1795,6 @@ async function resolveUserFromAuth(
     return result;
   }
 
-  // On apps/ai-gateway `readSession` finds no session, so this is the anonymous result.
   // An admin request reads the row from the primary: the staff admission needs
   // the current role and pepper, and this read then serves both.
   const cookieHeader = headersList.get('cookie');
@@ -1973,67 +1845,16 @@ async function resolveUserFromSession(
         : auth;
     }
 
-    if (includeVerifiedExpiry) {
-      const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
-      const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, fromDb);
-      return auth.user && legacy !== null ? { ...auth, verifiedExpiresAt: legacy.expires } : auth;
-    }
-
-    return resolveNextAuthSession(
-      await readSession(cookieHeader),
-      opts,
-      fromDb,
-      discoveryCookieHeader
-    );
+    // No UTS session and no app-bound legacy flow: the browser is not signed in. A bare NextAuth
+    // cookie is the retired credential and never authenticates, so this is anonymous.
+    const anonymous = authError(401, 'Unauthorized', '?');
+    return discoveryCookieHeader === undefined
+      ? anonymous
+      : withUtsDiscoveryChallenge(anonymous, discoveryCookieHeader);
   } catch (error) {
     if (!(error instanceof SessionCheckUnavailableError)) throw error;
     return browserSessionCheckUnavailable(error.retryAfterSeconds);
   }
-}
-
-async function resolveNextAuthSession(
-  session: Session | null,
-  opts: RequiredPermissions,
-  fromDb: typeof db,
-  discoveryCookieHeader?: string | null
-): Promise<GetAuthResponse> {
-  const maybeKiloUserId = session?.kiloUserId;
-
-  if (!maybeKiloUserId) {
-    const unauthorized = authError(401, 'Unauthorized', '?');
-    // A session without an account id was still presented: only no session at all is anonymous.
-    return session === null && discoveryCookieHeader !== undefined
-      ? withUtsDiscoveryChallenge(unauthorized, discoveryCookieHeader)
-      : unauthorized;
-  }
-
-  const user = await findUserById(maybeKiloUserId, fromDb);
-  if (!user) return authError(401, 'Unauthorized (D)', maybeKiloUserId);
-
-  // `revokeWebSessions` commits the pepper on the primary and that write is the
-  // authoritative revocation. A replica cannot answer either way: after a
-  // revocation it still holds the previous pepper, and a pepper minted after a
-  // revocation reaches the session before the replica does. So the replica row
-  // supplies the payload only, and the verdict comes from the primary.
-  const pepperSource =
-    fromDb === db ? user : { web_session_pepper: await readWebSessionPepper(maybeKiloUserId) };
-  if (!isWebSessionCurrent(session.webSessionPepper, pepperSource))
-    return authError(401, 'Reauthentication required', maybeKiloUserId);
-
-  // NOTE: we currently do not thread organization id through here as its only used for extension-originated requests
-  return await validateUserAuthorization({
-    kiloUserId: maybeKiloUserId,
-    user,
-    opts,
-    isNewUser: session.isNewUser,
-    fromDb,
-    webSession: {
-      id: session.webSessionId,
-      pepper: session.webSessionPepper,
-      authenticatedAt: session.authenticatedAt,
-      ssoSourceOrganizationId: session.ssoSourceOrganizationId,
-    },
-  });
 }
 
 /**
@@ -2045,7 +1866,24 @@ async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: strin
   // An unchecked browser session is not a signed-out request: no sign-in redirect.
   throwIfSessionCheckUnavailable(auth);
   if (!auth.user) {
-    redirect(await appendCallbackPath(loggedOutRedirectUrl));
+    const signInUrl = await appendCallbackPath(loggedOutRedirectUrl);
+    const headersList = await headers();
+    const pathname = headersList.get('x-pathname');
+    // A browser that holds only the retired NextAuth credential is never signed in with it; the
+    // Reconnect page offers the UTS sign-in and the next successful sign-in expires the cookie.
+    if (
+      pathname !== '/users/reconnect' &&
+      utsBrowserSessionEnvironment() !== null &&
+      hasNextAuthSessionCookie(headersList.get('cookie'))
+    ) {
+      const callbackPath = new URL(signInUrl, 'http://localhost').searchParams.get('callbackPath');
+      redirect(
+        callbackPath === null
+          ? '/users/reconnect'
+          : `/users/reconnect?${new URLSearchParams({ callbackPath })}`
+      );
+    }
+    redirect(signInUrl);
   }
   if (isBlockedAccount(auth.user)) {
     redirect('/account-blocked');

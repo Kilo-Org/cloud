@@ -55,7 +55,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
-import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
+import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
 import AcceptInvitePage from './page';
 
 const TOKEN = 'invite-token';
@@ -259,12 +259,7 @@ describe('UTS browser sessions on: one browser read decides account and provenan
 
   test('an existing scoped NextAuth session supplies the account and its own provenance', async () => {
     const user = await insertTestUser();
-    requestWith({
-      cookie: await scopedWebSessionCookie(user, {
-        method: 'workos',
-        ssoSourceOrganizationId: 'org-1',
-      }),
-    });
+    requestWith({ cookie: await scopedNextAuthSessionCookie(user, 'workos', 'org-1') });
 
     await renderPage();
     expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
@@ -282,10 +277,7 @@ describe('UTS browser sessions on: one browser read decides account and provenan
       async (bearer, browser) => {
         return {
           authorization: `Bearer ${signTestApiToken(bearer, undefined, { expiresIn: 3600 })}`,
-          cookie: await scopedWebSessionCookie(browser, {
-            method: 'workos',
-            ssoSourceOrganizationId: 'org-of-the-cookie',
-          }),
+          cookie: await scopedNextAuthSessionCookie(browser, 'workos', 'org-of-the-cookie'),
         };
       },
     ],

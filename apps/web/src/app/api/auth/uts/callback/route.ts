@@ -207,7 +207,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         location: outcome.location,
         setCookies: [
           ...setCookies,
-          ...outcome.setCookies.slice(1, 2),
+          ...outcome.setCookies.slice(1),
           ...(priorHandles.length > 0 &&
           cookieValues(cookieHeader, setup.cookies.session).length > 0
             ? [clearedCookie(setup, setup.cookies.session)]

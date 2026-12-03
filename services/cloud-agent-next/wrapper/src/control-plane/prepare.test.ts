@@ -3844,6 +3844,40 @@ describe('restoring a workspace tail snapshot', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+  it('logs the failed provenance check and its allocations', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-tail-'));
+    const directory = path.join(root, 'workspace');
+    await fs.mkdir(directory);
+    const workspaceId = 'worktree_00000000-0000-4000-8000-000000000000';
+    try {
+      const harness = createHarness(FAST_TIMERS, { hasGit: true });
+      harness.setStamp({
+        allocationId: 'alloc-other',
+        commit: 'old-commit',
+        workspaceId,
+        directory,
+      });
+      const spec = routeSpec({
+        directory,
+        kilo: { ...routeSpec().kilo!, scopeId: workspaceId },
+        git: { url: REPO },
+        workspaceSnapshot: { sourceAllocationId: 'alloc-builder', workspaceId, directory },
+      });
+
+      await harness.manager.prepare(spec);
+
+      expect(lastFrame(harness.frames)).toMatchObject({
+        type: 'session.failed',
+        step: 'restore',
+        reason: 'workspace_setup_failed',
+      });
+      expect(harness.logs.filter(line => line.includes('provenance mismatch'))).toEqual([
+        'workspace snapshot provenance mismatch session=ses_00000000000000000000000000 check=allocation stampAllocation=alloc-other sourceAllocation=alloc-builder allocation=alloc-current',
+      ]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('adopting an environment snapshot', () => {

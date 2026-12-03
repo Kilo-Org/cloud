@@ -13,6 +13,7 @@ import {
   type OperationLedgerRow,
 } from '@kilocode/db/schema';
 import {
+  cloudAgentWorktreeProvider,
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
@@ -914,7 +915,7 @@ async function createOwnershipRow(
       cloudAgentWorktreeId: source.worktreeId,
       cloudAgentWorktreeLocation: {
         sandboxId: source.workspace.sandboxId,
-        provider: source.workspace.sandboxProvider,
+        provider: cloudAgentWorktreeProvider(source.workspace.sandboxProvider),
       },
       organizationId: source.ownership.organizationId ?? undefined,
       createdOnPlatform: source.ownership.createdOnPlatform,

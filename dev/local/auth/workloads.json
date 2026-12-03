@@ -75,6 +75,9 @@
       "user-data-export:internal.download",
       "kilo-chat:messages.post-as-user",
       "session-ingest:session-access.invalidate",
+      "o11y:alerting.read",
+      "o11y:alerting.write",
+      "o11y:api-metrics.write",
       "cloud-agent-next:session.prepare",
       "cloud-agent-next:session.cleanup",
       "cloud-agent-next:balance.bypass",
@@ -88,6 +91,7 @@
     "secrets": ["OPENROUTER_API_KEY"],
     "scopes": [
       "uts-feed:revocation.read",
+      "o11y:api-metrics.write",
       "auto-routing:decide",
       "auto-routing-benchmark:routing-tables.read"
     ]

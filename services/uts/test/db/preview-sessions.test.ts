@@ -69,20 +69,22 @@ async function verify(hash: Buffer, host: string) {
   return result.rows[0].claims;
 }
 
-it('issues only once from a redeemed entry for the exact target and port', async () => {
+it('inspects without consuming and issues only once for the exact target and port', async () => {
   const { userId, browserId, ticket, resource, binding } = await entry();
   const cookieHash = randomHash();
-  expect(await issue(ticket, cookieHash, resource, binding)).toBeNull();
-  const redeemed = await app.query<{ outcome: string }>(
-    "SELECT outcome FROM uts.redeem_ticket('development', $1, $2, 'preview', $3)",
-    [ticket, UTS_PREVIEW_TICKET_AUDIENCE, resource]
-  );
-  expect(redeemed.rows).toEqual([{ outcome: 'redeemed' }]);
+  const inspect = () =>
+    app.query<{ owner: unknown }>('SELECT uts.inspect_preview_entry($1, $2) AS owner', [
+      ticket,
+      resource,
+    ]);
+  expect((await inspect()).rows).toEqual([{ owner: { userId } }]);
   expect(await issue(ticket, cookieHash, `${resource}1`, { ...binding, port: 30001 })).toBeNull();
+  expect((await inspect()).rows).toEqual([{ owner: { userId } }]);
   const deadline = await issue(ticket, cookieHash, resource, binding);
   expect(deadline).toBeGreaterThan(Math.floor(Date.now() / 1000));
   expect(deadline).toBeLessThan(Math.floor(Date.now() / 1000) + 3600);
   expect(await issue(ticket, randomHash(), resource, binding)).toBeNull();
+  expect((await inspect()).rows).toEqual([{ owner: null }]);
   expect(await verify(cookieHash, binding.host)).toEqual({
     ...binding,
     userId,

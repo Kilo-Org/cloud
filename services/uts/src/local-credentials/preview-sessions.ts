@@ -1,7 +1,9 @@
 import {
   PreviewSessionClaimsSchema,
+  PreviewSessionInspectSchema,
   PreviewSessionIssueSchema,
   PreviewSessionVerifySchema,
+  PreviewSessionOwnerSchema,
   UTS_PREVIEW_SESSION_ISSUE_SCOPE,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_PREFIX,
@@ -30,11 +32,27 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
   const { body, connectionString } = read;
   try {
     if (issue) {
-      const parsed = PreviewSessionIssueSchema.safeParse(body);
+      const parsed = z
+        .union([PreviewSessionInspectSchema, PreviewSessionIssueSchema])
+        .safeParse(body);
       if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
-      const { ticket, binding } = parsed.data;
+      const ticketHash = await sha256(parsed.data.ticket);
+      if ('target' in parsed.data) {
+        const resource = previewTicketResource(parsed.data.target);
+        const row = await withIdentityStore(connectionString, deps.context, store =>
+          store.maybeOne(
+            {
+              text: 'SELECT uts.inspect_preview_entry($1, $2) AS owner',
+              values: [ticketHash, resource],
+            },
+            z.object({ owner: PreviewSessionOwnerSchema.nullable() })
+          )
+        );
+        return row?.owner ? jsonResponse(row.owner, 200) : localCredentialRefused();
+      }
+      const { binding } = parsed.data;
       const credential = UTS_PREVIEW_SESSION_PREFIX + randomCredential();
-      const [ticketHash, credentialHash] = await Promise.all([sha256(ticket), sha256(credential)]);
+      const credentialHash = await sha256(credential);
       const row = await withIdentityStore(connectionString, deps.context, store =>
         store.maybeOne(
           {

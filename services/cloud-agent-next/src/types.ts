@@ -23,7 +23,6 @@ import type { CallbackQueueJob } from './callbacks/types.js';
 import { AGENT_SANDBOX_PROVIDERS, type AgentSandboxProvider } from './shared/sandbox-provider.js';
 import type { NotificationsBinding } from './notifications-binding.js';
 import type { SessionIngestBinding } from './session-ingest-binding.js';
-import type { PreviewTicketRedeemer } from './preview/uts-session.js';
 import type {
   ContainerBillingStatusRpcMethods,
   ContainerUsageRpcMethods,
@@ -533,7 +532,6 @@ export type Env = {
   PREVIEW_SESSION_ISSUER?: string;
   /** `uts` serves sandbox-scoped destinations from a UTS sandbox grant (contract C5). */
   SANDBOX_GRANT_ISSUER?: string;
-  UTS_TICKET_REDEEMER?: PreviewTicketRedeemer;
   /**
    * Sentry DSN, a client-side public key. Its consumers are synchronous (the Sentry SDK's
    * options callbacks and the egress envelope hostname check), so it stays on `secrets-store` and

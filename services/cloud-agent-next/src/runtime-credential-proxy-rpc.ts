@@ -296,7 +296,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
       upgraded.connectionId !== current.fence.connectionId
         ? { ...upgraded, connectionId: current.fence.connectionId }
         : upgraded;
-    if (issuer === 'uts') return persistUtsHandle(refreshed, existingIssuedAt);
+    if (issuer === 'uts') {
+      if (refreshed !== stored) await input.storage.put(RUNTIME_PROXY_GRANT_KEY, refreshed);
+      return persistUtsHandle(refreshed, existingIssuedAt);
+    }
     if (refreshed !== stored) await input.storage.put(RUNTIME_PROXY_GRANT_KEY, refreshed);
     return issueRuntimeCredentialProxyHandle(input.env, refreshed, existingIssuedAt, input.ctx);
   }
@@ -311,7 +314,10 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     state: 'active',
     issuedAt,
   });
-  if (issuer === 'uts') return persistUtsHandle(grant, issuedAt);
+  if (issuer === 'uts') {
+    await input.storage.put(RUNTIME_PROXY_GRANT_KEY, grant);
+    return persistUtsHandle(grant, issuedAt);
+  }
   await input.storage.put(RUNTIME_PROXY_GRANT_KEY, grant);
   return issueRuntimeCredentialProxyHandle(input.env, grant, issuedAt, input.ctx);
 }

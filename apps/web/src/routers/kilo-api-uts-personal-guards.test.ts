@@ -198,6 +198,9 @@ describe('native UTS runtime reads at the procedure boundary', () => {
       createdOnPlatform: null,
       profileId: null,
       latestEventId: 7,
+      execution: {},
+      timestamp: 0,
+      version: 1,
     });
     createCloudAgentNextClient.mockReset();
     createCloudAgentNextClient.mockImplementation(() => ({

@@ -2412,7 +2412,7 @@ export const cliSessionsV2Router = createTRPCRouter({
                 session.cloud_agent_session_id
               );
         } catch (error) {
-          if (useUts && error instanceof TRPCError) throw error;
+          if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
           // Only swallow "not found" errors - these indicate legacy sessions
           // For transient errors (network, timeout, 5xx), re-throw so the client can retry
           if (isSessionNotFoundError(error)) {

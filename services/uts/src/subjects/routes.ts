@@ -7,6 +7,8 @@ import {
   AuthorityHoldActionSchema,
   AuthorityKindSchema,
   GuidedAccountImportRequestSchema,
+  SelectedOrganizationMobileCurrentRequestSchema,
+  type SelectedOrganizationMobileCurrentRequest,
   GuidedImportStatusRequestSchema,
   type SubjectOperation,
   type SubjectOperationAnswer,
@@ -35,6 +37,8 @@ import {
   type ImportReplayMode,
   UTS_IMPORT_REPLAY_HEADER,
   UTS_SUBJECT_OPERATIONS,
+  UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+  UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
@@ -80,6 +84,9 @@ export type InternalDeps = {
   authorityHoldEnabled?: boolean;
   bulkRequested: boolean;
   readinessRequested?: boolean;
+  selectedOrganizationMobileCurrent?: (
+    request: SelectedOrganizationMobileCurrentRequest
+  ) => Promise<{ current: boolean }>;
   organizationHold?: (
     request: OrganizationAuthorityHoldRequest,
     workload: string
@@ -103,6 +110,7 @@ type Route =
   | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
   | { kind: 'organization_hold' }
+  | { kind: 'selected_org_mobile_current' }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
@@ -114,6 +122,9 @@ function routeOf(pathname: string): Route | null {
     return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
   }
   if (pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH) return { kind: 'organization_hold' };
+  if (pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH) {
+    return { kind: 'selected_org_mobile_current' };
+  }
   if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
     const action = AuthorityHoldActionSchema.safeParse(
       pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length)
@@ -154,6 +165,8 @@ function scopeOf(route: Route): string {
     case 'organization_hold':
     case 'readiness':
       return UTS_AUTHORITY_SCOPE;
+    case 'selected_org_mobile_current':
+      return UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE;
     case 'events_read':
     case 'events_ack':
       return UTS_APP_EVENTS_SCOPE;
@@ -254,7 +267,15 @@ function eventsResponse(result: AppEventsResult): Response {
 
 type RoutedRoute = Exclude<
   Route,
-  { kind: 'import' | 'import_status' | 'import_continuity' | 'readiness' | 'organization_hold' }
+  {
+    kind:
+      | 'import'
+      | 'import_status'
+      | 'import_continuity'
+      | 'readiness'
+      | 'organization_hold'
+      | 'selected_org_mobile_current';
+  }
 >;
 
 async function routeResponse(
@@ -367,6 +388,20 @@ export async function handleInternalRequest(
   const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
   const body: unknown = await request.json().catch(() => undefined);
+  if (route.kind === 'selected_org_mobile_current') {
+    if (check.workload !== 'web') return workloadRefused(scope, check.workload);
+    const parsed = SelectedOrganizationMobileCurrentRequestSchema.safeParse(body);
+    if (!parsed.success) return invalidRequest();
+    if (deps.selectedOrganizationMobileCurrent === undefined)
+      return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    try {
+      return jsonResponse(await deps.selectedOrganizationMobileCurrent(parsed.data), 200, {
+        'Cache-Control': 'no-store',
+      });
+    } catch {
+      return unavailable(NO_VERIFIER_RETRY_SECONDS);
+    }
+  }
   if (route.kind === 'organization_hold') {
     const parsed = OrganizationAuthorityHoldRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();

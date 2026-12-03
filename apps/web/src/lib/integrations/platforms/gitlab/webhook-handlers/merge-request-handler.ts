@@ -308,9 +308,15 @@ export async function handleMergeRequestCodeReview(
       return NextResponse.json({ message: 'Skipped merge commit' }, { status: 200 });
     }
 
-    // Cancel any existing reviews for this MR (different SHA).
-    // This prevents spam when user pushes multiple commits quickly.
-    const cancelledReviews = await cancelSupersededReviewsForPR(reviewScope, headSha);
+    const gitLabLegacyReview = {
+      platformProjectId: project.id,
+      prUrl: buildGitLabMergeRequestUrl(instanceUrl, project.path_with_namespace, mr.iid),
+    };
+    const cancelledReviews = await cancelSupersededReviewsForPR(
+      reviewScope,
+      headSha,
+      gitLabLegacyReview
+    );
     if (providerRepositoryId && branchExclusionScope !== null) {
       const legacyCancelled = await cancelSupersededReviewsForPR(
         { ...reviewScope, providerRepositoryId: null, platformProjectId: project.id },
@@ -385,6 +391,7 @@ export async function handleMergeRequestCodeReview(
         repoFullName: project.path_with_namespace,
         prNumber: mr.iid,
         gitLabInstanceUrl: providerRepositoryId ? null : instanceUrl,
+        gitLabLegacyReview,
       })
     ) {
       return NextResponse.json(

@@ -76,7 +76,15 @@ import {
   shouldSkipUpdateForMergeCommit,
 } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler';
 import type { MergeRequestPayload } from '@/lib/integrations/platforms/gitlab/webhook-schemas';
-import type { PlatformIntegration } from '@kilocode/db/schema';
+import type * as CodeReviews from '@/lib/code-reviews/db/code-reviews';
+import {
+  cloud_agent_code_reviews,
+  platform_integrations,
+  type PlatformIntegration,
+} from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { eq } from 'drizzle-orm';
 import type { GitLabWebhookIntegration } from '@/lib/integrations/db/platform-integrations';
 
 function mergeRequestPayload(overrides: Partial<MergeRequestPayload> = {}): MergeRequestPayload {
@@ -235,6 +243,91 @@ describe('project-bound GitLab webhook reviews', () => {
         providerRepositoryId: `${instanceUrl}/-/projects/123`,
         headRef: 'refs/merge-requests/42/head',
       })
+    );
+  });
+
+  describe.each([true, false])('legacy rows (project-bound delivery: %s)', projectBound => {
+    it.each([
+      { legacyInstance: instanceUrl, projectId: 123, expectedStatus: 'cancelled' },
+      {
+        legacyInstance: 'https://previous.gitlab.example.com',
+        projectId: 123,
+        expectedStatus: 'running',
+      },
+      { legacyInstance: instanceUrl, projectId: 999, expectedStatus: 'running' },
+    ])(
+      'admits a newer head and leaves the legacy status $expectedStatus ($legacyInstance, project $projectId)',
+      async ({ legacyInstance, projectId, expectedStatus }) => {
+        const user = await insertTestUser();
+        const [storedIntegration] = await db
+          .insert(platform_integrations)
+          .values({
+            owned_by_user_id: user.id,
+            platform: 'gitlab',
+            integration_type: 'pat',
+            integration_status: 'active',
+            metadata: { gitlab_instance_url: instanceUrl },
+          })
+          .returning();
+        const [legacyReview] = await db
+          .insert(cloud_agent_code_reviews)
+          .values({
+            owned_by_user_id: user.id,
+            platform_integration_id: storedIntegration.id,
+            platform: 'gitlab',
+            platform_project_id: projectId,
+            repo_full_name: 'acme/widgets',
+            pr_number: 42,
+            pr_url: `${legacyInstance}/acme/widgets/-/merge_requests/42`,
+            pr_title: 'Add widgets',
+            pr_author: 'alice',
+            base_ref: 'main',
+            head_ref: 'feature/widgets',
+            head_sha: 'legacy-head',
+            status: 'running',
+          })
+          .returning({ id: cloud_agent_code_reviews.id });
+
+        const reviewDb = jest.requireActual<typeof CodeReviews>('@/lib/code-reviews/db/code-reviews');
+        mockCancelSupersededReviewsForPR.mockImplementationOnce(reviewDb.cancelSupersededReviewsForPR);
+        mockFindExistingReview.mockImplementationOnce(reviewDb.findExistingReview);
+        mockFindActiveProviderPublishingReview.mockImplementationOnce(
+          reviewDb.findActiveProviderPublishingReview
+        );
+        if (projectBound) {
+          mockCreateVerifiedGitLabWebhookReview.mockImplementationOnce(
+            reviewDb.createVerifiedGitLabWebhookReview
+          );
+          mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+        } else {
+          mockCreateCodeReview.mockImplementationOnce(reviewDb.createCodeReview);
+          mockGetIntegrationById.mockResolvedValueOnce(storedIntegration);
+        }
+        const webhookIntegration = { ...row, ...storedIntegration };
+
+        const response = await handleMergeRequestCodeReview(
+          payload,
+          webhookIntegration,
+          projectBound ? { ...binding, integration: storedIntegration } : undefined
+        );
+
+        expect(response.status).toBe(202);
+        const rows = await db
+          .select({
+            id: cloud_agent_code_reviews.id,
+            headSha: cloud_agent_code_reviews.head_sha,
+            status: cloud_agent_code_reviews.status,
+            instance: cloud_agent_code_reviews.gitlab_instance_url,
+          })
+          .from(cloud_agent_code_reviews)
+          .where(eq(cloud_agent_code_reviews.platform_integration_id, storedIntegration.id));
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            { id: legacyReview.id, headSha: 'legacy-head', status: expectedStatus, instance: null },
+            expect.objectContaining({ headSha: 'abc123', status: 'pending', instance: instanceUrl }),
+          ])
+        );
+      }
     );
   });
 
@@ -447,7 +540,11 @@ describe('handleMergeRequestCodeReview', () => {
         prNumber: 42,
         repoFullName: 'acme/widgets',
       },
-      'abc123'
+      'abc123',
+      {
+        platformProjectId: 123,
+        prUrl: 'https://gitlab.example.com/acme/widgets/-/merge_requests/42',
+      }
     );
     expect(mockCancelReview).toHaveBeenCalledTimes(2);
     expect(mockCancelReview).toHaveBeenNthCalledWith(

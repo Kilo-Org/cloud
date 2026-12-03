@@ -85,53 +85,47 @@ SET statement_timeout = '20min';
 -- Run outside Drizzle's transaction so each page releases its row locks on commit.
 DO $$
 DECLARE
-  start_id CONSTANT uuid := '00000000-0000-0000-0000-000000000000';
-  first_id uuid;
+  first_id uuid := '00000000-0000-0000-0000-000000000000';
   last_id uuid;
-  pass_changed boolean;
+  high_id uuid;
 BEGIN
+  SELECT id INTO high_id FROM cloud_agent_code_reviews ORDER BY id DESC LIMIT 1;
+  IF high_id IS NULL THEN RETURN; END IF;
+
   LOOP
-    first_id := start_id;
-    pass_changed := false;
-    LOOP
-      -- Page by the primary key before filtering to GitLab. Pages with no
-      -- matching reviews still advance without rescanning earlier rows.
-      SELECT id INTO last_id
-      FROM cloud_agent_code_reviews
-      WHERE id >= first_id
-      ORDER BY id
-      OFFSET 999 LIMIT 1;
+    -- Page by the primary key before filtering to GitLab. Live webhooks can
+    -- handle legacy rows inserted behind the cursor during the deploy.
+    SELECT id INTO last_id
+    FROM cloud_agent_code_reviews
+    WHERE id BETWEEN first_id AND high_id
+    ORDER BY id
+    OFFSET 999 LIMIT 1;
 
-      WITH connected AS (
-        SELECT id,
-               COALESCE(NULLIF(metadata->>'gitlab_instance_url', ''), 'https://gitlab.com') AS instance_url
-        FROM platform_integrations
-        WHERE platform = 'gitlab'
-          AND COALESCE(jsonb_typeof(metadata->'gitlab_instance_url'), 'string') = 'string'
-      )
-      UPDATE cloud_agent_code_reviews AS review
-      SET gitlab_instance_url = connected.instance_url
-      FROM connected
-      WHERE review.id BETWEEN first_id AND COALESCE(last_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff')
-        AND review.platform = 'gitlab'
-        AND review.platform_integration_id = connected.id
-        AND review.gitlab_instance_url IS NULL
-        AND connected.instance_url ~ '^https://[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$'
-        AND review.pr_url = connected.instance_url || '/' || review.repo_full_name || '/-/merge_requests/' || review.pr_number;
-      pass_changed := pass_changed OR FOUND;
-      COMMIT;
+    WITH connected AS (
+      SELECT id,
+             COALESCE(NULLIF(metadata->>'gitlab_instance_url', ''), 'https://gitlab.com') AS instance_url
+      FROM platform_integrations
+      WHERE platform = 'gitlab'
+        AND COALESCE(jsonb_typeof(metadata->'gitlab_instance_url'), 'string') = 'string'
+    )
+    UPDATE cloud_agent_code_reviews AS review
+    SET gitlab_instance_url = connected.instance_url
+    FROM connected
+    WHERE review.id BETWEEN first_id AND COALESCE(last_id, high_id)
+      AND review.platform = 'gitlab'
+      AND review.platform_integration_id = connected.id
+      AND review.gitlab_instance_url IS NULL
+      AND connected.instance_url ~ '^https://[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$'
+      AND review.pr_url = connected.instance_url || '/' || review.repo_full_name || '/-/merge_requests/' || review.pr_number;
+    COMMIT;
 
-      EXIT WHEN last_id IS NULL;
-      SELECT id INTO first_id
-      FROM cloud_agent_code_reviews
-      WHERE id > last_id
-      ORDER BY id
-      LIMIT 1;
-      EXIT WHEN first_id IS NULL;
-    END LOOP;
-    -- Old writers can insert nulls behind the cursor. Catch those rows on
-    -- another pass, under the same statement timeout.
-    EXIT WHEN NOT pass_changed;
+    EXIT WHEN last_id IS NULL OR last_id = high_id;
+    SELECT id INTO first_id
+    FROM cloud_agent_code_reviews
+    WHERE id > last_id AND id <= high_id
+    ORDER BY id
+    LIMIT 1;
+    EXIT WHEN first_id IS NULL;
   END LOOP;
 END $$;
 --> statement-breakpoint

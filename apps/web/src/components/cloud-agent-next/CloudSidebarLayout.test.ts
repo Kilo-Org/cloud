@@ -2,6 +2,7 @@ import React, { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { startOfDay, subDays } from 'date-fns';
+import { skipToken } from '@tanstack/react-query';
 import type * as ReactQuery from '@tanstack/react-query';
 import type * as Jotai from 'jotai';
 import { BrowserSessionModeContext, type BrowserSessionMode } from '@/lib/auth/browser-sign-out';
@@ -14,6 +15,7 @@ type QueryOptionsRecord = { path: string; input: unknown };
 const mockQueryOptionsRecords: QueryOptionsRecord[] = [];
 const mockRecentRepositoriesInputs: unknown[] = [];
 const mockUseQueryCalls: { __testKind?: string; enabled?: boolean; input?: unknown }[] = [];
+let mockBrowserStatus: { status: 'authenticated' | 'unauthenticated'; family: 'uts' | null } | null;
 const mockRouterPush = jest.fn();
 const mockRouterReplace = jest.fn();
 const mockSetPlatformFilter = jest.fn();
@@ -60,7 +62,13 @@ function mockCreateTrpc(path: string[] = []): unknown {
           if (path.join('.') === 'cliSessionsV2.recentRepositories') {
             mockRecentRepositoriesInputs.push(input);
           }
-          return { ...options, __testKind: path.join('.'), queryKey: [...path], input };
+          return {
+            ...options,
+            __testKind: path.join('.'),
+            queryKey: [...path],
+            queryFn: input === skipToken ? skipToken : jest.fn(),
+            input,
+          };
         };
       }
       if (property === 'mutationOptions') {
@@ -150,6 +158,10 @@ jest.mock('./settings/CloudAgentSettingsButton', () => ({
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
   useUserWebConnection: () => null,
+}));
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useUtsBrowserStatus: () => mockBrowserStatus,
 }));
 
 jest.mock('./local-sessions/LocalSessionsProvider', () => {
@@ -338,6 +350,7 @@ beforeEach(() => {
   mockQueryOptionsRecords.length = 0;
   mockRecentRepositoriesInputs.length = 0;
   mockUseQueryCalls.length = 0;
+  mockBrowserStatus = null;
   jest.clearAllMocks();
 });
 
@@ -373,23 +386,41 @@ describe('CloudSidebarLayout recentRepositories query input', () => {
 });
 
 it.each([
-  ['unresolved', false],
-  ['nextauth', true],
+  ['unauthenticated', 'uts', true, { status: 'unauthenticated', family: null }],
+  ['unresolved with the flag off', 'unresolved', false, null],
+  ['confirmed legacy', 'nextauth', true, null],
 ] as const)(
-  'enables the account roster only after legacy discovery resolves (%s)',
-  async (mode, enabled) => {
-    const mounted = await mountLayout(
-      { currentUserId, organizationId, tenantRosterEnabled: true },
-      mode
-    );
+  'does not start an account-wide roster from an organization view (%s)',
+  async (_name, mode, tenantRosterEnabled, status) => {
+    mockBrowserStatus = status;
+    const mounted = await mountLayout({ currentUserId, organizationId, tenantRosterEnabled }, mode);
     try {
       const rosterRequests = mockUseQueryCalls.filter(
         call => call.__testKind === 'activeSessions.list'
       );
-      expect(rosterRequests).toContainEqual(expect.objectContaining({ enabled, input: undefined }));
-      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ enabled: !enabled }));
+      expect(rosterRequests).toContainEqual(
+        expect.objectContaining({ enabled: false, input: skipToken })
+      );
+      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ enabled: true }));
     } finally {
       mounted.cleanup();
     }
   }
 );
+
+it('queries the exact organization roster for an authenticated UTS browser', async () => {
+  mockBrowserStatus = { status: 'authenticated', family: 'uts' };
+  const mounted = await mountLayout(
+    { currentUserId, organizationId, tenantRosterEnabled: true },
+    'uts'
+  );
+  try {
+    const rosterRequests = mockUseQueryCalls.filter(call => call.__testKind === 'activeSessions.list');
+    expect(rosterRequests).toContainEqual(
+      expect.objectContaining({ enabled: true, input: { organizationId } })
+    );
+    expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
+  } finally {
+    mounted.cleanup();
+  }
+});

@@ -499,6 +499,7 @@ function CloudSidebarLayoutContent({
     rosterError,
     retryRoster,
   } = useActiveSessions(
+    organizationId,
     rosterTenant,
     tenantRosterEnabled && (browserMode === 'unresolved' || browser?.status === 'loading')
   );

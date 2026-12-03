@@ -3,7 +3,7 @@
  */
 
 import { useEffect, useMemo } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
   cliConnectionDataSchema,
@@ -12,6 +12,7 @@ import {
   type ActiveSessionWithConnectionData,
 } from '@kilocode/cloud-agent-sdk/schemas';
 import { useUserWebConnection } from '../CloudAgentProvider';
+import { activeSessionsListOptions } from '../active-sessions-query';
 
 /**
  * A live row as the sidebar needs it: the connection wire shape plus the
@@ -185,7 +186,8 @@ type ActiveSessionsQueryData = {
 };
 
 export function useActiveSessions(
-  organizationId: string | null | undefined,
+  organizationId: string | undefined,
+  tenant: string | null | undefined,
   paused: boolean
 ): {
   activeSessions: ActiveSession[];
@@ -196,9 +198,10 @@ export function useActiveSessions(
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const sharedConnection = useUserWebConnection();
-  const scoped = organizationId !== undefined;
-  const queryOptions = trpc.activeSessions.list.queryOptions(
-    scoped ? { organizationId } : undefined,
+  const scoped = tenant !== undefined;
+  const queryOptions = activeSessionsListOptions(
+    trpc,
+    { organizationId, tenant },
     {
       enabled: !paused,
       retry: scoped
@@ -211,21 +214,22 @@ export function useActiveSessions(
       staleTime: 5_000,
     }
   );
+  const suspended = paused || queryOptions.queryFn === skipToken;
   const activeSessionsQueryKey = useMemo(() => trpc.activeSessions.list.queryKey(), [trpc]);
   const { data, error, isLoading, refetch } = useQuery(queryOptions);
   const rosterError =
-    scoped && error
+    scoped && !suspended && error
       ? error.data?.code === 'SERVICE_UNAVAILABLE'
         ? 'retryable'
         : 'refused'
       : undefined;
   const activeSessions = useMemo(
-    () => (paused || rosterError ? [] : (data?.sessions ?? []).filter(isRootSession)),
-    [data?.sessions, paused, rosterError]
+    () => (suspended || rosterError ? [] : (data?.sessions ?? []).filter(isRootSession)),
+    [data?.sessions, suspended, rosterError]
   );
 
   useEffect(() => {
-    if (!sharedConnection || scoped || paused) return;
+    if (!sharedConnection || scoped || suspended) return;
     let pendingLiveUpdate = Promise.resolve();
     const updateCachedSessions = (
       update: (sessions: ActiveSession[]) => ActiveSession[],
@@ -271,12 +275,14 @@ export function useActiveSessions(
         refreshActiveSessions();
       }
     });
-  }, [activeSessionsQueryKey, queryClient, refetch, sharedConnection, scoped, paused]);
+  }, [activeSessionsQueryKey, queryClient, refetch, sharedConnection, scoped, suspended]);
 
   return {
     activeSessions,
     isLoading,
     rosterError,
-    retryRoster: () => void refetch(),
+    retryRoster: () => {
+      if (!suspended) void refetch();
+    },
   };
 }

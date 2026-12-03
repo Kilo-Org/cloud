@@ -33,6 +33,7 @@ import { createWebSessionTranscriptCache, transcriptCacheScope } from './session
 import { createWebSessionResolver } from './session-resolver';
 import { dbSessionsAtom } from './store/db-session-atoms';
 import { serializeBackgroundActivityReads } from '@kilocode/cloud-agent-sdk/background-activity';
+import { activeSessionsForResolution } from './active-sessions-query';
 
 const ManagerContext = createContext<SessionManager | null>(null);
 const UserWebConnectionContext = createContext<UserWebConnection | null>(null);
@@ -183,22 +184,12 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
                 session.organization_id === (organizationId ?? null)
             )?.cloud_agent_session_id;
         },
-        readCachedActiveSessions: () =>
-          queryClient.getQueryData(trpc.activeSessions.list.queryKey())?.sessions ?? [],
         getSession: kiloSessionId =>
           trpcClient.cliSessionsV2.get.query(
             { session_id: kiloSessionId },
             { context: { skipBatch: true } }
           ),
-        listActiveSessions: () =>
-          queryClient.query({
-            ...trpc.activeSessions.list.queryOptions(undefined, {
-              trpc: { context: { skipBatch: true } },
-            }),
-            staleTime: 5000,
-            retry: false,
-            networkMode: 'always',
-          }),
+        ...activeSessionsForResolution(trpc, queryClient, organizationId),
       }),
 
       getTicket: async (sessionId: CloudAgentSessionId) => {

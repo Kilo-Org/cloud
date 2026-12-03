@@ -277,7 +277,8 @@ export async function mobileAccessToken(
 export async function mobileStreamTicket(
   cloudAgentSessionId: string,
   organizationId: string | undefined,
-  epoch: number
+  epoch: number,
+  signal?: AbortSignal
 ): Promise<{ ticket: string; expiresAt: number }> {
   const owner = active;
   if (!owner || owner.epoch !== epoch || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
@@ -298,7 +299,7 @@ export async function mobileStreamTicket(
     params.set('org', organizationId);
   }
   try {
-    const answer = await requestUtsTicket(owner.session.key, params);
+    const answer = await requestUtsTicket(owner.session.key, params, signal);
     if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
       throw new MobileUtsError('superseded');
     }
@@ -310,6 +311,7 @@ export async function mobileStreamTicket(
     if (
       error instanceof MobileUtsError &&
       (error.code === 'invalid_grant' || error.code === 'invalid_target') &&
+      signal?.aborted !== true &&
       active === owner &&
       isCurrentAuthEpoch(epoch) &&
       !isSignOutTeardownActive()

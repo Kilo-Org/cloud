@@ -285,7 +285,8 @@ describe('mobile stream tickets', () => {
         resource: 'urn:kilo:service:cloud-agent-stream',
         resource_id: `stream:${sessionId}`,
         org: orgId,
-      })
+      }),
+      undefined
     );
   });
 
@@ -322,5 +323,32 @@ describe('mobile stream tickets', () => {
       });
       remove();
     }
+  });
+
+  it('passes the caller signal to the issuer and keeps the grant when the caller aborted', async () => {
+    const epoch = currentAuthEpoch();
+    const refused = vi.fn(async () => undefined);
+    const remove = setMobileGrantRefusedHandler(refused);
+    publishMobileGrant(newSession(), epoch);
+    const controller = new AbortController();
+    deps.requestUtsTicket.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new MobileUtsError('invalid_grant');
+    });
+    await expect(
+      mobileStreamTicket(sessionId, undefined, epoch, controller.signal)
+    ).rejects.toMatchObject({ code: 'invalid_grant' });
+    expect(deps.requestUtsTicket.mock.calls[0]?.[2]).toBe(controller.signal);
+    expect(refused).not.toHaveBeenCalled();
+    deps.requestUtsTicket.mockResolvedValueOnce({
+      ticket: 'kilo_tk_fixture',
+      expires_in: 60,
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+    });
+    await expect(mobileStreamTicket(sessionId, undefined, epoch)).resolves.toMatchObject({
+      ticket: 'kilo_tk_fixture',
+    });
+    remove();
   });
 });

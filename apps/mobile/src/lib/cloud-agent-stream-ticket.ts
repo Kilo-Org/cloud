@@ -63,12 +63,13 @@ async function readRefusalMessage(response: Response): Promise<string | undefine
  */
 async function mintUtsStreamTicket(
   sessionId: string,
-  organizationId: string | undefined
+  organizationId: string | undefined,
+  signal: AbortSignal | undefined
 ): Promise<{ ticket: string; expiresAt: number }> {
   // Resolve the native credential store only when a UTS ticket is minted.
   const { mobileStreamTicket } = await import('@/lib/auth/uts-session');
   try {
-    return await mobileStreamTicket(sessionId, organizationId, currentAuthEpoch());
+    return await mobileStreamTicket(sessionId, organizationId, currentAuthEpoch(), signal);
   } catch (error) {
     if (error instanceof MobileUtsError) {
       if (error.code === 'access_denied') {
@@ -97,7 +98,7 @@ export async function fetchCloudAgentStreamTicket(
   options?: FetchStreamTicketOptions
 ): Promise<{ ticket: string; expiresAt: number }> {
   if (MOBILE_USES_UTS) {
-    return mintUtsStreamTicket(sessionId, organizationId);
+    return mintUtsStreamTicket(sessionId, organizationId, options?.signal);
   }
   const token = await getAuthTokenForRequest();
   const body = {

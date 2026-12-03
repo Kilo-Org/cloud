@@ -25,7 +25,17 @@ export const refreshGrantSchema = z
   .string()
   .regex(new RegExp(`^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{65}$`));
 
-async function postToIssuer(key: string, path: string, params: URLSearchParams): Promise<unknown> {
+/**
+ * POSTs `params` to the issuer with a DPoP proof for the URL. `signal` (the caller's) aborts the
+ * request as the endpoint deadline does; an aborted request throws the abort, never a refusal.
+ */
+async function postToIssuer(
+  key: string,
+  path: string,
+  params: URLSearchParams,
+  signal?: AbortSignal
+): Promise<unknown> {
+  signal?.throwIfAborted();
   const { issuer } = mobileUtsConfig();
   const url = issuer + path;
   params.set('client_id', KILO_MOBILE_CLIENT_ID);
@@ -33,6 +43,10 @@ async function postToIssuer(key: string, path: string, params: URLSearchParams):
   const timer = setTimeout(() => {
     controller.abort();
   }, endpointDeadlineMs);
+  const onAbort = () => {
+    controller.abort();
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     // Only the native UTS transport loads the device crypto implementation.
     const { dpopProof } = await import('./uts-dpop');
@@ -45,6 +59,7 @@ async function postToIssuer(key: string, path: string, params: URLSearchParams):
       signal: controller.signal,
     });
     const body: unknown = await response.json();
+    signal?.throwIfAborted();
     if (!response.ok) {
       const refusal = OAuthErrorSchema.safeParse(body);
       const code = refusal.success ? refusal.data.error : 'server_error';
@@ -59,6 +74,7 @@ async function postToIssuer(key: string, path: string, params: URLSearchParams):
     return body;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -69,12 +85,16 @@ export async function requestUtsTokens(
   return TokenResponseSchema.parse(await postToIssuer(key, UTS_TOKEN_PATH, params));
 }
 
-/** A one-use ticket minted from the grant at `POST /tickets` (DPoP-bound like a refresh). */
+/**
+ * A one-use ticket minted from the grant at `POST /tickets` (DPoP-bound like a refresh). An abort
+ * of `signal` throws the abort.
+ */
 export async function requestUtsTicket(
   key: string,
-  params: URLSearchParams
+  params: URLSearchParams,
+  signal?: AbortSignal
 ): Promise<TicketResponse> {
-  return TicketResponseSchema.parse(await postToIssuer(key, UTS_TICKETS_PATH, params));
+  return TicketResponseSchema.parse(await postToIssuer(key, UTS_TICKETS_PATH, params, signal));
 }
 
 export async function revokeMobileGrant(refreshToken: string): Promise<void> {

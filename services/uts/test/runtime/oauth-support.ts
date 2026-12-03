@@ -140,8 +140,6 @@ const FIXTURE_SCOPES: Readonly<Record<string, UtsScopeEntry>> = {
   'gateway:models.read': fixtureScope('gateway'),
   'kilo-chat:messages.read': fixtureScope('kilo-chat'),
   'mcp:tools.read': fixtureScope('mcp'),
-  'cloud-agent-next:stream': bffTicketScope('cloud-agent-next'),
-  'cloud-agent-next:terminal': bffTicketScope('cloud-agent-next'),
   'cloud-agent-next:preview': bffTicketScope('cloud-agent-next'),
 };
 

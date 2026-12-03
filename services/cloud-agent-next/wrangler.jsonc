@@ -483,6 +483,13 @@
           "service": "container-usage-meter",
           "entrypoint": "ContainerUsageMeter",
         },
+        // UTS one-use stream and terminal tickets; nothing redeems until UTS_ENTRY_TICKET_ACCEPT.
+        {
+          "binding": "UTS_TICKET_REDEEMER",
+          "service": "uts",
+          "entrypoint": "TicketRedeemer",
+          "props": { "caller": "cloud-agent-next" },
+        },
       ],
       "secrets_store_secrets": [
         {

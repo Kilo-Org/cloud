@@ -399,6 +399,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:sessions.delete': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // One-use entry tickets the web BFF mints from a live browser session (contract C3): a stream
+  // ticket opens one session's event stream, a terminal ticket one session's server-issued PTY.
+  // The scope only mints the ticket; the Cloud Agent Worker redeems it through UTS.
+  'cloud-agent-next:stream': firstPartyScope('cloud-agent-next', [BFF], { requiresSession: true }),
+  'cloud-agent-next:terminal': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   // The caller's own personal environment's build status and logs.
   'cloud-agent-next:environment-build.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,

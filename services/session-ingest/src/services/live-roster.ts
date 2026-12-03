@@ -102,6 +102,7 @@ export async function claimLiveRoster(
         live_roster_claim_incarnation: null,
         live_roster_claim_fence: null,
         live_roster_lease_expires_at: null,
+        updated_at: sql`${cli_sessions_v2.updated_at}`,
       })
       .where(
         and(
@@ -126,6 +127,7 @@ export async function claimLiveRoster(
           params.leaseUntil === undefined
             ? sql`now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond')`
             : sql`least(now() + (${LIVE_ROSTER_LEASE_MS} * interval '1 millisecond'), ${params.leaseUntil})`,
+        updated_at: sql`${cli_sessions_v2.updated_at}`,
       })
       .where(
         and(
@@ -170,6 +172,7 @@ export async function releaseLiveRoster(
       live_roster_claim_incarnation: null,
       live_roster_claim_fence: null,
       live_roster_lease_expires_at: null,
+      updated_at: sql`${cli_sessions_v2.updated_at}`,
     })
     .where(
       and(
@@ -199,6 +202,7 @@ export async function clearLiveRosterOrganizationClaims(
     .set({
       live_roster_fence: sql`pg_catalog.gen_random_uuid()`,
       live_roster_lease_expires_at: sql`now()`,
+      updated_at: sql`${cli_sessions_v2.updated_at}`,
     })
     .where(
       and(

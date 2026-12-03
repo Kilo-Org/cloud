@@ -290,13 +290,13 @@ app.post(
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
-    await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
-
     await withDORetry(
       () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
       sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
       'SessionAccessCacheDO.invalidateOrganization'
     );
+
+    await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
 
     if (liveRosterEnabled(c.env)) {
       const cleanup = Promise.resolve()

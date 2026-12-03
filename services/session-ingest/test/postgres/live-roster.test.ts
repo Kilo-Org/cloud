@@ -299,6 +299,37 @@ describe('live roster invalidation', () => {
 });
 
 describe('live roster correctness invariants', () => {
+  it('preserves session recency across a claim, renewal, release and organization cleanup', async () => {
+    const sessionId = `ses_recency_${nonce}`;
+    const updatedAt = '2000-01-01T00:00:00.000Z';
+    await client.db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner,
+      organization_id: organizationB,
+      title: 'Inactive session',
+      updated_at: updatedAt,
+      live_roster_fence: null,
+    });
+    await claim([sessionId], organizationB, 'conn-recency');
+    await claim([sessionId], organizationB, 'conn-recency');
+    await releaseLiveRoster(workerDb(), {
+      kiloUserId: owner,
+      organizationId: organizationB,
+      incarnation: 'conn-recency',
+      sessionIds: [sessionId],
+    });
+    await claim([sessionId], organizationB, 'conn-recency');
+    await clearLiveRosterOrganizationClaims(workerDb(), {
+      kiloUserId: owner,
+      organizationId: organizationB,
+    });
+    const [row] = await client.db
+      .select({ updatedAt: cli_sessions_v2.updated_at })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, sessionId));
+    expect(row && new Date(row.updatedAt).toISOString()).toBe(updatedAt);
+  });
+
   it('never returns a claim whose recorded fence is NULL', async () => {
     await client.db
       .update(cli_sessions_v2)

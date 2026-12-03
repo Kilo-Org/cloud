@@ -1,5 +1,9 @@
-import { SELF, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { STS_ISSUERS, STS_SESSION_SYNC_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  createExecutionContext,
+  runDurableObjectAlarm,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,21 +14,43 @@ import { createdSessions, usage } from '../../src/db/tenant-sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import { ERASURE_PAGE_ITEMS } from '../../src/dos/session-sync/user-erasure';
-import { batch, client, member, newSessionID, personal, sha256, testEnv } from '../helpers';
+import { batch, client, grant, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import type { Principal } from '../../src/protocol';
 import type { Env } from '../../src/env';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  eraseAuthorization,
+  eraseStsConfig,
+  stubEraseKeySet,
+  testSigner,
+  type TestSigner,
+} from './sts-token-fixture';
 
 const DAY = 24 * 60 * 60 * 1000;
+let signer: TestSigner;
 
-async function erase(userID: string, secret = 'internal-test-secret-0123456789abcdef') {
-  return SELF.fetch(
-    `https://session-sync.test/internal/users/${encodeURIComponent(userID)}/erase`,
-    {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': secret },
-    }
+beforeAll(async () => {
+  signer = await testSigner();
+});
+beforeEach(() => stubEraseKeySet(signer));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+async function eraseWith(userID: string, headers: Record<string, string>) {
+  const ctx = createExecutionContext();
+  const response = await app.request(
+    `${eraseStsConfig.STS_RESOURCE_ORIGIN}/internal/users/${encodeURIComponent(userID)}/erase`,
+    { method: 'POST', headers },
+    { ...testEnv, ...eraseStsConfig },
+    ctx
   );
+  await waitOnExecutionContext(ctx);
+  return response;
+}
+
+async function erase(userID: string) {
+  return eraseWith(userID, await eraseAuthorization(signer));
 }
 
 async function drain(userID: string) {
@@ -46,11 +72,9 @@ async function register(principal: Principal, sourceID = crypto.randomUUID()) {
 
 it('authenticates internal erasure independently of sync grants and accepts encoded user IDs', async () => {
   const user = personal(`oauth/internal-${crypto.randomUUID()}`);
-  expect((await erase(user.userID, '')).status).toBe(401);
-  expect((await erase(user.userID, 'wrong')).status).toBe(401);
-  const api = client(user);
+  expect((await eraseWith(user.userID, {})).status).toBe(401);
   expect(
-    (await api.send('POST', `/internal/users/${encodeURIComponent(user.userID)}/erase`)).status
+    (await eraseWith(user.userID, { authorization: `Bearer ${await grant(user)}` })).status
   ).toBe(401);
   expect((await erase(user.userID)).status).toBe(202);
   const attemptedID = newSessionID();
@@ -323,79 +347,18 @@ it('retries account erasure after a committed session deletion loses its respons
   }
 });
 
-describe('internal erasure under legacy-and-sts', () => {
-  const ISSUER = STS_ISSUERS.production;
-  const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
-  const ORIGIN = 'https://session-sync.test';
-  const DUAL = {
-    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    STS_ENVIRONMENT: 'production',
-    STS_RESOURCE_ORIGIN: ORIGIN,
-  };
-  let signer: TestSigner;
-
-  beforeAll(async () => {
-    signer = await testSigner();
-  });
-
-  beforeEach(() => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = input instanceof Request ? input.url : String(input);
-        if (url === JWKS_URL) return Response.json(signer.jwks);
-        return new Response('unexpected', { status: 599 });
-      })
-    );
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  async function eraseWith(userID: string, headers: Record<string, string>) {
-    const pending: Promise<unknown>[] = [];
-    const response = await app.request(
-      `${ORIGIN}/internal/users/${encodeURIComponent(userID)}/erase`,
-      { method: 'POST', headers },
-      { ...testEnv, ...DUAL },
-      {
-        waitUntil(promise: Promise<unknown>) {
-          pending.push(promise);
-        },
-        passThroughOnException() {},
-        props: {},
-      } as unknown as ExecutionContext
-    );
-    await Promise.allSettled(pending);
-    return response;
-  }
-
-  async function token(scope: string = STS_SESSION_SYNC_INTERNAL_CALL.scope) {
-    return await signToken(signer, {
-      ...serviceClaims({
-        issuer: ISSUER,
-        workload: 'web',
-        audience: STS_SESSION_SYNC_INTERNAL_CALL.audience,
-        scope,
-      }),
-    });
-  }
-
-  it('admits the shared secret as before', async () => {
-    const principal = personal(`dual-legacy-${crypto.randomUUID()}`);
+describe('STS account erasure', () => {
+  it('refuses the former shared credential', async () => {
+    const principal = personal(`retired-key-${crypto.randomUUID()}`);
     const response = await eraseWith(principal.userID, {
       'X-Internal-Secret': 'internal-test-secret-0123456789abcdef',
     });
-    expect(response.status).toBe(202);
+    expect(response.status).toBe(401);
   });
 
   it('admits a correctly scoped STS token', async () => {
-    const principal = personal(`dual-sts-${crypto.randomUUID()}`);
-    const response = await eraseWith(principal.userID, {
-      authorization: `Bearer ${await token()}`,
-    });
+    const principal = personal(`sts-erase-${crypto.randomUUID()}`);
+    const response = await erase(principal.userID);
     expect(response.status).toBe(202);
     const attemptedID = newSessionID();
     expect(
@@ -412,11 +375,12 @@ describe('internal erasure under legacy-and-sts', () => {
 
   it('refuses a wrong-scope STS token without erasing', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const principal = personal(`dual-wrong-scope-${crypto.randomUUID()}`);
+    const principal = personal(`wrong-scope-${crypto.randomUUID()}`);
     const fixture = await register(principal);
-    const response = await eraseWith(principal.userID, {
-      authorization: `Bearer ${await token('session-sync:internal.write')}`,
-    });
+    const response = await eraseWith(
+      principal.userID,
+      await eraseAuthorization(signer, 'session-sync:internal.write')
+    );
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
     expect(await fixture.stub.getState({ principal, sessionID: fixture.sessionID })).toMatchObject({

@@ -18,6 +18,9 @@ export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
 export const THIRD_PARTY_CLIENTS = 'third_party';
 
+/** The scoped browser permission to delete the caller's own personal session tree. */
+export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-personal';
+
 /** The roles of an organization membership (`uts.org_role`). */
 export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
 export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
@@ -303,6 +306,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
+  'kilo-api:delivery.manage': firstPartyScope(KILO_API_AUDIENCE, [MOBILE], {
+    requiresSession: true,
+    accountOnly: true,
+  }),
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,
   }),
@@ -367,7 +374,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.write': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
   }),
-  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+  [SESSION_INGEST_LIVE_CONNECT_SCOPE]: firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
     accountOnly: true,
   }),
@@ -378,7 +385,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     accountOnly: true,
   }),
-  'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {
+  // Sharing the caller's own personal session: the web app and the CLI. Session Ingest treats a UTS
+  // bearer on the share routes as personal-only.
+  'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
+    requiresSession: true,
+  }),
+  // Deleting the caller's own personal session tree: the web app and the CLI.
+  [SESSION_INGEST_DELETE_SCOPE]: firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
@@ -424,6 +437,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // Deletes one personal hosted workspace session and its owned descendants. The mint names no
+  // organization, and the Worker refuses an organization session before any teardown.
+  'cloud-agent-next:hosted-workspace-sessions.delete-personal': firstPartyScope(
+    'cloud-agent-next',
+    [BFF],
+    { requiresSession: true }
+  ),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
@@ -544,9 +564,6 @@ export function utsScopeEntry(scope: string): UtsScopeEntry | null {
  * by `wrangler.dev.jsonc`'s entry and by a Worker running with `WORKER_ENV=development`.
  */
 export const DEVELOPMENT_SCOPE_CLIENT_ADDITIONS: Readonly<Record<string, readonly string[]>> = {
-  // The seed's shared-transcript fixture mints the share capability as the CLI after the local
-  // handoff signs in its synthetic account. Deployed sharing stays web-BFF-only.
-  'session-ingest:sessions.share': ['kilo-cli'],
   'session-sync:grants.exchange': [BFF],
 };
 

@@ -201,7 +201,7 @@ describe('resolveLegacyWorkerUrl', () => {
 });
 
 describe('Gateway credentials at configuration import', () => {
-  const gatewaySts = { KILO_STS_WORKLOAD: 'ai-gateway', SECRETS_SOURCE: 'sts' };
+  const gatewaySts = { KILO_STS_WORKLOAD: 'ai-gateway' };
   const legacyExports = ['AUTO_ROUTING_DECISION_SECRET'] as const;
 
   function configEnv(overrides: Partial<NodeJS.ProcessEnv>): NodeJS.ProcessEnv {
@@ -211,7 +211,6 @@ describe('Gateway credentials at configuration import', () => {
       VERCEL_ENV: undefined,
       VERCEL_TARGET_ENV: undefined,
       KILO_STS_WORKLOAD: undefined,
-      SECRETS_SOURCE: undefined,
       ...overrides,
     };
   }
@@ -242,9 +241,7 @@ describe('Gateway credentials at configuration import', () => {
   });
 
   const legacyEnvironments = [
-    ['Gateway production with env source', { ...production, ...gatewaySts, SECRETS_SOURCE: 'env' }],
-    ['Gateway production with source unset', { ...production, KILO_STS_WORKLOAD: 'ai-gateway' }],
-    ['Web production with STS source', { ...production, SECRETS_SOURCE: 'sts' }],
+    ['Web production', { ...production }],
     ...outsideProduction.map(
       ([name, env]) => [`Gateway ${name}`, { ...env, ...gatewaySts }] as const
     ),

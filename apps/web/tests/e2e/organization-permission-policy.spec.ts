@@ -530,6 +530,69 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
   });
 
   permissionPolicyTest(
+    'pastes a Kilo configuration through the permissions import review',
+    { tag: '@permission-policy-write' },
+    async ({ page, permissionFixture }) => {
+      permissionPolicyTest.setTimeout(90_000);
+      const { owner, managed } = permissionFixture;
+      await signInAs(page, owner.email, groupsPath(managed));
+      const editor = await openPolicyCreator(page, 'agent_permissions');
+      const json = await openPolicyJson(editor);
+      const original = await json.inputValue();
+      const importButton = button(editor, 'Import permissions');
+      const dialog = page.getByRole('dialog', { name: 'Paste from clipboard' });
+      const text = dialog.getByRole('textbox', { name: 'Kilo configuration' });
+      const submit = button(dialog, 'Import');
+      const openPaste = async () => {
+        await importButton.click();
+        await page.getByRole('button', { name: /^Paste from clipboard/ }).click();
+        await expect(text).toBeFocused();
+      };
+
+      await openPaste();
+      await expect(submit).toBeDisabled();
+      await text.fill('{"permission":');
+      await submit.click();
+      await expect(dialog.getByRole('alert')).toHaveText(/Invalid JSON/);
+      await expect(text).toHaveValue('{"permission":');
+      await button(dialog, 'Cancel').click();
+      await expect(importButton).toBeFocused();
+      await expect(json).toHaveValue(original);
+      await expect(button(editor, 'Add rules')).toHaveCount(0);
+
+      await openPaste();
+      await expect(text).toHaveValue('');
+      await text.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(importButton).toBeFocused();
+
+      await openPaste();
+      await text.fill('{\n  // Pasted config\n  "permission": { "glob": "deny", },\n}');
+      await submit.click();
+      await expect(dialog).toBeHidden();
+      await expect(json).toHaveValue(original);
+      const reviewHeading = editor.getByRole('heading', { name: 'Import into All OS' });
+      await expect(reviewHeading).toBeFocused();
+
+      await openPaste();
+      await button(dialog, 'Cancel').click();
+      await expect(importButton).toBeFocused();
+      await expect(reviewHeading).toBeVisible();
+
+      const destination = editor.getByRole('combobox', { name: 'Import destination' });
+      await destination.click();
+      await page.getByRole('option', { name: 'Windows', exact: true }).click();
+      await button(editor, 'Add rules').click();
+      await expect(editor.getByRole('status')).toContainText('Imported into Windows');
+      const originalDocument = JSON.parse(original);
+      expect(JSON.parse(await json.inputValue())).toEqual({
+        ...originalDocument,
+        by_os: { ...originalDocument.by_os, windows: { tools: { glob: 'deny' } } },
+      });
+    }
+  );
+
+  permissionPolicyTest(
     'edits and imports Windows rules without persisting the draft automatically',
     { tag: '@permission-policy-write' },
     async ({ page, permissionFixture }, testInfo) => {
@@ -583,11 +646,18 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       const secondPattern = editPattern(2);
       const thirdPattern = editPattern(3);
       const stageImport = async (contents: string) => {
-        await editor.getByLabel('Kilo configuration file', { exact: true }).setInputFiles({
+        await button(editor, 'Import permissions').click();
+        const [picker] = await Promise.all([
+          page.waitForEvent('filechooser'),
+          page.getByRole('button', { name: /^Upload file/ }).click(),
+        ]);
+        await picker.setFiles({
           name: 'kilo.jsonc',
           mimeType: 'application/json',
           buffer: Buffer.from(contents),
         });
+        const reviewHeading = editor.getByRole('heading', { name: /^Import into / });
+        await expect(reviewHeading).toBeFocused();
         const destination = editor.getByRole('combobox', {
           name: 'Import destination',
           exact: true,

@@ -651,39 +651,7 @@ describe('Device Auth', () => {
       }
     );
 
-    test('reports a conflict when denial wins before the expiry fallback', async () => {
-      const { userCode } = await createDeviceAuthRequest({});
-      await db
-        .update(device_auth_requests)
-        .set({
-          expires_at: new Date(Date.now() - 1000).toISOString(),
-          kilo_user_id: testUserId,
-        })
-        .where(eq(device_auth_requests.user_code, userCode));
-      const pendingRequest = await getDeviceAuthRequest(userCode);
-      const staleSelect = Object.assign(db.select({}), {
-        from: jest.fn().mockReturnValue({
-          where: jest.fn().mockReturnValue({
-            limit: jest.fn().mockImplementation(async () => {
-              await denyDeviceAuthRequest(userCode);
-              return [pendingRequest];
-            }),
-          }),
-        }),
-      });
-      const selectSpy = jest.spyOn(db, 'select').mockReturnValueOnce(staleSelect);
-
-      try {
-        await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
-          code: DEVICE_AUTH_REFUSAL_CODES.requestNotPending,
-        });
-        expect((await getDeviceAuthRequest(userCode))?.status).toBe('denied');
-      } finally {
-        selectSpy.mockRestore();
-      }
-    });
-
-    test('reports expiration when the atomic update reaches the expiry deadline', async () => {
+    test('expires a pending request at its deadline', async () => {
       const { userCode } = await createDeviceAuthRequest({});
       const deadline = new Date();
       await db

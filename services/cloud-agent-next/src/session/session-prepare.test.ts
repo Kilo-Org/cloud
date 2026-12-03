@@ -774,6 +774,35 @@ describe('explicit sandbox session creation', () => {
     expect(doStub.recordChild).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['authorization_invalid', 'FORBIDDEN'],
+    ['authorization_revoked', 'FORBIDDEN'],
+    ['authorization_unavailable', 'INTERNAL_SERVER_ERROR'],
+  ] as const)(
+    'answers a %s registration rejection with %s and rolls back the empty session',
+    async (rejectionReason, code) => {
+      const doStub = makeDoStub({
+        registerSessionFromMetadata: vi.fn().mockResolvedValue({
+          success: false,
+          code: 'BAD_REQUEST',
+          error: 'Runtime delegation refused',
+          failureBoundary: 'registration',
+          rejectionReason,
+        }),
+      });
+      const ctx = { ...makeContext(doStub), utsPrepareBearer: 'uts-prepare-bearer' };
+
+      await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+        code,
+        message: 'Runtime delegation refused',
+      });
+
+      expect(deleteCliSessionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ kiloUserId: USER_ID, onlyIfEmpty: true })
+      );
+    }
+  );
+
   it.each(['vercel-small', 'cloudflare-shared'] as const)(
     'rejects an unsupported saved %s policy allocation',
     async savedSandboxAllocation => {

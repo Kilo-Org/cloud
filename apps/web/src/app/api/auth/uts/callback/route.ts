@@ -43,6 +43,16 @@ function callbackOperation(
   return bound !== null && facts.expected_subject === bound.subject ? bound.operation : null;
 }
 
+function expectedSubjectOf(continuation: BrowserContinuation): string | null {
+  const facts = continuation.facts;
+  return typeof facts === 'object' &&
+    facts !== null &&
+    'expected_subject' in facts &&
+    typeof facts.expected_subject === 'string'
+    ? facts.expected_subject
+    : null;
+}
+
 /**
  * The `kilo-web` redirect URI (`KILO_WEB_CALLBACK_PATH`): checks the transaction's `state` and
  * the issuer (RFC 9207), reserves the original Web generation, exchanges the code, and publishes
@@ -53,7 +63,11 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (setup === null) return browserSessionResponse({ status: 404 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
-  const attempt: { reservation?: { operation: string; authority: BrowserAuthority } } = {};
+  const attempt: {
+    reservation?: { operation: string; authority: BrowserAuthority };
+    /** Only the consumed start named the account: a reload cannot claim this sign-in again. */
+    boundByStart?: true;
+  } = {};
   const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return { kind: 'retry' as const };
@@ -117,11 +131,20 @@ export async function GET(request: NextRequest): Promise<Response> {
         ) {
           return { kind: 'stale' as const };
         }
-        if (initial && !mayBeBoundRetry && pending.user_id == null && onClaim(pending) === null) {
-          // A pre-authority session can authenticate beside an initial binding. Verify that
-          // credential only for a bound claim, then use the same atomic claim and scope checks.
-          bound = await readInitialSubject();
-          if (onClaim(pending) !== null) consumed = await consume();
+        // A signed-out binding, never used (initial) or signed out normally (ended), holds no
+        // session: a guided start on either resolves its subject the same way. A pre-authority
+        // session can authenticate beside an initial binding. Verify that credential only for a
+        // bound claim, then use the same atomic claim and scope checks. With no such session, a
+        // guided move's verified passkey proof bound this start to the proved account; the
+        // exchanged session must then be that account.
+        const signedOut = initial || selected.kind === 'ended';
+        if (signedOut && !mayBeBoundRetry && pending.user_id == null && onClaim(pending) === null) {
+          const prior = await readInitialSubject();
+          bound = prior ?? forSubject(expectedSubjectOf(pending));
+          if (onClaim(pending) !== null) {
+            consumed = await consume();
+            if (consumed && prior === null) attempt.boundByStart = true;
+          }
         }
         if (!consumed) {
           return reauth || onClaim(pending) !== null
@@ -218,7 +241,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         location: outcome.location,
         setCookies: [
           ...setCookies,
-          ...outcome.setCookies.slice(1, 2),
+          ...outcome.setCookies.slice(1),
           ...(priorHandles.length > 0 &&
           cookieValues(cookieHeader, setup.cookies.session).length > 0
             ? [clearedCookie(setup, setup.cookies.session)]
@@ -227,6 +250,23 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
     }
     case 'retry':
+      if (claim !== undefined && attempt.boundByStart) {
+        // The claim consumed the only record of the account this start was bound to, so a reload
+        // would find nothing to claim. Free the browser for a new sign-in and say so.
+        try {
+          await releaseBrowserAuthority(claim.authority, claim.operation);
+        } catch {
+          return browserSessionResponse({
+            status: 503,
+            text: 'This browser could not confirm its sign-in.',
+          });
+        }
+        return browserSessionResponse({
+          status: 503,
+          text: 'The sign-in could not finish. Start the sign-in again.',
+          setCookies: [...outcome.setCookies],
+        });
+      }
       return browserSessionResponse({
         status: 503,
         text: 'The sign-in could not finish yet. Reload this page to try again.',

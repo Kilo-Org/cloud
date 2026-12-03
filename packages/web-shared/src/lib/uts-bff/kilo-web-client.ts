@@ -2,6 +2,7 @@ import 'server-only';
 import {
   KILO_API_AUDIENCE,
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
+  BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
   UTS_WORKFLOW_GRANTS_PATH,
   WorkflowGrantResponseSchema,
@@ -17,6 +18,7 @@ import {
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserRecoveryBinding,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
+  UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -218,6 +220,12 @@ export type KiloWebClient = {
   ): Promise<KiloWebOutcome<BrowserSessionTicket>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
+  /**
+   * Ends every browser session of this session's subject, this one included. `ended` is how many
+   * this call ended: 0 when the handle's own session had already ended, which proves nothing about
+   * the others.
+   */
+  endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number }>>;
   /** The durable workflow grant consent of this session's user; answers the grant id. */
   createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
 };
@@ -639,6 +647,16 @@ export function createKiloWebClient(config: {
           BrowserSessionEndSchema
         );
         return answer.kind === 'ok' ? { kind: 'ok', value: null } : answer;
+      }),
+
+    endAllSessions: handle =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_BROWSER_SESSION_END_ALL_PATH,
+          { session_handle: handle },
+          BrowserSessionEndAllSchema
+        );
+        return answer.kind === 'ok' ? { kind: 'ok', value: { ended: answer.value.ended } } : answer;
       }),
 
     createWorkflowGrant: (handle, grant) =>

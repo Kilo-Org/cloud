@@ -274,6 +274,7 @@ describe('STS scope registry', () => {
           'uts:browser-sessions.end',
           'uts:api-credentials.revoke',
           'uts:token-exchange',
+          'uts:delegation-renew',
           'uts:bot-token.mint',
           'uts:workflow-token.mint',
           'uts:accounts.import',

@@ -1,6 +1,7 @@
 import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
   type OAuthErrorCode,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
@@ -332,8 +333,13 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (orgParam.status === 'repeated' || (orgParam.status === 'present' && orgHint === null)) {
     return refuse('invalid_request', 'org must be one organization id');
   }
-  if (client.clientId === KILO_EXTENSION_CLIENT_ID && orgHint !== null) {
-    return refuse('invalid_request', 'extension authorization is personal only');
+  const isExtension = client.clientId === KILO_EXTENSION_CLIENT_ID;
+  if (
+    isExtension && orgHint !== null &&
+    (scopes.length !== KILO_EXTENSION_ORG_AGENT_SCOPES.length ||
+      !KILO_EXTENSION_ORG_AGENT_SCOPES.every(scope => scopes.includes(scope)))
+  ) {
+    return refuse('invalid_request', 'organization authorization requires the extension Cloud Agent scopes');
   }
   if (
     scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
@@ -398,8 +404,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   ) {
     return fail('access_denied', 'a fresh browser sign-in is required');
   }
-  if (client.clientId === KILO_EXTENSION_CLIENT_ID && approval.orgId !== null) {
-    return fail('access_denied', 'extension authorization is personal only');
+  if (isExtension && approval.orgId !== orgHint) {
+    return fail('access_denied', 'the approved organization must match the request');
   }
   // Without an organization no organization scope can pass, so no code is stored for it.
   if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {

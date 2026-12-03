@@ -488,6 +488,15 @@ const EXCEPTIONS = {
       'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
     ],
   },
+  'services/sts/src/dos/TokenKeySetDO.ts': {
+    reason:
+      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: [
+      'const proof = await new CompactSign(new TextEncoder().encode(version))',
+      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+    ],
+  },
   'services/sts/src/identity/verify.ts': {
     reason: 'STS workload identity: Fly, GitHub Actions and Vercel OIDC tokens',
     signals: { primitive: 1, 'auth-library-import': 1 },

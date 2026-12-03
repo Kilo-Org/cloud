@@ -382,7 +382,13 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
     expect((await release(await workflowToken(connector, grantId))).status).toBe(401);
 
     const key = await readGitAssertionSigningKey(
-      JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
+      JSON.stringify({
+        kty: webKey.privateJwk.kty,
+        crv: webKey.privateJwk.crv,
+        x: webKey.privateJwk.x,
+        d: webKey.privateJwk.d,
+        kid: 'fixture-web-key',
+      })
     );
     const body = { integrationId, workspaceUuid: workspace.uuid, workspaceSlug: workspace.slug };
     const sign = () =>
@@ -390,7 +396,7 @@ describe.skipIf(!databaseUrl)('Bitbucket workspace token release to a git-forge 
         key,
         { kiloUserId: member, organizationId },
         { route: RELEASE_PATH, environment: 'staging' },
-        encoder.encode(JSON.stringify(body))
+        Uint8Array.from(encoder.encode(JSON.stringify(body)))
       );
     // Off: any member's signed assertion releases as today.
     expect((await release(await sign(), body)).body).toMatchObject({ status: 'available' });

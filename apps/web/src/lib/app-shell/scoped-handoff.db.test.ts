@@ -21,6 +21,7 @@ import type * as BrowserEnd from '@/app/api/auth/uts/end/route';
 import type * as HandoffStart from '@/app/(app-shell)/app-shell/handoff/start/route';
 import type * as Handoff from '@/app/(app-shell)/app-shell/handoff/route';
 import type * as GithubAppPage from '@/app/(app-shell)/app-shell/github-app/page';
+import type * as ShellPaths from '@/lib/app-shell/shell-paths';
 import type * as Session from './session';
 import { createAppShellHandoff } from './handoff-token';
 
@@ -56,6 +57,9 @@ const { default: AppShellGitHubAppPage } = jest.requireActual<typeof GithubAppPa
 );
 const { APP_SHELL_SESSION_COOKIE, requireAppShellUser, verifyAppShellSessionToken } =
   jest.requireActual<typeof Session>('./session');
+const { isAllowedAppShellSignInCallbackPath } = jest.requireActual<typeof ShellPaths>(
+  '@/lib/app-shell/shell-paths'
+);
 
 const APP_ORIGIN = 'http://localhost:3000';
 const START_PATH = '/app-shell/handoff/start?page=connected-accounts';
@@ -86,7 +90,7 @@ function location(response: Response): string {
   return value;
 }
 
-const SIGN_IN_PATH = `/users/sign_in?${new URLSearchParams({ callbackPath: START_PATH })}`;
+const SIGN_IN_PATH = `/app-shell/sign-in?${new URLSearchParams({ callbackPath: START_PATH })}`;
 
 async function signIn(uts: FakeUts, subject: string): Promise<string> {
   const startPath = '/api/auth/uts/start';
@@ -311,14 +315,21 @@ describe('app-shell hand-off with scoped sign-in', () => {
 });
 
 describe('app-shell start from the system browser', () => {
-  test('sends a signed-out browser to sign in, then mints there without the issuer selector', async () => {
+  test('sends a signed-out browser to the shell sign-in page, which returns it to the same start query', async () => {
     const uts = await installIssuer();
     delete process.env.APP_SHELL_HANDOFF_ISSUER;
     const user = await insertTestUser();
-    expect(location(await mint(browserRequest(START_PATH)))).toBe(SIGN_IN_PATH);
+    const signInRedirect = new URL(location(await mint(browserRequest(START_PATH))), APP_ORIGIN);
+    // The full-web sign-in page drops `/app-shell` callbacks, so the browser
+    // signs in on the shell page and returns to the start route itself.
+    expect(signInRedirect.pathname).toBe('/app-shell/sign-in');
+    const callbackPath = signInRedirect.searchParams.get('callbackPath');
+    if (!callbackPath) throw new Error('Missing sign-in callback path');
+    expect(isAllowedAppShellSignInCallbackPath(callbackPath)).toBe(true);
+    expect(callbackPath).toBe(START_PATH);
 
     const browser = await signIn(uts, user.id);
-    const handoff = location(await mint(browserRequest(START_PATH, browser)));
+    const handoff = location(await mint(browserRequest(callbackPath, browser)));
     expect(new URL(handoff, APP_ORIGIN).pathname).toBe('/app-shell/handoff');
     expect(location(await redeem(browserRequest(handoff, browser)))).toBe(
       '/app-shell/connected-accounts'

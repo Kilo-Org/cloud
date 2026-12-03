@@ -46,16 +46,9 @@ const NON_SHELL_LINK_PATTERNS: { pattern: RegExp; why: string }[] = [
 ];
 
 /**
- * The one deliberate exit: a signed-out browser opened from the app signs in on
- * the full-web page, which returns it to the shell start route.
+ * No file may leave the shell: a signed-out browser signs in on the shell's
+ * own page, which returns it to the start route.
  */
-const ALLOWED_ESCAPES: { file: string; why: string }[] = [
-  {
-    file: join('handoff', 'start', 'route.ts'),
-    why: 'the full-web sign-in page lives outside the shell',
-  },
-];
-
 describe('app shell boundary', () => {
   test('renders no navigation and no link', () => {
     const html = renderToStaticMarkup(
@@ -73,10 +66,9 @@ describe('app shell boundary', () => {
     expect(files.length).toBeGreaterThan(10);
 
     const offenders = files.flatMap(path =>
-      NON_SHELL_LINK_PATTERNS.filter(({ pattern }) => pattern.test(readFileSync(path, 'utf8')))
-        .map(({ why }) => ({ file: relative(SHELL_ROOT, path), why }))
-        .filter(({ file, why }) => !ALLOWED_ESCAPES.some(e => e.file === file && e.why === why))
-        .map(({ file, why }) => `${file}: ${why}`)
+      NON_SHELL_LINK_PATTERNS.filter(({ pattern }) => pattern.test(readFileSync(path, 'utf8'))).map(
+        ({ why }) => `${relative(SHELL_ROOT, path)}: ${why}`
+      )
     );
 
     expect(offenders).toEqual([]);

@@ -12,6 +12,7 @@ import {
   APP_SHELL_EXPIRED_PATH,
   APP_SHELL_HANDOFF_PATH,
   appShellTargetSchema,
+  buildAppShellSignInPath,
   buildAppShellTargetPath,
   organizationIdOfTarget,
 } from '@/lib/app-shell/shell-paths';
@@ -88,8 +89,10 @@ export async function GET(request: NextRequest) {
       const state = await getBrowserSessionState();
       const query = `?${new URLSearchParams(Object.entries(target).filter((entry): entry is [string, string] => entry[1] !== undefined))}`;
       if (state.status === 'signed_out' || state.status === 'ended') {
+        // The full-web sign-in page drops `/app-shell` callbacks, so the
+        // browser signs in on the shell's own page and returns here.
         const callbackPath = `${request.nextUrl.pathname}${query}`;
-        destination = `/users/sign_in?${new URLSearchParams({ callbackPath })}`;
+        destination = buildAppShellSignInPath({ callbackPath });
       } else if (state.status === 'signed_in' && state.family === 'uts') {
         destination = `${APP_SHELL_CONTINUE_PATH}${query}`;
       }

@@ -135,6 +135,25 @@ export function buildAppShellSignInPath(options: { email?: string; callbackPath:
 }
 
 /**
+ * Roots a shell sign-in may return to. The shell sign-in page starts from an
+ * unauthenticated browser, so the full-web sign-in page — which drops
+ * `/app-shell` callbacks — must never be the destination.
+ */
+const SHELL_SIGN_IN_CALLBACK_ROOTS = [APP_SHELL_PREFIX, '/device-auth'];
+
+export function isAllowedAppShellSignInCallbackPath(
+  callbackPath: string | null
+): callbackPath is string {
+  if (!callbackPath) return false;
+  return SHELL_SIGN_IN_CALLBACK_ROOTS.some(
+    root =>
+      callbackPath === root ||
+      callbackPath.startsWith(`${root}/`) ||
+      callbackPath.startsWith(`${root}?`)
+  );
+}
+
+/**
  * The shell page that owns a provider's connect/manage state for one owner. A
  * provider the shell does not host has no page, so its flow ends on the
  * terminal shell page rather than a full web page.

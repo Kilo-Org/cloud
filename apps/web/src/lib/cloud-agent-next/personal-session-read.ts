@@ -5,7 +5,7 @@ import { TRPCError } from '@trpc/server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import * as z from 'zod';
 import { baseGetSessionNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
-import { createCloudAgentNextClient } from './cloud-agent-client';
+import { createCloudAgentNextClient, type CloudAgentNextClient } from './cloud-agent-client';
 import { createScopedSessionQueries } from './scoped-browser-read';
 
 type BrowserReadContext = Parameters<typeof createScopedSessionQueries>[0];
@@ -85,9 +85,9 @@ function parseSessionResult<T extends { sessionId: string; userId: string }>(
  * the request arrived with, and a missing or malformed bearer fails closed
  * instead of falling back to the legacy signer.
  */
-export function nativeUtsBearer(
+export function createNativeUtsSessionClient(
   ctx: Pick<TRPCContext, 'headersList' | 'userBearerFamily'>
-): string {
+): Pick<CloudAgentNextClient, 'getSession' | 'getPreparationAttempts' | 'getSessionMessagesPage'> {
   if (ctx.userBearerFamily !== 'uts') {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'A UTS bearer is required' });
   }
@@ -95,7 +95,7 @@ export function nativeUtsBearer(
   if (!token) {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Missing bearer credential' });
   }
-  return token;
+  return createCloudAgentNextClient(token, { forwardedUtsBearer: true });
 }
 
 /** A native UTS bearer reads only the caller's personal runtime state. */
@@ -118,7 +118,7 @@ export async function readNativeUtsSession(
   ctx: Pick<TRPCContext, 'user' | 'headersList' | 'userBearerFamily'>,
   cloudAgentSessionId: string
 ) {
-  const client = createCloudAgentNextClient(nativeUtsBearer(ctx));
+  const client = createNativeUtsSessionClient(ctx);
   return parseSessionResult(
     baseGetSessionNextOutputSchema,
     await client.getSession(cloudAgentSessionId),
@@ -132,7 +132,7 @@ export async function readNativeUtsFirstPageStreamState(
   ctx: Pick<TRPCContext, 'user' | 'headersList' | 'userBearerFamily'>,
   cloudAgentSessionId: string
 ) {
-  const client = createCloudAgentNextClient(nativeUtsBearer(ctx));
+  const client = createNativeUtsSessionClient(ctx);
   try {
     const [session, attempts] = await Promise.all([
       client

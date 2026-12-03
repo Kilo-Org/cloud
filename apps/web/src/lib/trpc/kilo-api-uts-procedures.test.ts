@@ -124,6 +124,7 @@ describe('managed personal Agent history over UTS', () => {
     for (const path of personalHistoryReads) {
       expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
         scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        allowedClients: ['kilo-extension', 'kilo-mobile'],
       });
     }
     expect(KILO_API_UTS_PROCEDURE_SCOPES[hydrateRead]).toBe(
@@ -131,6 +132,7 @@ describe('managed personal Agent history over UTS', () => {
     );
     expect(kiloApiUtsProcedurePolicy(calls('query', hydrateRead))).toEqual({
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile'],
     });
     // The passive read scope never admits the effectful hydrator.
     expect(KILO_API_UTS_PROCEDURE_SCOPES[hydrateRead]).not.toBe(

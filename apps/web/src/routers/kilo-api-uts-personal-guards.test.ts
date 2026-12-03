@@ -207,7 +207,9 @@ describe('native UTS runtime reads at the procedure boundary', () => {
       session_id: 'ses_native_uts_runtime_proc',
     });
     expect(result.runtimeState?.sessionId).toBe(runtime.sessionId);
-    expect(createCloudAgentNextClient).toHaveBeenCalledWith(NATIVE_BEARER);
+    expect(createCloudAgentNextClient).toHaveBeenCalledWith(NATIVE_BEARER, {
+      forwardedUtsBearer: true,
+    });
   });
 
   it('returns first-page enrichment while forwarding the exact inbound Authorization', async () => {
@@ -234,7 +236,9 @@ describe('native UTS runtime reads at the procedure boundary', () => {
       session_id: 'ses_native_uts_runtime_proc',
     });
     expect(page.watermarkEventId).toBe(11);
-    expect(createCloudAgentNextClient).toHaveBeenCalledWith(NATIVE_BEARER);
+    expect(createCloudAgentNextClient).toHaveBeenCalledWith(NATIVE_BEARER, {
+      forwardedUtsBearer: true,
+    });
   });
 
   it('fails closed when the native request has no bearer', async () => {

@@ -92,12 +92,7 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   };
 });
 
-const mockCloudClient = jest.fn();
 const mockPage = jest.fn();
-jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
-  ...jest.requireActual('@/lib/cloud-agent-next/cloud-agent-client'),
-  createCloudAgentNextClient: (...args: unknown[]) => mockCloudClient(...args),
-}));
 jest.mock('@/lib/session-ingest-client', () => ({
   ...jest.requireActual('@/lib/session-ingest-client'),
   fetchSessionMessagesPage: (...args: unknown[]) => mockPage(...args),
@@ -106,7 +101,7 @@ jest.mock('@/lib/auth/interactive-session-ingest', () => ({
   ...jest.requireActual('@/lib/auth/interactive-session-ingest'),
   sessionIngestUserCredential: async () => 'session-ingest-fixture-user',
 }));
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
@@ -119,6 +114,7 @@ import type { HomeWidgetPrincipal } from '@/lib/auth/home-widget-uts-receiver';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_UTS_SCOPES,
+  type KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import {
@@ -304,61 +300,159 @@ test('hosted organization inventory distinguishes a nonmember from an invalid si
   expect((await request(`${token}x`)).status).toBe(401);
 });
 
-describe('/api/trpc with a UTS token', () => {
-  test('forwards the signed inbound bearer for personal runtime and first page', async () => {
-    const user = await insertTestUser();
-    const cloud = 'workspace_00000000-0000-4000-8000-000000000002';
-    const kilo = 'ses_uts_route_forward_01';
+describe('/api/trpc managed personal history', () => {
+  const origin = 'https://cloud-agent-next.kilosessions.ai';
+  const cloud = 'workspace_00000000-0000-4000-8000-000000000002';
+  const kilo = 'ses_uts_route_forward_01';
+  const runtimePath = 'cloudAgentNext.getSession';
+  const hydratePath = 'cloudAgentNext.getSessionMessagesPage';
+  const readScope = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+  const hydrateScope = KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate;
+  let owner: User;
+  let upstream: jest.SpiedFunction<typeof fetch>;
+
+  beforeAll(async () => {
+    owner = await insertTestUser();
     await db.insert(cli_sessions_v2).values({
       session_id: kilo,
-      kilo_user_id: user.id,
+      kilo_user_id: owner.id,
       title: 'UTS route forwarding',
       created_on_platform: 'cli',
       cloud_agent_session_id: cloud,
     });
-    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
-    process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER = 'uts';
-    try {
-      const token = await fixture.token({
-        sub: user.id,
-        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-      });
-      mockCloudClient.mockReset();
-      mockCloudClient.mockImplementation(() => ({
-        getSession: async () => ({
-          sessionId: cloud,
-          userId: user.id,
-          execution: null,
-          timestamp: 1,
-          version: 1,
-          latestEventId: 11,
-        }),
-        getPreparationAttempts: async () => [],
-      }));
-      mockPage.mockReset();
-      mockPage.mockResolvedValue({
-        kiloSessionId: kilo,
-        history: { messages: [], nextCursor: null, omittedItemCount: 0 },
-        sessionMetadata: null,
-      });
-      const response = await trpcBatch(
-        ['cliSessionsV2.getWithRuntimeState', 'cliSessionsV2.getSessionMessagesPage'],
-        token,
-        {},
-        { 0: { session_id: kilo }, 1: { session_id: kilo } }
-      );
-      expect(response.status).toBe(200);
-      const body = await response.json();
-      expect(JSON.stringify(body)).toContain(cloud);
-      expect(JSON.stringify(body)).toContain('"watermarkEventId":11');
-      expect(mockCloudClient).toHaveBeenCalledWith(token);
-    } finally {
-      delete process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER;
-      delete process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER;
-      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, kilo));
-    }
   });
 
+  afterAll(async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, kilo));
+  });
+
+  beforeEach(() => {
+    useRegisteredPolicy();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CLOUD_AGENT_NEXT_API_URL: origin,
+      CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH: 'legacy',
+      CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER: 'uts',
+      CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER: 'uts',
+      CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER: 'uts',
+    });
+    upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const { pathname } = new URL(String(input));
+      switch (pathname) {
+        case '/trpc/getSession':
+          return Response.json({
+            result: {
+              data: {
+                sessionId: cloud,
+                userId: owner.id,
+                execution: null,
+                timestamp: 1,
+                version: 1,
+                latestEventId: 11,
+              },
+            },
+          });
+        case '/trpc/getPreparationAttempts':
+          return Response.json({ result: { data: [] } });
+        case '/trpc/getSessionMessagesPage':
+          return Response.json({ result: { data: null } });
+        default:
+          throw new Error('Unexpected forwarding request');
+      }
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function historyToken(user: User, scope: KiloApiUtsScope, clientId = KILO_MOBILE_CLIENT_ID) {
+    return policyFixture.token({
+      sub: user.id,
+      scope,
+      client_id: clientId,
+      sid: crypto.randomUUID(),
+    });
+  }
+
+  function forwardedPaths(token: string): string[] {
+    return upstream.mock.calls.map(([input, init]) => {
+      const request = new Request(input, init);
+      expect(request.headers.get('authorization') === `Bearer ${token}`).toBe(true);
+      const url = new URL(request.url);
+      return `${url.origin}${url.pathname}`;
+    });
+  }
+
+  test('forwards the signed mobile bearer for personal runtime and first page', async () => {
+    const token = await historyToken(owner, readScope);
+    mockPage.mockReset();
+    mockPage.mockResolvedValue({
+      kiloSessionId: kilo,
+      history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      sessionMetadata: null,
+    });
+    const response = await trpcBatch(
+      ['cliSessionsV2.getWithRuntimeState', 'cliSessionsV2.getSessionMessagesPage', runtimePath],
+      token,
+      {},
+      { 0: { session_id: kilo }, 1: { session_id: kilo }, 2: { cloudAgentSessionId: cloud } }
+    );
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain(cloud);
+    expect(body).toContain('"watermarkEventId":11');
+    expect(forwardedPaths(token).sort()).toEqual([
+      `${origin}/trpc/getPreparationAttempts`,
+      `${origin}/trpc/getSession`,
+      `${origin}/trpc/getSession`,
+      `${origin}/trpc/getSession`,
+    ]);
+  });
+
+  test('forwards the separately scoped mobile bearer for personal history hydration', async () => {
+    const token = await historyToken(owner, hydrateScope);
+    const response = await trpcBatch([hydratePath], token, {}, { 0: { sessionId: cloud } });
+    expect(response.status).toBe(200);
+    expect(forwardedPaths(token)).toEqual([`${origin}/trpc/getSessionMessagesPage`]);
+  });
+
+  test.each([
+    [runtimePath, readScope, { cloudAgentSessionId: cloud }],
+    [hydratePath, hydrateScope, { sessionId: cloud }],
+  ] as const)('refuses a CLI history grant on %s', async (path, scope, input) => {
+    const token = await historyToken(owner, scope, KILO_CLI_CLIENT_ID);
+    const response = await trpcBatch([path], token, {}, { 0: input });
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'insufficient_scope', scope });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['uts', 403, 'FORBIDDEN'],
+    ['legacy', 503, 'SERVICE_UNAVAILABLE'],
+  ] as const)(
+    'refuses non-owner runtime reads with the %s selector before forwarding',
+    async (mode, status, code) => {
+      process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = mode;
+      const otherUser = await insertTestUser();
+      const token = await historyToken(otherUser, readScope);
+      const response = await trpcBatch(
+        [runtimePath],
+        token,
+        {},
+        { 0: { cloudAgentSessionId: cloud } }
+      );
+      expect(response.status).toBe(status);
+      const [item] = (await response.json()) as BatchItem[];
+      expect(item?.error?.data?.code).toBe(code);
+      expect(upstream).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('/api/trpc with a UTS token', () => {
   test('an approved procedure answers for the token subject', async () => {
     const user = await insertTestUser();
 

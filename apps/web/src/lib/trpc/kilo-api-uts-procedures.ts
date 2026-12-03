@@ -52,14 +52,15 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
 };
 
 /**
- * The scopes whose tRPC receiver also admits only the registry's clients. The Chat procedures are
- * the extension's own; every other listed procedure keeps its historical client behavior, and the
- * shared verifier never enforces a registry client list.
+ * The scopes whose tRPC receiver admits only the registry's clients. Other procedures keep
+ * their historical client behavior; the shared verifier does not enforce a registry client list.
  */
 const KILO_API_UTS_CLIENT_ENFORCED_SCOPES: ReadonlySet<KiloApiUtsScope> = new Set([
   KILO_API_UTS_SCOPES.modelPreferencesRead,
   KILO_API_UTS_SCOPES.modelPreferencesWrite,
   KILO_API_UTS_SCOPES.deliveryManage,
+  KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
 ]);
 
 export function hostedRepositoryUtsPolicy(

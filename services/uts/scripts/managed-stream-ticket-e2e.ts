@@ -170,11 +170,13 @@ async function mobileGrant(scopes: string[]): Promise<Grant> {
     if (request.url().startsWith(MOBILE_REDIRECT)) callback = new URL(request.url());
   });
   await page.goto(`${UTS}/authorize?${authorize}`);
-  await emailSignIn(page, async () => {
-    for (let i = 0; i < 100 && callback === undefined; i++) {
-      await new Promise(res => setTimeout(res, 200));
-    }
-  });
+  // The issuer asks the signed-in user to confirm the hand-off to the app before it redirects.
+  const confirm = page.getByRole('button', { name: 'Continue' });
+  await emailSignIn(page, () => confirm.waitFor({ timeout: 30000 }));
+  await confirm.click();
+  for (let i = 0; i < 100 && callback === undefined; i++) {
+    await new Promise(res => setTimeout(res, 200));
+  }
   const landed = new URL(page.url());
   await context.close();
   if (callback?.searchParams.get('state') !== state) {

@@ -215,10 +215,10 @@ vi.mock('@/lib/trpc', async () => {
   };
 });
 vi.mock('@/lib/auth/uts-stored-grant-owner', () => ({
-  // A cold process owns the stored grant's account.
+  // A cold process owns the stored grant's account, at the epoch of the module it loaded.
   loadStoredGrantOwner: async () => {
-    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
-    return { userId: 'u1', epoch: currentAuthEpoch() };
+    const epochs = await import('@/lib/auth/auth-epoch');
+    return { userId: 'u1', epoch: epochs.currentAuthEpoch() };
   },
 }));
 vi.mock('@/lib/auth/delivery-journal', () => ({

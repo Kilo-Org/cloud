@@ -96,7 +96,7 @@ const key = UtsPublicJwkSchema.parse({ ...publicJwk, kid, alg: 'EdDSA', use: 'si
 // The signer's own claim admission runs first, as UtsSignerDO does.
 const sign: SignerAccess = async (_, claims) => {
   if (!claims.every(payload => SignableClaimsSchema.safeParse(payload).success)) {
-    return { status: 'refused', reason: 'invalid_claims' };
+    return { status: 'misconfigured', reason: 'invalid_claims' };
   }
   return {
     status: 'signed',

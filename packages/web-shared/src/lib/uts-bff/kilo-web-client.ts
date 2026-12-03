@@ -125,6 +125,7 @@ type AccountTokenTarget =
   | {
       scope:
         | 'cloud-agent-next:worktrees.delete-sole-session'
+        | 'cloud-agent-next:hosted-workspace-sessions.delete-personal'
         | 'cloud-agent-next:environment-build.read'
         | 'session-ingest:sessions.read'
         | 'session-ingest:sessions.share'
@@ -411,6 +412,7 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:pending-interactions.read':
         case 'cloud-agent-next:preview-options.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
+        case 'cloud-agent-next:hosted-workspace-sessions.delete-personal':
         case 'cloud-agent-next:allocation-offers.read':
         case 'cloud-agent-next:org-message-result.read':
         case 'cloud-agent-next:environment-build.read':

@@ -4905,6 +4905,36 @@ describe('kilo-auto/efficient classifier billing', () => {
     expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
   });
 
+  it('refuses a Frontier pick that no provider may serve as an auto-routing failure', async () => {
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'openai/gpt-5.5',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'frontier-v1',
+        sticky: false,
+      },
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+    const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+      '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+    );
+    mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+
+    const response = await handleLlmProxyRequest(
+      makeRequest({
+        ...makeBody('kilo-auto/frontier'),
+        provider: { only: ['amazon-bedrock'] },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error_type: 'model_not_allowed' });
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
   it.each([
     null,
     { decision: null, costUsd: 0, routingUsage: NO_ROUTING_USAGE },
@@ -5862,7 +5892,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       const { handleLlmProxyRequest } = await import('./llm-proxy');
       const response = await handleLlmProxyRequest(makeRequest(makeBody(model)) as never);
 
-      expect(response.status).toBe(model === 'kilo-auto/frontier' ? 404 : 503);
+      expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({ error_type: 'model_not_allowed' });
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     }
@@ -5899,7 +5929,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       const { handleLlmProxyRequest } = await import('./llm-proxy');
       const response = await handleLlmProxyRequest(makeRequest(makeBody(model)) as never);
 
-      expect(response.status).toBe(model === 'kilo-auto/frontier' ? 404 : 503);
+      expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({ error_type: 'model_not_allowed' });
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     }

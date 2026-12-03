@@ -113,7 +113,7 @@ type ModelResolution =
        */
       routingTarget: string | null;
       /**
-       * Efficient/balanced and custom routers pick from a pool, so a policy denial of the picked
+       * Efficient/balanced, Frontier and custom routers pick from a pool, so a policy denial of the picked
        * model is an auto-routing failure rather than a plain model-not-allowed error.
        */
       poolRouted: boolean;
@@ -444,7 +444,10 @@ async function resolveAutoModelId(
         kind: 'routed',
         autoModel,
         routingTarget: result.routingTarget ?? null,
-        poolRouted: isAutoEfficientId || isCustomRouterModelId(autoModel),
+        poolRouted:
+          isAutoEfficientId ||
+          autoModel === KILO_AUTO_FRONTIER_MODEL.id ||
+          isCustomRouterModelId(autoModel),
         classifierCostUsd,
         routingUsage: answerRoutingUsage(builtInDecision, result.routingOutcome),
       };

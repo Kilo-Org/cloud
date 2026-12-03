@@ -261,9 +261,13 @@ describe('Cloud Agent runtime delegation', () => {
   );
 
   it('refuses a read-scope subject and stores no delegation', async () => {
-    const { response } = await exchange(readScope);
+    const { grantId, response } = await exchange(readScope);
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'invalid_scope' });
+    expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+    const stored = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE grant_id = $1', [
+      grantId,
+    ]);
+    expect(stored.rowCount).toBe(0);
   });
 
   it('does not mint without a delegation, including for another workload', async () => {

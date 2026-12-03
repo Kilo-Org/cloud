@@ -19,6 +19,7 @@ import {
   type CloudflareProviderRef,
 } from './provider-ref.js';
 import { CONTROL_WRAPPER_LOG_PATH } from './container-paths.js';
+import { readControlWrapperLog } from './control-wrapper-log.js';
 import { DEADLINE_MS, leaseAtLeastMs } from './deadlines.js';
 import { logControlDiagnostic } from './diagnostics.js';
 import type {
@@ -298,9 +299,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
       const decoded = decodeCloudflareProviderRef(ref);
       if (decoded === null) return `cloudflare-containers ${ref}`;
       try {
-        return await deps
-          .getContainer(deps.logicalSandboxId)
-          .readLog(ref, CONTROL_WRAPPER_LOG_PATH, LOG_MAX_BYTES);
+        return await readControlWrapperLog(path =>
+          deps.getContainer(deps.logicalSandboxId).readLog(ref, path, LOG_MAX_BYTES)
+        );
       } catch {
         return `cloudflare-containers ${ref} logs unavailable`;
       }

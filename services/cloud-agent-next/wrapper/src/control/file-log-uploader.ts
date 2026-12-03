@@ -26,7 +26,7 @@ type Options = {
   uploadGrant?: string;
   client?: SandboxTransferClient;
   logPathPrefix?: string;
-  wrapperLogPath?: string;
+  wrapperLogPath: string;
   homeRoots?: readonly string[];
   environment?: Record<string, string | undefined>;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -36,7 +36,6 @@ type Options = {
   uploadTimeoutMs?: number;
 };
 
-const DEFAULT_WRAPPER_LOG_PATH = '/tmp/kilocode-control-wrapper.log';
 const UPLOAD_TIMEOUT_MS = 15_000;
 const FINAL_UPLOAD_TIMEOUT_MS = 5_000;
 const INTERVAL_MS = 30_000;
@@ -57,7 +56,7 @@ export function createControlFileLogUploader(options: Options): ControlFileLogUp
       : undefined);
   const logPathPrefix = options.logPathPrefix ?? (explicitClient ? 'logs' : '');
   const archivePath = sandboxTransferArchivePath(logPathPrefix);
-  const wrapperLogPath = options.wrapperLogPath ?? DEFAULT_WRAPPER_LOG_PATH;
+  const wrapperLogPath = options.wrapperLogPath;
   const homeRoots = options.homeRoots ?? defaultControlHomeRoots();
   const redact = createSecretRedactor(
     options.environment ?? process.env,

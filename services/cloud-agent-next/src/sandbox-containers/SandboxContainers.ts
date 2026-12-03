@@ -16,10 +16,8 @@ import { logger } from '../logger.js';
 import type { BillingStopDetails } from '../metered-billing-lifecycle.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { withDORetry } from '../utils/do-retry.js';
-import {
-  CONTROL_PROCESS_MATCH,
-  CONTROL_WRAPPER_LOG_PATH,
-} from '../sandbox-control/container-paths.js';
+import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
+import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
 import { DEADLINE_MS } from '../sandbox-control/deadlines.js';
 import {
   diagnosticCause,
@@ -927,7 +925,7 @@ export class SandboxContainers extends DurableObject<Env> {
   async readLog(allocationRef: string, path: string, maxBytes: number): Promise<string> {
     const record = await this.readRecord();
     if (record.allocationRef !== allocationRef) return '';
-    if (path !== CONTROL_WRAPPER_LOG_PATH) return '';
+    if (!CONTROL_WRAPPER_LOG_READ_PATHS.some(allowed => allowed === path)) return '';
     const clamped = Number.isFinite(maxBytes)
       ? Math.min(Math.max(0, Math.floor(maxBytes)), MAX_LOG_BYTES)
       : 0;

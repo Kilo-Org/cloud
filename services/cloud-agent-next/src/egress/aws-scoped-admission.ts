@@ -10,7 +10,6 @@ import {
   type AwsScopedEgressContext,
   type AwsEgressProof,
 } from './aws-egress-identity.js';
-import { awsEgressPolicy } from './aws-egress-policy.js';
 import { recordAwsEgressAudit } from './aws-egress-audit.js';
 import { admitAwsScm, type AwsScmAdmission } from './aws-scm-admission.js';
 export type { AwsEgressProof, AwsScopedEgressContext } from './aws-egress-identity.js';
@@ -26,12 +25,11 @@ export function createAwsScopedEgressAdmission<
   persist: ScopedScmAdmissionDependencies<G, C>['persist'];
   memberIds: (grant: G) => readonly string[];
   resolveEc2Configuration?: (source: ByocSource) => Promise<AwsEc2ByocConfiguration>;
-  signingSecret?: () => Promise<string | undefined>;
   now?: () => number;
 }) {
   const identity = createAwsEgressIdentity<G, C>(deps);
   return {
-    policy: (proof: AwsEgressProof) => awsEgressPolicy(identity, proof, deps.memberIds),
+    identity,
     audit: (proof: AwsEgressProof, value: unknown) =>
       recordAwsEgressAudit({ env: deps.env, identity }, proof, value),
     admitScm: (proof: AwsEgressProof, request: AwsScmAdmission) =>

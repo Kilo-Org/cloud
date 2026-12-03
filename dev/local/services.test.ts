@@ -702,7 +702,7 @@ test('publishes the fake-LLM tunnel only when the fake Worker is selected', () =
 
   // A standalone tunnels start must not require a running fake Worker.
   const standalone = tunnels.command.slice(scriptIndex + 1);
-  assert.equal(standalone.length, 3);
+  assert.equal(standalone.length, 4);
   for (const arg of standalone) assert.match(String(arg), /^\d+$/);
   assert.equal(tunnels.command.includes(String(resolveFakeLlmWorkerPort())), false);
 
@@ -711,9 +711,9 @@ test('publishes the fake-LLM tunnel only when the fake Worker is selected', () =
     'fake-llm-worker',
   ]);
   const withFakeArgs = withFake.slice(scriptIndex + 1);
-  assert.equal(withFakeArgs.length, 4);
+  assert.equal(withFakeArgs.length, 5);
   for (const arg of withFakeArgs) assert.match(String(arg), /^\d+$/);
-  assert.equal(withFakeArgs[3], String(resolveFakeLlmWorkerPort()));
+  assert.equal(withFakeArgs[4], String(resolveFakeLlmWorkerPort()));
 
   const withoutFake = serviceCommand('cloud-agent-public-tunnels', ['cloud-agent-public-tunnels']);
   assert.equal(withoutFake.length, tunnels.command.length);
@@ -725,15 +725,15 @@ test('a tunnels restart keeps the live selection and reloads the HTTP worker', (
 
   // `restartServiceInTmux` types this exact command into the pane, and the same
   // selection is forwarded when it has to recreate a vanished pane. Passing it
-  // is what keeps the fourth (fake-LLM) tunnel port; without the selection the
-  // restart falls back to the three-port form and publishes no fake tunnel.
+  // is what keeps the fifth (fake-LLM) tunnel port; without the selection the
+  // restart falls back to the four-port form and publishes no fake tunnel.
   const command = buildStartCommand('cloud-agent-public-tunnels', plan.selection);
   const tokens = command.split(/\s+/);
   const scriptIndex = tokens.findIndex(token => token.endsWith('start-public-tunnels.ts'));
   assert.notEqual(scriptIndex, -1);
   const args = tokens.slice(scriptIndex + 1);
-  assert.equal(args.length, 4);
-  assert.equal(args[3], String(resolveFakeLlmWorkerPort()));
+  assert.equal(args.length, 5);
+  assert.equal(args[4], String(resolveFakeLlmWorkerPort()));
 
   // The post-capture reload must follow the selection too. The HTTP profile
   // renders the tunnel URLs into `.wrangler/.dev.vars`; reloading the plain

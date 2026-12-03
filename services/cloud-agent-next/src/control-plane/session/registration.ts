@@ -1,4 +1,5 @@
 import { readProfileBundle } from '../../session-profile.js';
+import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { commandsPayloadSchema } from '../../session/ingest-handlers/commands-available.js';
 import { z } from 'zod';
 import type { SessionAttachPayload } from '../../shared/sandbox-control-protocol.js';
@@ -293,9 +294,8 @@ export function buildControlPlaneSessionRegistration(
   const readOnlyBitbucketReview = isReadOnlyBitbucketReview(metadata);
   const encryptedSecrets = readOnlyBitbucketReview ? undefined : metadata.profile?.encryptedSecrets;
   const networkSecrets = readOnlyBitbucketReview ? undefined : metadata.profile?.networkSecrets;
-  if (Object.keys(networkSecrets ?? {}).length > 0 && sandboxProvider !== 'cloudflare-containers') {
-    throw new RegistrationBuilderValidationError('Network secrets require a Cloudflare sandbox');
-  }
+  const secretError = networkSecretProviderError(sandboxProvider, networkSecrets);
+  if (secretError) throw new RegistrationBuilderValidationError(secretError);
   const hasEncryptedSecrets =
     encryptedSecrets !== undefined && Object.keys(encryptedSecrets).length > 0;
   const profile = readProfileBundle(metadata);

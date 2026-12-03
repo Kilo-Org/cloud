@@ -308,6 +308,10 @@
         "class_name": "PreviewTunnel",
         "name": "PREVIEW_TUNNEL",
       },
+      {
+        "class_name": "AwsStackProxy",
+        "name": "AWS_STACK_PROXY",
+      },
     ],
   },
   "migrations": [
@@ -389,6 +393,10 @@
     {
       "new_sqlite_classes": ["PreviewTunnel"],
       "tag": "v17",
+    },
+    {
+      "new_sqlite_classes": ["AwsStackProxy"],
+      "tag": "v18",
     },
   ],
   /**
@@ -589,6 +597,10 @@
           {
             "class_name": "PreviewTunnel",
             "name": "PREVIEW_TUNNEL",
+          },
+          {
+            "class_name": "AwsStackProxy",
+            "name": "AWS_STACK_PROXY",
           },
         ],
       },

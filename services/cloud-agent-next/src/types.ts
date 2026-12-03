@@ -1,6 +1,7 @@
 import type { PersonalRuntimeControlAuthority } from './personal-runtime-control.js';
 import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
+import type { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';
 import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
@@ -583,6 +584,8 @@ export type Env = {
   ENVIRONMENT_BUILD: DurableObjectNamespace<EnvironmentBuild>;
   /** One preview tunnel per sandbox allocation, named `<sandboxId>:<allocationId>`. */
   PREVIEW_TUNNEL: DurableObjectNamespace<PreviewTunnel>;
+  /** One egress authority per AWS stack, named by its installation ID. */
+  AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy>;
   /** Durable Object namespace for per-user Kilo SDK facade coordination */
   USER_KILO_FACADE: DurableObjectNamespace<UserKiloFacade>;
   /** Durable Object namespace for one-time stream/terminal ticket nonce consumption */

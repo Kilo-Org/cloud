@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { AwsRequestError, createAwsClient, readAwsResponse } from './aws-client';
 import { createAwsQueryXmlReader } from './aws-query-xml';
 import {
-  AWS_EC2_DATA_DEVICE,
   AWS_EC2_INSTANCE_TYPE,
+  AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2AccountIdSchema,
   awsEc2ImageIdSchema,
@@ -27,7 +27,16 @@ const instanceState = z.enum([
   'shutting-down',
   'terminated',
 ]);
-const snapshotState = z.enum(['pending', 'completed', 'error', 'recoverable', 'recovering']);
+const imageState = z.enum([
+  'pending',
+  'available',
+  'invalid',
+  'deregistered',
+  'transient',
+  'failed',
+  'error',
+  'disabled',
+]);
 const volumeState = z.enum(['creating', 'available', 'in-use', 'deleting', 'deleted', 'error']);
 
 // A malformed mutation response can follow a successful AWS operation. Its caller must reconcile.
@@ -74,6 +83,7 @@ function instance(node: XmlNode, accountId: string) {
       read(awsEc2SecurityGroupIdSchema, scalar(group, 'groupId'))
     ),
     rootDevice: optionalScalar(node, 'rootDeviceName'),
+    privateIp: read(z.ipv4().optional(), optionalScalar(node, 'privateIpAddress')),
     networkInterfaces: items(node, 'networkInterfaceSet', 'item').map(network => ({
       id: read(awsEc2NetworkInterfaceIdSchema, scalar(network, 'networkInterfaceId')),
       publicIp: child(network, 'association') !== undefined,
@@ -82,6 +92,7 @@ function instance(node: XmlNode, accountId: string) {
     publicIp: child(node, 'ipAddress') !== undefined,
     profileArn: profile && read(awsEc2InstanceProfileArnSchema, scalar(profile, 'arn')),
     metadata: metadata && {
+      endpoint: scalar(metadata, 'httpEndpoint'),
       tokens: scalar(metadata, 'httpTokens'),
       hopLimit: scalar(metadata, 'httpPutResponseHopLimit'),
       instanceTags: scalar(metadata, 'instanceMetadataTags'),
@@ -128,16 +139,20 @@ export function assertAwsEc2Ownership(
     throw new AwsRequestError(422, 'Ec2OwnershipMismatch');
 }
 
-/** Check the actual VM before conveying any runtime grant. */
+/**
+ * Check the actual VM before conveying any runtime grant. A sandbox has no instance role and no
+ * metadata service, so its only network identity is its private address on the sandbox subnet.
+ */
 export function assertAwsEc2Instance(
   vm: AwsEc2Instance,
   config: AwsEc2ByocConfiguration,
-  generation: string
+  generation: string,
+  imageId: string = config.imageId
 ) {
   assertAwsEc2Ownership(vm, config, generation);
   if (vm.state === 'terminated' || vm.state === 'shutting-down') return;
   if (
-    vm.imageId !== config.imageId ||
+    vm.imageId !== imageId ||
     vm.type !== AWS_EC2_INSTANCE_TYPE ||
     vm.subnetId !== config.subnetId ||
     vm.securityGroups.length !== 1 ||
@@ -146,31 +161,39 @@ export function assertAwsEc2Instance(
     vm.networkInterfaces.length !== 1 ||
     vm.networkInterfaces[0].publicIp ||
     vm.networkInterfaces[0].hasIpv6 ||
-    vm.profileArn !== config.instanceProfileArn ||
-    vm.metadata?.tokens !== 'required' ||
-    vm.metadata.hopLimit !== '1' ||
-    vm.metadata.instanceTags !== 'enabled'
+    vm.profileArn !== undefined ||
+    vm.metadata?.endpoint !== 'disabled' ||
+    vm.metadata.instanceTags !== 'disabled'
   )
     throw new AwsRequestError(422, 'Ec2ConfigurationMismatch');
 }
 
-function snapshot(node: XmlNode) {
-  const encrypted = optionalScalar(node, 'encrypted');
+function image(node: XmlNode) {
   return {
-    id: read(awsEc2SnapshotIdSchema, scalar(node, 'snapshotId')),
-    volumeId: read(awsEc2VolumeIdSchema, scalar(node, 'volumeId')),
-    accountId: read(awsEc2AccountIdSchema, scalar(node, 'ownerId')),
-    state: read(snapshotState, scalar(node, 'status')),
-    encrypted:
-      encrypted === undefined ? undefined : read(z.enum(['true', 'false']), encrypted) === 'true',
+    id: read(awsEc2ImageIdSchema, scalar(node, 'imageId')),
+    accountId: read(awsEc2AccountIdSchema, scalar(node, 'imageOwnerId')),
+    state: read(imageState, scalar(node, 'imageState')),
+    rootDevice: optionalScalar(node, 'rootDeviceName'),
+    snapshots: items(node, 'blockDeviceMapping', 'item').flatMap(mapping => {
+      const ebs = child(mapping, 'ebs');
+      const id = ebs && optionalScalar(ebs, 'snapshotId');
+      return ebs && id
+        ? [
+            {
+              id: read(awsEc2SnapshotIdSchema, id),
+              encrypted: optionalScalar(ebs, 'encrypted') === 'true',
+            },
+          ]
+        : [];
+    }),
     tags: tags(node),
   };
 }
 
-export type AwsEc2Snapshot = ReturnType<typeof snapshot>;
+export type AwsEc2Image = ReturnType<typeof image>;
 
 function tagSpecification(
-  resource: 'instance' | 'volume' | 'snapshot',
+  resource: 'instance' | 'volume' | 'image' | 'snapshot',
   index: number,
   values: Readonly<Record<string, string>>
 ): Record<string, string> {
@@ -188,24 +211,6 @@ function filter(name: string, value: string, index = 1) {
   return { [`Filter.${index}.Name`]: name, [`Filter.${index}.Value.1`]: value };
 }
 
-function ec2HostUserData(config: AwsEc2ByocConfiguration) {
-  return btoa(
-    [
-      '#cloud-config',
-      'write_files:',
-      '  - path: /etc/kilo-ec2/host.conf',
-      '    owner: root:root',
-      "    permissions: '0600'",
-      '    content: |',
-      `      AWS_REGION=${config.region}`,
-      `      KILO_LAUNCH_BUCKET=${config.bucket}`,
-      'runcmd:',
-      '  - [systemctl, restart, kilo-ec2.service]',
-      '',
-    ].join('\n')
-  );
-}
-
 function assertLaunchTemplate(root: XmlNode, config: AwsEc2ByocConfiguration) {
   function mismatch(): never {
     throw new AwsRequestError(422, 'Ec2LaunchTemplateMismatch');
@@ -213,7 +218,6 @@ function assertLaunchTemplate(root: XmlNode, config: AwsEc2ByocConfiguration) {
   const [row, extra] = items(root, 'launchTemplateVersionSet', 'item');
   if (!row || extra || child(root, 'nextToken')) mismatch();
   const data = required(row, 'launchTemplateData');
-  const profile = required(data, 'iamInstanceProfile');
   const metadata = required(data, 'metadataOptions');
   const [network, extraNetwork] = items(data, 'networkInterfaceSet', 'item');
   const group = network && child(network, 'groupSet');
@@ -222,14 +226,10 @@ function assertLaunchTemplate(root: XmlNode, config: AwsEc2ByocConfiguration) {
     scalar(row, 'versionNumber') !== String(config.launchTemplateVersion) ||
     scalar(data, 'imageId') !== config.imageId ||
     scalar(data, 'instanceType') !== AWS_EC2_INSTANCE_TYPE ||
-    scalar(data, 'userData') !== ec2HostUserData(config) ||
     scalar(data, 'instanceInitiatedShutdownBehavior') !== 'stop' ||
-    scalar(profile, 'arn') !== config.instanceProfileArn ||
-    scalar(metadata, 'httpTokens') !== 'required' ||
-    scalar(metadata, 'httpPutResponseHopLimit') !== '1' ||
-    scalar(metadata, 'httpEndpoint') !== 'enabled' ||
+    scalar(metadata, 'httpEndpoint') !== 'disabled' ||
     scalar(metadata, 'httpProtocolIpv6') !== 'disabled' ||
-    scalar(metadata, 'instanceMetadataTags') !== 'enabled' ||
+    scalar(metadata, 'instanceMetadataTags') !== 'disabled' ||
     !network ||
     extraNetwork ||
     scalar(network, 'deviceIndex') !== '0' ||
@@ -238,9 +238,15 @@ function assertLaunchTemplate(root: XmlNode, config: AwsEc2ByocConfiguration) {
     !bool(network, 'deleteOnTermination') ||
     group?.children.length !== 1 ||
     scalar(group, 'groupId') !== config.securityGroupId ||
-    ['keyName', 'kernelId', 'ramDiskId', 'secondaryInterfaceSet', 'instanceMarketOptions'].some(
-      field => child(data, field)
-    ) ||
+    [
+      'iamInstanceProfile',
+      'userData',
+      'keyName',
+      'kernelId',
+      'ramDiskId',
+      'secondaryInterfaceSet',
+      'instanceMarketOptions',
+    ].some(field => child(data, field)) ||
     [
       'networkInterfaceId',
       'ipv6AddressesSet',
@@ -250,24 +256,18 @@ function assertLaunchTemplate(root: XmlNode, config: AwsEc2ByocConfiguration) {
     ].some(field => child(network, field))
   )
     mismatch();
-  const volumes = items(data, 'blockDeviceMappingSet', 'item');
-  if (volumes.length !== 2) mismatch();
-  for (const [device, size] of [
-    ['/dev/xvda', '16'],
-    [AWS_EC2_DATA_DEVICE, '32'],
-  ]) {
-    const volume = volumes.find(entry => scalar(entry, 'deviceName') === device);
-    if (!volume) mismatch();
-    const ebs = required(volume, 'ebs');
-    if (
-      !bool(ebs, 'encrypted') ||
-      !bool(ebs, 'deleteOnTermination') ||
-      scalar(ebs, 'volumeType') !== 'gp3' ||
-      scalar(ebs, 'volumeSize') !== size ||
-      child(ebs, 'snapshotId')
-    )
-      mismatch();
-  }
+  // One encrypted root disk. It keeps the whole workspace across stop and start.
+  const [volume, extraVolume] = items(data, 'blockDeviceMappingSet', 'item');
+  if (!volume || extraVolume || scalar(volume, 'deviceName') !== '/dev/xvda') mismatch();
+  const ebs = required(volume, 'ebs');
+  if (
+    !bool(ebs, 'encrypted') ||
+    !bool(ebs, 'deleteOnTermination') ||
+    scalar(ebs, 'volumeType') !== 'gp3' ||
+    scalar(ebs, 'volumeSize') !== String(AWS_EC2_ROOT_VOLUME_GIB) ||
+    child(ebs, 'snapshotId')
+  )
+    mismatch();
 }
 
 export function createAwsEc2Client(
@@ -334,11 +334,8 @@ export function createAwsEc2Client(
       );
       assertLaunchTemplate(root, config);
     },
-    async runInstance(
-      config: AwsEc2ByocConfiguration,
-      generation: string,
-      restoreSnapshotId?: string
-    ) {
+    /** Launches from the template image, or from an environment image of this installation. */
+    async runInstance(config: AwsEc2ByocConfiguration, generation: string, imageId?: string) {
       const ownership = {
         [AWS_EC2_TAGS.installation]: config.installation,
         [AWS_EC2_TAGS.generation]: z.uuid().parse(generation),
@@ -351,20 +348,11 @@ export function createAwsEc2Client(
         'LaunchTemplate.Version': String(config.launchTemplateVersion),
         ...tagSpecification('instance', 1, ownership),
         ...tagSpecification('volume', 2, ownership),
-        ...(restoreSnapshotId === undefined
-          ? {}
-          : {
-              'BlockDeviceMapping.1.DeviceName': AWS_EC2_DATA_DEVICE,
-              'BlockDeviceMapping.1.Ebs.SnapshotId':
-                awsEc2SnapshotIdSchema.parse(restoreSnapshotId),
-              'BlockDeviceMapping.1.Ebs.Encrypted': 'true',
-              'BlockDeviceMapping.1.Ebs.VolumeType': 'gp3',
-              'BlockDeviceMapping.1.Ebs.DeleteOnTermination': 'true',
-            }),
+        ...(imageId === undefined ? {} : { ImageId: awsEc2ImageIdSchema.parse(imageId) }),
       });
       const vms = instances(root);
       if (vms.length !== 1) invalid();
-      assertAwsEc2Instance(vms[0], config, generation);
+      assertAwsEc2Instance(vms[0], config, generation, imageId);
       return vms[0];
     },
     async describeInstance(id: string, signal?: AbortSignal) {
@@ -387,14 +375,6 @@ export function createAwsEc2Client(
     start: (id: string) => changeState('StartInstances', id),
     stop: (id: string) => changeState('StopInstances', id),
     terminate: (id: string) => changeState('TerminateInstances', id),
-    async setAllocation(instanceId: string, allocationId: string) {
-      const root = await query('CreateTags', {
-        'ResourceId.1': awsEc2InstanceIdSchema.parse(instanceId),
-        'Tag.1.Key': AWS_EC2_TAGS.allocation,
-        'Tag.1.Value': z.uuid().parse(allocationId),
-      });
-      if (!bool(root, 'return')) invalid();
-    },
     async describeVolume(
       id: string,
       signal?: AbortSignal
@@ -421,40 +401,41 @@ export function createAwsEc2Client(
           throw error;
       }
     },
-    async createSnapshot(
+    /** Captures a stopped sandbox. AWS gives CreateImage no idempotency token; find it by tag. */
+    async createImage(
       config: AwsEc2ByocConfiguration,
-      volumeId: string,
+      instanceId: string,
       generation: string,
       captureId: string
     ) {
-      const root = await query('CreateSnapshot', {
-        VolumeId: awsEc2VolumeIdSchema.parse(volumeId),
-        ...tagSpecification('snapshot', 1, {
-          [AWS_EC2_TAGS.installation]: config.installation,
-          [AWS_EC2_TAGS.generation]: z.uuid().parse(generation),
-          [AWS_EC2_TAGS.capture]: z.uuid().parse(captureId),
-        }),
+      const ownership = {
+        [AWS_EC2_TAGS.installation]: config.installation,
+        [AWS_EC2_TAGS.generation]: z.uuid().parse(generation),
+        [AWS_EC2_TAGS.capture]: z.uuid().parse(captureId),
+      };
+      const root = await query('CreateImage', {
+        InstanceId: awsEc2InstanceIdSchema.parse(instanceId),
+        Name: `kilo-${config.installation}-${captureId}`,
+        ...tagSpecification('image', 1, ownership),
+        ...tagSpecification('snapshot', 2, ownership),
       });
-      const captured = snapshot(root);
-      if (captured.volumeId !== volumeId || captured.accountId !== config.roleArn.split(':')[4])
-        invalid();
-      return captured;
+      return read(awsEc2ImageIdSchema, scalar(root, 'imageId'));
     },
-    async findSnapshot(
+    async findImage(
       config: AwsEc2ByocConfiguration,
       lookup: { id: string } | { captureId: string }
     ) {
-      const root = await query('DescribeSnapshots', {
+      const root = await query('DescribeImages', {
         'Owner.1': 'self',
         ...filter(`tag:${AWS_EC2_TAGS.installation}`, config.installation),
         ...('id' in lookup
-          ? filter('snapshot-id', awsEc2SnapshotIdSchema.parse(lookup.id), 2)
+          ? filter('image-id', awsEc2ImageIdSchema.parse(lookup.id), 2)
           : filter(`tag:${AWS_EC2_TAGS.capture}`, z.uuid().parse(lookup.captureId), 2)),
       });
-      const rows = items(root, 'snapshotSet', 'item');
+      const rows = items(root, 'imagesSet', 'item');
       if (child(root, 'nextToken') || rows.length > 1) invalid();
       if (rows.length === 0) return null;
-      const found = snapshot(rows[0]);
+      const found = image(rows[0]);
       if (
         found.accountId !== config.roleArn.split(':')[4] ||
         found.tags.get(AWS_EC2_TAGS.installation) !== config.installation ||
@@ -465,16 +446,29 @@ export function createAwsEc2Client(
         invalid();
       return found;
     },
-    async deleteSnapshot(id: string) {
+    async deregisterImage(id: string) {
       try {
-        const root = await query('DeleteSnapshot', {
-          SnapshotId: awsEc2SnapshotIdSchema.parse(id),
+        const root = await query('DeregisterImage', {
+          ImageId: awsEc2ImageIdSchema.parse(id),
+          DeleteAssociatedSnapshots: 'true',
         });
         if (!bool(root, 'return')) invalid();
       } catch (error) {
-        if (!(error instanceof AwsRequestError && error.code === 'InvalidSnapshot.NotFound'))
+        if (!(error instanceof AwsRequestError && error.code === 'InvalidAMIID.NotFound'))
           throw error;
       }
+    },
+    /** The stack's static egress address, for display. */
+    async describeAddress(allocationId: string): Promise<string | undefined> {
+      const root = await query('DescribeAddresses', {
+        'AllocationId.1': z
+          .string()
+          .regex(/^eipalloc-[a-f0-9]{8,17}$/)
+          .parse(allocationId),
+      });
+      const [row, extra] = items(root, 'addressesSet', 'item');
+      if (extra) invalid();
+      return row && read(z.ipv4(), scalar(row, 'publicIp'));
     },
   };
 }

@@ -7,6 +7,12 @@ import {
 } from './aws-byoc';
 import { awsSetupBindingSchema, awsSetupOwnerSchema } from './aws-onboarding';
 import { awsEc2ByocConfigurationSchema } from './aws-ec2';
+import {
+  awsNetworkSecretParameterSchema,
+  awsNetworkSecretRefSchema,
+  NETWORK_SECRET_LIMITS,
+  networkSecretEnvelopeSchema,
+} from './network-secrets';
 
 const provider = { provider: z.literal('aws-ec2') };
 const binding = { ...awsSetupBindingSchema.shape, ...provider };
@@ -25,8 +31,34 @@ export const awsSetupRequestSchema = z.discriminatedUnion('action', [
       roleArn: awsRoleArnSchema,
     })
     .strict(),
+  /**
+   * Writes one network secret to the stack's SSM. The value is sealed to the Worker's key. A
+   * previous ref keeps the secret's parameter name, so sessions pinned to older versions still work.
+   */
+  z
+    .object({
+      action: z.literal('put_secret'),
+      ...stored,
+      roleArn: awsRoleArnSchema,
+      previous: awsNetworkSecretRefSchema.optional(),
+      value: networkSecretEnvelopeSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('delete_secrets'),
+      ...stored,
+      roleArn: awsRoleArnSchema,
+      parameters: z
+        .array(awsNetworkSecretParameterSchema)
+        .min(1)
+        .max(NETWORK_SECRET_LIMITS.MAX_SECRETS * 2),
+    })
+    .strict(),
 ]);
 export type AwsSetupRequest = z.input<typeof awsSetupRequestSchema>;
+export const awsNetworkSecretPutSchema = awsNetworkSecretRefSchema;
+export const awsNetworkSecretDeleteSchema = z.object({ deleted: z.literal(true) }).strict();
 export const awsEnrollmentSchema = z
   .object({ enrolled: z.boolean(), available: z.boolean() })
   .strict();
@@ -47,11 +79,19 @@ export const awsSetupValidationSchema = z.discriminatedUnion('state', [
     .object({ state: z.literal('waiting'), reason: z.enum(['stack_missing', 'stack_in_progress']) })
     .strict(),
   z
-    .object({ state: z.literal('connected'), configuration: awsEc2ByocConfigurationSchema })
+    .object({
+      state: z.literal('connected'),
+      configuration: awsEc2ByocConfigurationSchema,
+      /** The stack proxy's static public address. Customers allowlist it. */
+      egressIp: z.ipv4(),
+    })
     .strict(),
 ]);
 export type AwsSetupValidation = z.infer<typeof awsSetupValidationSchema>;
-export const awsVerificationSchema = z.object({ verified: z.literal(true) }).strict();
+/** Revalidation reports the current egress IP, so a stack update that swaps the EIP shows up. */
+export const awsVerificationSchema = z
+  .object({ verified: z.literal(true), egressIp: z.ipv4() })
+  .strict();
 export const awsPublicConfigurationSchema = z
   .object({
     roleArn: awsRoleArnSchema,
@@ -59,5 +99,6 @@ export const awsPublicConfigurationSchema = z
     region: awsRegionSchema,
     templateVersion: awsTemplateVersionSchema,
     accountId: z.string().regex(/^\d{12}$/),
+    egressIp: z.ipv4(),
   })
   .strict();

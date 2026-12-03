@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AWS_EC2_TAGS } from '@kilocode/worker-utils/aws-ec2';
-import type { AwsEc2Instance, AwsEc2Snapshot } from '@kilocode/worker-utils/aws-ec2-client';
+import type { AwsEc2Image, AwsEc2Instance } from '@kilocode/worker-utils/aws-ec2-client';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import type { AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
 import type { Env } from '../types.js';
@@ -11,7 +11,6 @@ import { createBuilderLifecycleState } from './builder-state.js';
 const runtime = vi.hoisted(() => vi.fn());
 vi.mock('../byoc/aws-ec2-runtime.js', () => ({
   createAwsEc2RuntimeAccess: () => runtime,
-  prepareAwsEc2Host: vi.fn(),
 }));
 
 function fixture(clean: boolean) {
@@ -31,12 +30,10 @@ function fixture(clean: boolean) {
     subnetId: 'subnet-0123456789abcdef0',
     securityGroupId: 'sg-0123456789abcdef0',
     imageId: 'ami-0123456789abcdef0',
-    instanceProfileArn: 'arn:aws:iam::123456789012:instance-profile/host',
     launchTemplateId: 'lt-0123456789abcdef0',
     launchTemplateVersion: 1,
     installation: crypto.randomUUID(),
   };
-  const data = { id: 'vol-0123456789abcdef0', device: '/dev/sdf', deleteOnTermination: true };
   const root = { id: 'vol-0123456789abcdef1', device: '/dev/xvda', deleteOnTermination: true };
   const tags = new Map([
     [AWS_EC2_TAGS.installation, config.installation],
@@ -47,24 +44,25 @@ function fixture(clean: boolean) {
     accountId: '123456789012',
     subnetId: config.subnetId,
     imageId: config.imageId,
-    profileArn: config.instanceProfileArn,
+    profileArn: undefined,
     state: 'stopped',
     type: 'm7i.large',
     rootDevice: root.device,
-    volumes: [root, data],
+    privateIp: '10.84.1.30',
+    volumes: [root],
     publicIp: false,
     networkInterfaces: [{ id: 'eni-0123456789abcdef0', publicIp: false, hasIpv6: false }],
     securityGroups: [config.securityGroupId],
-    metadata: { tokens: 'required', hopLimit: '1', instanceTags: 'enabled' },
+    metadata: { endpoint: 'disabled', tokens: 'optional', hopLimit: '1', instanceTags: 'disabled' },
     tags,
   };
-  const snapshotId = 'snap-0123456789abcdef0';
-  let snapshot: AwsEc2Snapshot | null = {
+  const snapshotId = 'ami-0fedcba9876543210';
+  let image: AwsEc2Image | null = {
     id: snapshotId,
     accountId: instance.accountId,
-    volumeId: data.id,
-    encrypted: true,
     state: 'pending',
+    rootDevice: root.device,
+    snapshots: [{ id: 'snap-0123456789abcdef0', encrypted: true }],
     tags: new Map([...tags, [AWS_EC2_TAGS.capture, captureId]]),
   };
   const ec2 = {
@@ -77,16 +75,16 @@ function fixture(clean: boolean) {
             state: 'in-use',
             tags,
             encrypted: true,
-            attachments: [{ ...(id === root.id ? root : data), instanceId, state: 'attached' }],
+            attachments: [{ ...root, instanceId, state: 'attached' }],
           },
     generationVolumes: async () => [],
     terminate: vi.fn(async () => {
       instance.state = 'terminated';
     }),
-    createSnapshot: vi.fn(async () => snapshot),
-    findSnapshot: async () => snapshot,
-    deleteSnapshot: vi.fn(async () => {
-      snapshot = null;
+    createImage: vi.fn(async () => snapshotId),
+    findImage: async () => image,
+    deregisterImage: vi.fn(async () => {
+      image = null;
     }),
   };
   runtime.mockResolvedValue({
@@ -118,10 +116,13 @@ function fixture(clean: boolean) {
     generation,
     phase: 'active',
     createdForAllocation: allocationId,
-    allocation: { id: allocationId, startedAt: 10, document: 'ready' },
+    allocation: { id: allocationId, startedAt: 10, document: 'ready', granted: true },
     instanceId,
-    volumes: { root: root.id, data: data.id },
+    privateIp: '10.84.1.30',
+    rootVolume: root.id,
   };
+  const revoke = vi.fn(async () => 'revoked' as const);
+  const env = { AWS_STACK_PROXY: { getByName: () => ({ revoke }) } } as unknown as Env;
   let stored: unknown = { format: 1, workspace };
   let now = 1000;
   const state = createBuilderLifecycleState({
@@ -137,9 +138,10 @@ function fixture(clean: boolean) {
     state,
     ec2,
     snapshotId,
-    restart: () => createAwsEc2BuilderLifecycle({} as Env, () => now),
+    revoke,
+    restart: () => createAwsEc2BuilderLifecycle(env, () => now),
     complete() {
-      if (snapshot) snapshot.state = 'completed';
+      if (image) image.state = 'available';
     },
     afterReconciliationWindow() {
       now += 5 * 60_000;
@@ -148,26 +150,28 @@ function fixture(clean: boolean) {
 }
 
 describe('EC2 environment builder snapshot lifecycle', () => {
-  it('publishes a completed snapshot and retains it after deleting the builder', async () => {
+  it('publishes an available image and retains it after deleting the builder', async () => {
     const f = fixture(true);
     const { allocation, captureId, snapshotId, state } = f;
     expect(await f.restart().capture(allocation, captureId, state)).toEqual({
       status: 'in_progress',
     });
+    // The builder's address leaves the proxy before AWS captures its disk.
+    expect(f.revoke).toHaveBeenCalledExactlyOnceWith('10.84.1.30', allocation.allocationId);
     f.complete();
     expect(await f.restart().capture(allocation, captureId, state)).toMatchObject({
       status: 'stored',
       snapshotId,
       baseImage: allocation.target.baseImage,
     });
-    expect(f.ec2.createSnapshot).toHaveBeenCalledTimes(1);
+    expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
     expect(await f.restart().stop(allocation, state, true)).toBe('retryable');
     expect(await f.restart().stop(allocation, state, true)).toBe('terminal');
-    expect(f.ec2.deleteSnapshot).not.toHaveBeenCalled();
+    expect(f.ec2.deregisterImage).not.toHaveBeenCalled();
     expect(await f.restart().releaseSnapshot(allocation, state, snapshotId)).toBe('pending');
     f.afterReconciliationWindow();
     expect(await f.restart().releaseSnapshot(allocation, state, snapshotId)).toBe('done');
-    expect(f.ec2.deleteSnapshot).toHaveBeenCalledExactlyOnceWith(snapshotId);
+    expect(f.ec2.deregisterImage).toHaveBeenCalledExactlyOnceWith(snapshotId);
   });
 
   it('rejects capture when AWS stopped the builder without a host clean-stop marker', async () => {
@@ -176,6 +180,6 @@ describe('EC2 environment builder snapshot lifecycle', () => {
       status: 'failed',
       reason: 'snapshot_failed',
     });
-    expect(f.ec2.createSnapshot).not.toHaveBeenCalled();
+    expect(f.ec2.createImage).not.toHaveBeenCalled();
   });
 });

@@ -54,8 +54,23 @@ export function registerAwsSetupRoutes(app: Hono<HonoContext>) {
         case 'validate':
           return c.json(await service.validate(binding, input.envelope));
         case 'revalidate':
-          await service.revalidate(binding, input.envelope, input.roleArn);
-          return c.json({ verified: true });
+          return c.json({
+            verified: true,
+            egressIp: await service.revalidate(binding, input.envelope, input.roleArn),
+          });
+        case 'put_secret':
+          return c.json(
+            await service.putSecret(
+              binding,
+              input.envelope,
+              input.roleArn,
+              input.previous,
+              input.value
+            )
+          );
+        case 'delete_secrets':
+          await service.deleteSecrets(binding, input.envelope, input.roleArn, input.parameters);
+          return c.json({ deleted: true });
       }
     } catch (error) {
       // AWS and encryption errors can include sensitive request data. Record and return only fixed codes.

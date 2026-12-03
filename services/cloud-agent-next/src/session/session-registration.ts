@@ -17,6 +17,7 @@ import { byocVercelOwnerFields } from '../byoc/vercel-owner.js';
  * are never stored in registration metadata; generic git repositories may still
  * carry an explicit token.
  */
+import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { TRPCError } from '@trpc/server';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { and, eq } from 'drizzle-orm';
@@ -217,15 +218,11 @@ function assertEgressPolicyAllocation(
   input: SessionRegistrationInput,
   allocation: Pick<SessionRegistrationResult, 'sandboxProvider'>
 ): void {
-  if (
-    Object.keys(input.profile?.resolved?.networkSecrets ?? {}).length > 0 &&
-    allocation.sandboxProvider !== 'cloudflare-containers'
-  ) {
-    throw new TRPCError({
-      code: 'BAD_REQUEST',
-      message: 'Network secrets require a Cloudflare sandbox',
-    });
-  }
+  const secretError = networkSecretProviderError(
+    allocation.sandboxProvider,
+    input.profile?.resolved?.networkSecrets
+  );
+  if (secretError) throw new TRPCError({ code: 'BAD_REQUEST', message: secretError });
   const request = input.runtime ?? {};
   const provider = allocation.sandboxProvider;
   if (egressRequestSupported(provider, request)) return;

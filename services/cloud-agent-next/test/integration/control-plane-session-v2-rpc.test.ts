@@ -1405,6 +1405,82 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     });
   });
 
+  it('revokes a stored bot reservation before acknowledging an absent personal delete', async () => {
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const identity = { ownerId: USER_ID, cloudAgentSessionId: sessionId, kiloSessionId: kiloId };
+    const now = Math.floor(Date.now() / 1000);
+    const revoke = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      expect(input instanceof URL ? input.href : input).toBe(
+        `${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`
+      );
+      expect(init?.body).toBe(
+        JSON.stringify({ delegation_id: sessionId.slice('workspace_'.length) })
+      );
+      return new Response(null, { status: revoke.mock.calls.length === 1 ? 503 : 204 });
+    });
+    await runInDurableObject(stub, async (instance, state) => {
+      const { STS, ENVIRONMENT } = instance.env;
+      instance.env.ENVIRONMENT = 'development';
+      instance.env.STS = {
+        async mintTokens() {
+          return {
+            status: 'ok',
+            tokens: [
+              {
+                status: 'issued',
+                audience: 'uts',
+                scope: 'uts:delegation-renew',
+                token: 'fixture-sts',
+                jti: 'fixture-sts-id',
+                expiresAt: now + 600,
+              },
+            ],
+          };
+        },
+      };
+      instance.sandboxPeerFor = () => null;
+      await state.storage.put('bot_runtime_reservation', {
+        binding: {
+          grantId: crypto.randomUUID(),
+          subject: USER_ID,
+          target: `installation:${crypto.randomUUID()}`,
+          organizationId: null,
+          purpose: 'slack-bot',
+        },
+        sessionId: BOT_SESSION_ID.parse(sessionId),
+        deadline: now + 86_400,
+        kiloSessionId: kiloId,
+        initialMessageId: messageId(),
+        intentFingerprint: 'a'.repeat(64),
+      });
+      try {
+        // The reservation alone must not widen the owner or tenant the identity names.
+        await expect(
+          instance.preparePersonalSessionDeletion({ ...identity, ownerId: 'another-owner' })
+        ).resolves.toMatchObject({ kind: 'absent' });
+        const target = await instance.preparePersonalSessionDeletion(identity);
+        if (target?.kind !== 'live') throw new Error('Reservation-only runtime was not live');
+        await expect(instance.deletePersonalSessionIfCurrent(target.receipt)).resolves.toBe(
+          'revocation-pending'
+        );
+        expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
+        expect(await state.storage.get('bot_runtime_reservation')).toBeDefined();
+        await expect(instance.deletePersonalSessionIfCurrent(target.receipt)).resolves.toBe(true);
+        expect(await state.storage.get('bot_runtime_reservation')).toBeUndefined();
+        expect(await state.storage.get('bot_launch_consumed')).toBe(true);
+      } finally {
+        Object.assign(instance.env, { STS, ENVIRONMENT });
+      }
+    });
+    await evictAllDurableObjects();
+    await expect(stub.preparePersonalSessionDeletion(identity)).resolves.toMatchObject({
+      kind: 'deleted',
+    });
+    expect(revoke).toHaveBeenCalledTimes(2);
+  });
+
   const botStopPhases = ['reserved', 'accepted', 'preparing'];
   it.each(botStopPhases)('requires a durable bot Stop receipt (%s)', async phase => {
     const issued = phase !== 'reserved';

@@ -3908,9 +3908,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const completed = this.completedPersonalDeletion(identity);
       if (completed !== undefined) return { kind: 'deleted' as const, receipt: completed };
       if (this.registration === null && this.metadata === null) {
-        return { kind: 'absent' as const, receipt: { ...identity, generation: null } };
+        // A reservation outlives a reset that dropped the registration, and Cloud Ingest may
+        // already own the session, so it must be revoked before the deletion is acknowledged.
+        const reservation = await this.botRuntime.reservation();
+        if (!this.matchesPersonalDeletionReservation(reservation, identity)) {
+          return { kind: 'absent' as const, receipt: { ...identity, generation: null } };
+        }
+      } else if (!this.matchesPersonalDeletion(identity)) {
+        return null;
       }
-      if (!this.matchesPersonalDeletion(identity)) return null;
       let generation = this.ctx.storage.kv.get<string>(DELETE_GENERATION_KEY);
       if (generation === undefined) {
         generation = crypto.randomUUID();
@@ -3934,10 +3940,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
       // A bot session must revoke its remote runtime before the wipe; an
       // unconfirmed revocation keeps the session so the delete is retried.
+      const reservation = await this.botRuntime.reservation();
+      const reservationOwnsReceipt = this.matchesPersonalDeletionReservation(reservation, receipt);
       const revokeBot = async () => {
-        if (this.metadata?.auth.botRuntime !== true) return true;
+        if (this.metadata?.auth.botRuntime !== true && !reservationOwnsReceipt) return true;
         return !('state' in (await this.stopBotRuntime()));
       };
+      if (this.registration === null && this.metadata === null) {
+        // Only the reservation identifies this session after a reset; keep the auth and
+        // tenant check, then revoke before writing the receipt and the consumed-launch marker.
+        if (!reservationOwnsReceipt) return false;
+        if (!(await revokeBot())) return 'revocation-pending';
+        await this.resetSessionStorage(receipt, true);
+        return true;
+      }
       if (receipt.generation === null) {
         if (
           this.registration?.spec.kiloSessionId !== receipt.kiloSessionId &&
@@ -3964,6 +3980,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.deleteRegisteredSession(receipt);
       return true;
     });
+  }
+
+  private matchesPersonalDeletionReservation(
+    reservation: BotReservation | null,
+    identity: PersonalSessionDeletionIdentity
+  ): boolean {
+    return (
+      reservation !== null &&
+      reservation.binding.subject === identity.ownerId &&
+      reservation.binding.organizationId === null &&
+      reservation.sessionId === identity.cloudAgentSessionId &&
+      reservation.kiloSessionId === identity.kiloSessionId
+    );
   }
 
   private matchesPersonalDeletion(identity: PersonalSessionDeletionIdentity): boolean {

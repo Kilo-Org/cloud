@@ -206,6 +206,12 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     );
   }
 
+  /** The stored reservation, independent of a lease or metadata; used by deletion. */
+  async function reservation(): Promise<BotReservation | null> {
+    const parsed = botReservationSchema.safeParse(await ctx.storage.get(RESERVATION));
+    return parsed.success && parsed.data.sessionId === sessionId ? parsed.data : null;
+  }
+
   async function isStopped(): Promise<boolean> {
     return (await ctx.storage.get(STOP)) !== undefined;
   }
@@ -216,6 +222,7 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
 
   return {
     read,
+    reservation,
     reserve,
     getToken,
     matches,

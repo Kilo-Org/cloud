@@ -430,7 +430,7 @@ An empty credit block list shows no expiring credits, not an error.
 | Command | Description |
 |---|---|
 | `KILO_PORT_OFFSET=auto pnpm dev:start` | Start all local services in a tmux dashboard with worktree-safe ports |
-| `pnpm dev:start agents cloud-agent-public-tunnels` | Same as `dev:start agents`, plus Cloudflare quick tunnels for sandbox-facing Worker/Next/session-ingest URLs |
+| `pnpm dev:start agents cloud-agent-public-tunnels` | Same as `dev:start agents`, plus Cloudflare quick tunnels for sandbox-facing Worker/Next/session-ingest/MCP URLs |
 | `pnpm dev:restart ai-gateway` | Restart the AI gateway app (`apps/ai-gateway`, port 3010 plus the port offset). Every `dev:start` runs it, because the web app rewrites its AI gateway routes to it |
 | `pnpm dev:stop` | Stop the tmux session and all services |
 | `pnpm dev:env` | Sync `.dev.vars` files from `.env.local` (see [Worker `.dev.vars` setup](#worker-dev-vars-setup)) |

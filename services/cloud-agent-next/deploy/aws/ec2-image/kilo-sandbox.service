@@ -1,0 +1,19 @@
+[Unit]
+Description=Kilo sandbox workload
+ConditionPathExists=!/etc/kilo/proxy.env
+Wants=network-online.target
+Requires=kilo-role.service
+After=network-online.target kilo-role.service
+
+[Service]
+ExecStart=/usr/local/bin/node /opt/kilo/aws/sandbox-launch.mjs
+RuntimeDirectory=kilo-boot
+RuntimeDirectoryMode=0755
+# The launcher forwards SIGTERM to the workload and records a clean stop when it exits in time.
+KillMode=mixed
+TimeoutStopSec=45s
+MemoryMax=90%
+TasksMax=4096
+
+[Install]
+WantedBy=multi-user.target

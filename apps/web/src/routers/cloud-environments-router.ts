@@ -23,6 +23,7 @@ import * as z from 'zod';
 import {
   createEnvironment,
   deleteEnvironment,
+  networkSecretWrites,
   getEnvironment,
   listEnvironments,
   listEnvironmentsForOwner,
@@ -43,6 +44,7 @@ import {
   toEnvironmentRepositoryEntry,
 } from '@/lib/cloud-agent/environment-repository-input';
 import { getOwner, requireActiveOrganization } from '@/lib/cloud-agent/environment-owner';
+import { awsNetworkSecretStore } from '@/lib/byoc/aws-connection';
 import { environmentBuildClientFor } from '@/lib/cloud-agent-next/environment-build-client';
 import {
   assertAllocationOffered,
@@ -229,6 +231,15 @@ async function listRepositoryIdentity(
  * {@link ORGANIZATION_MANAGE_ROLES} to edit. Responses never expose secret
  * values or envelopes, only key names.
  */
+/** EC2 environments keep network secret values in the owner's stack SSM. */
+function environmentNetworkSecretWrites(owner: ReturnType<typeof getOwner>) {
+  return networkSecretWrites(
+    awsNetworkSecretStore(
+      owner.type === 'organization' ? { organizationId: owner.id } : { userId: owner.id }
+    )
+  );
+}
+
 export const cloudEnvironmentsRouter = createTRPCRouter({
   setupRuns: cloudEnvironmentSetupRouter,
   list: baseProcedure
@@ -340,8 +351,11 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const createInput: EnvironmentCreateInput = input.repositories
         ? { ...base, repositories: entries }
         : { ...base, ...entries[0] };
-      return db
-        .transaction(tx => createEnvironment(tx, publicKey, createInput))
+      const writes = environmentNetworkSecretWrites(owner);
+      return writes
+        .settle(db, () =>
+          db.transaction(tx => createEnvironment(tx, publicKey, createInput, writes))
+        )
         .catch(error => {
           if (isUniqueViolation(error)) {
             throw new TRPCError({ code: 'CONFLICT', message: DUPLICATE_ENVIRONMENT_MESSAGE });
@@ -406,22 +420,30 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
           );
         }
       }
-      const { configurationRevision } = await db.transaction(tx =>
-        updateEnvironment(tx, publicKey, {
-          owner,
-          environmentId: input.environmentId,
-          name: input.name,
-          repositories,
-          plainVars: input.plainVars,
-          secrets: input.secrets,
-          networkSecrets: input.networkSecrets,
-          commands: input.commands,
-          startCommands: input.startCommands,
-          sandboxAllocation: input.sandboxAllocation,
-          egressMode: input.egressMode,
-          egressAllowlist: input.egressAllowlist,
-          requiredHosts: input.requiredHosts,
-        })
+      const writes = environmentNetworkSecretWrites(owner);
+      const { configurationRevision } = await writes.settle(db, () =>
+        db.transaction(tx =>
+          updateEnvironment(
+            tx,
+            publicKey,
+            {
+              owner,
+              environmentId: input.environmentId,
+              name: input.name,
+              repositories,
+              plainVars: input.plainVars,
+              secrets: input.secrets,
+              networkSecrets: input.networkSecrets,
+              commands: input.commands,
+              startCommands: input.startCommands,
+              sandboxAllocation: input.sandboxAllocation,
+              egressMode: input.egressMode,
+              egressAllowlist: input.egressAllowlist,
+              requiredHosts: input.requiredHosts,
+            },
+            writes
+          )
+        )
       );
       return { success: true, configurationRevision };
     }),
@@ -434,7 +456,8 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
-      await deleteEnvironment(db, input.environmentId, owner);
+      const writes = environmentNetworkSecretWrites(owner);
+      await writes.settle(db, () => deleteEnvironment(db, input.environmentId, owner, writes));
       // Prompt build cleanup. Best effort: the coordinator also notices the
       // deletion on its own, so a failed notice changes nothing.
       try {

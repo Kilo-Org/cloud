@@ -1,18 +1,28 @@
 import { createServer, type Socket } from 'node:net';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
-import type { ControlPlaneClient } from './control-plane.js';
+import {
+  isNetworkSecretAlias,
+  networkSecretAliases,
+  substituteNetworkSecrets,
+} from '@kilocode/worker-utils/network-secret-substitution';
 import type { HostTlsMaterial } from './host-certificates.js';
 import {
   fetchAtAddress,
   type HttpsRequestFactory,
   type PublicResolver,
 } from './https-transport.js';
-import { stripTestAccessResponse, type Ec2TestAccess } from './ec2-test-access.js';
 import { admitConnect } from './connect-admission.js';
 import { acceptAuthorizedTls, acceptScmTls } from './scm-intercept.js';
 import { readTlsClientHello } from './tls-client-hello.js';
 import { openTransparentTunnel } from './tunnel.js';
-import { createPolicyRegistry, intercepted, permitted, type PolicyLease } from './policies.js';
+import {
+  intercepted,
+  permitted,
+  secretHost,
+  type EgressLease,
+  type EgressLeases,
+  type EgressPolicy,
+} from './egress-lease.js';
 import { openWebSocketAtAddress } from './websocket-at-address.js';
 
 type PublicTlsConnection = {
@@ -20,36 +30,32 @@ type PublicTlsConnection = {
   hostname: string;
   head: Buffer;
   address: string;
-  lease: PolicyLease;
+  lease: EgressLease;
   signal: AbortSignal;
 };
 
-/** The host firewall is the listener's admission boundary. One host has one allocation proof. */
+/** The lease source selects each connection's policy. The network admits only sandbox clients. */
 type TransparentTlsOptions = {
-  control: ControlPlaneClient;
-  token: string;
+  leases: EgressLeases;
   resolve: PublicResolver;
-  expiresAt: number;
   certificate(hostname: string): Promise<HostTlsMaterial>;
-  testAccess?: Ec2TestAccess;
   send?: HttpsRequestFactory;
+  /** The total for the listener. The lease source bounds each allocation's share. */
+  maxConnections?: number;
 };
 
 export function createTransparentTlsServer(input: TransparentTlsOptions) {
-  const registry = createPolicyRegistry({
-    load: (token, signal) => input.control.loadPolicy(token, signal),
-    maxEntries: 1,
-  });
+  const maxConnections = input.maxConnections ?? 64;
   const clients = new Set<Socket>();
   const server = createServer({ pauseOnConnect: true }, client => {
-    if (clients.size >= 64 || input.expiresAt <= Date.now()) {
+    if (clients.size >= maxConnections) {
       client.destroy();
       return;
     }
     clients.add(client);
     const controller = new AbortController();
     const { signal } = controller;
-    let lease: PolicyLease | undefined;
+    let lease: EgressLease | undefined;
     client.setTimeout(15_000, () => client.destroy());
     client.on('error', () => client.destroy());
     client.on('close', () => {
@@ -62,7 +68,12 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
         client,
         AbortSignal.any([signal, AbortSignal.timeout(10_000)])
       );
-      lease = await registry.acquire(input.token, hostname, () => client.destroy(), signal);
+      lease = await input.leases.acquire(
+        client.remoteAddress,
+        hostname,
+        () => client.destroy(),
+        signal
+      );
       const decision = await admitConnect({
         hostname,
         policy: lease.policy(),
@@ -71,8 +82,7 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
       });
       const policy = lease.policy();
       if (policy.audit) {
-        await input.control.recordAudit(
-          input.token,
+        await lease.audit(
           buildEgressAuditRequest({
             requestId: crypto.randomUUID(),
             allocationRef: policy.allocationRef,
@@ -98,57 +108,71 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
       const connection = { client, head, hostname, lease, signal };
       if (decision.kind === 'intercept') {
         const tls = await input.certificate(hostname);
-        if (!client.destroyed)
-          acceptScmTls({ ...connection, token: input.token, control: input.control, tls });
+        if (!client.destroyed) acceptScmTls({ ...connection, tls });
         return;
       }
-      const testAccess = input.testAccess?.hostname === hostname ? input.testAccess : undefined;
-      if (current.allowlist !== undefined || testAccess) {
+      if (terminated(current, hostname)) {
         const tls = await input.certificate(hostname);
         if (!client.destroyed)
-          acceptRestrictedTls(
-            { ...connection, address: decision.address },
-            { control: input.control, token: input.token, send: input.send, testAccess },
-            tls
-          );
+          acceptRestrictedTls({ ...connection, address: decision.address }, input.send, tls);
         return;
       }
       openTransparentTunnel({ ...connection, address: decision.address });
     })().catch(() => client.destroy());
   });
-  server.maxConnections = 64;
+  server.maxConnections = maxConnections;
   return {
     server,
     close() {
-      registry.close();
       for (const client of clients) client.destroy();
       server.close();
     },
   };
 }
 
+/**
+ * The proxy reads requests for an allowlist, so an allowlisted request can be checked, and for a
+ * network secret host, so its placeholders can be replaced. Other public TLS is a byte tunnel.
+ */
+function terminated(policy: EgressPolicy, hostname: string) {
+  return (
+    !intercepted(policy, hostname) &&
+    (policy.allowlist !== undefined || secretHost(policy, hostname))
+  );
+}
+
 function acceptRestrictedTls(
   connection: PublicTlsConnection,
-  input: Pick<TransparentTlsOptions, 'control' | 'token' | 'send' | 'testAccess'>,
+  send: HttpsRequestFactory | undefined,
   tls: HostTlsMaterial
 ) {
-  const { control, token, send, testAccess } = input;
+  const { lease, signal } = connection;
   acceptAuthorizedTls(
-    { ...connection, control, token, tls },
+    { ...connection, tls },
     {
-      authorized: policy =>
-        (policy.allowlist !== undefined || testAccess !== undefined) &&
-        !intercepted(policy, connection.hostname),
+      authorized: policy => terminated(policy, connection.hostname),
       forward: async request => {
-        if (
-          testAccess &&
-          !testAccess.authorizeWorkload(new URL(request.url), request.method, request.headers)
-        )
-          return new Response(null, { status: 403 });
-        const response = await fetchAtAddress(request, connection.address, send);
-        return testAccess ? stripTestAccessResponse(response) : response;
+        const routing = await substituteNetworkSecrets(request, {
+          // The Worker owns which aliases exist; the proxy only rejects malformed ones early.
+          classify: alias => (isNetworkSecretAlias(alias) ? 'runtime' : null),
+          resolve: alias => lease.resolveSecret(alias, request, signal),
+        });
+        if (routing.type === 'denied') {
+          await request.body?.cancel();
+          return routing.response;
+        }
+        return fetchAtAddress(
+          routing.type === 'rewritten' ? routing.request : request,
+          connection.address,
+          send
+        );
       },
-      upgrade: (request, target, socket, head) =>
+      upgrade: (request, target, socket, head) => {
+        // A WebSocket handshake cannot carry a secret: its frames are not inspected after it.
+        if (networkSecretAliases(request.rawHeaders.join(' ') + ' ' + target.href).length > 0) {
+          socket.destroy();
+          return;
+        }
         openWebSocketAtAddress({
           request,
           target,
@@ -157,8 +181,8 @@ function acceptRestrictedTls(
           address: connection.address,
           signal: connection.signal,
           send,
-          testAccess,
-        }),
+        });
+      },
     }
   );
 }

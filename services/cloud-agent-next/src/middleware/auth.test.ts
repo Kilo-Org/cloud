@@ -396,6 +396,76 @@ describe('UTS session-reader admission', () => {
     expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
   });
 
+  it('opts in only an exact message-result GET with its own personal scope', async () => {
+    const path = '/trpc/getMessageResult';
+    const overrides = { UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' };
+    const token = await mint({ scope: 'cloud-agent-next:message-result.read' });
+    expect((await request(token, { path })).response.status).toBe(401);
+    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
+      401
+    );
+    vi.mocked(validateKiloToken).mockClear();
+    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    const orgToken = await mint({
+      scope: 'cloud-agent-next:message-result.read',
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(token)).response.status).toBe(403);
+    const { response, secret } = await request(token, { path, overrides });
+    expect(await response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses a personal message-result read that names an organization', async () => {
+    const path = '/trpc/getMessageResult';
+    const overrides = { UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' };
+    const token = await mint({ scope: 'cloud-agent-next:message-result.read' });
+    const headers = { 'x-kilocode-organizationid': '11111111-1111-4111-8111-111111111111' };
+    expect((await request(token, { path, overrides, headers })).response.status).toBe(403);
+  });
+
+  it('dispatches by the token tenant when both message-result switches are on', async () => {
+    const path = '/trpc/getMessageResult';
+    const overrides = {
+      UTS_MESSAGE_RESULT_READ_ACCEPT: 'true',
+      UTS_ORG_MESSAGE_RESULT_READ_ACCEPT: 'true',
+    };
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const personal = await mint({ scope: 'cloud-agent-next:message-result.read' });
+    const personalAnswer = await request(personal, { path, overrides });
+    expect(await personalAnswer.response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
+    // A personal scope never reaches the organization route, nor the reverse.
+    const wrongPersonal = await mint({
+      scope: 'cloud-agent-next:message-result.read',
+      org: organization,
+    });
+    expect((await request(wrongPersonal, { path, overrides })).response.status).toBe(403);
+    const wrongOrg = await mint({ scope: 'cloud-agent-next:org-message-result.read' });
+    expect((await request(wrongOrg, { path, overrides })).response.status).toBe(403);
+    const orgToken = await mint({
+      scope: 'cloud-agent-next:org-message-result.read',
+      org: organization,
+    });
+    const orgAnswer = await request(orgToken, { path, overrides });
+    expect(await orgAnswer.response.json()).toEqual({
+      scoped: claims.sub,
+      organization,
+      userId: claims.sub,
+      hasToken: false,
+    });
+  });
+
   it('opts in only an exact preview-options GET with its own personal scope', async () => {
     const path = '/trpc/getPreviewOptions';
     const overrides = { UTS_PREVIEW_OPTIONS_READ_ACCEPT: 'true' };
@@ -482,6 +552,14 @@ describe('UTS session-reader admission', () => {
     const { body } = await metadata({ UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' });
     expect(body.scopes_supported.sort()).toEqual([
       'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:sessions.read',
+    ]);
+  });
+
+  it('adds the message-result scope only when that dispatch is on', async () => {
+    const { body } = await metadata({ UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' });
+    expect(body.scopes_supported.sort()).toEqual([
+      'cloud-agent-next:message-result.read',
       'cloud-agent-next:sessions.read',
     ]);
   });

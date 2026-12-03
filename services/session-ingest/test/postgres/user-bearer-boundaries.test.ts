@@ -410,7 +410,10 @@ function mutationBearer(scope: string, overrides: Record<string, unknown> = {}) 
   });
 }
 
-const rename = (title: string) => ({ method: 'POST', body: JSON.stringify({ title }) });
+const rename = (title: string, organizationId: string | null = null) => ({
+  method: 'POST',
+  body: JSON.stringify({ title, organization_id: organizationId }),
+});
 const renameEnv = (selector: string | null = 'legacy-and-uts') =>
   makeEnv({
     SESSION_INGEST_UTS_RENAME_NOTIFY: selector ?? undefined,
@@ -610,7 +613,7 @@ describe('Session Ingest personal rename relay', () => {
     expect((await notify(id, title, shareBearer)).status).toBe(403);
     expect((await notify(id, 'Uncommitted title')).status).toBe(404);
     expect((await notify(foreign)).status).toBe(404);
-    expect((await notify(org)).status).toBe(404);
+    expect((await notify(org)).status).toBe(409);
     expect(put).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
 
@@ -625,9 +628,18 @@ describe('Session Ingest personal rename relay', () => {
       JSON.stringify({ type: 'system', event: 'session.renamed', data: { sessionId: id, title } })
     );
 
+    // The title committed above; only the tenant moved. The receiver refuses the stale-tenant
+    // notification and the committed title is left committed, never reverted.
     await reclassify(id);
-    expect((await notify(id)).status).toBe(404);
+    const drifted = await notify(id);
+    expect(drifted.status).toBe(409);
+    expect(await drifted.json()).toEqual({ success: false, error: 'tenant_changed' });
     expect(send).toHaveBeenCalledTimes(1);
+    const [committed] = await client.db
+      .select({ title: cli_sessions_v2.title })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, id));
+    expect(committed?.title).toBe(title);
   });
 
   it('admits a purpose-labelled internal legacy rename and refuses an unpurposed assertion', async () => {

@@ -130,7 +130,12 @@ describe('session-ingest client token issuance', () => {
     await expect(unshareSession(sessionId, userId)).resolves.toBeUndefined();
     await expect(deleteSession(sessionId, userId)).resolves.toBe('complete');
     await expect(
-      notifyCliSessionRenamed({ sessionId, title: 'Renamed session', credential: userId })
+      notifyCliSessionRenamed({
+        sessionId,
+        title: 'Renamed session',
+        organizationId: null,
+        credential: userId,
+      })
     ).resolves.toEqual({ delivered: false });
 
     expect(mockFetch).toHaveBeenCalledTimes(6);

@@ -4261,7 +4261,7 @@ describe('api routes', () => {
         new Request(`http://local/session/${sessionId}/rename-notify`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ title: 'Personal title' }),
+          body: JSON.stringify({ title: 'Personal title', organization_id: null }),
         }),
         cutoverEnv()
       );
@@ -4294,7 +4294,7 @@ describe('api routes', () => {
         new Request(`http://local/session/${sessionId}/rename-notify`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ title: 'Personal title' }),
+          body: JSON.stringify({ title: 'Personal title', organization_id: null }),
         }),
         cutoverEnv()
       );
@@ -4325,7 +4325,7 @@ describe('api routes', () => {
         new Request(`http://local/session/${sessionId}/rename-notify`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ title: 'Organization title' }),
+          body: JSON.stringify({ title: 'Organization title', organization_id: 'org_current' }),
         }),
         cutoverEnv()
       );
@@ -4357,7 +4357,7 @@ describe('api routes', () => {
         new Request(`http://local/session/${sessionId}/rename-notify`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ title: 'Organization title' }),
+          body: JSON.stringify({ title: 'Organization title', organization_id: 'org_b' }),
         }),
         cutoverEnv()
       );
@@ -4365,6 +4365,44 @@ describe('api routes', () => {
       expect(response.status).toBe(404);
       expect(notifyOrganizationSessionRenamed).not.toHaveBeenCalled();
     });
+
+    it.each([
+      [null, 'org_later', 'personal to organization'],
+      ['org_before', null, 'organization to personal'],
+      ['org_before', 'org_after', 'one organization to another'],
+    ])(
+      'refuses a notification whose committed tenant is %s but the row now reads %s (%s) without delivery',
+      async (declared, current) => {
+        const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+        const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+        vi.mocked(getUserConnectionDO).mockReturnValue({
+          notifyPersonalSessionRenamed,
+          notifyOrganizationSessionRenamed,
+        } as never);
+        tenantRow(current);
+        vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+          kiloSessionId: sessionId,
+          organizationId: current,
+          cloudAgentSessionScopeId: null,
+        } as never);
+
+        const app = makeApiApp({ internalAssertion: true });
+        const response = await app.fetch(
+          new Request(`http://local/session/${sessionId}/rename-notify`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ title: 'Committed title', organization_id: declared }),
+          }),
+          cutoverEnv()
+        );
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({ success: false, error: 'tenant_changed' });
+        expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+        expect(notifyOrganizationSessionRenamed).not.toHaveBeenCalled();
+        expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('POST /session/:sessionId/rename-notify', () => {

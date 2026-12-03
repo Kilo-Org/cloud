@@ -473,7 +473,7 @@ it('requires the exact STS workload proof beside the scoped user bearer', async 
     mode: 'legacy-and-sts',
     bearer: utsRenameBearer,
     env: scopedUtsEnv(),
-    body: JSON.stringify({ title: 'Fixture title' }),
+    body: JSON.stringify({ title: 'Fixture title', organization_id: null }),
   };
   const service = await serviceBearer(RENAME_SCOPE);
 
@@ -516,7 +516,7 @@ it('requires the exact STS workload proof beside the scoped user bearer', async 
 
 it('honors the configured STS admission policy instead of substituting sts-only', async () => {
   const service = await serviceBearer(RENAME_SCOPE);
-  const body = JSON.stringify({ title: 'Fixture title' });
+  const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
   const dual = {
     method: 'POST',
     bearer: utsRenameBearer,
@@ -536,7 +536,7 @@ it('honors the configured STS admission policy instead of substituting sts-only'
 
 it('keeps grandfathered legacy renames on their own path in a mixed receiver', async () => {
   const service = await serviceBearer(RENAME_SCOPE);
-  const body = JSON.stringify({ title: 'Fixture title' });
+  const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
   const legacy = {
     method: 'POST',
     mode: 'legacy-and-sts',
@@ -567,6 +567,7 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
     (
       await request(RENAME_PATH, {
         ...legacy,
+        body: JSON.stringify({ title: 'Fixture title', organization_id: 'org_fixture' }),
         service: undefined,
         headers: { 'x-internal-secret': 'fixture-secret' },
       })
@@ -578,14 +579,21 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
     SESSION_ID,
     'Fixture title'
   );
-  expect((await request(RENAME_PATH, legacy)).status).toBe(200);
+  expect(
+    (
+      await request(RENAME_PATH, {
+        ...legacy,
+        body: JSON.stringify({ title: 'Fixture title', organization_id: 'org_fixture' }),
+      })
+    ).status
+  ).toBe(200);
   expect(notifyOrganizationSessionRenamed).toHaveBeenCalledTimes(2);
   expect(notifySessionRenamed).not.toHaveBeenCalled();
 });
 
 it('closes the legacy rename path in a UTS-only user receiver', async () => {
   const service = await serviceBearer(RENAME_SCOPE);
-  const body = JSON.stringify({ title: 'Fixture title' });
+  const body = JSON.stringify({ title: 'Fixture title', organization_id: null });
   const utsOnly = scopedUtsEnv({ USER_BEARER_ACCEPT: 'uts-only' });
   // The scoped arm still works for its own bearer.
   expect(

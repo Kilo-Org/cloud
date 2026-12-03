@@ -20,6 +20,8 @@ const RenameNotifyResponseSchema = z.object({
 type NotifyCliSessionRenamedInput = {
   sessionId: string;
   title: string;
+  /** The tenant the rename committed under; null means the caller's personal session. */
+  organizationId: string | null;
   credential: SessionIngestUserCredential;
 };
 
@@ -37,6 +39,7 @@ type NotifyCliSessionRenamedInput = {
 export async function notifyCliSessionRenamed({
   sessionId,
   title,
+  organizationId,
   credential,
 }: NotifyCliSessionRenamedInput): Promise<{ delivered: boolean }> {
   if (!SESSION_INGEST_WORKER_URL) {
@@ -68,7 +71,7 @@ export async function notifyCliSessionRenamed({
       ...init.headers,
       'content-type': 'application/json',
     },
-    body: JSON.stringify({ title }),
+    body: JSON.stringify({ title, organization_id: organizationId }),
     signal,
   });
 

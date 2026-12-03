@@ -5214,6 +5214,7 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'web renamed title',
+        organizationId: null,
         credential: regularUser.id,
       });
     });

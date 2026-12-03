@@ -3215,7 +3215,12 @@ export const cliSessionsV2Router = createTRPCRouter({
       .where(
         and(
           eq(cli_sessions_v2.session_id, session_id),
-          eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
+          eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+          // Constrain the write to the tenant the access check authorized, so a session that
+          // moved tenants between the check and this update is not renamed across tenants.
+          session.organization_id === null
+            ? isNull(cli_sessions_v2.organization_id)
+            : eq(cli_sessions_v2.organization_id, session.organization_id)
         )
       )
       .returning({ title: cli_sessions_v2.title });
@@ -3234,6 +3239,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         await notifyCliSessionRenamed({
           sessionId: session_id,
           title,
+          organizationId: session.organization_id,
           credential: await sessionIngestUserCredential(
             ctx,
             session.organization_id,

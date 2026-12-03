@@ -1585,16 +1585,34 @@ api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), asyn
   }
 
   const bodyParse = z
-    .object({ title: sessionTitleSchema })
+    .object({
+      title: sessionTitleSchema,
+      // The tenant the rename committed under, as the sender observed it; null is personal.
+      organization_id: z.string().nullable().optional(),
+    })
     .safeParse(await c.req.json().catch(() => null));
   if (!bodyParse.success) {
     return c.json({ success: false, error: 'Invalid body', issues: bodyParse.error.issues }, 400);
   }
+  const declaredOrganizationId = bodyParse.data.organization_id;
+  // A cutover or scoped rename must name the tenant it committed under; an older sender that
+  // omits it is refused before any admission, never defaulted to the current row.
+  if (
+    (c.get('userBearer') === 'uts' || renameArm(c.env) !== 'off') &&
+    declaredOrganizationId === undefined
+  ) {
+    return c.json({ success: false, error: 'tenant_required' }, 400);
+  }
 
   const kiloUserId = c.get('user_id');
   if (c.get('userBearer') === 'uts') {
-    // The scoped bearer names one personal session; the DO re-checks the committed
-    // title and the personal owner under its lock before any delivery or catch-up.
+    // A scoped bearer names one personal session, so an explicit organization tenant can only
+    // describe a session that moved after commit: refuse it without touching the committed title.
+    if (declaredOrganizationId !== null) {
+      return c.json({ success: false, error: 'tenant_changed' }, 409);
+    }
+    // The DO re-checks the committed title and the personal owner under its lock before any
+    // delivery or catch-up.
     const stub = getUserConnectionDO(c.env, { kiloUserId });
     const result = await stub.notifyPersonalSessionRenamed(
       kiloUserId,
@@ -1611,7 +1629,9 @@ api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), asyn
     // The tenant used for admission comes from the primary SQL row; authorization is then
     // resolved for exactly that tenant, and the Durable Object holds the same decision under
     // its lock through the pending write and the send. A cached organization answer can never
-    // authorize one tenant while another is delivered.
+    // authorize one tenant while another is delivered. The sender's explicit committed tenant
+    // must still match that row: a session that moved tenants after commit is refused here,
+    // and the already-committed title stays committed.
     const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
     const [tenant] = await db
       .select({ organizationId: cli_sessions_v2.organization_id })
@@ -1625,6 +1645,9 @@ api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), asyn
       .limit(1);
     if (tenant === undefined) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
+    }
+    if (declaredOrganizationId !== tenant.organizationId) {
+      return c.json({ success: false, error: 'tenant_changed' }, 409);
     }
     const accessible = await resolveAccessibleKiloSession(c.env, {
       kiloUserId,

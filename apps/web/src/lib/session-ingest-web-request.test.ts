@@ -66,12 +66,18 @@ async function clients(
         signal,
       }),
     rename: () =>
-      notifyCliSessionRenamed({ credential: USER_ID, sessionId: SESSION_ID, title: 'Renamed' }),
+      notifyCliSessionRenamed({
+        credential: USER_ID,
+        sessionId: SESSION_ID,
+        title: 'Renamed',
+        organizationId: null,
+      }),
     renameScoped: () =>
       notifyCliSessionRenamed({
         credential: { token: 'fixture-uts-browser-token' },
         sessionId: SESSION_ID,
         title: 'Renamed',
+        organizationId: null,
       }),
   };
 }

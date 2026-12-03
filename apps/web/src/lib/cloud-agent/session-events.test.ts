@@ -36,6 +36,7 @@ describe('notifyCliSessionRenamed', () => {
     const result = await notifyCliSessionRenamed({
       sessionId: 'ses_abc123',
       title: 'New title',
+      organizationId: null,
       credential: 'user_123',
     });
 
@@ -52,6 +53,7 @@ describe('notifyCliSessionRenamed', () => {
     await notifyCliSessionRenamed({
       sessionId: 'ses_abc123',
       title: 'Renamed session',
+      organizationId: null,
       credential: 'user_test_456',
     });
 
@@ -67,8 +69,30 @@ describe('notifyCliSessionRenamed', () => {
           Authorization: 'Bearer mock-jwt-token',
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ title: 'Renamed session' }),
+        body: JSON.stringify({ title: 'Renamed session', organization_id: null }),
         signal: expect.any(AbortSignal),
+      })
+    );
+  });
+
+  it('carries the committed organization tenant in the body', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ delivered: true }),
+    });
+
+    await notifyCliSessionRenamed({
+      sessionId: 'ses_abc123',
+      title: 'Organization title',
+      organizationId: 'org_123',
+      credential: 'user_123',
+    });
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://ingest.test.example.com/api/session/ses_abc123/rename-notify',
+      expect.objectContaining({
+        body: JSON.stringify({ title: 'Organization title', organization_id: 'org_123' }),
       })
     );
   });
@@ -83,6 +107,7 @@ describe('notifyCliSessionRenamed', () => {
     await notifyCliSessionRenamed({
       sessionId: 'ses_with spaces&special',
       title: 'T',
+      organizationId: null,
       credential: 'user_123',
     });
 
@@ -104,6 +129,7 @@ describe('notifyCliSessionRenamed', () => {
       notifyCliSessionRenamed({
         sessionId: 'ses_abc123',
         title: 'T',
+        organizationId: null,
         credential: 'user_123',
       })
     ).rejects.toThrow(

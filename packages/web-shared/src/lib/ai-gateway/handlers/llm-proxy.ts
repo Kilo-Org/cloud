@@ -177,9 +177,11 @@ export async function handleLlmProxyRequest(
         ? request.headers.get(FEATURE_HEADER) === 'bot'
           ? 'bot-chat'
           : 'ci-chat'
-        : path === '/messages' || path === '/responses'
-          ? 'other-chat'
-          : undefined;
+        : path === '/responses'
+          ? 'responses'
+          : path === '/messages'
+            ? 'other-chat'
+            : undefined;
   const gatewayBearer = benchmark
     ? undefined
     : await resolveGatewayBearer(request.headers, bearerRoute);

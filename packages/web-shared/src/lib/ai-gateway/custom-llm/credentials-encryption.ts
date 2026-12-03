@@ -1,8 +1,7 @@
 import {
-  StoredCustomLlmCredentialsSchema,
+  CustomLlmCredentialsSchema,
   type CustomLlmCredentials,
   type CustomLlmCredentialsEnvelope,
-  type StoredCustomLlmCredentials,
 } from '@kilocode/db/schema-types';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { encryptByokForStorage } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
@@ -44,7 +43,7 @@ export async function encryptCustomLlmCredentials({
  * outage; the cause is kept for reporting and never carries the plaintext.
  */
 export type CustomLlmCredentialsRead =
-  | { kind: 'credentials'; credentials: StoredCustomLlmCredentials }
+  | { kind: 'credentials'; credentials: CustomLlmCredentials }
   | { kind: 'invalid' }
   | { kind: 'unreadable'; cause: unknown };
 
@@ -61,14 +60,14 @@ export async function readCustomLlmCredentials(
   } catch {
     return { kind: 'invalid' };
   }
-  const credentials = StoredCustomLlmCredentialsSchema.safeParse(parsedJson).data;
+  const credentials = CustomLlmCredentialsSchema.safeParse(parsedJson).data;
   return credentials ? { kind: 'credentials', credentials } : { kind: 'invalid' };
 }
 
 /** Null when the decrypted payload is not valid credentials JSON; a KMS failure throws. */
 export async function decryptCustomLlmCredentials(
   envelope: CustomLlmCredentialsEnvelope
-): Promise<StoredCustomLlmCredentials | null> {
+): Promise<CustomLlmCredentials | null> {
   const read = await readCustomLlmCredentials(envelope);
   if (read.kind === 'unreadable') throw read.cause;
   return read.kind === 'credentials' ? read.credentials : null;

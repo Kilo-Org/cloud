@@ -27,7 +27,8 @@ function upgrade(query: string) {
 async function openSocket(query: string) {
   const response = await upgrade(query);
   const socket = response.webSocket;
-  if (response.status !== 101 || !socket) throw new Error(`Expected upgrade, got ${response.status}`);
+  if (response.status !== 101 || !socket)
+    throw new Error(`Expected upgrade, got ${response.status}`);
   socket.accept();
   return socket;
 }

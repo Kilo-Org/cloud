@@ -207,6 +207,8 @@ const WEB_PRODUCTION_SCOPES = [
   'user-data-export:internal.download',
   'session-ingest:session-access.invalidate',
   'session-ingest:account-erasure.delete-leaf',
+  'session-ingest:active-sessions.read',
+  'session-ingest:session-rename.notify',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
   'security-auto-analysis:internal.call',
@@ -1598,6 +1600,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
     'session-ingest:account-erasure.delete-leaf': ['web'],
+    'session-ingest:active-sessions.read': ['web'],
+    'session-ingest:session-rename.notify': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
     'security-auto-analysis:internal.call': ['web'],
@@ -1689,8 +1693,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
-    'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
-    'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
     'git-token-service:github-user-authorizations.disconnect':
       'receiver contract only; the Web grant is separate',
     'git-token-service:github-user-authorizations.token':

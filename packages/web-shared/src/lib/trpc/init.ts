@@ -154,6 +154,11 @@ export type TRPCContext = {
    */
   utsSignedOrganizationId?: string;
   /**
+   * The verified UTS user bearer's signed `sid`: the UTS grant it was minted from. Set only with
+   * `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerSid?: string;
+  /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
    * evaluating twice.
@@ -396,6 +401,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     scopedUtsBrowserSession,
     userBearerFamily,
+    userBearerSid,
     utsGrant,
     authFailedResponse,
     utsRefusal,
@@ -452,6 +458,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
+    ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
     ...(userBearerFamily === 'uts' &&
       opts?.uts &&

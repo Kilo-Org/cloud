@@ -830,6 +830,7 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      userBearerSid?: undefined;
       utsGrant?: undefined;
     }
   | {
@@ -879,6 +880,8 @@ type GetAuthResponse =
       utsBrowserRefusal?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
+      /** That bearer's signed `sid` (its UTS grant), when it carries one. */
+      userBearerSid?: string;
       /** The verified grant behind that UTS user bearer (`sid`, and its token's UTC seconds). */
       utsGrant?: { sid: string; issuedAt: number; expiresAt: number };
     };
@@ -1603,7 +1606,7 @@ async function resolveKiloApiBearer(
       { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
     );
   }
-  const { subject, org, actor } = verified.caller;
+  const { subject, org, actor, sessionId } = verified.caller;
   if (actor !== null) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
@@ -1689,6 +1692,8 @@ async function resolveKiloApiBearer(
       can_export_api_request_logs: false,
     },
     userBearerFamily: 'uts',
+    userBearerFamily: 'uts',
+    ...(sessionId !== null && { userBearerSid: sessionId }),
     ...(typeof verified.claims.sid === 'string' && {
       utsGrant: {
         sid: verified.claims.sid,

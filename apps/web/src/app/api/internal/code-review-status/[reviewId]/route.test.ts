@@ -472,7 +472,7 @@ let isWorkspaceCapacityFailure: typeof isWorkspaceCapacityFailureType;
 let USAGE_LAG_RECHECK_DELAY_MS: number;
 let AUTOMATIC_RETRY_ATTEMPT_LIMIT: number;
 
-beforeEach(() => {
+beforeEach(async () => {
   jest.clearAllMocks();
   mockUpdateCodeReviewAttemptForCallback.mockImplementation(async params =>
     makeAttempt({

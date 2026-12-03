@@ -1601,7 +1601,9 @@ describe('scoped preview options over the real Worker HTTP route', () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
     const createSessionForCloudAgent = vi.fn();
     const now = Math.floor(Date.now() / 1000);
-    const token = await (await fixture).mint({
+    const token = await (
+      await fixture
+    ).mint({
       aud: 'cloud-agent-next',
       scope: WORKTREE_CHAT_SCOPE,
       sub: 'current-app-user',
@@ -1619,7 +1621,9 @@ describe('scoped preview options over the real Worker HTTP route', () => {
       }),
       await env({
         UTS_WORKTREE_CHAT_ACCEPT: 'true',
-        SESSION_INGEST: { createSessionForCloudAgent },
+        SESSION_INGEST: {
+          createSessionForCloudAgent,
+        } as unknown as Env['SESSION_INGEST'],
       })
     );
     expect(res.status).toBe(401);

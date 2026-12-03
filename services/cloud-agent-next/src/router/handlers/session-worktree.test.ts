@@ -606,9 +606,7 @@ describe('createWorktreeChat request validation and authorization', () => {
       kind: 'worktree-chat-browser',
       userId: USER_ID,
       organizationId: null,
-      assertStillAdmitted: vi
-        .fn()
-        .mockRejectedValue(new Error('Invalid runtime admission')),
+      assertStillAdmitted: vi.fn().mockRejectedValue(new Error('Invalid runtime admission')),
       sealRuntimeAuthorization: vi.fn(),
     };
     const { caller, input } = fixture({

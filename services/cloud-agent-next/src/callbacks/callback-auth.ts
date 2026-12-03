@@ -17,6 +17,7 @@ import type { CallbackJob, CallbackTarget } from './types.js';
 export type CallbackSenderAuthEnv = {
   STS?: MintBinding;
   CALLBACK_SENDER_AUTH_WEB?: string;
+  CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
   CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
   CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   WEBHOOK_AGENT_INGEST?: Pick<Fetcher, 'fetch'>;
@@ -33,8 +34,8 @@ const WEBHOOK_CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 /**
  * A Kilo service route that receives this Worker's execution callbacks. `legacyHeaders` name the
  * receiver-issued callback token the target carries: the receiver derives it from
- * `CALLBACK_TOKEN_SECRET` and this Worker passes it through unread. Under `sts` the legacy
- * token is left out; the webhook execution capability remains a separate resource proof.
+ * `CALLBACK_TOKEN_SECRET` and this Worker passes it through unread. When sending with STS, the
+ * legacy token is left out and any resource proof is kept.
  */
 type CallbackRoute = {
   audience: string;
@@ -43,6 +44,7 @@ type CallbackRoute = {
   path: RegExp;
   legacyHeaders: readonly string[];
   switch: CallbackSwitch;
+  webProofHeader?: string;
   binding?: CallbackBinding;
 };
 
@@ -65,6 +67,7 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     path: /^\/api\/internal\/bot-session-callback\/[^/]+$/,
     legacyHeaders: ['x-bot-callback-token'],
     switch: 'CALLBACK_SENDER_AUTH_WEB',
+    webProofHeader: 'x-bot-callback-proof',
   },
   {
     audience: 'web',
@@ -73,6 +76,7 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     path: /^\/api\/internal\/security-analysis-callback\/[^/]+$/,
     legacyHeaders: ['x-callback-token'],
     switch: 'CALLBACK_SENDER_AUTH_WEB',
+    webProofHeader: 'x-security-analysis-attempt-proof',
   },
   {
     audience: 'web',
@@ -80,7 +84,7 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     origin: 'https://app.kilo.ai',
     path: /^\/api\/internal\/code-review-status\/[A-Za-z0-9_-]{1,128}$/,
     legacyHeaders: ['x-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_WEB',
+    switch: 'CALLBACK_SENDER_AUTH_CODE_REVIEW',
   },
   {
     audience: 'webhook-agent-ingest',
@@ -171,6 +175,13 @@ export function selectWebhookCallbackAuth(
     : 'legacy';
 }
 
+function hasWebProof(headers: Record<string, string>, proofHeader: string): boolean {
+  for (const name in headers) {
+    if (name.toLowerCase() === proofHeader && headers[name]?.trim()) return true;
+  }
+  return false;
+}
+
 export async function callbackAuth(
   env: CallbackSenderAuthEnv,
   target: CallbackTarget,
@@ -220,6 +231,10 @@ export async function callbackAuth(
     );
   if (mode === null) return { kind: 'unavailable', reason: 'invalid_auth' };
   if (mode === 'legacy') return { kind: 'headers', headers: stored };
+  // Remove this proofless legacy path at the 2027-01-13 legacy-callback cutoff.
+  if (route.webProofHeader !== undefined && !hasWebProof(stored, route.webProofHeader)) {
+    return { kind: 'headers', headers: stored };
+  }
 
   const read = await readStsToken(env.STS, { audience: route.audience, scope: route.scope }, ctx);
   if (read.kind === 'unavailable') return read;

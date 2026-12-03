@@ -1,6 +1,7 @@
 import { BENCHMARK_CASE_INFERENCE_PATH } from '@kilocode/auto-routing-contracts';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
 import { DECIDER_CASES } from './datasets/decider-cases';
@@ -99,6 +100,10 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       // signing secret even in this harness.
       INTERNAL_API_SECRET_PROD: { get: async () => 'case-inference-secret' },
       BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+      STS: stsBinding({
+        INTERNAL_API_SECRET: 'case-inference-secret',
+        BOT_TOKEN_MINT_SECRET: 'mint-secret',
+      }),
       KILO_WEB_API_BASE_URL: 'https://app.test',
       KILO_CLI_API_URL: 'https://api.test',
       BENCH_RESULT_URL: 'https://bench.test/container/case-result',

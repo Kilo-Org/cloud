@@ -17,6 +17,10 @@ import {
   getUnexpectedBitbucketWorkspaceAccessTokenScopes,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { platform_access_token_credentials, platform_integrations } from '@kilocode/db/schema';
+import {
+  fenceInstallationWorkGrants,
+  removedWorkGrantRepositories,
+} from '@kilocode/db/unattended-work-grants';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -272,6 +276,7 @@ export async function disconnectBitbucketWorkspaceAccessToken(
       workspaceUuid: integration.workspaceUuid,
       workspaceSlug: integration.workspaceSlug,
     });
+    await fenceInstallationWorkGrants(tx, [integration.id]);
     const [deleted] = await tx
       .delete(platform_integrations)
       .where(
@@ -361,6 +366,7 @@ export async function rotateBitbucketWorkspaceAccessToken(
         workspaceSlug: platform_integrations.platform_account_login,
         credentialId: platform_access_token_credentials.id,
         credentialVersion: platform_access_token_credentials.credential_version,
+        repositories: platform_integrations.repositories,
       })
       .from(platform_integrations)
       .innerJoin(
@@ -442,6 +448,11 @@ export async function rotateBitbucketWorkspaceAccessToken(
     if (!updatedIntegration) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
     }
+    await fenceInstallationWorkGrants(
+      tx,
+      [updatedIntegration.id],
+      removedWorkGrantRepositories(current.repositories, repositories)
+    );
 
     await writeAudit({
       tx,

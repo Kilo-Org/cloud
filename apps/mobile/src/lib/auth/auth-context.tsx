@@ -639,8 +639,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       try {
         await publishSignIn({ kind: 'uts', session, epoch, signal });
       } catch (error) {
-        const { revokeMobileGrant } = await import('@/lib/auth/uts-protocol');
-        await revokeMobileGrant(session.refreshToken).catch(() => undefined);
+        const { discardMobileSession } = await import('@/lib/auth/uts-login');
+        await discardMobileSession(session);
         if (!signal.aborted) {
           throw error;
         }

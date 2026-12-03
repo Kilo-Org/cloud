@@ -197,7 +197,17 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
    */
   usageId?: string;
   providerMetadataCapture?: AiProviderMetadataCapture;
+  /** Client parent session id from `X-KiloCode-Parent-TaskId`; null for root sessions. */
+  parent_session_id?: string | null;
+  /**
+   * The Auto Efficient or Frontier decision behind this answer and the route that served it. Set
+   * only on the answer's usage, never on classifier rows; each field is validated on its own.
+   */
+  routing_usage?: AnswerRoutingUsage | null;
 };
+
+/** Routing usage fields for one answer: every routing field except the client parent session. */
+export type AnswerRoutingUsage = Omit<RoutingUsageMetadata, 'parent_session_id'>;
 
 /**
  * Bouncer telemetry for the usage event. The decide verdict can reject a request before upstream;

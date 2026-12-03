@@ -41,7 +41,7 @@ import { eq, lt, gte, desc, and, sql, inArray } from 'drizzle-orm';
 import { attachments, conversation, members, messages, reactions } from '../db/conversation-schema';
 import { buildAttachmentR2Key } from '../util/attachment-key';
 import { pushEventToHumanMembers } from '../services/event-push';
-import { readKiloChatSecret, secretsComparison } from '../secrets';
+import { readKiloChatSecret } from '../secrets';
 import migrations from '../../drizzle/conversation/migrations';
 import { monotonicFactory } from 'ulid';
 
@@ -379,7 +379,6 @@ export class ConversationDO extends DurableObject<Env> {
       readKiloChatSecret(this.env, 'R2_SECRET_ACCESS_KEY', this.ctx).catch(() => null),
     ]);
     if (!accessKeyId || !secretAccessKey) return null;
-    secretsComparison.admitted(this.env, this.ctx, 'attachment-fallback');
 
     try {
       return await headObject({

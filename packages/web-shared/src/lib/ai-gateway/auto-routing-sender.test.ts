@@ -162,6 +162,8 @@ const decideParams: EfficientDecisionParams = {
   clientRequestId: null,
   mode: null,
   userAgent: null,
+  feature: null,
+  parentSessionId: null,
 };
 
 function senderAnswering(credential: AutoRoutingCredential): AutoRoutingSender {

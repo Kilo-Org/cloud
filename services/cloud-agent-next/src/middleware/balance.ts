@@ -67,6 +67,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export const balanceMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
+    // The bot handlers check the live grant and exact payer with Web before admission.
+    if (c.get('botWorkGrant')) return next();
     const url = new URL(c.req.url);
     const isBatch = url.searchParams.get('batch') === '1';
     const procedures = extractProcedureNames(url.pathname, isBatch);
@@ -167,6 +169,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         ? null
         : await decideBalanceBypass({
             site: 'balance',
+            procedure: parsed.isBatch ? undefined : parsed.calls[0]?.procedure,
             request: c.req.raw,
             env: c.env,
             executionCtx: requestContext(c),

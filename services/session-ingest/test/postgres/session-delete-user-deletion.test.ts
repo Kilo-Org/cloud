@@ -130,6 +130,10 @@ beforeAll(async () => {
       live_summary jsonb,
       briefing_excerpt jsonb,
       briefing_excerpt_scope_changed_at timestamptz,
+      live_roster_fence uuid DEFAULT pg_catalog.gen_random_uuid(),
+      live_roster_claim_incarnation text,
+      live_roster_claim_fence uuid,
+      live_roster_lease_expires_at timestamptz,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (session_id, kilo_user_id)

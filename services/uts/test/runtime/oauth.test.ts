@@ -1,12 +1,16 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
+  KILO_API_AUDIENCE,
   AuthorizationServerMetadataSchema,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   IntrospectionResponseSchema,
   TokenResponseSchema,
   UtsAccessTokenClaimsSchema,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
+  resourceOriginOf,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -802,8 +806,8 @@ describe('authorization endpoint', () => {
     expect(issued.codeChallenge).toBe(base.code_challenge);
   });
 
-  it('persists all registered CLI scopes for a personal grant, even when more than eight', async () => {
-    const scopes = Object.entries(UTS_SCOPE_REGISTRY)
+  it('persists more than eight registered CLI scopes for a personal grant', async () => {
+    const cliScopes = Object.entries(UTS_SCOPE_REGISTRY)
       .filter(
         ([, entry]) =>
           entry.issuance === 'grant' &&
@@ -812,6 +816,13 @@ describe('authorization endpoint', () => {
       )
       .map(([scope]) => scope)
       .sort();
+    // The CLI's scopes span more audiences than one authorization may name; the audience limit
+    // has its own test below, so this one keeps the scopes of the first audiences that fit.
+    const audiences = [...new Set(cliScopes.map(scope => scope.split(':')[0]))].slice(
+      0,
+      UTS_MAX_TOKENS_PER_CALL
+    );
+    const scopes = cliScopes.filter(scope => audiences.includes(scope.split(':')[0]));
     expect(scopes.length).toBeGreaterThan(8);
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const response = await call(
@@ -923,6 +934,71 @@ describe('authorization endpoint', () => {
           scopes: ['kilo-api:profile.read'],
           audiences: ['kilo-api'],
           orgId: null,
+        },
+      },
+    ]);
+  });
+
+  it('stores a selected organization only for the exact extension scope profile and approved target', async () => {
+    const [redirect] = KILO_EXTENSION_RELEASE_REDIRECT_URIS;
+    const resource = resourceOriginOf('production', KILO_API_AUDIENCE);
+    if (redirect === undefined || resource === null)
+      throw new Error('missing extension release origins');
+    const orgId = crypto.randomUUID();
+    const browserSessionId = crypto.randomUUID();
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
+    });
+    const inputs = {
+      ...base,
+      client_id: 'kilo-extension',
+      redirect_uri: redirect,
+      resource,
+      scope: KILO_EXTENSION_ORG_AGENT_SCOPES.join(' '),
+      org: orgId,
+    };
+    const depsFor = (approvedOrg: string | null, enabled = true) => ({
+      ...oauthDeps(grants.access, {
+        handoff: async () => ({
+          status: 'approved',
+          approval: {
+            accountId: 'oauth/user',
+            amr: ['sso'],
+            authTime: new Date(),
+            browserSessionId,
+            clientKind: 'first_party',
+            orgId: approvedOrg,
+          },
+        }),
+      }),
+      config: {
+        ...config,
+        environment: 'production' as const,
+        extensionReleaseClient: true,
+        ...(enabled ? { extensionSelectedOrg: true as const } : {}),
+      },
+    });
+    const off = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId, false)));
+    expect(off.searchParams.get('error')).toBe('invalid_request');
+    const uncorrelated = redirectOf(
+      await call(authorizeUrl({ ...inputs, state: '' }), depsFor(orgId))
+    );
+    expect(uncorrelated.searchParams.get('error')).toBe('invalid_request');
+    for (const other of [null, crypto.randomUUID()]) {
+      const refused = redirectOf(await call(authorizeUrl(inputs), depsFor(other)));
+      expect(refused.searchParams.get('error')).toBe('access_denied');
+    }
+    expect(grants.calls).toEqual([]);
+    const approved = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId)));
+    expect(approved.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(grants.calls).toMatchObject([
+      {
+        method: 'issueCode',
+        input: {
+          audiences: ['kilo-api'],
+          browserSessionId,
+          orgId,
+          scopes: KILO_EXTENSION_ORG_AGENT_SCOPES,
         },
       },
     ]);
@@ -1071,7 +1147,11 @@ describe('authorization endpoint', () => {
       issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
     });
     const { dpop_jkt: _dpopJkt, ...webBase } = base;
-    const deps = oauthDeps(grants.access, { handoff: inOrg });
+    // The kilo-web authorization is served with the Web sign-in cutover (`UTS_BROWSER_SESSIONS=on`).
+    const deps = oauthDeps(grants.access, {
+      config: { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } },
+      handoff: inOrg,
+    });
     deps.web = { ...deps.web, keys: async () => ({ status: 'ready', keys: new Map() }) };
     const response = await call(
       authorizeUrl({

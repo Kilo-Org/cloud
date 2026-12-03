@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { getPostgresErrorCode } from '@/lib/db-errors';
@@ -12,6 +12,7 @@ import {
   enqueueUserAuthority,
   providerRemovalEvent,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -136,7 +137,7 @@ export async function resetAccountToMagicLink(
           };
         },
       })
-    : await db.transaction(apply);
+    : await withWebAuthorityWriter(apply);
 
   if (!outcome) return null;
 

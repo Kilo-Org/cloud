@@ -6,6 +6,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
+import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
 import { eq, and, isNull } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
@@ -1416,8 +1417,7 @@ const GITLAB_REPOSITORY_SYNC_WARNING =
 async function cacheConnectedGitLabRepositories(
   integrationId: string,
   token: string,
-  instanceUrl: string,
-  discardOnFailure: boolean
+  instanceUrl: string
 ): Promise<string | undefined> {
   try {
     const repos = await fetchGitLabProjects(token, instanceUrl);
@@ -1431,21 +1431,7 @@ async function cacheConnectedGitLabRepositories(
     logExceptInTest('[connectWithPAT] Repository sync failed after commit', {
       integrationId,
       error: error instanceof Error ? error.message : String(error),
-      discardOnFailure,
     });
-    if (discardOnFailure) {
-      try {
-        await db
-          .update(platform_integrations)
-          .set({ repositories: null, repositories_synced_at: null })
-          .where(eq(platform_integrations.id, integrationId));
-      } catch (clearError) {
-        logExceptInTest('[connectWithPAT] Failed to discard stale repositories', {
-          integrationId,
-          error: clearError instanceof Error ? clearError.message : String(clearError),
-        });
-      }
-    }
     return GITLAB_REPOSITORY_SYNC_WARNING;
   }
 }
@@ -1558,12 +1544,23 @@ export async function connectWithPAT(
 
     await db.transaction(async tx => {
       existingMetadata = await readGitLabMetadataInTransaction(tx, existingIntegration.id);
+      const [currentIntegration] = await tx
+        .select({
+          platform_account_id: platform_integrations.platform_account_id,
+          platform_installation_id: platform_integrations.platform_installation_id,
+        })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, existingIntegration.id))
+        .for('update')
+        .limit(1);
+      const currentAccountId =
+        currentIntegration?.platform_account_id ?? currentIntegration?.platform_installation_id;
       isInstanceChange = storedInstanceUrlChanges(
         readStoredInstanceUrl(existingMetadata),
         normalizedInstanceUrl
       );
       isAccountChange =
-        !isInstanceChange && existingAccountId !== null && existingAccountId !== connectedAccountId;
+        !isInstanceChange && currentAccountId != null && currentAccountId !== connectedAccountId;
       if (!instanceChangeRequested && isInstanceChange) {
         throw new TRPCError({
           code: 'CONFLICT',
@@ -1636,10 +1633,16 @@ export async function connectWithPAT(
           auth_invalid_at: null,
           auth_invalid_reason: null,
           suspended_at: null,
+          ...(isInstanceChange || isAccountChange
+            ? { repositories: null, repositories_synced_at: null }
+            : {}),
           suspended_by: null,
           updated_at: new Date().toISOString(),
         })
         .where(eq(platform_integrations.id, existingIntegration.id));
+      if (isInstanceChange || isAccountChange) {
+        await fenceInstallationWorkGrants(tx, [existingIntegration.id]);
+      }
 
       if (isInstanceChange) {
         await tx
@@ -1745,8 +1748,7 @@ export async function connectWithPAT(
     const syncWarning = await cacheConnectedGitLabRepositories(
       existingIntegration.id,
       token,
-      normalizedInstanceUrl,
-      isInstanceChange
+      normalizedInstanceUrl
     );
 
     return {
@@ -1842,8 +1844,7 @@ export async function connectWithPAT(
   const syncWarning = await cacheConnectedGitLabRepositories(
     integration.id,
     token,
-    normalizedInstanceUrl,
-    false
+    normalizedInstanceUrl
   );
 
   return {

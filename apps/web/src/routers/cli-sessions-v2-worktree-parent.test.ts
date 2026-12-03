@@ -35,7 +35,8 @@ const WORKTREE_ID = `worktree_${UUID}`;
 const PARENT_WORKTREE_ID = `worktree_${PARENT_UUID}`;
 const INITIAL_TIME = '2026-08-26T00:00:00.000Z';
 
-const mockGetSession = jest.fn<(sessionId: string) => Promise<Record<string, unknown>>>();
+const mockGetSession =
+  jest.fn<(sessionId: string, organizationId?: string) => Promise<Record<string, unknown>>>();
 const mockGetPendingInteractions =
   jest.fn<(sessionId: string) => Promise<{ questions: unknown[]; permissions: unknown[] }>>();
 const mockBrowserSetup = jest.fn<(...args: unknown[]) => unknown>();
@@ -127,6 +128,10 @@ const baseSession: CliSessionV2 = {
   live_summary: null,
   briefing_excerpt: null,
   briefing_excerpt_scope_changed_at: null,
+  live_roster_fence: null,
+  live_roster_claim_incarnation: null,
+  live_roster_claim_fence: null,
+  live_roster_lease_expires_at: null,
   created_at: INITIAL_TIME,
   updated_at: INITIAL_TIME,
 };
@@ -331,7 +336,11 @@ describe('cliSessionsV2.worktreeParent', () => {
       await expect(
         caller.cliSessionsV2.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: scope })
       ).resolves.toBeNull();
-      expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+      if (scope === null) {
+        expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID);
+      } else {
+        expect(mockGetSession).toHaveBeenCalledWith(ANCHOR_SESSION_ID, scope);
+      }
     }
   );
 
@@ -630,7 +639,9 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       const numLegacyReads = org === null ? 3 : 2;
       expect(mockBrowserSetup).not.toHaveBeenCalled();
       expect(mockGetSession.mock.calls).toEqual(
-        Array.from({ length: numLegacyReads }, () => [ANCHOR_SESSION_ID])
+        Array.from({ length: numLegacyReads }, () =>
+          org === null ? [ANCHOR_SESSION_ID] : [ANCHOR_SESSION_ID, org]
+        )
       );
       expect(mockLegacyMint.mock.calls).toEqual(
         Array.from({ length: numLegacyReads }, () => [

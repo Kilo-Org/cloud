@@ -10,6 +10,9 @@ vi.mock('cloudflare:workers', () => ({
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('../dos/SessionAccessCacheDO', () => ({ getSessionAccessCacheDO: vi.fn() }));
+vi.mock('../dos/SessionIngestDO', () => ({
+  getSessionIngestDO: vi.fn(() => ({ isRetired: vi.fn(async () => false) })),
+}));
 vi.mock('../ingest/direct-ingest', () => ({ handleDirectIngestRequest: vi.fn() }));
 vi.mock('../services/session-access', () => ({ resolveAccessibleKiloSession: vi.fn() }));
 vi.mock('../services/cloud-agent-worktree-scope', async importOriginal => ({
@@ -33,6 +36,7 @@ vi.mock('@kilocode/worker-utils', async importOriginal => ({
 }));
 
 import { getWorkerDb } from '@kilocode/db/client';
+import { cli_session_retirements } from '@kilocode/db/schema';
 import {
   cloudAgentSessionScopeHeaders,
   cloudAgentSessionScopeV2Headers,
@@ -104,20 +108,27 @@ function makeDb(selectResults: unknown[][], insertResult: unknown[], updateResul
   const forConditions: SQL[] = [];
   const insertedValues: unknown[] = [];
   const selectConditions: SQL[] = [];
+  let selectedTable: unknown;
 
   const select = {
-    from: vi.fn(() => select),
+    from: vi.fn((table: unknown) => {
+      selectedTable = table;
+      return select;
+    }),
     where: vi.fn((condition: SQL) => {
-      selectConditions.push(condition);
+      if (selectedTable !== cli_session_retirements) selectConditions.push(condition);
       return select;
     }),
     limit: vi.fn(() => select),
     for: vi.fn(async () => {
+      if (selectedTable === cli_session_retirements) return [];
+
       const condition = selectConditions.at(-1);
       if (condition) forConditions.push(condition);
       return selectResults.shift() ?? [];
     }),
-    then: (resolve: (rows: unknown[]) => unknown) => resolve(selectResults.shift() ?? []),
+    then: (resolve: (rows: unknown[]) => unknown) =>
+      resolve(selectedTable === cli_session_retirements ? [] : (selectResults.shift() ?? [])),
   };
   const update = {
     set: vi.fn(values => {
@@ -140,6 +151,7 @@ function makeDb(selectResults: unknown[][], insertResult: unknown[], updateResul
     returning: vi.fn(async () => insertResult),
   };
   const tx = {
+    execute: vi.fn(),
     select: vi.fn(() => select),
     update: vi.fn(() => update),
     insert: vi.fn(() => insert),

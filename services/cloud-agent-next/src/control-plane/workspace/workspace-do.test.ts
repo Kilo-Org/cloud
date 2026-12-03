@@ -16,6 +16,16 @@ import {
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import type { WorkspaceAuthoritySeed } from '../../cloud-agent-authority.js';
 import type { Env } from '../../types.js';
+import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
+import type * as WorkspaceUtsGrants from '../../workspace-uts-grants.js';
+
+const callWorkspaceUtsGrant = vi.hoisted(() =>
+  vi.fn<typeof WorkspaceUtsGrants.callWorkspaceUtsGrant>()
+);
+vi.mock('../../workspace-uts-grants.js', async importActual => ({
+  ...(await importActual<typeof WorkspaceUtsGrants>()),
+  callWorkspaceUtsGrant,
+}));
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -202,6 +212,7 @@ beforeEach(() => {
   renew.mockReset();
   checkOnly.mockReset();
   singleToken.mockReset();
+  callWorkspaceUtsGrant.mockReset();
   renew.mockImplementation(
     async ({ authorization: record }: { authorization: RuntimeAuthorization }) => {
       const sign = (audience: string) =>
@@ -240,6 +251,48 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('workspace sidebar authority', () => {
+  it('uses the creating anchor link and refuses a different child or an unlinked workspace', async () => {
+    const linked = fixture();
+    linked.env.UTS_WORKSPACE_SIDEBAR_ACCEPT = 'true';
+    const parent = WorkspaceParentBindingSchema.parse({
+      ...binding,
+      authorizationId,
+      grantId: '4a345678-1234-4234-9234-123456789abc',
+      deadline: Math.floor(now.getTime() / 1000) + 3600,
+    });
+    if (!linked.seed.current) throw new Error('Missing fixture anchor');
+    linked.seed.current.sidebarParent = parent;
+    linked.getMetadata.mockResolvedValue(childMetadata(childSessionId));
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+    );
+    const operation = { type: 'move', childSessionId, worktreeId: childWorktreeId };
+    callWorkspaceUtsGrant.mockResolvedValueOnce(Response.json({ token: 'fixture-sidebar-proof' }));
+    await expect(linked.workspace.authorizeSidebar({ authority, operation })).resolves.toEqual({
+      proof: 'fixture-sidebar-proof',
+    });
+    await expect(
+      linked.workspace.authorizeSidebar({
+        authority,
+        operation: { ...operation, worktreeId },
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    const unlinked = fixture();
+    unlinked.env.UTS_WORKSPACE_SIDEBAR_ACCEPT = 'true';
+    await expect(
+      unlinked.workspace.authorizeSidebar({ authority, operation: { type: 'list' } })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledTimes(1);
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      '/internal/workspace-sidebar-grants',
+      { action: 'derive', parent, operation }
+    );
+  });
 });
 
 describe('workspace MCP authority', () => {

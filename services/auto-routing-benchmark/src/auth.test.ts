@@ -19,6 +19,7 @@ import {
 } from './auth';
 import type { HonoEnv } from './hono-env';
 import { app as workerApp } from './index';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   serviceClaims,
   signToken,
@@ -88,19 +89,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** An env whose legacy secret read is counted, plus the settings under test. */
 function makeEnv(vars: Record<string, string | undefined> = {}, secret = LEGACY_SECRET) {
-  let secretReads = 0;
-  const env = {
-    INTERNAL_API_SECRET_PROD: {
-      async get() {
-        secretReads += 1;
-        return secret;
-      },
-    },
-    ...vars,
-  } as unknown as Env;
-  return { env, secretReads: () => secretReads };
+  const STS = stsBinding({ INTERNAL_API_SECRET: secret });
+  const getBundle = vi.spyOn(STS, 'getBundle');
+  const env = { STS, ...vars } as unknown as Env;
+  return { env, secretReads: () => getBundle.mock.calls.length };
 }
 
 /** Every governed route behind a fresh guard. */

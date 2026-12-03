@@ -36,6 +36,7 @@ import {
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   runHeldWebAuthorityMutation,
@@ -407,7 +408,7 @@ async function verifyRegistrationWithAuthorization(
 
   const { credential, credentialDeviceType, credentialBackedUp, aaguid } = registrationInfo;
 
-  return db.transaction(async tx => {
+  return withWebAuthorityWriter(async tx => {
     const [owner] = await tx
       .select({ web_session_pepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)
@@ -563,7 +564,8 @@ async function verifyAuthenticationAssertion(
   challengeId: string,
   response: AuthenticationResponseJSON,
   onCredentialOwner?: (kiloUserId: string) => void,
-  webOrigin?: string
+  webOrigin?: string,
+  requireUserVerification = false
 ) {
   // The route hands the assertion over straight from an untrusted body, and the
   // credential id below is used as a query parameter before the WebAuthn
@@ -606,7 +608,7 @@ async function verifyAuthenticationAssertion(
         transports: credential.transports ?? undefined,
       },
       // Match the `userVerification: 'preferred'` request options.
-      requireUserVerification: false,
+      requireUserVerification,
     })
   );
 
@@ -673,6 +675,50 @@ export async function verifyAuthenticationOwner(
   );
   await commitAuthenticationCounter(credential, newCounter, db);
   return credential.kilo_user_id;
+}
+
+export async function createGuidedPasskeyOptions(): Promise<AuthenticationOptionsResult> {
+  const options = await generateAuthenticationOptions({
+    rpID: nextAuthRelyingParty().rpId,
+    allowCredentials: [],
+    userVerification: 'required',
+  });
+  const challengeId = await storeChallenge(options.challenge, 'authentication', null);
+  return { challengeId, options };
+}
+
+export async function verifyGuidedPasskey(
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  appOrigin: string,
+  userId: string
+): Promise<string | null> {
+  const { credential, newCounter } = await verifyAuthenticationAssertion(
+    challengeId,
+    response,
+    undefined,
+    appOrigin,
+    true
+  );
+  if (credential.kilo_user_id !== userId) return null;
+  await commitAuthenticationCounter(credential, newCounter, db);
+  return credential.credential_id;
+}
+
+export async function verifyPreviousGuidedPasskey(
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  appOrigin: string
+) {
+  const { credential, newCounter } = await verifyAuthenticationAssertion(
+    challengeId,
+    response,
+    undefined,
+    appOrigin,
+    true
+  );
+  await commitAuthenticationCounter(credential, newCounter, db);
+  return { userId: credential.kilo_user_id, credentialId: credential.credential_id };
 }
 
 /**
@@ -835,7 +881,7 @@ export async function deletePasskey(
     return deleted ?? null;
   }
   return webAuthorityEnabled() && !('rollback' in fromDb)
-    ? fromDb.transaction(remove)
+    ? withWebAuthorityWriter(remove, { database: fromDb })
     : remove(fromDb);
 }
 

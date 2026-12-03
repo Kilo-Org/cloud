@@ -213,6 +213,7 @@ it('requires a completed imported account and resumes only its exact tab and int
   await app.saveContinuation(first.flow_id, firstBinder, firstPath);
   await app.saveContinuation(second.flow_id, secondBinder, secondPath);
   expect(await app.prepareResume(first, firstResume)).toBe(false);
+  expect(await app.readContinuationReturn(first.flow_id)).toBeNull();
   expect(
     await app.takeContinuation(first.flow_id, first.intent_id, firstBinder, firstResume)
   ).toBeNull();
@@ -222,6 +223,8 @@ it('requires a completed imported account and resumes only its exact tab and int
   );
   expect(await app.prepareResume({ ...first, kind: 'provider' }, firstResume)).toBe(false);
   expect(await app.prepareResume(first, firstResume)).toBe(true);
+  expect(await app.readContinuationReturn(first.flow_id)).toBe(firstPath);
+  expect(await foreign.readContinuationReturn(first.flow_id)).toBeNull();
   expect(await app.prepareResume(first, firstResume)).toBe(true);
   expect(await app.prepareResume(first, secondResume)).toBe(false);
   expect(await app.prepareResume(second, secondResume)).toBe(true);
@@ -240,6 +243,7 @@ it('requires a completed imported account and resumes only its exact tab and int
   expect(
     await app.takeContinuation(first.flow_id, first.intent_id, firstBinder, firstResume)
   ).toBeNull();
+  expect(await app.readContinuationReturn(first.flow_id)).toBeNull();
   expect(
     await app.takeContinuation(second.flow_id, second.intent_id, secondBinder, secondResume)
   ).toBe(secondPath);

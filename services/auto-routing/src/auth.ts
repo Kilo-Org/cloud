@@ -10,10 +10,9 @@ import {
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
 import { backendAuthMiddleware } from '@kilocode/worker-utils';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import type { Context, MiddlewareHandler, Next } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import type { HonoEnv } from './hono-env';
 import { readAutoRoutingSecret, requestContext } from './secrets';
-import { secretsComparison } from './secrets-compare';
 
 /**
  * The credential of the internal routes (`/admin/*` and `POST /decide`) (design 6.5, decision
@@ -157,15 +156,6 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     { receiver: RECEIVER, route: c => counterRoute(c.req.path) }
   );
 
-  // Only an admitted request to a registered route family can trigger the comparison. Start it
-  // after the handler produces the response, and don't wait for it. The /health path uses the
-  // unwrapped guard; an unregistered path keeps its admission and response and starts nothing.
-  async function admitted(c: Context<HonoEnv>, next: Next): Promise<void> {
-    await next();
-    if (routeFamily(c.req.method, c.req.path) === null) return;
-    secretsComparison.admitted(c.env, () => requestContext(c));
-  }
-
   const verifiers = new Map<string, Verifier<false>>();
 
   function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
@@ -234,7 +224,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     if ('error' in config) return misconfigured(config.error);
     const refused = await stsCheck(c, family, config, c.req.header('Authorization') ?? null);
     if (refused !== null) return refused;
-    await admitted(c, next);
+    await next();
   };
 }
 

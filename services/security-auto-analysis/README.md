@@ -22,6 +22,12 @@ The consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an ac
 
 - `CLOUD_AGENT_NEXT` — launches analysis sessions
 - `GIT_TOKEN_SERVICE` — resolves GitHub tokens for repo access (RPC via `GitTokenRPCEntrypoint`)
+- `STS` — mints `cloud-agent-next:session.prepare` for both analysis and remediation. The
+  customer bearer still identifies the user; the service token grants neither a balance
+  bypass nor access to another procedure.
+
+Deploy the broker policy and Cloud Agent receiver first. Verify both are live before deploying
+the sender without the shared key. If rolling back both, roll back the sender first.
 
 ## Local development
 
@@ -29,9 +35,10 @@ The consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an ac
 pnpm dev
 ```
 
-The `dev` environment is local-only: `pnpm dev` (`wrangler dev --env dev`) runs it against the
-local database, with no hosted cron or Worker. Do not run bare `wrangler dev`, which selects the
-production config, or `pnpm deploy:dev`.
+`pnpm dev` uses the isolated local Worker configuration and local database. It can receive Web
+commands, but it does not provision the shared launch credentials needed for Cloud Agent credit
+admission and session preparation. The default local stack therefore does not launch analysis
+sandboxes. Do not copy hosted credentials into the local stack.
 
 ## Operational commands (production)
 
@@ -240,6 +247,14 @@ request body, and a running attempt. Its URL is routing only and carries no auth
 The consumer rechecks attempt state. Remediation settlement also conditions the final write on the
 running attempt, its proof hash and its session. A callback refused by the binding is never retried
 via the public URL or with an HMAC.
+
+`legacy-binding-and-sts` also accepts STS bearer tokens from `cloud-agent-next` on the two HTTP
+callback routes. Analysis and remediation require different scopes. STS callbacks must prove the
+current random attempt, just like binding callbacks. They cannot carry an HMAC as a second
+credential. Legacy HTTP requests without a bearer and the dedicated binding route keep their
+existing checks. Restore the preceding selector value (or unset it if previously unset) to roll
+back receiver admission. Enable receiver admission before switching any sender; deterministic
+restart targets must still deliver over legacy HMAC.
 
 Keep the switches unset until the compatible restart reader is serving as the rollback floor,
 the random restart writer is serving, and older deterministic or potentially logged proofs have

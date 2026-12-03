@@ -1,7 +1,10 @@
 import { NextRequest } from 'next/server';
-import { encode } from 'next-auth/jwt';
 import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
+import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { GET, POST } from './route';
 
 let mockRequest: NextRequest;
@@ -26,8 +29,10 @@ const priorRead = globalThis.__kilocodeServerSecretRead;
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
+    VERCEL: undefined,
     NEXTAUTH_URL: origin,
-    UTS_BROWSER_SESSIONS: 'off',
+    VERCEL_ENV: 'development',
+    VERCEL_TARGET_ENV: 'development',
   });
   readSecret.mockClear();
   installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
@@ -48,35 +53,19 @@ function secretsRead() {
   return readSecret.mock.calls.map(([name]) => name);
 }
 
-test('GET /api/auth/session reads a signed-in session with the GitHub secret missing', async () => {
-  const token = await encode({
-    secret: signer,
-    token: {
-      sub: 'fixture-user',
-      email: 'user@example.com',
-      kiloUserId: 'fixture-user',
-      authProvider: 'github',
-      webSessionId: 'fixture-session-id',
-      webSessionPepper: 'fixture-session-pepper',
-    },
-  });
+test('GET /api/auth/session reads an existing scoped session without the GitHub secret', async () => {
+  const cookie = await scopedNextAuthSessionCookie(await insertTestUser());
+  readSecret.mockClear();
 
-  const response = await request(['session'], {
-    headers: { cookie: `next-auth.session-token=${token}` },
-  });
+  const response = await request(['session'], { headers: { cookie } });
 
   expect(response.status).toBe(200);
-  const body = await response.json();
-  expect(body).toMatchObject({
-    user: { id: 'fixture-user', email: 'user@example.com' },
-    kiloUserId: 'fixture-user',
-    authProvider: 'github',
+  expect(await response.json()).toEqual({
+    status: 'signed_in',
+    family: 'nextauth',
+    expires: expect.any(String),
   });
-  expect(body).not.toHaveProperty('webSessionId');
-  expect(body).not.toHaveProperty('webSessionPepper');
-  expect(response.headers.getSetCookie()).toEqual(
-    expect.arrayContaining([expect.stringMatching(/^next-auth\.session-token=/)])
-  );
+  expect(response.headers.getSetCookie()).toEqual([]);
   expect(secretsRead()).toEqual(['NEXTAUTH_SECRET']);
 });
 
@@ -111,14 +100,13 @@ test('GET /api/auth/providers lists providers without reading their credentials'
   expect(secretsRead()).toEqual(['NEXTAUTH_SECRET']);
 });
 
-test('GET /api/auth/signin/github still redirects to the sign-in page without OAuth credentials', async () => {
+test('GET /api/auth/signin/github goes to the UTS entry instead of a NextAuth session', async () => {
   const response = await request(['signin', 'github']);
 
-  expect(response.status).toBe(302);
+  expect(response.status).toBe(303);
   const location = new URL(response.headers.get('location') ?? '', origin);
-  expect(location.pathname).toBe('/users/sign_in');
-  expect(location.searchParams.get('callbackUrl')).toBe(origin);
-  expect(secretsRead()).toEqual(['NEXTAUTH_SECRET']);
+  expect(location.pathname).toBe('/api/auth/uts/start');
+  expect(secretsRead()).toEqual([]);
 });
 
 test('GET /api/auth/csrf does not select a provider even with a provider-like path segment', async () => {
@@ -129,9 +117,27 @@ test('GET /api/auth/csrf does not select a provider even with a provider-like pa
   expect(secretsRead()).toEqual(['NEXTAUTH_SECRET']);
 });
 
-test('POST /api/auth/signin/github fails closed on the selected missing credential', async () => {
-  await expect(request(['signin', 'github'], { method: 'POST' })).rejects.toMatchObject({
-    reason: 'missing',
+test('a scoped GitHub link fails closed when its provider secret is missing', async () => {
+  const user = await insertTestUser();
+  const session = await scopedNextAuthSessionCookie(user);
+  mockRequest = new NextRequest(origin, { headers: { cookie: session } });
+  const { webSessionId } = await getUserFromSessionForCredentialIssuance();
+  if (webSessionId === undefined) throw new Error('Expected an admitted scoped session');
+  await createAccountLinkingSession({
+    existingUserId: user.id,
+    webSessionId,
+    targetProvider: 'github',
   });
-  expect(secretsRead()).toEqual(['NEXTAUTH_SECRET', 'GITHUB_CLIENT_SECRET']);
+  const cookie = mockRequest.headers.get('cookie') ?? '';
+  readSecret.mockClear();
+
+  const response = await request(['signin', 'github'], {
+    method: 'POST',
+    headers: { origin, cookie },
+    body: new URLSearchParams({ callbackUrl: '/connected-accounts?linked=github' }),
+  });
+
+  expect(response.status).toBe(503);
+  expect(response.headers.getSetCookie()).toEqual([]);
+  expect(new Set(secretsRead())).toEqual(new Set(['NEXTAUTH_SECRET', 'GITHUB_CLIENT_SECRET']));
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { ServiceTokenError as ServiceTokenErrorClass } from '@kilocode/service-token-client';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
 import type * as WorkerClientModule from './code-review-worker-client';
 
@@ -29,11 +29,35 @@ jest.mock('@kilocode/service-token-client', () => ({
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const LOCAL = {};
-const WORKER_URL = 'https://code-review.example.test';
+const WORKER_URL = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
 const LOCAL_URL = 'http://localhost:8789';
 const SECRET = 'legacy-code-review-worker-token';
 const TOKEN = 'sts-service-token';
 const REVIEW_ID = 'rev-1';
+
+async function credentialFailure(outcome: Promise<unknown>) {
+  try {
+    await outcome;
+  } catch (error) {
+    // The class identity differs across jest module registries; the error name
+    // and its typed failure payload are the contract under test.
+    if (error instanceof Error && error.name === 'ServiceSenderCredentialError') {
+      const failure: unknown = 'failure' in error ? error.failure : null;
+      if (
+        typeof failure === 'object' &&
+        failure !== null &&
+        'kind' in failure &&
+        (failure.kind === 'refused' || failure.kind === 'unavailable') &&
+        'reason' in failure &&
+        typeof failure.reason === 'string'
+      ) {
+        return { kind: failure.kind, reason: failure.reason };
+      }
+    }
+    throw error;
+  }
+  throw new Error('expected a credential failure');
+}
 
 type Runtime = Partial<Record<'VERCEL_ENV' | 'VERCEL_TARGET_ENV', string>>;
 const runtimeNames = [
@@ -151,8 +175,10 @@ describe('code review worker client, legacy', () => {
     ['staging', STAGING],
   ])('%s keeps the worker token when the switch is unset', async (_name, runtime) => {
     answer('statusRead');
-    const { client } = await loadClient({ runtime });
+    const url = 'https://code-review.example.test';
+    const { client } = await loadClient({ runtime, url });
     await client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${url}/reviews/${REVIEW_ID}/status`);
     expect(new Headers(mockFetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
       `Bearer ${SECRET}`
     );
@@ -273,7 +299,7 @@ describe('code review worker client, sts', () => {
     async action => {
       answer(action);
       mockTokenGet.mockResolvedValue(TOKEN);
-      const { client } = await loadClient({ auth: 'sts' });
+      const { client } = await loadClient({ auth: 'sts', url: `${WORKER_URL}/` });
       await expect(ACTIONS[action].call(client)).resolves.toBeTruthy();
 
       expect(mockCreateHttpServiceTokens).toHaveBeenCalledTimes(1);
@@ -307,13 +333,34 @@ describe('code review worker client, sts', () => {
     await expect(client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID)).resolves.toBeTruthy();
   });
 
-  test('a process outside Vercel mints from staging STS for a loopback worker', async () => {
+  test('local development mints from the loopback issuer for a loopback Worker', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'development',
+      VERCEL: undefined,
+      STS_URL: LOCAL_STS_ISSUER,
+    });
     answer('statusRead');
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
     await client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID);
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/reviews/${REVIEW_ID}/status`);
+  });
+
+  test('local development refuses a hosted STS issuer without sending anything', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'development',
+      VERCEL: undefined,
+      STS_URL: STS_ISSUERS.staging,
+    });
+    const { client } = await loadClient({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
+    await expect(
+      credentialFailure(client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID))
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'mint_failed' });
+    expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -331,8 +378,14 @@ describe('code review worker client, sts', () => {
           : new Error('no Vercel token for the STS audience: exchange answered 500')
     );
 
-    await expect(client.codeReviewWorkerClient.dispatchReview(PAYLOAD)).rejects.toThrow(
-      'No STS service token for code-review:review.dispatch; try again'
+    await expect(
+      credentialFailure(client.codeReviewWorkerClient.dispatchReview(PAYLOAD))
+    ).resolves.toEqual(
+      kind === 'denied'
+        ? { kind: 'refused', reason: 'unknown_scope' }
+        : kind === 'unavailable'
+          ? { kind: 'unavailable', reason: 'unavailable' }
+          : { kind: 'unavailable', reason: 'mint_failed' }
     );
     expect(mockFetch).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledTimes(1);
@@ -393,21 +446,36 @@ describe('code review worker client, sts', () => {
 
 describe('code review worker client, refused', () => {
   test.each([
-    ['an invalid switch', { auth: 'STS' }, 'invalid_auth', 'must be legacy or sts'],
-    ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only', 'production'],
+    ['an invalid switch', { auth: 'STS' }, 'invalid_auth'],
+    ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only'],
     [
       'sts to a plaintext worker URL',
       { auth: 'sts', url: 'http://code-review.example.test' },
       'insecure_url',
-      'needs an https receiver URL',
     ],
-  ] as const)('%s fails every call; nothing is sent', async (_name, config, reason, message) => {
+    [
+      'sts to an unexpected host',
+      { auth: 'sts', url: 'https://code-review.example.test' },
+      'insecure_url',
+    ],
+    ['sts to a nondefault port', { auth: 'sts', url: `${WORKER_URL}:8443` }, 'insecure_url'],
+    [
+      'sts with URL userinfo',
+      { auth: 'sts', url: WORKER_URL.replace('://', '://fixture@') },
+      'insecure_url',
+    ],
+  ] as const)('%s fails every call; nothing is sent', async (_name, config, reason) => {
+    mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient(config);
     for (const action of ACTION_NAMES) {
-      await expect(ACTIONS[action].call(client)).rejects.toThrow(message);
+      await expect(credentialFailure(ACTIONS[action].call(client))).resolves.toEqual({
+        kind: 'refused',
+        reason,
+      });
     }
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
+    expect(mockTokenGet).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       'code review worker client: invalid sender configuration; request refused',
       { reason }

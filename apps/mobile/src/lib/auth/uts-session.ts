@@ -9,6 +9,8 @@ import { deleteStoredValue, writeStoredValue } from './secure-store-value';
 import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
+  exchangeHomeWidgetGrant,
+  nativeWidgetKeySchema,
   readScopedTokens,
   refreshGrantSchema,
   requestUtsTokens,
@@ -20,10 +22,14 @@ const storageOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVI
 const recordSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('grant'),
-    key: z.string().regex(/^[a-f0-9]{64}$/),
+    key: z.union([z.string().regex(/^[a-f0-9]{64}$/), nativeWidgetKeySchema]),
     refreshToken: refreshGrantSchema,
   }),
-  z.strictObject({ kind: z.literal('revoking'), refreshToken: refreshGrantSchema }),
+  z.strictObject({
+    kind: z.literal('revoking'),
+    refreshToken: refreshGrantSchema,
+    key: nativeWidgetKeySchema.optional(),
+  }),
 ]);
 
 export type MobileUtsSession = {
@@ -69,7 +75,13 @@ async function readRecord() {
   throw new MobileUtsError('stored_grant_invalid');
 }
 
-async function clearRevokedRecord(refreshToken: string): Promise<void> {
+async function clearRevokedRecord(refreshToken: string, key?: string): Promise<void> {
+  const nativeKey = nativeWidgetKeySchema.safeParse(key);
+  if (nativeKey.success) {
+    // A software key must not load the native widget bindings at boot or teardown.
+    const { deleteUtsWidgetKey } = await import('./uts-widget-key');
+    await deleteUtsWidgetKey(nativeKey.data);
+  }
   await revokeMobileGrant(refreshToken);
   await deleteStoredValue(storeKey(), storageOptions);
 }
@@ -145,13 +157,17 @@ export async function persistMobileGrant(
   assertSignInNotCancelled(signal);
   const previous = await readRecord();
   if (previous !== null) {
-    await clearRevokedRecord(previous.refreshToken);
+    await clearRevokedRecord(previous.refreshToken, previous.key);
   }
   const { key, refreshToken } = session;
   // An abandoned staged record only carries a revocation obligation.
   await writeStoredValue(
     storeKey(),
-    JSON.stringify({ kind: 'revoking', refreshToken }),
+    JSON.stringify({
+      kind: 'revoking',
+      refreshToken,
+      key: nativeWidgetKeySchema.safeParse(key).data,
+    }),
     storageOptions
   );
   assertSignInNotCancelled(signal);
@@ -187,13 +203,51 @@ export async function retireMobileGrant(): Promise<void> {
   }
   await writeStoredValue(
     storeKey(),
-    JSON.stringify({ kind: 'revoking', refreshToken }),
+    JSON.stringify({
+      kind: 'revoking',
+      refreshToken,
+      key: nativeWidgetKeySchema.safeParse(record?.key).data,
+    }),
     storageOptions
   );
   active = undefined;
   // If the network is down, the durable retirement cannot restore the account.
   // The next sign-in retries revocation before it can replace this record.
-  await clearRevokedRecord(refreshToken).catch(() => undefined);
+  await clearRevokedRecord(refreshToken, record?.key).catch(() => undefined);
+}
+
+export function widgetGrantOwner(userId: string, epoch: number): string {
+  const owner = active;
+  if (
+    !owner ||
+    owner.epoch !== epoch ||
+    owner.session.subject.userId !== userId ||
+    !isCurrentAuthEpoch(epoch) ||
+    isSignOutTeardownActive()
+  ) {
+    throw new MobileUtsError('superseded');
+  }
+  if (!nativeWidgetKeySchema.safeParse(owner.session.key).success) {
+    throw new MobileUtsError('widget_scope_not_consented');
+  }
+  return owner.session.key;
+}
+
+export function issueMobileWidgetGrant(
+  context: { userId: string; organizationId: string | null },
+  epoch: number,
+  key: string
+) {
+  const owner = active;
+  if (!owner || widgetGrantOwner(context.userId, epoch) !== key) {
+    throw new MobileUtsError('superseded');
+  }
+  return exchangeHomeWidgetGrant({
+    ...context,
+    key,
+    parentRefresh: owner.session.refreshToken,
+    parentGrantId: owner.session.subject.grantId,
+  });
 }
 
 async function renewAccess(owner: Active, scope: string): Promise<string> {

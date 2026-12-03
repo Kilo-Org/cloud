@@ -6,9 +6,11 @@ import { readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from '../../constants.js';
 import { getPgDb } from '../../db/pg.js';
+import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import { logger } from '../../logger.js';
 import {
   readWorkspacePullRequestSummaries,
+  workspacePullRequestKey,
   workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
@@ -59,7 +61,7 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
   .input(refreshHostedWorkspacePullRequestInput)
   .output(refreshHostedWorkspacePullRequestOutput)
   .mutation(async ({ input, ctx }) => {
-    const workspace = await ctx.env.SESSION_INGEST.getCloudAgentWorkspace({
+    const workspace = await getCloudAgentWorkspace(ctx, {
       kiloUserId: ctx.userId,
       workspaceId: input.workspaceId,
       sessionLimit: 1,
@@ -88,9 +90,9 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
     );
     const summaries = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
-      workspaces: [{ workspaceId: input.workspaceId }],
+      workspaces: [workspace],
     });
-    const pullRequest = summaries.get(input.workspaceId) ?? null;
+    const pullRequest = summaries.get(workspacePullRequestKey(workspace)) ?? null;
 
     return {
       workspaceId: input.workspaceId,

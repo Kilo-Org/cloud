@@ -58,6 +58,7 @@ import {
 import {
   createFakeCredentialBroker,
   fakeOutboundContainerId,
+  fakeRuntimeProxyOrigin,
   installFakeSandboxEnv,
   type FakeCredentialBroker,
 } from './helpers/fake-credentials.js';
@@ -1359,6 +1360,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       sessionId: SESSION,
       kiloSessionId: kiloSessionIdFor(SESSION),
       directory: routeSpec(SESSION).directory,
+      originProof: await fakeRuntimeProxyOrigin(SANDBOX_ID, 'vercel'),
     });
     if (fence === null) throw new Error('missing proxy fence');
     const peer = createRuntimeProxyMintingPeer(env, sessionId => ({
@@ -1477,12 +1479,14 @@ describe('SandboxControlV2 credentials (B3)', () => {
     expect(before.members).toHaveLength(2);
     expect(before.kilo.runtimeProxy.members).toHaveLength(2);
     await stub.release({ sessionId: SESSION });
+    const originProof = await fakeRuntimeProxyOrigin(SANDBOX_ID, 'vercel');
     const fence = (sessionId: string) =>
       stub.getRuntimeCredentialProxyFence({
         ownerId: 'user_123',
         sessionId,
         kiloSessionId: kiloSessionIdFor(sessionId),
         directory: '/workspace/shared_modern',
+        originProof,
       });
     expect(await fence(SESSION)).toBeNull();
     expect(await fence(SESSION_NEXT)).not.toBeNull();
@@ -2433,6 +2437,103 @@ describe('SandboxControlV2 credentials (B3)', () => {
       }
     }
   );
+
+  /** Starts a cold prepare and connects its wrapper. Returns the frame types the wrapper receives. */
+  async function connectPreparingWrapper(
+    stub: DurableObjectStub<SandboxControlV2>,
+    provider: FakeProvider
+  ): Promise<string[]> {
+    expect(await stub.prepare(prepareInput(SESSION))).toMatchObject({ state: 'preparing' });
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const credential = provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL;
+    const allocationId = provider.launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
+    if (!credential || !allocationId) throw new Error('launch environment is missing identity');
+    const wrapper = await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential });
+    const frameTypes: string[] = [];
+    wrapper.onFrame(frame => frameTypes.push(frame.type));
+    await wrapper.hello({ wrapperId: 'wr_1', allocationId });
+    return frameTypes;
+  }
+
+  it('logs only the schema issue paths when a prepare frame fails to parse', async () => {
+    const provider = createFakeProvider();
+    const stub = await setup(provider);
+    const mcpGrant = {
+      url: 'https://mcp.example.com/mcp',
+      token: 'unparseable-workspace-mcp-grant',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    await runInDurableObject(stub, instance => {
+      instance.cloudAgentMcpGrantFor = async () => mcpGrant;
+    });
+    const logged: Record<string, unknown>[] = [];
+    const fields = vi.spyOn(logger, 'withFields').mockImplementation(value => {
+      logged.push(value as unknown as Record<string, unknown>);
+      return logger;
+    });
+    try {
+      const frameTypes = await connectPreparingWrapper(stub, provider);
+      await waitFor(async () => {
+        expect(await stub.status({ sessionId: SESSION })).toMatchObject({
+          view: { state: 'failed', reason: 'workspace_setup_failed' },
+        });
+      });
+      expect(frameTypes).not.toContain('session.prepare');
+    } finally {
+      fields.mockRestore();
+    }
+    expect(logged).toContainEqual({
+      sandboxId: SANDBOX_ID,
+      sessionId: SESSION,
+      attemptId: expect.any(String),
+      errorName: 'ZodError',
+      issues: [{ path: 'cloudAgentMcp.url', code: 'invalid_format' }],
+    });
+    expect(JSON.stringify(logged)).not.toContain(mcpGrant.token);
+    expect(JSON.stringify(logged)).not.toContain('mcp.example.com');
+  });
+
+  it('fails a prepare with invalid_configuration when the MCP URL override is not accepted', async () => {
+    const provider = createFakeProvider();
+    const override = 'https://mcp.example.com/mcp';
+    const stub = await setup(provider);
+    const previous = await runInDurableObject(stub, instance => {
+      const value = instance.env.CLOUD_AGENT_MCP_URL_OVERRIDE;
+      instance.env.CLOUD_AGENT_MCP_URL_OVERRIDE = override;
+      return value;
+    });
+    const issueMcpGrant = vi.fn(async () => undefined);
+    const logged: Record<string, unknown>[] = [];
+    const fields = vi.spyOn(logger, 'withFields').mockImplementation(value => {
+      logged.push(value as unknown as Record<string, unknown>);
+      return logger;
+    });
+    try {
+      await runInDurableObject(stub, instance => {
+        instance.cloudAgentMcpGrantFor = issueMcpGrant;
+      });
+      const frameTypes = await connectPreparingWrapper(stub, provider);
+      await waitFor(async () => {
+        expect(await stub.status({ sessionId: SESSION })).toMatchObject({
+          view: { state: 'failed', reason: 'invalid_configuration' },
+        });
+      });
+      expect(frameTypes).not.toContain('session.prepare');
+    } finally {
+      fields.mockRestore();
+      await runInDurableObject(stub, instance => {
+        instance.env.CLOUD_AGENT_MCP_URL_OVERRIDE = previous;
+      });
+    }
+    expect(issueMcpGrant).not.toHaveBeenCalled();
+    expect(logged).toContainEqual(
+      expect.objectContaining({ sessionId: SESSION, envKey: 'CLOUD_AGENT_MCP_URL_OVERRIDE' })
+    );
+    expect(logged).toContainEqual(
+      expect.objectContaining({ stage: 'cloud_agent_mcp_url_invalid' })
+    );
+    expect(JSON.stringify(logged)).not.toContain('mcp.example.com');
+  });
 
   it('keeps reviews usable when the selected app bot identity is not configured', async () => {
     const provider = createFakeProvider();
@@ -3644,6 +3745,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
           },
           applyPolicy: async () => true,
           publishGrant: () => {},
+          announceRestart: () => {},
         } as unknown as RouteContext;
         await startAttempt(ctx, routeSpec(SESSION), credentialsSource(SESSION), null);
       });

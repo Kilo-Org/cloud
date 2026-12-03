@@ -5,6 +5,7 @@ import { createDrizzleClient } from '@kilocode/db/client';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
+import { MAX_GITHUB_TASK_JSON_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 import { GitHubUserAuthorizationService } from './github-user-authorization-service.js';
 
 const mocks = vi.hoisted(() => ({
@@ -205,6 +206,22 @@ describe.skipIf(!databaseUrl)(
         { containerId }
       );
 
+    async function createIssue(body: string) {
+      const capability = await issue();
+      return handleOutbound(
+        new Request('https://api.github.com/repos/acme/repo/issues', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${capability}`,
+            'Content-Type': 'application/json; charset=utf-8',
+          },
+          body,
+        }),
+        env(),
+        { containerId: 'container-1' }
+      );
+    }
+
     it('rejects provided credentials explicitly when issuing a task capability', async () => {
       await database.db
         .update(user_github_app_tokens)
@@ -250,6 +267,47 @@ describe.skipIf(!databaseUrl)(
       expect(JSON.stringify(Object.values(mocks.logger).map(log => log.mock.calls))).not.toContain(
         token
       );
+    });
+
+    it('forwards a validated JSON issue creation with a scoped user token', async () => {
+      upstreamStatus = 201;
+      const body = '{ "title": "Synthetic issue", "body": "Issue description" }';
+      expect((await createIssue(body)).status).toBe(201);
+      expect(upstreamRequests).toHaveLength(1);
+      const [forwarded] = upstreamRequests;
+      expect(forwarded.method).toBe('POST');
+      expect(forwarded.headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
+      expect(await forwarded.text()).toBe(body);
+    });
+
+    it('does not forward issue creation over the task JSON size limit', async () => {
+      const body = ' '.repeat(MAX_GITHUB_TASK_JSON_BYTES) + '{"title":"Synthetic issue"}';
+      expect((await createIssue(body)).status).toBe(502);
+      expect(upstreamRequests).toHaveLength(0);
+    });
+
+    it('streams a task Git push larger than the task JSON size limit', async () => {
+      const capability = await issue();
+      const body = new Uint8Array(MAX_GITHUB_TASK_JSON_BYTES + 1).fill(42);
+      const response = await handleOutbound(
+        new Request('https://github.com/acme/repo.git/git-receive-pack', {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${Buffer.from(`x-access-token:${capability}`).toString('base64')}`,
+            'Content-Type': 'application/x-git-receive-pack-request',
+          },
+          body,
+        }),
+        env(),
+        { containerId: 'container-1' }
+      );
+      expect(response.status).toBe(200);
+      expect(upstreamRequests).toHaveLength(1);
+      const [forwarded] = upstreamRequests;
+      expect(forwarded.headers.get('authorization')).toBe(
+        `Basic ${Buffer.from(`x-access-token:${scopedToken}`).toString('base64')}`
+      );
+      expect(Buffer.from(await forwarded.arrayBuffer()).equals(body)).toBe(true);
     });
 
     it.each([404, 500])(

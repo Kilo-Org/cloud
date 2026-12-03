@@ -12,6 +12,7 @@ import {
   discoverDueOwners,
   ensureManualAnalysisQueueRow,
   getSecurityFindingById,
+  markScheduledAnalysisRegistrationUnconfirmed,
   prepareActiveAnalysisRestart,
   reconcileStaleAnalysisQueueRows,
   releaseOrphanedStartReservation,
@@ -536,6 +537,65 @@ describe('security analysis durable database invariants', () => {
         commandId,
       })
     ).resolves.toEqual({ status: 'ready', claimToken, oldCloudAgentSessionId: null });
+  });
+
+  it('settles a stale scheduled prepare claim without returning it to the launch queue', async () => {
+    const findingId = await insertFinding('unconfirmed-prepare', 'pending');
+    const [row] = await client.db
+      .insert(security_analysis_queue)
+      .values({
+        finding_id: findingId,
+        owned_by_user_id: testUserId,
+        queue_status: 'pending',
+        severity_rank: 1,
+        queued_at: '2026-05-18T08:00:00.000Z',
+        claimed_at: '2026-05-18T08:00:00.000Z',
+        claimed_by_job_id: 'job-1',
+        claim_token: 'claim-1',
+      })
+      .returning({ id: security_analysis_queue.id });
+    if (!row) throw new Error('Expected a pending queue row');
+
+    await expect(
+      markScheduledAnalysisRegistrationUnconfirmed(client.db as never, {
+        queueRowId: row.id,
+        claimToken: 'wrong-claim',
+      })
+    ).resolves.toBe(false);
+    await expect(
+      markScheduledAnalysisRegistrationUnconfirmed(client.db as never, {
+        queueRowId: row.id,
+        claimToken: 'claim-1',
+      })
+    ).resolves.toBe(true);
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      await expect(reconcileStaleAnalysisQueueRows(client.db as never)).resolves.toMatchObject({
+        requeuedPendingCount: 0,
+      });
+    }
+    const [settled] = await client.db
+      .select()
+      .from(security_analysis_queue)
+      .where(eq(security_analysis_queue.id, row.id));
+    expect(settled).toMatchObject({
+      queue_status: 'failed',
+      attempt_count: 1,
+      failure_code: 'START_CALL_AMBIGUOUS',
+      last_error_redacted: 'Session registration could not be confirmed.',
+      next_retry_at: null,
+    });
+    const [finding] = await client.db
+      .select({
+        analysis_status: security_findings.analysis_status,
+        analysis_error: security_findings.analysis_error,
+      })
+      .from(security_findings)
+      .where(eq(security_findings.id, findingId));
+    expect(finding).toEqual({
+      analysis_status: 'failed',
+      analysis_error: 'Session registration could not be confirmed.',
+    });
   });
 
   it('requeues stale pending rows and terminalizes stale running rows in real SQL', async () => {

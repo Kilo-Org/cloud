@@ -55,7 +55,7 @@ export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  chat?: { payer: string | undefined; watch: boolean; requestedOrganizationId: string | null }
+  chat?: { payer: string | undefined; watch?: boolean; requestedOrganizationId: string | null }
 ) {
   const result = await verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, context);
   if (!result.ok) {

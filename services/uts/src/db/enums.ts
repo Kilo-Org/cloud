@@ -97,6 +97,8 @@ export const REVOCATION_KINDS = [
   'unblocked_account',
   // Added by 0044_workflow_grants.sql.
   'workflow_grant',
+  // Added by 0046_session_ingest_runtime_parents.sql.
+  'runtime_lease',
 ] as const;
 export const GATE_TIERS = ['a', 'b'] as const;
 export const GATED_ACTIONS = [

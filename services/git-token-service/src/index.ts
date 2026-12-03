@@ -142,6 +142,13 @@ export type GetTokenForRepoParams = {
   expectedIntegrationId?: string;
 };
 
+export type GetTokenForRepositoryIdParams = {
+  repositoryId: number;
+  userId: string;
+  orgId?: string;
+  expectedIntegrationId: string;
+};
+
 export type GetTokenForRepoSuccess = {
   success: true;
   token: string;
@@ -214,6 +221,12 @@ type PinnedGitHubUserAuthorization =
 export type IssueGitHubSessionCapabilityParams = GetCloudAgentAuthForRepoParams & {
   taskScope?: GitHubTaskScope;
   outboundContainerId: string;
+  /**
+   * Immutable GitHub repository ID from a trusted internal caller. When set, every issue and
+   * redemption mints an installation token restricted to this ID, whatever the repository's
+   * current name.
+   */
+  repositoryId?: number;
 };
 export type IssueGitHubSessionCapabilitySuccess = Omit<
   GetCloudAgentAuthForRepoSuccess,
@@ -544,6 +557,7 @@ function validateBitbucketCapabilityUpstream(
 
 type GitTokenRpcOperation =
   | 'getTokenForRepo'
+  | 'getTokenForRepositoryId'
   | 'authorizeCloudAgentGitHubRepo'
   | 'listHostedWorkspaceGitHubRepositories'
   | 'resolveHostedWorkspaceGitHubRepositories'
@@ -551,6 +565,7 @@ type GitTokenRpcOperation =
   | 'issueGitHubSessionCapability'
   | 'redeemGitHubSessionCapability'
   | 'getToken'
+  | 'getRepositoryToken'
   | 'getTokenForIntegration'
   | 'getGitLabToken'
   | 'getBitbucketToken'
@@ -784,6 +799,48 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     });
   }
 
+  /**
+   * Get a GitHub token for a repository identified by its immutable ID. The installation is the
+   * expected integration for this owner, and the token is restricted to that repository ID, so a
+   * stale or reused repository name can never select a different repository.
+   */
+  async getTokenForRepositoryId(
+    params: GetTokenForRepositoryIdParams
+  ): Promise<GetTokenForRepoResult> {
+    return guardRpc('getTokenForRepositoryId', async () => {
+      const installation =
+        await this.installationLookupService.findInstallationForRepositoryId(params);
+      if (!installation.success) {
+        return {
+          success: false,
+          reason:
+            installation.reason === 'ambiguous_installation'
+              ? 'no_installation_found'
+              : installation.reason,
+        };
+      }
+      try {
+        const token = await this.githubService.getTokenForRepositoryIds(
+          installation.installationId,
+          [params.repositoryId],
+          installation.githubAppType
+        );
+        return {
+          success: true,
+          token,
+          installationId: installation.installationId,
+          accountLogin: installation.accountLogin,
+          appType: installation.githubAppType,
+        };
+      } catch (error) {
+        if (error instanceof GitHubTokenGenerationError && error.reason !== undefined) {
+          return { success: false, reason: error.reason };
+        }
+        throw error;
+      }
+    });
+  }
+
   async authorizeCloudAgentGitHubRepo(
     params: GetCloudAgentAuthForRepoParams
   ): Promise<GitHubRepositoryAuthorizationResult> {
@@ -825,6 +882,49 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     params: GetCloudAgentAuthForRepoParams
   ): Promise<GetCloudAgentAuthForRepoResult> {
     return guardRpc('getCloudAgentAuthForRepo', () => this.resolveCloudAgentAuthForRepo(params));
+  }
+
+  /**
+   * Installation auth for a repository identified by its immutable ID: the expected integration
+   * must belong to this owner and list the ID, and the token is restricted to that ID.
+   */
+  private async resolveRepositoryIdAuth(params: {
+    userId: string;
+    orgId?: string;
+    expectedIntegrationId: string;
+    repositoryId: number;
+  }): Promise<GetCloudAgentAuthForRepoResult> {
+    const installation =
+      await this.installationLookupService.findInstallationForRepositoryId(params);
+    if (!installation.success) {
+      return {
+        success: false,
+        reason:
+          installation.reason === 'ambiguous_installation'
+            ? 'no_installation_found'
+            : installation.reason,
+      };
+    }
+    try {
+      return {
+        success: true,
+        githubToken: await this.githubService.getTokenForRepositoryIds(
+          installation.installationId,
+          [params.repositoryId],
+          installation.githubAppType
+        ),
+        installationId: installation.installationId,
+        accountLogin: installation.accountLogin,
+        appType: installation.githubAppType,
+        source: 'installation',
+        gitAuthor: this.getInstallationAuthor(installation.githubAppType),
+      };
+    } catch (error) {
+      if (error instanceof GitHubTokenGenerationError && error.reason !== undefined) {
+        return { success: false, reason: error.reason };
+      }
+      throw error;
+    }
   }
 
   private async resolveCloudAgentAuthForRepo(
@@ -938,10 +1038,27 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       )
         return { success: false, reason: 'capability_configuration_error' };
 
-      const auth = await this.resolveCloudAgentAuthForRepo({
-        ...params,
-        githubRepo: `${repository.owner}/${repository.repo}`,
-      });
+      if (
+        params.repositoryId !== undefined &&
+        (params.expectedIntegrationId === undefined ||
+          params.taskScope ||
+          params.permissionScope !== undefined ||
+          params.allowUserAuthorization === true)
+      )
+        return { success: false, reason: 'capability_configuration_error' };
+
+      const auth =
+        params.repositoryId !== undefined && params.expectedIntegrationId !== undefined
+          ? await this.resolveRepositoryIdAuth({
+              userId: params.userId,
+              ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
+              expectedIntegrationId: params.expectedIntegrationId,
+              repositoryId: params.repositoryId,
+            })
+          : await this.resolveCloudAgentAuthForRepo({
+              ...params,
+              githubRepo: `${repository.owner}/${repository.repo}`,
+            });
       if (!auth.success) return auth;
 
       let taskGrant: GitHubTaskGrant | undefined;
@@ -975,6 +1092,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             ? { integrationId: params.expectedIntegrationId }
             : {}),
           ...repository,
+          ...(params.repositoryId !== undefined ? { repositoryId: params.repositoryId } : {}),
           ...(params.permissionScope ? { permissionScope: params.permissionScope } : {}),
           source: auth.source,
           identity: this.getSessionIdentity(auth),
@@ -1022,15 +1140,30 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         return { success: false, reason: 'container_mismatch' };
       }
 
-      if (claims.version === 2)
+      if (claims.version === 2) {
+        const repositoryId = claims.repositoryId;
+        const integrationId = claims.integrationId;
         return redeemLegacyGitHubCapability(params, claims, {
-          resolveAuth: params => this.resolveCloudAgentAuthForRepo(params),
+          // A capability bound to a repository ID is always redeemed by that ID.
+          resolveAuth: params =>
+            repositoryId !== undefined && integrationId !== undefined
+              ? this.resolveRepositoryIdAuth({
+                  userId: params.userId,
+                  ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
+                  expectedIntegrationId: integrationId,
+                  repositoryId,
+                })
+              : this.resolveCloudAgentAuthForRepo(params),
           resolveUserAuth: params => this.redeemPinnedUserAuthorization(params),
-          selectUserAuthorization: params =>
-            this.githubUserAuthorizationService.selectUserAuthorization(params),
+          // User attachments are name-bound, so a repository-ID capability never uses them.
+          selectUserAuthorization: async params =>
+            repositoryId !== undefined
+              ? { selected: false, reason: 'no_user_authorization' }
+              : this.githubUserAuthorizationService.selectUserAuthorization(params),
           matchesIdentity: (identity, auth) => this.matchesSessionIdentity(identity, auth),
           formatAuthorization: (url, token) => this.formatUpstreamAuthorization(url, token),
         });
+      }
 
       // Validate the URL before evaluating the task request.
       const parsedRequest = parseGitHubCapabilityRequest(params.requestMethod, params.requestUrl);
@@ -1206,6 +1339,26 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         allowAuthenticationRecovery
       );
       return this.githubService.getToken(installationId, appType);
+    });
+  }
+
+  /**
+   * Like getToken, but the token is restricted to one repository identified by its immutable
+   * GitHub ID, so the caller can only act on that repository whatever its current name.
+   */
+  async getRepositoryToken(
+    installationId: string,
+    appType: GitHubAppType,
+    expectedIntegrationId: string,
+    repositoryId: number
+  ): Promise<string> {
+    return guardRpc('getRepositoryToken', async () => {
+      await this.installationLookupService.assertActiveAssociationForInstallation(
+        installationId,
+        appType,
+        expectedIntegrationId
+      );
+      return this.githubService.getTokenForRepositoryIds(installationId, [repositoryId], appType);
     });
   }
 

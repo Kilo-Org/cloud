@@ -88,6 +88,12 @@ import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
 } from '../services/hosted-workspace-session';
+import { lockScopedUploadAccess } from '../ingest/scoped-upload';
+import {
+  RUNTIME_SESSION_REFUSED,
+  runtimeSessionAllowed,
+  runtimeTenantCondition,
+} from '../runtime-ingest';
 
 export type ApiContext = {
   Bindings: Env;
@@ -546,11 +552,18 @@ const createSessionSchema = z.object({
 
 const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 
+/** Rolls back a runtime registration whose root stands in another tenant. */
+class RuntimeTenantRefused extends Error {}
+
 class SessionDeletedDuringCreate extends Error {}
 
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const body = c.req.valid('json');
-  const personalOnly = c.get('userBearer') === 'uts';
+  const runtime = c.get('runtimeSession');
+  if (!runtimeSessionAllowed(runtime, body.sessionId)) {
+    return c.json(RUNTIME_SESSION_REFUSED, 403);
+  }
+  const personalOnly = c.get('userBearer') === 'uts' && runtime === undefined;
   const parent = sessionIdSchema
     .optional()
     .safeParse(personalOnly ? body.parentSessionId : undefined);
@@ -605,6 +618,7 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
         .values({
           session_id: body.sessionId,
           kilo_user_id: kiloUserId,
+          ...(runtime !== undefined && { organization_id: runtime.organizationId }),
           ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
         })
         .onConflictDoNothing({
@@ -612,7 +626,15 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
         })
         .returning();
 
-      if (personalOnly && !createdRow) {
+      if (runtime !== undefined) {
+        // A runtime root registers only in its token's tenant, and an organization tenant needs
+        // the owner's live membership; otherwise nothing this statement wrote survives.
+        if (
+          !(await lockScopedUploadAccess(tx, kiloUserId, body.sessionId, runtime.organizationId))
+        ) {
+          throw new RuntimeTenantRefused();
+        }
+      } else if (personalOnly && !createdRow) {
         const [personal] = await tx
           .select({ id: cli_sessions_v2.session_id })
           .from(cli_sessions_v2)
@@ -636,6 +658,7 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
     .catch((error: unknown) => {
       if (error instanceof SessionDeletedDuringCreate)
         return { status: 'session_deleted' } as const;
+      if (error instanceof RuntimeTenantRefused) return { status: 'session_not_found' } as const;
       throw error;
     });
 
@@ -668,7 +691,7 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
         sessionCache =>
           sessionCache.putValidated({
             sessionId: body.sessionId,
-            organizationId: null,
+            organizationId: runtime?.organizationId ?? null,
             cloudAgentSessionScopeId: null,
           }),
         'SessionAccessCacheDO.putValidated'
@@ -883,6 +906,9 @@ api.post('/session/:sessionId/ingest', async c => {
   }
 
   const sessionId = sessionIdParseResult.data;
+  if (!runtimeSessionAllowed(c.get('runtimeSession'), sessionId)) {
+    return c.json(RUNTIME_SESSION_REFUSED, 403);
+  }
   const ingestedAt = Date.now();
   const ingestRequestId = crypto.randomUUID();
   const kiloUserId = c.get('user_id');
@@ -927,6 +953,10 @@ api.get('/session/:sessionId/export', async c => {
   if (!parsed.success) {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
   }
+  const runtime = c.get('runtimeSession');
+  if (!runtimeSessionAllowed(runtime, parsed.data)) {
+    return c.json(RUNTIME_SESSION_REFUSED, 403);
+  }
 
   // Optional inclusive cut: export only the transcript up to this message.
   const rawUpToMessageId = c.req.query('upToMessageId');
@@ -945,7 +975,9 @@ api.get('/session/:sessionId/export', async c => {
   const kiloUserId = c.get('user_id');
   const result = await getSessionExport(c.env, parsed.data, kiloUserId, {
     upToMessageId,
-    personalOnly: c.get('userBearer') === 'uts',
+    ...(runtime === undefined
+      ? { personalOnly: c.get('userBearer') === 'uts' }
+      : { expectedOrganizationId: runtime.organizationId }),
   });
 
   if (result.status !== 'ok') {
@@ -1579,6 +1611,10 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   if (!parsed.success) {
     return c.json({ success: false, error: 'Invalid sessionId', issues: parsed.error.issues }, 400);
   }
+  const runtime = c.get('runtimeSession');
+  if (!runtimeSessionAllowed(runtime, parsed.data)) {
+    return c.json(RUNTIME_SESSION_REFUSED, 403);
+  }
 
   const bodyParse = reportSessionTitleSchema.safeParse(await c.req.json().catch(() => null));
   if (!bodyParse.success) {
@@ -1588,13 +1624,29 @@ api.post('/session/:sessionId/title', bodyLimit({ maxSize: 1024 }), async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
 
-  // A scoped bearer names no organization, so it titles only the caller's personal rows.
-  const result = await applyReportedSessionTitle(db, {
-    sessionId: parsed.data,
-    kiloUserId,
-    input: bodyParse.data,
-    ...(c.get('userBearer') === 'uts' && { scope: isNull(cli_sessions_v2.organization_id) }),
-  });
+  // A scoped bearer names no organization, so it titles only the caller's personal rows. A
+  // runtime token titles its root in its own tenant, in the transaction that re-checks the
+  // owner's live access to that tenant, as its register, ingest and export do.
+  const result =
+    runtime === undefined
+      ? await applyReportedSessionTitle(db, {
+          sessionId: parsed.data,
+          kiloUserId,
+          input: bodyParse.data,
+          ...(c.get('userBearer') === 'uts' && {
+            scope: isNull(cli_sessions_v2.organization_id),
+          }),
+        })
+      : await db.transaction(async tx =>
+          (await lockScopedUploadAccess(tx, kiloUserId, parsed.data, runtime.organizationId))
+            ? await applyReportedSessionTitle(tx, {
+                sessionId: parsed.data,
+                kiloUserId,
+                input: bodyParse.data,
+                scope: runtimeTenantCondition(runtime),
+              })
+            : ({ kind: 'not_found' } as const)
+        );
   if (result.kind === 'not_found') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }

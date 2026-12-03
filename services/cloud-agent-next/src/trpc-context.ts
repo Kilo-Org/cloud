@@ -11,6 +11,7 @@ export function createTrpcContext(_opts: unknown, c: Context<HonoContext>) {
     userId: c.get('userId'),
     authToken: c.get('authToken'),
     botWorkGrant: c.get('botWorkGrant'),
+    legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
     cloudAgentAuthority: c.get('cloudAgentAuthority'),
     utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
     utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),

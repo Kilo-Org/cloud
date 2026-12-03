@@ -167,6 +167,8 @@ const MetadataRepositorySchema = z.preprocess(
           repo: z.string(),
           platform: z.literal('github').optional(),
           githubIntegrationId: z.string().uuid().optional(),
+          // Internal: immutable repository ID from the Security Agent; credentials bind to it.
+          githubRepositoryId: z.number().int().positive().safe().optional(),
           githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
           allowUserAuthorization: z.boolean().optional(),
           githubInstallationId: z.string().optional(),

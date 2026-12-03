@@ -36,14 +36,22 @@ Cloud Agent Next checks native props before customer JWT lookup on `prepareSessi
 `updateSession`, and skip requests on `initiateFromKilocodeSessionV2` and `sendMessageV2`.
 The binding does not authorize other internal procedures or `/internal/*` routes.
 
-Before enabling the sender switch, the receiver needs `INTERNAL_API_CALLER_ACCEPT` set to
-`legacy-and-binding` and `INTERNAL_CREDENTIAL_ACCEPT` in a mode that permits legacy credentials.
-To serve Web STS calls, shared-key callers, and native Code Review calls together, keep
-`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` with `INTERNAL_API_CALLER_ACCEPT=legacy-and-binding`.
-Do not set `INTERNAL_CREDENTIAL_ACCEPT=sts-only` while Code Review uses the binding: that mode
-also disables binding admission. The Hono `/internal/*` credential mode is independent.
-Keep the shared-key path while web, webhook ingestion, or security analysis still uses it.
-Unset the sender switch to roll back.
+`sts` keeps the URL transport and sends the scoped service token for each call over the `STS`
+binding instead: `cloud-agent-next:session.prepare` for `prepareSession`,
+`cloud-agent-next:session.update` for `updateSession`, and
+`cloud-agent-next:balance.bypass` in `x-kilo-balance-bypass-authorization` wherever the skip
+flag is set (a skipped `prepareSession` needs both tokens; the authority preflight requires the
+bypass workload to match the action's). The customer bearer and skip flag stay unchanged, and a
+failed mint sends nothing. `services/sts/policy/kilo-code-review-worker.yaml` grants the three
+scopes to this workload.
+
+Prefer `sts` over `binding`: the binding's props travel in this Worker's own deployment, so a
+callee rollout can leave a window where they are not delivered, and the callee then refuses
+every call with `Invalid or missing internal API key`. The STS token travels in the request, so
+neither Worker's rollout affects it. `binding` remains for a rollback and needs the receiver's
+`INTERNAL_API_CALLER_ACCEPT` set to `legacy-and-binding`; `sts` needs
+`INTERNAL_CREDENTIAL_ACCEPT` to admit STS (production is `legacy-and-sts`). Keep the shared-key
+path while web, webhook ingestion, or security analysis still uses it.
 
 ### Production secret rollback
 

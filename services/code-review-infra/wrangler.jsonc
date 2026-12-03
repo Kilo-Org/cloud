@@ -20,7 +20,10 @@
     "ENVIRONMENT": "production",
     "API_URL": "https://app.kilo.ai",
     "CLOUD_AGENT_NEXT_URL": "https://cloud-agent-next.kilosessions.ai",
-    "CLOUD_AGENT_NEXT_CALLER_AUTH": "binding",
+    // Scoped STS per call (prepare/update/balance scopes): the token travels in the request, so a
+    // cloud-agent-next rollout cannot leave a window without the caller's credential. `binding`
+    // relies on call-time props and is kept only for rollback. src/cloud-agent-next-caller-auth.ts.
+    "CLOUD_AGENT_NEXT_CALLER_AUTH": "sts",
     "CODE_REVIEW_STATUS_CALLBACK_AUTH": "sts",
     "STS_ENVIRONMENT": "production",
   },

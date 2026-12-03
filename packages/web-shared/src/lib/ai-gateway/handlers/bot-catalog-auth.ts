@@ -9,8 +9,10 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
+  BOUNCER_WATCH_BOT,
   KILO_API_AUDIENCE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
@@ -30,7 +32,11 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
-const WORKLOAD = 'auto-routing-benchmark';
+const BENCHMARK_BOT = {
+  workload: 'auto-routing-benchmark',
+  userId: DEFAULT_BENCHMARK_USER_ID,
+  organizationId: DEFAULT_BENCHMARK_ORG_ID,
+} as const;
 type CatalogRoute = { kind: 'gateway' } | { kind: 'organization'; organizationId: string };
 type Audience = typeof KILO_API_AUDIENCE | typeof KILO_GATEWAY_AUDIENCE;
 const verifiers: Partial<Record<Audience, Verifier<false> | null>> = {};
@@ -51,25 +57,32 @@ function buildVerifier(audience: Audience): Verifier<false> | null {
 
 // Unverified claims only select this verifier or a terminal refusal, never admit a request.
 // Check each fragment so a merged duplicate Authorization cannot slip into the old path.
-function isBenchmarkBotAttempt(authorization: string): boolean {
-  return authorization
-    .slice(0, MAX_AUTHORIZATION_LENGTH)
-    .split(',')
-    .some(value => {
-      const token = extractBearerToken(value);
-      if (token === null) return false;
-      try {
-        const { scope, client_id: clientId, req } = decodeJwt(token);
-        return (
-          clientId === WORKLOAD ||
-          req === WORKLOAD ||
-          scope === KILO_API_BENCHMARK_CATALOG_SCOPE ||
-          scope === KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE
-        );
-      } catch {
-        return false;
+function catalogBotAttempt(authorization: string) {
+  for (const value of authorization.slice(0, MAX_AUTHORIZATION_LENGTH).split(',')) {
+    const token = extractBearerToken(value);
+    if (token === null) continue;
+    try {
+      const { scope, client_id: clientId, req } = decodeJwt(token);
+      if (
+        clientId === BOUNCER_WATCH_BOT.workload ||
+        req === BOUNCER_WATCH_BOT.workload ||
+        scope === KILO_API_WATCH_CATALOG_SCOPE
+      ) {
+        return BOUNCER_WATCH_BOT;
       }
-    });
+      if (
+        clientId === BENCHMARK_BOT.workload ||
+        req === BENCHMARK_BOT.workload ||
+        scope === KILO_API_BENCHMARK_CATALOG_SCOPE ||
+        scope === KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE
+      ) {
+        return BENCHMARK_BOT;
+      }
+    } catch {
+      // Decoding here only identifies a verifier. A valid bearer is still required below.
+    }
+  }
+  return null;
 }
 
 function refuse(status: number, error: string, retryAfter?: string) {
@@ -88,34 +101,39 @@ function refuse(status: number, error: string, retryAfter?: string) {
   } as const;
 }
 
-export async function authorizeBenchmarkCatalog(request: Request, route: CatalogRoute) {
+export async function authorizeBotCatalog(request: Request, route: CatalogRoute) {
   const authorization = request.headers.get('authorization');
-  if (authorization === null || !isBenchmarkBotAttempt(authorization)) {
-    return { kind: 'unchanged' } as const;
-  }
-  if (
-    process.env.BENCHMARK_CATALOG_BEARER_ACCEPT !== 'legacy-and-uts' ||
-    request.method !== 'GET'
-  ) {
+  if (authorization === null) return { kind: 'unchanged' } as const;
+  const bot = catalogBotAttempt(authorization);
+  if (bot === null) return { kind: 'unchanged' } as const;
+  const watch = bot === BOUNCER_WATCH_BOT;
+  const acceptance = watch
+    ? process.env.WATCH_CATALOG_BEARER_ACCEPT
+    : process.env.BENCHMARK_CATALOG_BEARER_ACCEPT;
+  if (acceptance !== 'legacy-and-uts' || request.method !== 'GET') {
     return refuse(401, 'invalid_token');
   }
+  if (watch && route.kind !== 'organization') return refuse(403, 'insufficient_scope');
   const requestedOrganization = request.headers.get(ORGANIZATION_ID_HEADER);
   if (
-    (requestedOrganization !== null && requestedOrganization !== DEFAULT_BENCHMARK_ORG_ID) ||
-    (route.kind === 'organization' && route.organizationId !== DEFAULT_BENCHMARK_ORG_ID)
+    (requestedOrganization !== null && requestedOrganization !== bot.organizationId) ||
+    (route.kind === 'organization' && route.organizationId !== bot.organizationId)
   ) {
     return refuse(403, 'org_mismatch');
   }
   const [audience, scope]: readonly [Audience, string] =
     route.kind === 'gateway'
       ? [KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]
-      : [KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE];
+      : [
+          KILO_API_AUDIENCE,
+          watch ? KILO_API_WATCH_CATALOG_SCOPE : KILO_API_BENCHMARK_CATALOG_SCOPE,
+        ];
   if (verifiers[audience] === undefined) verifiers[audience] = buildVerifier(audience);
   const verifier = verifiers[audience];
   if (!verifier) return refuse(503, 'temporarily_unavailable', '60');
   const verified = await verifier.verify(
     authorization,
-    { issuer: 'uts', scope, org: DEFAULT_BENCHMARK_ORG_ID },
+    { issuer: 'uts', scope, org: bot.organizationId },
     { waitUntil }
   );
   if (!verified.ok) {
@@ -129,9 +147,9 @@ export async function authorizeBenchmarkCatalog(request: Request, route: Catalog
   const claims = verified.claims;
   if (
     claims.bot_user !== true ||
-    claims.sub !== DEFAULT_BENCHMARK_USER_ID ||
-    claims.client_id !== WORKLOAD ||
-    claims.req !== WORKLOAD ||
+    claims.sub !== bot.userId ||
+    claims.client_id !== bot.workload ||
+    claims.req !== bot.workload ||
     claims.act !== undefined ||
     claims.sid !== undefined ||
     claims.auth_time !== undefined ||
@@ -152,8 +170,8 @@ export async function authorizeBenchmarkCatalog(request: Request, route: Catalog
       .where(
         and(
           directOrganizationMembershipCondition({
-            kiloUserId: DEFAULT_BENCHMARK_USER_ID,
-            organizationId: DEFAULT_BENCHMARK_ORG_ID,
+            kiloUserId: bot.userId,
+            organizationId: bot.organizationId,
           }),
           inArray(organization_memberships.role, ['owner', 'member'])
         )
@@ -170,8 +188,8 @@ export async function authorizeBenchmarkCatalog(request: Request, route: Catalog
     return refuse(503, 'temporarily_unavailable', '60');
   }
   return {
-    kind: 'benchmark',
-    userId: DEFAULT_BENCHMARK_USER_ID,
-    organizationId: DEFAULT_BENCHMARK_ORG_ID,
+    kind: 'bot',
+    userId: bot.userId,
+    organizationId: bot.organizationId,
   } as const;
 }

@@ -14,8 +14,10 @@ import {
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
+  platform_bot_grants,
   uts_web_authority_outbox,
   uts_web_authority_versions,
+  uts_guided_subject_reservations,
   credit_transactions,
   kilo_pass_store_events,
   kilo_pass_store_purchases,
@@ -88,6 +90,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  cli_session_retirements,
   spend_alert_settings,
   spend_alert_rules,
   spend_alert_rule_state,
@@ -174,6 +177,7 @@ import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { eq, count, inArray, and, isNull, sql } from 'drizzle-orm';
 import { lockGitHubIdentity } from '@kilocode/db/github-identity';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { reserveGuidedSubjects } from '@kilocode/web-shared/lib/uts-bff/guided-subject-owner';
 import {
   softDeleteUser,
   anonymizeCloudUserData,
@@ -2029,6 +2033,100 @@ describe('User', () => {
       });
     });
 
+    it('lets a same-account WorkOS relink settle before guided reservation locks the account', async () => {
+      const user = await insertTestUser({ web_session_pepper: randomUUID() });
+      const subject = randomUUID();
+      const registration = 'workos-guide-test-client';
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'workos',
+        provider_account_id: randomUUID(),
+        email: user.google_user_email,
+        avatar_url: '',
+      });
+      await db.execute(sql`CREATE FUNCTION public.test_pause_workos_relink() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(901051, 243); RETURN NEW; END; $$`);
+      await db.execute(sql`CREATE TRIGGER test_pause_workos_relink
+        AFTER INSERT ON public.user_auth_provider FOR EACH ROW WHEN (NEW.provider = 'workos')
+        EXECUTE FUNCTION public.test_pause_workos_relink()`);
+      jest.replaceProperty(process, 'env', { ...process.env, WORKOS_CLIENT_ID: registration });
+      const pending: Promise<unknown>[] = [];
+      try {
+        const { relink, reservation } = await db.transaction(async gate => {
+          const waiter = async (blocker: number) => {
+            for (let i = 0; i < 200; i++) {
+              const { rows } = await gate.execute<{ pid: number }>(sql`SELECT pid FROM pg_locks
+                WHERE locktype = 'advisory' AND NOT granted AND ${blocker} = ANY(pg_blocking_pids(pid))`);
+              const row = rows[0];
+              if (row) return row.pid;
+            }
+            throw new Error('Expected a transaction waiting on the subject lock');
+          };
+          const { rows } = await gate.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+          const backend = rows[0];
+          if (!backend) throw new Error('Missing gate backend');
+          await gate.execute(sql`SELECT pg_advisory_xact_lock(901051, 243)`);
+          const relink = createOrUpdateUser(
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: user.google_user_name,
+              google_user_image_url: '',
+              hosted_domain: null,
+              provider: 'workos',
+              provider_account_id: subject,
+            },
+            undefined,
+            true
+          );
+          pending.push(relink);
+          const relinkPid = await waiter(backend.pid);
+          const reservation = reserveGuidedSubjects(
+            user.id,
+            randomUUID(),
+            [
+              {
+                provider: 'workos',
+                issuer: 'https://api.workos.com',
+                registration,
+                subject,
+              },
+            ],
+            user.web_session_pepper,
+            async () => ({ ok: true })
+          );
+          pending.push(reservation);
+          await waiter(relinkPid);
+          await gate
+            .select({ id: kilocode_users.id })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, user.id))
+            .for('no key update', { noWait: true });
+          return { relink, reservation };
+        });
+        await expect(relink).resolves.toMatchObject({
+          success: true,
+          user: { id: user.id },
+        });
+        await expect(reservation).resolves.toBe('stale');
+        expect(
+          await db.query.user_auth_provider.findMany({
+            where: eq(user_auth_provider.kilo_user_id, user.id),
+            columns: { provider_account_id: true },
+          })
+        ).toEqual([{ provider_account_id: subject }]);
+        expect(
+          await db.query.uts_guided_subject_reservations.findFirst({
+            where: eq(uts_guided_subject_reservations.kilo_user_id, user.id),
+          })
+        ).toBeUndefined();
+      } finally {
+        await Promise.allSettled(pending);
+        jest.restoreAllMocks();
+        await db.execute(sql`DROP TRIGGER test_pause_workos_relink ON public.user_auth_provider`);
+        await db.execute(sql`DROP FUNCTION public.test_pause_workos_relink()`);
+      }
+    });
+
     it('names the sign-in methods an SSO link replaced', async () => {
       const existingUser = await insertTestUser({ google_user_email: 'sso-replace@example.com' });
       const providerRow = (provider: AuthProviderId, providerAccountId: string) => ({
@@ -2720,6 +2818,41 @@ describe('User', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
 
+    it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const id = crypto.randomUUID();
+      await db.insert(cli_session_retirements).values(
+        [user, other].map(owner => ({
+          kilo_user_id: owner.id,
+          session_id: id,
+          erase_root_session_id: id,
+          erase_after: owner.id === user.id ? new Date().toISOString() : null,
+        }))
+      );
+
+      await expect(db.transaction(tx => anonymizeCloudUserData(tx, user.id))).rejects.toThrow(
+        SoftDeletePreconditionError
+      );
+      expect(
+        await db
+          .select()
+          .from(cli_session_retirements)
+          .where(eq(cli_session_retirements.session_id, id))
+      ).toHaveLength(2);
+      await db
+        .update(cli_session_retirements)
+        .set({ erase_after: null })
+        .where(eq(cli_session_retirements.kilo_user_id, user.id));
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      expect(
+        await db
+          .select({ owner: cli_session_retirements.kilo_user_id })
+          .from(cli_session_retirements)
+          .where(eq(cli_session_retirements.session_id, id))
+      ).toEqual([{ owner: other.id }]);
+    });
+
     it('replaces queued authority PII with a terminal deletion event', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
@@ -3342,6 +3475,72 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('anonymizes bot consent while retaining its revocation record', async () => {
+      const user = await insertTestUser();
+      const grantId = randomUUID();
+      await db.insert(platform_bot_grants).values({
+        grant_id: grantId,
+        environment: 'development',
+        platform: 'slack',
+        platform_integration_id: randomUUID(),
+        provider_installation_id: 'test-workspace',
+        provider_account_id: 'test-actor',
+        kilo_user_id: user.id,
+      });
+      try {
+        await softDeleteUser(user.id);
+        const [link] = await db
+          .select()
+          .from(platform_bot_grants)
+          .where(eq(platform_bot_grants.grant_id, grantId));
+        expect(link).toMatchObject({
+          kilo_user_id: null,
+          provider_account_id: null,
+          revoked_at: expect.any(String),
+        });
+      } finally {
+        await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
+      }
+    });
+
+    it('anonymizes the deleted account reservation while preserving its ownership fence', async () => {
+      const user = await insertTestUser({ id: `oauth/github:guided-${randomUUID()}` });
+      const other = await insertTestUser();
+      const mine = {
+        subject_digest: randomUUID(),
+        kilo_user_id: user.id,
+        attempt_id: randomUUID(),
+      };
+      const theirs = {
+        subject_digest: randomUUID(),
+        kilo_user_id: other.id,
+        attempt_id: randomUUID(),
+      };
+      await db.insert(uts_guided_subject_reservations).values([mine, theirs]);
+      try {
+        await softDeleteUser(user.id);
+        expect(
+          await db.query.uts_guided_subject_reservations.findFirst({
+            where: eq(uts_guided_subject_reservations.subject_digest, mine.subject_digest),
+          })
+        ).toMatchObject({ ...mine, kilo_user_id: null, attempt_id: null });
+        expect(
+          await db.query.uts_guided_subject_reservations.findFirst({
+            where: eq(uts_guided_subject_reservations.subject_digest, theirs.subject_digest),
+          })
+        ).toMatchObject(theirs);
+      } finally {
+        await db
+          .delete(uts_guided_subject_reservations)
+          .where(
+            inArray(uts_guided_subject_reservations.subject_digest, [
+              mine.subject_digest,
+              theirs.subject_digest,
+            ])
+          );
+      }
+    });
+
     it('anonymizes the matching signup settings editor without changing the settings', async () => {
       const editor = await insertTestUser({ id: `oauth/github:signup-settings-${randomUUID()}` });
       const otherUser = await insertTestUser();

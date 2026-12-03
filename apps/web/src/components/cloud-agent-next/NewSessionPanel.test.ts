@@ -2,7 +2,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { QueryClient, QueryClientProvider, type UseQueryOptions } from '@tanstack/react-query';
+import type * as ReactQueryModule from '@tanstack/react-query';
+import { TRPCClientError } from '@trpc/client';
+import { createStore, Provider } from 'jotai';
+import type * as JotaiModule from 'jotai';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
+import type { StackedWorkspaceSource } from './stacked-workspace-preparation';
+import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
 
 import type { NewSessionPanel as NewSessionPanelComponent } from './NewSessionPanel';
 
@@ -25,6 +32,7 @@ let mockEligibility: { isEligible: boolean; accessLevel: 'full' | 'limited'; bal
 };
 let mockProfile: unknown;
 let mockEnvironmentListFailed = true;
+let mockGetStackedWorkspaceSource: (() => Promise<StackedWorkspaceSource>) | undefined;
 let mockUploadUrlRequest:
   | { messageUuid: string; attachmentId: string; contentLength: number }
   | undefined;
@@ -143,15 +151,26 @@ function mockMutationResult(options: { __testKind?: string }) {
   return { mutateAsync: jest.fn(async () => undefined), isPending: false };
 }
 
-jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { __testKind?: string }) => mockQueryResult(options),
-  useMutation: (options: { __testKind?: string }) => mockMutationResult(options),
-  useQueryClient: () => mockQueryClient,
-}));
+jest.mock('@tanstack/react-query', () => {
+  const actual = jest.requireActual<typeof ReactQueryModule>('@tanstack/react-query');
+  return {
+    ...actual,
+    useQuery: (options: UseQueryOptions & { __testKind?: string }) =>
+      mockGetStackedWorkspaceSource && options.queryKey[0] === 'stacked-workspace-source'
+        ? actual.useQuery(options)
+        : mockQueryResult(options),
+    useMutation: (options: { __testKind?: string }) => mockMutationResult(options),
+    useQueryClient: () => mockQueryClient,
+  };
+});
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockCreateTrpc(),
-  useRawTRPCClient: () => ({}),
+  useRawTRPCClient: () => ({
+    organizations: {
+      cloudAgentNext: { getStackedWorkspaceSource: { query: mockGetStackedWorkspaceSource } },
+    },
+  }),
 }));
 
 jest.mock('next/navigation', () => ({
@@ -161,13 +180,12 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('jotai', () => ({
-  atom: () => ({}),
-  useAtom: () => [null, jest.fn()],
+  ...jest.requireActual<typeof JotaiModule>('jotai'),
   useSetAtom: () => jest.fn(),
 }));
 
 jest.mock('@/components/cloud-agent/store/session-form-atoms', () => ({
-  selectedProfileIdAtom: {},
+  selectedProfileIdAtom: jest.requireActual<typeof JotaiModule>('jotai').atom(null),
   resetSessionFormAtom: {},
 }));
 
@@ -610,6 +628,130 @@ describe.each(scenarios)('$label NewSessionPanel context layout', scenario => {
     } finally {
       act(() => root.unmount());
       dom.cleanup();
+    }
+  });
+});
+
+describe('NewSessionPanel stacked workspace preflight', () => {
+  it('blocks button and keyboard submission after a denied refresh and keeps the target removable', async () => {
+    jest.clearAllMocks();
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    const target = {
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      branch: 'feat/parent',
+      repository: mockRepository.fullName,
+      prNumber: null,
+      organizationId: 'org-123',
+    };
+    const source: StackedWorkspaceSource = {
+      worktreeId: target.worktreeId,
+      repository: target.repository,
+      gitUrl: `https://github.com/${target.repository}`,
+      platform: 'github',
+      branch: target.branch,
+      prNumber: target.prNumber,
+      basePushed: true,
+      githubIntegrationId: mockRepository.platformIntegrationId,
+      providerInput: { githubRepo: target.repository },
+    };
+    const message =
+      'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.';
+    const denial = TRPCClientError.from({
+      error: {
+        code: -32003,
+        message,
+        data: { code: 'FORBIDDEN', httpStatus: 403, upstreamCode: 'github_ip_allow_list' },
+      },
+    });
+    const lookup = jest.fn<() => Promise<StackedWorkspaceSource>>().mockResolvedValueOnce(source);
+    mockGetStackedWorkspaceSource = lookup;
+
+    const store = createStore();
+    store.set(stackedWorkspaceTargetAtom, target);
+    const queryClient = new QueryClient();
+    const queryKey = ['stacked-workspace-source', target.organizationId, target.worktreeId];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            Provider,
+            { store },
+            createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              createElement(NewSessionPanel, { organizationId: target.organizationId })
+            )
+          )
+        );
+      });
+      await waitForStartButton(dom.container);
+      expect(queryClient.getQueryState(queryKey)).toMatchObject({
+        status: 'success',
+        data: source,
+      });
+
+      lookup.mockRejectedValueOnce(denial);
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey });
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      expect(queryClient.getQueryState(queryKey)).toMatchObject({
+        status: 'error',
+        data: source,
+        error: denial,
+      });
+      expect(
+        Array.from(dom.container.querySelectorAll('[role="status"]'), node => node.textContent)
+      ).toContain(message);
+      const startButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Start session"]'
+      );
+      const textarea = dom.container.querySelector('textarea');
+      if (!startButton || !textarea) throw new Error('Session submission controls missing');
+      expect(startButton.hasAttribute('disabled')).toBe(true);
+
+      act(() => startButton.click());
+      expect(mockCreateLocalSession).not.toHaveBeenCalled();
+      expect(store.get(stackedWorkspaceTargetAtom)).toEqual(target);
+
+      const shortcut = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), {
+        key: 'Enter',
+        ctrlKey: true,
+      });
+      // React uses its legacy input-event path when the test DOM is installed after import.
+      Object.assign(textarea, { attachEvent: jest.fn(), detachEvent: jest.fn() });
+      act(() => {
+        textarea.dispatchEvent(new Event('focusin', { bubbles: true }));
+        try {
+          textarea.dispatchEvent(shortcut);
+        } finally {
+          textarea.dispatchEvent(new Event('focusout', { bubbles: true }));
+        }
+      });
+      expect(shortcut.defaultPrevented).toBe(true);
+      expect(mockCreateLocalSession).not.toHaveBeenCalled();
+      expect(mockRouterPush).not.toHaveBeenCalled();
+      expect(store.get(stackedWorkspaceTargetAtom)).toEqual(target);
+
+      const removeButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove stacked workspace"]'
+      );
+      if (!removeButton) throw new Error('Stack target removal control missing');
+      act(() => removeButton.click());
+      expect(store.get(stackedWorkspaceTargetAtom)).toBeNull();
+      expect(dom.container.textContent).not.toContain(message);
+      await waitForStartButton(dom.container);
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+      dom.cleanup();
+      mockGetStackedWorkspaceSource = undefined;
     }
   });
 });

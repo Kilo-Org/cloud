@@ -1087,7 +1087,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         // Owner authority for staff below owner: the awaited owner-role check
         // admits them only through the organization's staff admission.
         snippet:
-          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner']))==='owner')",
+          "if(ctx.user.is_admin&&!isSupportAccessEnabled()&&(await ensureOrganizationAccess(ctx,organizationId,['owner'],actorRoles))==='owner')",
         use: 'grant',
         guard: 'requireOrganizationStaffAuthority',
         through: {
@@ -1353,11 +1353,6 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
   },
   {
     route: '/api/claw/openclaw-export',
-    method: 'POST',
-    audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
-  },
-  {
-    route: '/api/cloud-agent/sessions/stream-ticket',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },

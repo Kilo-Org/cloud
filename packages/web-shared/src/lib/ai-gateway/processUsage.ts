@@ -3,7 +3,12 @@ import {
   routingLookupFields,
   routingLookupId,
 } from '@kilocode/web-shared/lib/ai-gateway/routing-usage-lookups';
-import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
+import {
+  ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
+  ROUTING_CANDIDATE_VARIANT_MAX_LENGTH,
+  RoutingUsageMetadataSchema,
+  type RoutingUsageMetadata,
+} from '@kilocode/usage-contracts';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import {
   isDelegatedBillingProvider,
@@ -90,6 +95,7 @@ import { OPENROUTER_BYOK_COST_MULTIPLIER } from '@kilocode/web-shared/lib/ai-gat
 import {
   boundedMetadataValue,
   clientIpLiteral,
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
 } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import {
@@ -111,7 +117,6 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { enqueueDailyUsageRollupRepair } from './usage-daily-rollup-repairs';
 import { recordOrganizationConsumption } from '@kilocode/web-shared/lib/kilo-pass-org/consumption';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
@@ -206,6 +211,10 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     reasoning_setting: usageContext.reasoning_setting,
     inference_region: usageContext.inference_region,
     ttfb_ms: usageContext.ttfb_ms,
+    routing: {
+      ...usageContext.routing_usage,
+      parent_session_id: usageContext.parent_session_id ?? null,
+    } satisfies Partial<RoutingUsageMetadata>,
   };
 }
 
@@ -239,7 +248,7 @@ export function stripNulBytesInPlace(obj: Record<string, unknown>, dirtyFields: 
 }
 
 type UnrecordableMetadataValue = {
-  field: 'max_tokens' | 'finish_reason';
+  field: 'max_tokens' | 'finish_reason' | keyof RoutingUsageMetadata;
   /** A `typeof` result, or for numbers why the value is not a safe integer. */
   received:
     | 'fractional'
@@ -292,6 +301,59 @@ function recordableFinishReason(
   return null;
 }
 
+const ROUTING_USAGE_FIELDS = Object.keys(RoutingUsageMetadataSchema.shape) as Array<
+  keyof RoutingUsageMetadata
+>;
+
+/**
+ * Routing usage is optional analytics on a billing record, so each field is checked on its own
+ * against the usage contract: a value outside it is recorded as null (unknown) and named in the
+ * log, while the billing fields and the other routing fields are kept. Direct and queued writes
+ * both take the result.
+ */
+function recordableRoutingUsage(
+  routing: Partial<Record<keyof RoutingUsageMetadata, unknown>>,
+  unrecordable: UnrecordableMetadataValue[]
+): RoutingUsageMetadata {
+  const recorded: Partial<Record<keyof RoutingUsageMetadata, unknown>> = {};
+  for (const field of ROUTING_USAGE_FIELDS) {
+    const value = routing[field];
+    const parsed = RoutingUsageMetadataSchema.shape[field].safeParse(value);
+    recorded[field] = parsed.success && isFaithfulText(field, parsed.data) ? parsed.data : null;
+    if (value != null && recorded[field] == null) {
+      unrecordable.push({ field, received: typeof value });
+    }
+  }
+  // Every field above holds a value its own schema accepted, or null.
+  return recorded as RoutingUsageMetadata;
+}
+
+/**
+ * Opaque identifiers the contract leaves unbounded. Pick bounds match the fresh-pick and candidate
+ * identifiers; the parent session matches the gateway's header bound.
+ */
+const ROUTING_TEXT_MAX_LENGTH: Partial<Record<keyof RoutingUsageMetadata, number>> = {
+  picked_model: ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
+  picked_variant: ROUTING_CANDIDATE_VARIANT_MAX_LENGTH,
+  routing_table_version: ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
+  parent_session_id: GATEWAY_HEADER_VALUE_MAX_LENGTH,
+};
+
+/**
+ * The record's NUL stripping would turn a malformed identifier into a different one, and an
+ * oversized identifier is not one the router or client produces, so routing text that cannot be
+ * stored as received is unknown instead.
+ */
+function isFaithfulText(field: keyof RoutingUsageMetadata, value: unknown): boolean {
+  if (typeof value !== 'string') return true;
+  const maxLength = ROUTING_TEXT_MAX_LENGTH[field];
+  return (
+    value.isWellFormed() &&
+    !value.includes('\0') &&
+    (maxLength === undefined || value.length <= maxLength)
+  );
+}
+
 export async function toInsertableDbUsageRecord(
   usageStats: MicrodollarUsageStats,
   usageContextInfo: UsageContextInfo
@@ -305,6 +367,7 @@ export async function toInsertableDbUsageRecord(
     project_id,
     provider,
     ttfb_ms,
+    routing,
     ...metadataFromContext
   } = usageContextInfo;
 
@@ -328,7 +391,7 @@ export async function toInsertableDbUsageRecord(
 
   const unrecordable: UnrecordableMetadataValue[] = [];
   const metadata: UsageMetaData = {
-    ...RoutingUsageMetadataSchema.parse({}),
+    ...recordableRoutingUsage(routing, unrecordable),
     ...metadataFromContext,
     id,
     created_at,
@@ -1800,7 +1863,7 @@ export async function processTokenData(
     usageStats.model = usageContext.requested_model;
   }
 
-  applyUsagePricing(usageStats, usageContext, await getCustomPricingConfig());
+  applyUsagePricing(usageStats, usageContext);
 
   return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
 }

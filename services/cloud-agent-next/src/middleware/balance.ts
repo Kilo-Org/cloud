@@ -8,6 +8,7 @@ import {
 import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { HonoContext } from '../hono-context.js';
 import type { ValidatedSessionAccess } from '../types.js';
+import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { logger } from '../logger.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import {
@@ -28,6 +29,9 @@ import {
   workspaceSpawnContextSchema,
 } from '../cloud-agent-authority.js';
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../internal-service-auth.js';
+import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import { validateUtsWriteAdmission } from '../uts-write-admission.js';
+import { SendMessageV2Input } from '../router/schemas.js';
 
 const SESSION_SCOPED_MUTATIONS = new Set([
   'sendMessageV2',
@@ -63,6 +67,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export const balanceMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
+    // The bot handlers check the live grant and exact payer with Web before admission.
+    if (c.get('botWorkGrant')) return next();
     const url = new URL(c.req.url);
     const isBatch = url.searchParams.get('batch') === '1';
     const procedures = extractProcedureNames(url.pathname, isBatch);
@@ -75,7 +81,11 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       );
     }
 
-    if (!procedures.some(procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure))) {
+    const utsWriteBearer = c.get('utsWriteBearer');
+    if (
+      utsWriteBearer === undefined &&
+      !procedures.some(procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure))
+    ) {
       await next();
       return;
     }
@@ -87,6 +97,59 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         parsed.message,
         extractProcedureName(url.pathname) ?? undefined
       );
+    }
+
+    if (utsWriteBearer !== undefined) {
+      const [call] = parsed.calls;
+      const key = call && kiloApiWriteSessionKey(call.procedure);
+      const sessionId = key && isRecord(call.input) ? call.input[key] : undefined;
+      if (!call || parsed.calls.length !== 1 || typeof sessionId !== 'string') {
+        return buildTrpcErrorResponse(400, 'Invalid request body', procedures[0]);
+      }
+      const userId = c.get('utsSessionReaderUserId');
+      if (userId === undefined) {
+        return buildTrpcErrorResponse(401, 'Authentication required', call.procedure);
+      }
+      let access: AccessibleCloudAgentSession;
+      try {
+        access = await requireCurrentSessionAccess({
+          env: c.env,
+          kiloUserId: userId,
+          cloudAgentSessionId: sessionId,
+          expectedOrganizationId: c.get('utsSessionReaderOrganizationId'),
+        });
+      } catch (error) {
+        const response = projectSessionAccessHttpError(error);
+        return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
+      }
+      const requiresBalance = BALANCE_REQUIRED_MUTATIONS.has(call.procedure);
+      let modelId: string | undefined;
+      if (call.procedure === 'sendMessageV2') {
+        const send = SendMessageV2Input.safeParse(call.input);
+        if (!send.success)
+          return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
+        // A slash command can select a different model from the request's model.
+        if (!('payload' in send.data)) modelId = send.data.model;
+      }
+      const admission = await validateUtsWriteAdmission({
+        env: c.env,
+        bearer: utsWriteBearer,
+        cloudAgentSessionId: sessionId,
+        organizationId: access.organizationId,
+        requiresBalance,
+        modelId,
+      });
+      if (!admission.success) {
+        return buildTrpcErrorResponse(admission.status, admission.message, call.procedure);
+      }
+      if (modelId !== undefined) c.set('utsAdmittedModelId', modelId);
+      c.set('validatedSessionAccess', {
+        kiloUserId: userId,
+        cloudAgentSessionId: sessionId,
+        ...access,
+      });
+      await next();
+      return;
     }
 
     const balanceCalls = parsed.calls.filter(call =>
@@ -106,6 +169,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         ? null
         : await decideBalanceBypass({
             site: 'balance',
+            procedure: parsed.isBatch ? undefined : parsed.calls[0]?.procedure,
             request: c.req.raw,
             env: c.env,
             executionCtx: requestContext(c),

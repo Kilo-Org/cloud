@@ -137,11 +137,13 @@ const NamedPolicyCreateSchema = OrganizationIdInputSchema.extend({
   kind: NamedPolicyKindSchema,
   name: z.string().min(1).max(80),
   document: z.unknown(),
+  restrictToOrganization: z.boolean().optional(),
 }).strict();
 
 const NamedPolicyUpdateSchema = NamedPolicyTargetSchema.extend({
   name: z.string().min(1).max(80).optional(),
   document: z.unknown().optional(),
+  restrictToOrganization: z.boolean().optional(),
 }).strict();
 
 function modelPolicies(policies: OrganizationGroupPolicies): OrganizationGroupModelAccessPolicy[] {
@@ -204,21 +206,19 @@ export const organizationGroupsRouter = createTRPCRouter({
       .input(NamedPolicyCreateSchema)
       .mutation(async ({ input, ctx }) => {
         assertPermissionPolicyAdminSession(ctx);
-        return await createNamedOrganizationPolicy(namedPolicyAccess(ctx, input.organizationId), {
-          kind: input.kind,
-          name: input.name,
-          document: input.document,
-        });
+        const { organizationId, ...policy } = input;
+        return await createNamedOrganizationPolicy(namedPolicyAccess(ctx, organizationId), policy);
       }),
 
     update: organizationAdminMutationProcedure
       .input(NamedPolicyUpdateSchema)
       .mutation(async ({ input, ctx }) => {
         assertPermissionPolicyAdminSession(ctx);
+        const { organizationId, policyId, ...policy } = input;
         return await updateNamedOrganizationPolicy(
-          namedPolicyAccess(ctx, input.organizationId),
-          input.policyId,
-          { name: input.name, document: input.document }
+          namedPolicyAccess(ctx, organizationId),
+          policyId,
+          policy
         );
       }),
 

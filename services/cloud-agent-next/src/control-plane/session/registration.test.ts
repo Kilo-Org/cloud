@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
+import { relative } from 'node:path';
 import jwt from 'jsonwebtoken';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CurrentSessionMetadataSchema } from '../../persistence/session-metadata.js';
@@ -942,7 +943,11 @@ describe('buildControlPlaneSessionRegistration encrypted secrets', () => {
       task: 'deny',
       lsp: 'deny',
       bash: { '*': 'deny', 'bb pr current': 'allow', '*;*': 'deny' },
-      edit: { '*': 'deny' },
+    });
+    expect(registration.spec.permission?.edit).toEqual({
+      '*': 'deny',
+      [`${relative(registration.spec.directory, '/tmp/bb-12345')}/*`]: 'allow',
+      '/tmp/bb-12345/*': 'allow',
     });
   });
 

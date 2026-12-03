@@ -39,6 +39,26 @@ describe('POST /api/device-auth/codes', () => {
     jest.clearAllMocks();
   });
 
+  test('refuses retired creation without accepting the pairing proof', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      RETIRE_LEGACY_DEVICE_ISSUANCE: 'on',
+    });
+    try {
+      const request = new Request('http://localhost:3000/api/device-auth/codes', {
+        method: 'POST',
+        body: JSON.stringify({ pendingLinkToken: 'unused-test-proof' }),
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(410);
+      expect(request.bodyUsed).toBe(false);
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(mockGetPendingLink).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
   test('refuses an unreadable body instead of opening the plain flow', async () => {
     const req = new NextRequest('http://localhost:3000/api/device-auth/codes', {
       method: 'POST',

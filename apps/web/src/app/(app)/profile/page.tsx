@@ -159,6 +159,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
             key={sessionRef ?? 'sign-in'}
             sessionRef={sessionRef}
             canSignIn={utsBrowserSessionEnvironment() !== null}
+            utsSetupAllowed
+            freshSetupPath="/api/auth/uts/start"
             allowCreate={issuer === 'uts'}
           />
           {!legacyApiKey && (

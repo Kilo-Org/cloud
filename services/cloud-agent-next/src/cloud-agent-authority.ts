@@ -13,6 +13,10 @@ import {
   RuntimeAuthorizationSchema,
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization-contract';
+import {
+  WorkspaceParentBindingSchema,
+  type WorkspaceParentBinding,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { backendUrlForSandbox } from './kilo/kilo-targets.js';
 import { environmentReferenceSchema } from './environment-build/reference.js';
 import { SessionProfileBundleSchema } from './persistence/schemas.js';
@@ -107,6 +111,7 @@ export const WorkspaceAuthorityRecordSchema = z
     spawnConfiguration: workspaceSpawnConfigurationSchema.optional(),
     environmentSetup: environmentSetupClaimSchema.optional(),
     authorization: RuntimeAuthorizationSchema,
+    sidebarParent: WorkspaceParentBindingSchema.optional(),
     establishedAt: z.number().int().nonnegative(),
   })
   .strict()
@@ -116,6 +121,12 @@ export const WorkspaceAuthorityRecordSchema = z
       record.authorization.resourceId !== record.workspaceSessionId ||
       record.authorization.userId !== record.ownerId ||
       (record.authorization.organizationId ?? null) !== record.organizationId ||
+      (record.sidebarParent !== undefined &&
+        (record.sidebarParent.authorizationId !== record.authorization.id ||
+          record.sidebarParent.workspaceSessionId !== record.workspaceSessionId ||
+          record.sidebarParent.ownerId !== record.ownerId ||
+          record.sidebarParent.organizationId !== record.organizationId ||
+          record.sidebarParent.worktreeId !== record.worktreeId)) ||
       (record.worktreeId !== null &&
         workspaceSessionIdForScope(record.worktreeId, record.workspaceSessionId) !==
           record.workspaceSessionId)
@@ -136,6 +147,7 @@ export type WorkspaceChildEntry = {
 export type WorkspaceAuthoritySeed = {
   metadata: SessionMetadata;
   authorization: unknown;
+  sidebarParent?: WorkspaceParentBinding;
   children: WorkspaceChildEntry[];
 };
 export type WorkspaceEgress = z.infer<typeof workspaceEgressSchema>;
@@ -163,7 +175,11 @@ export function workspaceEgressFromMetadata(
  * their own expiry.
  */
 export function workspaceAuthorityFromAnchor(
-  seed: { metadata: SessionMetadata; authorization: unknown },
+  seed: {
+    metadata: SessionMetadata;
+    authorization: unknown;
+    sidebarParent?: WorkspaceParentBinding;
+  },
   now: number
 ): WorkspaceAuthorityRecord | undefined {
   const { metadata } = seed;
@@ -196,6 +212,7 @@ export function workspaceAuthorityFromAnchor(
       ? { environmentSetup: { runId: setup.runId, environmentId: setup.environmentId } }
       : {}),
     authorization: authorization.data,
+    ...(seed.sidebarParent === undefined ? {} : { sidebarParent: seed.sidebarParent }),
     establishedAt: now,
   });
   return record.success ? record.data : undefined;

@@ -4,11 +4,11 @@ name: STS deployment watch health
 # scheduled success on main for 45 minutes, or when this check fails, once per episode. Its GitHub
 # token and GitHub-hosted webhook do not depend on STS or the watch's Cloudflare token, so it keeps
 # working when the token is revoked or rolled, the schedule stops, or the workflow breaks.
-# The script and the checkout-failure fallback
-# both read and write the same `sts-health-receipt` line, tied to the automatic scheduled success
-# id: `paged` needs that attempt's delivered Slack step success, `quiet` needs verification. A
-# healthy run writes an `armed` reset receipt, which re-arms the next episode; the concurrency group
-# keeps two runs from deciding one episode at once.
+# The script reads and writes the `sts-health-receipt` line, tied to the automatic scheduled
+# success id: `paged` needs that attempt's delivered Slack step success, `quiet` needs
+# verification. A healthy run writes an `armed` reset receipt, which re-arms the next episode; the
+# concurrency group keeps two runs from deciding one episode at once. A run that fails before the
+# script can write outputs still pages, from a static message.
 on:
   schedule:
     - cron: '7,37 * * * *'
@@ -45,7 +45,8 @@ jobs:
         run: node scripts/sts-deployment-watch.mjs health
 
       # The script decides whether this episode is already paged and writes the payload with its
-      # first action and runbook.
+      # first action and runbook. It also writes them when its own read fails, so this step's
+      # outputs are set on failure too.
       - name: Notify Slack
         if: (success() || failure()) && steps.health.outputs.notify == 'true'
         uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
@@ -55,243 +56,14 @@ jobs:
           webhook-type: incoming-webhook
           payload: ${{ steps.health.outputs.payload }}
 
-      # The script could not even start (checkout or import failed). Read and write the same strict
-      # watermark-bound receipt with the same actions:read token, attempt-scoped, so an earlier
-      # delivered page survives and consecutive failures cannot alternate.
-      - name: Read the prior health receipt
-        id: receipt
+      # A checkout or import failure exits before the script can write outputs, so this step keeps
+      # the failure contract without a lookup: a static message, never the filtered run index.
+      - name: Notify Slack of a check that could not start
         if: failure() && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == ''
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        with:
-          github-token: ${{ github.token }}
-          script: |
-            const repo = context.repo;
-            const receiptPrefix = 'sts-health-receipt: ';
-            const receiptLine = /^\uFEFF?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,9}Z sts-health-receipt: (\{.*\})$/;
-            const runUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
-            const runbook = 'https://github.com/Kilo-Org/cloud/blob/main/services/sts/README.md#sts-deployment-watch-stale-runbook';
-            const payload = JSON.stringify({
-              text: `bot: STS deployment watch health check failed before it could decide whether to page, so STS deployments may be unchecked: ${runUrl}. First action: open this run, fix its error, and re-run it. Runbook: ${runbook}`,
-            });
-            const checks = [];
-            let watermark = null;
-            try {
-              const runs = await github.rest.actions.listWorkflowRuns({
-                ...repo,
-                workflow_id: 'sts-deployment-watch.yml',
-                branch: 'main',
-                event: 'schedule',
-                per_page: 20,
-              });
-              let reads = 0;
-              for (const run of runs.data.workflow_runs ?? []) {
-                let automatic = null;
-                if ((run.run_attempt ?? 1) === 1) {
-                  if (run.status !== 'completed' || run.conclusion !== 'success') continue;
-                  automatic = run;
-                } else {
-                  if (reads >= 5) break;
-                  reads += 1;
-                  try {
-                    automatic = (
-                      await github.rest.actions.getWorkflowRunAttempt({
-                        ...repo,
-                        run_id: run.id,
-                        attempt_number: 1,
-                      })
-                    ).data;
-                  } catch {
-                    // An unreadable attempt 1 is an unknown watermark, never an older success.
-                    break;
-                  }
-                }
-                if (automatic?.conclusion === 'success') {
-                  watermark = String(run.id);
-                  break;
-                }
-              }
-            } catch {
-              // No watermark: a verified receipt still holds, as in the script.
-            }
-            const add = (id, attempt, startedAt) => checks.push({ id, attempt, startedAt });
-            // The pinned github-script Context does not expose the attempt number.
-            const runAttempt = Number(process.env.GITHUB_RUN_ATTEMPT);
-            let attemptReads = 0;
-            if (Number.isSafeInteger(runAttempt) && runAttempt > 1) {
-              for (
-                let number = runAttempt - 1;
-                number >= 1 && attemptReads < 3;
-                number -= 1
-              ) {
-                attemptReads += 1;
-                try {
-                  const earlier = (
-                    await github.rest.actions.getWorkflowRunAttempt({
-                      ...repo,
-                      run_id: context.runId,
-                      attempt_number: number,
-                    })
-                  ).data;
-                  if (earlier.conclusion === 'success' || earlier.conclusion === 'failure')
-                    add(context.runId, number, earlier.run_started_at);
-                } catch {}
-              }
-            }
-            try {
-              const runs = await github.rest.actions.listWorkflowRuns({
-                ...repo,
-                workflow_id: 'sts-deployment-watch-health.yml',
-                branch: 'main',
-                status: 'completed',
-                per_page: 5,
-              });
-              for (const run of runs.data.workflow_runs ?? []) {
-                if (run.conclusion !== 'success' && run.conclusion !== 'failure') continue;
-                add(run.id, run.run_attempt ?? 1, run.run_started_at);
-              }
-            } catch {}
-            const seen = new Set();
-            const uniqueChecks = checks.filter(check => {
-              const key = `${check.id}:${check.attempt}`;
-              if (seen.has(key)) return false;
-              seen.add(key);
-              return true;
-            });
-            uniqueChecks.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-            const parseReceipt = text => {
-              const lines = text.split('\n');
-              for (let index = lines.length - 1; index >= 0; index -= 1) {
-                const match = receiptLine.exec(lines[index].replace(/\r$/, ''));
-                if (!match) continue;
-                try {
-                  const entry = JSON.parse(match[1]);
-                  if (
-                    entry &&
-                    typeof entry === 'object' &&
-                    Object.keys(entry).length === 3 &&
-                    typeof entry.watermark === 'string' &&
-                    /^([0-9]{1,20}|unknown)$/.test(entry.watermark) &&
-                    ['paged', 'quiet', 'armed'].includes(entry.outcome) &&
-                    typeof entry.verified === 'boolean'
-                  )
-                    return entry;
-                } catch {}
-              }
-              return null;
-            };
-            const trustedHosts = ['github.com', 'githubusercontent.com', 'blob.core.windows.net'];
-            const readLog = async (location, signal) => {
-              if (!location) return null;
-              let target;
-              try {
-                target = new URL(location);
-              } catch {
-                return null;
-              }
-              if (target.protocol !== 'https:') return null;
-              if (
-                !trustedHosts.some(
-                  host => target.hostname === host || target.hostname.endsWith(`.${host}`)
-                )
-              )
-                return null;
-              try {
-                const response = await fetch(target.href, {
-                  redirect: 'error',
-                  signal,
-                });
-                if (!response.ok) return null;
-                const length = Number(response.headers.get('content-length'));
-                if (Number.isFinite(length) && length > 4 * 1024 * 1024) return null;
-                if (!response.body?.getReader) return null;
-                const reader = response.body.getReader();
-                const chunks = [];
-                let size = 0;
-                for (;;) {
-                  const { done, value } = await reader.read();
-                  if (done) break;
-                  size += value.byteLength;
-                  if (size > 4 * 1024 * 1024) {
-                    await reader.cancel().catch(() => undefined);
-                    return null;
-                  }
-                  chunks.push(Buffer.from(value));
-                }
-                return Buffer.concat(chunks).toString('utf8');
-              } catch {
-                return null;
-              }
-            };
-            let outstanding = null;
-            for (const check of uniqueChecks.slice(0, 3)) {
-              try {
-                const jobs = await github.rest.actions.listJobsForWorkflowRunAttempt({
-                  ...repo,
-                  run_id: check.id,
-                  attempt_number: check.attempt,
-                  per_page: 100,
-                });
-                const job = (jobs.data.jobs ?? []).find(item => item.name === 'health');
-                if (!job?.id) continue;
-                const signal = AbortSignal.timeout(20000);
-                const logResponse = await github.request(
-                  'GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs',
-                  { ...repo, job_id: job.id, request: { redirect: 'manual', signal } }
-                );
-                const text = await readLog(logResponse.headers?.location, signal);
-                if (text === null) continue;
-                const receipt = parseReceipt(text);
-                if (!receipt) continue;
-                if (receipt.outcome === 'armed') break;
-                if (watermark !== null && receipt.watermark !== watermark) break;
-                const delivered = (job.steps ?? []).some(
-                  step =>
-                    (step.name === 'Notify Slack' ||
-                      step.name === 'Notify Slack of a failed check') &&
-                    step.conclusion === 'success'
-                );
-                if (receipt.outcome === 'paged' && delivered) {
-                  outstanding = receipt;
-                  break;
-                }
-                if (receipt.outcome === 'quiet' && receipt.verified === true) {
-                  outstanding = receipt;
-                  break;
-                }
-              } catch {}
-            }
-            const emitted = outstanding
-              ? { watermark: outstanding.watermark, outcome: 'quiet', verified: true }
-              : { watermark: watermark ?? 'unknown', outcome: 'paged', verified: true };
-            console.log(`${receiptPrefix}${JSON.stringify(emitted)}`);
-            core.setOutput('alreadyPaged', outstanding ? 'true' : 'false');
-            if (!outstanding) {
-              core.setOutput('notify', 'true');
-              core.setOutput('payload', payload);
-            }
-
-      # A quiet run still records that the episode is paged, so the next one stays quiet.
-      - name: Keep the page outstanding
-        if: (success() || failure()) && (steps.health.outputs.alreadyPaged == 'true' || steps.receipt.outputs.alreadyPaged == 'true')
-        run: echo "this episode is already paged"
-
-      - name: Notify Slack of a failed check
-        if: failure() && steps.receipt.outputs.notify == 'true'
-        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
-        with:
-          errors: true
-          webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
-          webhook-type: incoming-webhook
-          payload: ${{ steps.receipt.outputs.payload }}
-
-      # Only when the receipt step was attempted and both it and the script are genuinely
-      # undecided: a primary `notify`/`alreadyPaged` or a skipped receipt step never falls back.
-      - name: Notify Slack of an undecided check
-        if: failure() && steps.receipt.outcome != 'skipped' && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == '' && steps.receipt.outputs.notify == '' && steps.receipt.outputs.alreadyPaged == ''
         uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
         with:
           errors: true
           webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
           payload: |
-            {"text": "bot: STS deployment watch health check failed before it could read its receipt, so STS deployments may be unchecked: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. First action: open this run, fix its error, and re-run it. Runbook: https://github.com/Kilo-Org/cloud/blob/main/services/sts/README.md#sts-deployment-watch-stale-runbook"}
+            {"text": "bot: STS deployment watch health check could not run, so STS deployments may be unchecked: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. First action: open this run, fix its error, and re-run it. Runbook: https://github.com/Kilo-Org/cloud/blob/main/services/sts/README.md#sts-deployment-watch-stale-runbook"}

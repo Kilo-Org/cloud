@@ -262,7 +262,6 @@ export const SUPPORT_WRITE_ALLOWLIST: readonly SupportAllowEntry[] =
 export const SUPPORT_NEVER_KEYS: readonly string[] = [
   '/api/organizations/[id]/user-tokens',
   '/api/auth/resource-token',
-  '/api/cloud-agent/sessions/stream-ticket',
   '/api/claw/openclaw-export',
   '/data-exports',
   '/payments/topup',
@@ -364,6 +363,7 @@ export function isSupportAccessEnabled(): boolean {
  */
 export type SupportStepUpCredential =
   | 'session'
+  | 'uts_session'
   | 'human_bearer'
   | 'delegated_workload'
   | 'service_assertion';

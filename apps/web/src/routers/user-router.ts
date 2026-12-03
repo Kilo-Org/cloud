@@ -44,9 +44,18 @@ import {
 import {
   deletePasskey as deleteOwnedPasskey,
   listPasskeysForUser,
+  removeHeldPasskey,
   renamePasskey as renameOwnedPasskey,
 } from '@/lib/auth/passkey';
-import { consumePasskeyManagementAuthorization } from '@/lib/auth/passkey-management';
+import {
+  consumePasskeyManagementAuthorization,
+  validatePasskeyManagementAuthorization,
+} from '@/lib/auth/passkey-management';
+import {
+  requiresWebAuthorityHold,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { performGdprRemoval } from '@/lib/user/gdpr-removal';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
@@ -133,6 +142,8 @@ import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocati
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
+import { lockActivityToken } from '@/lib/activity-token-lock';
+import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
@@ -140,6 +151,23 @@ const CREDIT_GRANT_HISTORY_LIMIT = 100;
 /** The description a Stripe automatic top-up writes on its own grant row. */
 const AUTO_TOP_UP_DESCRIPTION = 'Auto top-up via stripe';
 const PERSONAL_TOP_UP_DESCRIPTIONS = ['Top-up via stripe', AUTO_TOP_UP_DESCRIPTION];
+
+const registrationVersion = z.object({ id: z.uuid(), updatedAt: z.string().min(1).max(64) });
+
+/**
+ * The `sid` (UTS grant) a delivery registration is stamped with: the verified UTS bearer's own,
+ * lowercased as UTS answers it, or null for a legacy bearer. A UTS delivery grant always carries
+ * one (its scope requires a session).
+ */
+function deliveryGrantSid(
+  ctx: Pick<TRPCContext, 'userBearerFamily' | 'userBearerSid'>
+): string | null {
+  if (ctx.userBearerFamily !== 'uts') return null;
+  if (ctx.userBearerSid === undefined) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'A delivery grant must name its session.' });
+  }
+  return ctx.userBearerSid.toLowerCase();
+}
 
 /**
  * Resolve one of the user's passkey credential ids from the opaque row id the
@@ -1066,16 +1094,86 @@ export const userRouter = createTRPCRouter({
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
           }
 
-          await runWithPasskeyManagement(
-            ctx,
-            { operation: 'remove', authorization: input.managementAuthorization },
-            async fromDb => {
-              removed.passkey = await deleteOwnedPasskey(ctx.user.id, credentialId, fromDb);
-              if (!removed.passkey) {
-                throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
+          try {
+            if (await requiresWebAuthorityHold(ctx.user.id)) {
+              if (ctx.credential === 'session') {
+                const session = await getUserFromSessionForCredentialIssuance();
+                if (
+                  !session.user ||
+                  session.user.id !== ctx.user.id ||
+                  !session.webSessionId ||
+                  session.browserSessionFamily === 'uts'
+                ) {
+                  throw signInMethodChangeRefused('browserSessionRequired');
+                }
+                removed.passkey = await removeHeldPasskey({
+                  userId: ctx.user.id,
+                  credentialId,
+                  async authorize(tx) {
+                    const [user] = await tx
+                      .select()
+                      .from(kilocode_users)
+                      .where(eq(kilocode_users.id, ctx.user.id))
+                      .for('update');
+                    return (
+                      !!user &&
+                      !isBlockedAccount(user) &&
+                      !user.account_deletion_requested_at &&
+                      user.web_session_pepper === (session.webSessionPepper ?? null)
+                    );
+                  },
+                });
+              } else {
+                if (
+                  ctx.credential !== 'human_bearer' ||
+                  !ctx.deviceSessionId ||
+                  !input.managementAuthorization
+                ) {
+                  throw new TRPCError({
+                    code: 'FORBIDDEN',
+                    message: 'PASSKEY_MANAGEMENT_REQUIRED',
+                  });
+                }
+                const grant = {
+                  token: input.managementAuthorization,
+                  userId: ctx.user.id,
+                  deviceSessionId: ctx.deviceSessionId,
+                  operation: 'remove',
+                } as const;
+                removed.passkey = await removeHeldPasskey({
+                  userId: ctx.user.id,
+                  credentialId,
+                  async authorize(tx, consume) {
+                    const [user] = await tx
+                      .select()
+                      .from(kilocode_users)
+                      .where(eq(kilocode_users.id, ctx.user.id))
+                      .for('update');
+                    if (!user || isBlockedAccount(user) || user.account_deletion_requested_at)
+                      return false;
+                    return consume
+                      ? consumePasskeyManagementAuthorization({ ...grant, fromDb: tx })
+                      : validatePasskeyManagementAuthorization(grant, tx);
+                  },
+                });
               }
+              if (!removed.passkey)
+                throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
+            } else {
+              await runWithPasskeyManagement(
+                ctx,
+                { operation: 'remove', authorization: input.managementAuthorization },
+                async fromDb => {
+                  removed.passkey = await deleteOwnedPasskey(ctx.user.id, credentialId, fromDb);
+                  if (!removed.passkey)
+                    throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
+                }
+              );
             }
-          );
+          } catch (error) {
+            if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
+            throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: error.message });
+          }
         }
       );
       // Scheduled after the audited attempt, so the notice and the audit row
@@ -2133,45 +2231,127 @@ export const userRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       // A token belongs to the account that registered it. A device that
-      // switches accounts releases the token with unregisterPushToken first.
-      const registered = await db
-        .insert(user_push_tokens)
-        .values({
-          user_id: ctx.user.id,
-          token: input.token,
-          platform: input.platform,
-          app_version: input.appVersion ?? null,
-          locale: input.locale ?? null,
-        })
-        .onConflictDoUpdate({
-          target: [user_push_tokens.token],
-          set: {
+      // switches accounts releases the token with unregisterPushToken first. A
+      // UTS delivery grant may also take over a token whose other row was
+      // written by a grant UTS no longer answers live (that account signed out
+      // of this device), decided inside the token lock below; a legacy bearer
+      // never takes over another account's push token.
+      const utsSid = deliveryGrantSid(ctx);
+      const registered = await db.transaction(async tx => {
+        await lockPushToken(tx, input.token);
+        const ended =
+          utsSid === null
+            ? []
+            : await foreignRegistrationsToTakeOver(
+                await tx
+                  .select({
+                    id: user_push_tokens.id,
+                    userId: user_push_tokens.user_id,
+                    utsSid: user_push_tokens.uts_sid,
+                    updatedAt: user_push_tokens.updated_at,
+                  })
+                  .from(user_push_tokens)
+                  .where(
+                    and(
+                      eq(user_push_tokens.token, input.token),
+                      ne(user_push_tokens.user_id, ctx.user.id)
+                    )
+                  ),
+                'Push token'
+              );
+        return tx
+          .insert(user_push_tokens)
+          .values({
+            user_id: ctx.user.id,
+            token: input.token,
             platform: input.platform,
             app_version: input.appVersion ?? null,
             locale: input.locale ?? null,
-            updated_at: sql`now()`,
-          },
-          setWhere: eq(user_push_tokens.user_id, ctx.user.id),
-        })
-        .returning({ id: user_push_tokens.id });
+            uts_sid: utsSid,
+          })
+          .onConflictDoUpdate({
+            target: [user_push_tokens.token],
+            set: {
+              user_id: ctx.user.id,
+              platform: input.platform,
+              app_version: input.appVersion ?? null,
+              locale: input.locale ?? null,
+              uts_sid: utsSid,
+              updated_at: sql`now()`,
+            },
+            setWhere: or(
+              eq(user_push_tokens.user_id, ctx.user.id),
+              ...ended.map(row =>
+                and(
+                  eq(user_push_tokens.id, row.id),
+                  eq(user_push_tokens.user_id, row.userId),
+                  eq(user_push_tokens.updated_at, row.updatedAt),
+                  row.utsSid === null
+                    ? isNull(user_push_tokens.uts_sid)
+                    : eq(user_push_tokens.uts_sid, row.utsSid)
+                )
+              )
+            ),
+          })
+          .returning({
+            id: user_push_tokens.id,
+            updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+          });
+      });
 
-      if (registered.length === 0) {
+      const [registration] = registered;
+      if (registration === undefined) {
         throw new TRPCError({
           code: 'CONFLICT',
           message: 'Push token is registered to another account.',
         });
       }
 
-      return { success: true };
+      return { success: true, registration };
     }),
 
   unregisterPushToken: baseProcedure
     .input(
-      z.object({
-        token: z.string().min(1),
-      })
+      z.union([
+        z.object({ token: z.string().min(1) }),
+        z.object({ registration: registrationVersion }),
+      ])
     )
     .mutation(async ({ ctx, input }) => {
+      if (!('registration' in input) && ctx.userBearerFamily === 'uts') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'A UTS delivery grant retires the registration version it observed.',
+        });
+      }
+      if ('registration' in input) {
+        const removed = await db
+          .delete(user_push_tokens)
+          .where(
+            and(
+              eq(user_push_tokens.user_id, ctx.user.id),
+              eq(user_push_tokens.id, input.registration.id),
+              sql`extract(epoch from ${user_push_tokens.updated_at})::text = ${input.registration.updatedAt}`
+            )
+          )
+          .returning({ id: user_push_tokens.id });
+        const pending =
+          removed.length === 0
+            ? await db
+                .select({ id: user_push_tokens.id })
+                .from(user_push_tokens)
+                .where(
+                  and(
+                    eq(user_push_tokens.user_id, ctx.user.id),
+                    eq(user_push_tokens.id, input.registration.id)
+                  )
+                )
+            : [];
+        return {
+          success: pending.length === 0,
+          pendingRegistrationIds: pending.map(row => row.id),
+        };
+      }
       await db
         .delete(user_push_tokens)
         .where(
@@ -2242,7 +2422,38 @@ export const userRouter = createTRPCRouter({
         }
       }
 
-      const retiredTokens = await db.transaction(async tx => {
+      const utsSid = deliveryGrantSid(ctx);
+      const { retiredTokens, registration } = await db.transaction(async tx => {
+        // Every registration of one token takes this lock before any row
+        // changes, and before the scope lock below, so an owner check across
+        // all of the token's sessions cannot race another first write.
+        await lockActivityToken(tx, input.token);
+        // A legacy bearer keeps reassigning another account's row to the caller
+        // until legacy retires. A UTS delivery grant crosses accounts only when
+        // every other account's row of this token, in any session, as read
+        // here inside the lock, was written by a grant UTS no longer answers
+        // live. It takes over only the row of its own (token, session); the
+        // old account's other rows stay its own, and are never sent to.
+        const ended =
+          utsSid === null
+            ? []
+            : await foreignRegistrationsToTakeOver(
+                await tx
+                  .select({
+                    id: user_activity_tokens.id,
+                    userId: user_activity_tokens.user_id,
+                    utsSid: user_activity_tokens.uts_sid,
+                    updatedAt: user_activity_tokens.updated_at,
+                  })
+                  .from(user_activity_tokens)
+                  .where(
+                    and(
+                      eq(user_activity_tokens.token, input.token),
+                      ne(user_activity_tokens.user_id, ctx.user.id)
+                    )
+                  ),
+                'Activity token'
+              );
         // Registration is a replace. An `ios_activity` token is the app adopting
         // its Lock Screen card, and only one card may be live per (user,
         // organization) scope. Retire the scope's previous live row in the same
@@ -2281,7 +2492,7 @@ export const userRouter = createTRPCRouter({
           supersededTokens = superseded.map(row => row.token);
         }
 
-        await tx
+        const registered = await tx
           .insert(user_activity_tokens)
           .values({
             user_id: ctx.user.id,
@@ -2290,11 +2501,13 @@ export const userRouter = createTRPCRouter({
             platform: input.platform,
             organization_id: input.organizationId,
             session_id: sessionId,
+            uts_sid: utsSid,
           })
           .onConflictDoUpdate({
             target: [user_activity_tokens.token, user_activity_tokens.session_id],
             set: {
               user_id: ctx.user.id,
+              uts_sid: utsSid,
               kind: input.kind,
               platform: input.platform,
               organization_id: input.organizationId,
@@ -2304,9 +2517,35 @@ export const userRouter = createTRPCRouter({
               superseded_at: null,
               updated_at: sql`now()`,
             },
+            ...(utsSid !== null && {
+              setWhere: or(
+                eq(user_activity_tokens.user_id, ctx.user.id),
+                ...ended.map(row =>
+                  and(
+                    eq(user_activity_tokens.id, row.id),
+                    eq(user_activity_tokens.user_id, row.userId),
+                    eq(user_activity_tokens.updated_at, row.updatedAt),
+                    row.utsSid === null
+                      ? isNull(user_activity_tokens.uts_sid)
+                      : eq(user_activity_tokens.uts_sid, row.utsSid)
+                  )
+                )
+              ),
+            }),
+          })
+          .returning({
+            id: user_activity_tokens.id,
+            updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
           });
+        const [written] = registered;
+        if (written === undefined) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Activity token is registered to another account.',
+          });
+        }
 
-        return supersededTokens;
+        return { retiredTokens: supersededTokens, registration: written };
       });
 
       // Retiring the row is not enough on its own: the retired card stays
@@ -2329,34 +2568,54 @@ export const userRouter = createTRPCRouter({
         });
       }
 
-      return { success: true };
+      return { success: true, registration };
     }),
 
   unregisterActivityToken: baseProcedure
     .input(
-      z.object({
-        token: z.string().min(1),
-        /**
-         * Delete only this session's row. An Android device shares one token
-         * across its followed sessions, so an unfollow names the session.
-         * Without it, every row of the token goes: the device left the scope.
-         */
-        sessionId: z.string().min(1).optional(),
-      })
+      z.union([
+        z.object({
+          token: z.string().min(1),
+          /**
+           * Delete only this session's row. An Android device shares one token
+           * across its followed sessions, so an unfollow names the session.
+           * Without it, every row of the token goes: the device left the scope.
+           */
+          sessionId: z.string().min(1).optional(),
+        }),
+        z.object({ registrations: z.array(registrationVersion).min(1) }),
+      ])
     )
     .mutation(async ({ ctx, input }) => {
+      const guarded = 'registrations' in input;
+      if (!guarded && ctx.userBearerFamily === 'uts') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'A UTS delivery grant retires the registration versions it observed.',
+        });
+      }
       const removed = await db
         .delete(user_activity_tokens)
         .where(
           and(
             eq(user_activity_tokens.user_id, ctx.user.id),
-            eq(user_activity_tokens.token, input.token),
-            input.sessionId === undefined
-              ? undefined
-              : eq(user_activity_tokens.session_id, input.sessionId)
+            guarded
+              ? or(
+                  ...input.registrations.map(version =>
+                    and(
+                      eq(user_activity_tokens.id, version.id),
+                      sql`extract(epoch from ${user_activity_tokens.updated_at})::text = ${version.updatedAt}`
+                    )
+                  )
+                )
+              : eq(user_activity_tokens.token, input.token),
+            !guarded && input.sessionId !== undefined
+              ? eq(user_activity_tokens.session_id, input.sessionId)
+              : undefined
           )
         )
         .returning({
+          id: user_activity_tokens.id,
           kind: user_activity_tokens.kind,
           organizationId: user_activity_tokens.organization_id,
         });
@@ -2370,7 +2629,26 @@ export const userRouter = createTRPCRouter({
           console.error('[unregisterActivityToken] Failed to request glanceable refresh:', error);
         });
       }
-      return { success: true };
+      if (!guarded) {
+        return { success: true };
+      }
+      const removedIds = new Set(removed.map(row => row.id));
+      const unmatchedIds = input.registrations
+        .filter(row => !removedIds.has(row.id))
+        .map(row => row.id);
+      const pending =
+        unmatchedIds.length > 0
+          ? await db
+              .select({ id: user_activity_tokens.id })
+              .from(user_activity_tokens)
+              .where(
+                and(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  inArray(user_activity_tokens.id, unmatchedIds)
+                )
+              )
+          : [];
+      return { success: pending.length === 0, pendingRegistrationIds: pending.map(row => row.id) };
     }),
 
   getMyPushTokens: baseProcedure.query(async ({ ctx }) => {
@@ -2391,6 +2669,50 @@ export const userRouter = createTRPCRouter({
       .from(user_push_tokens)
       .where(eq(user_push_tokens.user_id, ctx.user.id));
   }),
+
+  lookupDeliveryRegistrations: baseProcedure
+    .input(
+      z.object({
+        expoToken: z.string().min(1).optional(),
+        activityTokens: z.array(z.string().min(1)).max(100).optional(),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      const { expoToken, activityTokens } = input;
+      const [expo, activity] = await Promise.all([
+        expoToken === undefined
+          ? []
+          : db
+              .select({
+                id: user_push_tokens.id,
+                updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+              })
+              .from(user_push_tokens)
+              .where(
+                and(
+                  eq(user_push_tokens.user_id, ctx.user.id),
+                  eq(user_push_tokens.token, expoToken)
+                )
+              ),
+        activityTokens?.length
+          ? db
+              .select({
+                id: user_activity_tokens.id,
+                updatedAt: sql<string>`extract(epoch from ${user_activity_tokens.updated_at})::text`,
+                token: user_activity_tokens.token,
+                sessionId: user_activity_tokens.session_id,
+              })
+              .from(user_activity_tokens)
+              .where(
+                and(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  inArray(user_activity_tokens.token, activityTokens)
+                )
+              )
+          : [],
+      ]);
+      return { expo: expo.at(0) ?? null, activity };
+    }),
 
   // ─── Notification Preferences ──────────────────────────────────────
 

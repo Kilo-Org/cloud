@@ -42,11 +42,15 @@ jest.mock('@/lib/user-data-export-worker-client', () => {
 
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import { sendDataExportDownloadCodeEmail } from '@kilocode/web-shared/lib/email';
-import { requestUserDataExportDownload } from '@/lib/user-data-export-worker-client';
+import {
+  dispatchUserDataExport,
+  requestUserDataExportDownload,
+} from '@/lib/user-data-export-worker-client';
 
 const mockRateLimited = jest.mocked(isDataExportDownloadCodeRateLimited);
 const mockSendCode = jest.mocked(sendDataExportDownloadCodeEmail);
 const mockWorkerDownload = jest.mocked(requestUserDataExportDownload);
+const mockWorkerDispatch = jest.mocked(dispatchUserDataExport);
 
 const OWNER_EMAIL = 'data-export-owner@admin.example.com';
 
@@ -855,6 +859,48 @@ describe('user exports router guards and serialization', () => {
         exportId,
         kiloUserId: owner.id,
         ...(subject === 'user' && scoped
+          ? { browserSession: expect.objectContaining(session) }
+          : {}),
+      });
+    }
+  );
+
+  it.each([
+    'personal scoped session',
+    'personal fixed-cookie session',
+    'organization from a scoped session',
+  ] as const)(
+    'dispatches an export with the requesting browser session only for a personal scoped session: %s',
+    async arm => {
+      const session =
+        arm === 'personal fixed-cookie session'
+          ? {
+              browserSessionFamily: 'uts' as const,
+              webSessionId: crypto.randomUUID(),
+              headersList: new Headers({ cookie: 'fixture=browser' }),
+              webSessionPepper: null,
+            }
+          : {
+              browserSessionFamily: 'uts' as const,
+              scopedUtsBrowserSession: true as const,
+              webSessionId: crypto.randomUUID(),
+              headersList: new Headers({ cookie: 'fixture=browser' }),
+              webSessionPepper: null,
+            };
+      const caller = userExportsRouter.createCaller({ user: owner, ...session });
+      const requested =
+        arm === 'organization from a scoped session'
+          ? await caller.requestOrganization({
+              organizationId: (
+                await createTestOrganization('Export Dispatch Provenance', owner.id, 0)
+              ).id,
+            })
+          : await caller.request();
+      expect(mockWorkerDispatch).toHaveBeenCalledWith({
+        exportId: requested.id,
+        generation: expect.any(Number),
+        kiloUserId: owner.id,
+        ...(arm === 'personal scoped session'
           ? { browserSession: expect.objectContaining(session) }
           : {}),
       });

@@ -18,7 +18,7 @@ import {
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
 import { legacyBridgeKeys, webClientKeys } from '../bff/client-auth';
-import { type WebClientDeps, noSsoAuthority } from '../bff/deps';
+import { type WebClientDeps, noSsoAuthority, workspaceAdmissionScopes } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
 import { handleBrowserSessionRequest } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
@@ -39,6 +39,7 @@ import {
   homeWidgetService,
 } from '../home-widget/exchange';
 import type { MintOptions } from '../http';
+import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
@@ -78,6 +79,11 @@ import {
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { type SignerAccess, signerAccess } from '../token/mint';
+import {
+  securityPrincipalResolver,
+  workGrantLinkValidator,
+} from '../workflow-grants/security-principal';
+import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
@@ -205,7 +211,7 @@ export function oauthService(
 ): OAuthService {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return binding;
-  const { scopes } = options;
+  const scopes = workspaceAdmissionScopes(options.scopes, env);
   const signer = options.signer ?? signerAccess(env, config);
   const thirdParty = thirdPartyAccess(binding.connectionString, ctx);
   const signInStore = signInAccess(binding.connectionString, ctx);
@@ -305,6 +311,23 @@ export function oauthService(
               keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
               windows: exchangeWindows,
               now: Date.now,
+              get work() {
+                if (env.UTS_WORK_SOURCES !== 'on') return undefined;
+                return {
+                  store: workSources(binding.connectionString, ctx),
+                  securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
+                  resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
+                  validateLink: workGrantLinkValidator(env.STS, config, ctx),
+                };
+              },
+              ...(env.UTS_RUNTIME_DELEGATION_MODE === 'on'
+                ? {
+                    runtime: {
+                      store: runtimeDelegations(binding.connectionString, ctx),
+                      pepper: (id: string) => delegationPepper(secrets, id),
+                    },
+                  }
+                : {}),
             },
       homeWidget: homeWidgetService(env),
       ci: ciExchange(env, config, scopes, binding.connectionString, ctx),

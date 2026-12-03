@@ -51,12 +51,14 @@ export function notifyUserSessionEvent(
   env: Env,
   kiloUserId: string,
   event: SessionEventPayload,
-  ctx?: { waitUntil(promise: Promise<unknown>): void }
+  ctx?: { waitUntil(promise: Promise<unknown>): void },
+  retireSession?: true
 ): void {
   const notify = async () => {
     try {
       const stub = getUserConnectionDO(env, { kiloUserId });
-      await stub.notifySessionEvent(event);
+      if (retireSession) await stub.notifySessionEvent(event, retireSession);
+      else await stub.notifySessionEvent(event);
     } catch (error) {
       console.error('Failed to notify session event (non-fatal)', {
         event: event.type,

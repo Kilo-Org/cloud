@@ -101,13 +101,28 @@ async function writeBackDependabotDismissal(params: {
   if (!installationId) return;
 
   try {
-    const token = await params.env.GIT_TOKEN_SERVICE.getToken(
-      installationId,
-      rows[0]?.githubAppType ?? 'standard',
-      params.finding.platform_integration_id
-    );
+    // A finding with an immutable repository ID is written back by that ID with a token
+    // restricted to it, never by its stored name, which may now belong to another repository.
+    // Older rows without an ID keep the name and the installation token.
+    const appType = rows[0]?.githubAppType ?? 'standard';
+    const repositoryId = params.finding.provider_repository_id;
+    const token = repositoryId
+      ? await params.env.GIT_TOKEN_SERVICE.getRepositoryToken(
+          installationId,
+          appType,
+          params.finding.platform_integration_id,
+          Number(repositoryId)
+        )
+      : await params.env.GIT_TOKEN_SERVICE.getToken(
+          installationId,
+          appType,
+          params.finding.platform_integration_id
+        );
+    const alertPath = repositoryId
+      ? `repositories/${repositoryId}`
+      : `repos/${target.repoOwner}/${target.repoName}`;
     const response = await fetch(
-      `https://api.github.com/repos/${target.repoOwner}/${target.repoName}/dependabot/alerts/${target.alertNumber}`,
+      `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
       {
         method: 'PATCH',
         headers: {

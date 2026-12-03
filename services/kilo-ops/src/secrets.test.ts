@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
-  createSecretsComparison,
-  SECRETS_COMPARE_EVENT,
   readKiloOpsSecret,
   readSecretState,
   secretConfigured,
@@ -44,12 +42,22 @@ describe('secretsSource', () => {
     expect(secretsSource({})).toBe('secrets-store');
   });
 
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
+  it.each(['secrets-store', 'sts'] as const)('accepts %s outside production', source => {
+    expect(secretsSource({ ENVIRONMENT: 'development', SECRETS_SOURCE: source })).toBe(source);
   });
 
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
+  it('pins production to the bundle whatever the selector says', () => {
+    expect(secretsSource({ ENVIRONMENT: 'production' })).toBe('sts');
+    expect(secretsSource({ ENVIRONMENT: 'production', SECRETS_SOURCE: 'secrets-store' })).toBe(
+      'sts'
+    );
+    expect(secretsSource({ ENVIRONMENT: 'production', SECRETS_SOURCE: 'infisical' })).toBe('sts');
+  });
+
+  it('fails closed on an unknown source outside production', () => {
+    expect(() =>
+      secretsSource({ ENVIRONMENT: 'development', SECRETS_SOURCE: 'infisical' })
+    ).toThrow(/SECRETS_SOURCE/);
   });
 });
 
@@ -143,11 +151,11 @@ describe('readSecretState', () => {
     logged.mockRestore();
   });
 
-  it('logs a missing source in production and stays quiet in development', async () => {
+  it('treats production without its STS binding as failed and stays quiet in development', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     expect(await readSecretState({ ENVIRONMENT: 'production' }, 'O11Y_CF_AE_API_TOKEN')).toEqual({
-      state: 'off',
+      state: 'failed',
     });
     expect(logged).toHaveBeenCalledOnce();
 
@@ -187,6 +195,20 @@ describe('readKiloOpsSecret', () => {
       expect(sts.getBundle).toHaveBeenCalledOnce();
     }
   );
+
+  it('reads production from the bundle without a selector', async () => {
+    const store = storeSecret('legacy-value');
+    const sts = stsBinding(okBundle({ GF_SECRET_KEY: 'bundle-grafana' }));
+    const env = {
+      GF_SECRET_KEY: store.secret,
+      ENVIRONMENT: 'production',
+      SECRETS_SOURCE: 'secrets-store',
+      STS: sts.binding,
+    };
+
+    expect(await readKiloOpsSecret(env, 'GF_SECRET_KEY')).toBe('bundle-grafana');
+    expect(store.get).not.toHaveBeenCalled();
+  });
 
   it('reads a plain Worker secret, which arrives as a string', async () => {
     expect(await readKiloOpsSecret({ GF_SECRET_KEY: 'plain-value' }, 'GF_SECRET_KEY')).toBe(
@@ -233,69 +255,5 @@ describe('readKiloOpsSecret', () => {
     expect(await readKiloOpsSecret(env, 'O11Y_CF_AE_API_TOKEN')).toBe('bundle-token');
     expect(await readKiloOpsSecret(env, 'GF_SECRET_KEY')).toBe('bundle-grafana');
     expect(sts.getBundle).toHaveBeenCalledOnce();
-  });
-});
-
-describe('secrets comparison', () => {
-  it('does not register work or read the broker unless explicitly enabled', () => {
-    const { binding, getBundle } = stsBinding();
-    const { admitted } = createSecretsComparison();
-    const waitUntil = vi.fn();
-    const ctx = { waitUntil };
-    admitted({ STS: binding }, ctx, 'grafana');
-    admitted({ STS: binding, SECRETS_COMPARE_ENABLED: 'false' }, ctx, 'grafana');
-    expect(waitUntil).not.toHaveBeenCalled();
-    expect(getBundle).not.toHaveBeenCalled();
-  });
-
-  it('qualifies each canonical name once, recording only fixed names and outcomes', async () => {
-    const different = 'O11Y_CF_AE_API_TOKEN';
-    const missing = 'GF_SECRET_KEY';
-    const bundle = Object.fromEntries(
-      NAMES.filter(name => name !== missing).map(name => [
-        name,
-        name === different ? 'different' : 'legacy',
-      ])
-    );
-    const { binding, getBundle } = stsBinding(okBundle(bundle, [missing]));
-    const legacy = Object.fromEntries(
-      NAMES.map(name => [name === 'O11Y_CF_AE_API_TOKEN' ? 'CF_ANALYTICS_API_KEY' : name, 'legacy'])
-    );
-    const env = { ...legacy, STS: binding, SECRETS_COMPARE_ENABLED: 'true' };
-    const { admitted } = createSecretsComparison();
-    const work: Promise<unknown>[] = [];
-    const waitUntil = vi.fn((promise: Promise<unknown>) => {
-      work.push(promise);
-    });
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    try {
-      admitted(env, undefined, 'grafana');
-      const refused = {
-        waitUntil() {
-          throw new Error('no lifetime');
-        },
-      };
-      admitted(env, refused, 'grafana');
-      await Promise.resolve();
-      expect(getBundle).not.toHaveBeenCalled();
-      admitted(env, { waitUntil }, 'grafana');
-      admitted(env, { waitUntil }, 'grafana');
-      expect(waitUntil).toHaveBeenCalledTimes(1);
-      await Promise.all(work);
-      expect(getBundle).toHaveBeenCalledTimes(1);
-      expect(log.mock.calls).toEqual(
-        NAMES.map(secret => [
-          SECRETS_COMPARE_EVENT,
-          {
-            route: 'grafana',
-            secret,
-            source: 'secrets-store',
-            result: secret === different ? 'mismatch' : secret === missing ? 'unproven' : 'match',
-          },
-        ])
-      );
-    } finally {
-      log.mockRestore();
-    }
   });
 });

@@ -91,24 +91,33 @@
     "VERCEL_SANDBOX_RUNTIME": "node24",
     "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
-    // Where every runtime secret read goes: `secrets-store` (the Worker secret and Secrets Store
-    // binding below) or `sts` (the bundle over the `STS` binding). An absent value means
-    // `secrets-store`; any other value refuses every read. The `sts` source never falls back to
-    // the legacy binding.
-    "SECRETS_SOURCE": "sts",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
+    // Scoped-browser arms the reviewed Web producers select, one route family each. While a
+    // line is absent the route keeps its legacy credential and the UTS metadata does not
+    // advertise it; rollback is deleting the line and redeploying. Both require the deployed
+    // `legacy-and-uts` dual mode above. src/middleware/auth.ts.
+    "UTS_ALLOCATION_OFFERS_READ_ACCEPT": "true",
+    "UTS_SOLE_WORKTREE_DELETE_ACCEPT": "true",
+    // Opts the two personal environment-build reads into the scoped-browser admission. Absent
+    // keeps them on the legacy control token; the matching feed and the `legacy-and-uts` dual
+    // mode above must already be live. src/middleware/auth.ts.
+    "UTS_ENVIRONMENT_BUILD_READ_ACCEPT": "true",
     // Inbound service credentials (decision D59), each edge independent: the Code Review binding
-    // caller, the Hono `/internal/*` routes and the tRPC guard with its balance bypasses.
-    // `legacy-and-*` keeps every legacy caller admitted while the named credential is verified;
-    // unset one to return that edge to legacy-only (rollback). src/internal-caller-auth.ts,
-    // src/internal-route-auth.ts and src/internal-service-auth.ts.
+    // caller and the tRPC guard with its balance bypasses. `legacy-and-*` keeps every legacy
+    // caller admitted while the named credential is verified; unset one to return that edge to
+    // legacy-only (rollback). The Hono `/internal/*` routes take only STS in production and have
+    // no selector here. src/internal-caller-auth.ts, src/internal-route-auth.ts and
+    // src/internal-service-auth.ts.
     "INTERNAL_API_CALLER_ACCEPT": "legacy-and-binding",
-    "INTERNAL_ROUTES_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",
+    "CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST": "sts",
+    "BYOC_LOOKUP_SENDER_AUTH": "sts",
+    "PR_REFRESH_SENDER_AUTH": "sts",
+    "CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS": "binding",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },
@@ -172,8 +181,8 @@
     // STS serves the runtime secret bundle and mints this Worker's outbound service tokens over
     // the account-internal binding. `props.caller` is what STS authorizes on and must equal this
     // Worker's top-level name; services/sts/policy/cloud-agent-next.yaml grants the names, the
-    // audiences and the scopes. Nothing reads the bundle while SECRETS_SOURCE is `secrets-store`,
-    // and nothing mints while every outbound switch (ENVIRONMENT.md) is unset.
+    // audiences and the scopes. Production reads every runtime secret from this bundle; nothing
+    // mints while every outbound switch (ENVIRONMENT.md) is unset.
     {
       "binding": "STS",
       "service": "sts",
@@ -184,6 +193,15 @@
       "binding": "UTS_FEED",
       "service": "uts-feed",
       "entrypoint": "FeedReader",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    // UTS redeems this Worker's one-use stream and terminal tickets through its `TicketRedeemer`
+    // entrypoint, which authorizes `props.caller` for this Worker's audiences only. Nothing
+    // redeems while UTS_ENTRY_TICKET_ACCEPT is unset.
+    {
+      "binding": "UTS_TICKET_REDEEMER",
+      "service": "uts",
+      "entrypoint": "TicketRedeemer",
       "props": { "caller": "cloud-agent-next" },
     },
   ],
@@ -441,6 +459,9 @@
       ],
       "vars": {
         "ENVIRONMENT": "development",
+        "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+        "STS_ENVIRONMENT": "staging",
+        "STS_ISSUER": "http://localhost:8825",
         "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
@@ -455,7 +476,7 @@
         "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments-dev",
         "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts-dev",
         "WS_ALLOWED_ORIGINS": "http://localhost:3000,http://host.docker.internal:3000",
-        "KILO_SESSION_INGEST_URL": "http://localhost:8800",
+        "KILO_SESSION_INGEST_URL": "http://localhost:8821",
         "CONTAINER_BILLING_HEARTBEAT_SECONDS": "60",
         "SANDBOX_SELECTION_IDS": "*",
         "WORKSPACE_SNAPSHOT_IDS": "",
@@ -486,6 +507,12 @@
           "binding": "CONTAINER_USAGE_METER",
           "service": "container-usage-meter",
           "entrypoint": "ContainerUsageMeter",
+        },
+        {
+          "binding": "UTS_TICKET_REDEEMER",
+          "service": "uts-local",
+          "entrypoint": "TicketRedeemer",
+          "props": { "caller": "cloud-agent-next" },
         },
       ],
       "secrets_store_secrets": [

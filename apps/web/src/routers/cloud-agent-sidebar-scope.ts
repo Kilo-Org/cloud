@@ -2,6 +2,7 @@ import 'server-only';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { type SidebarOperation } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull, type AnyColumn, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
@@ -69,6 +70,52 @@ async function revalidateScopedFolderAccess(
   });
   const client = createCloudAgentNextClient(token);
   const signedOrganizationId = authority.organizationId ?? undefined;
+
+  if (process.env.SIDEBAR_AUTHORITY_ISSUER === 'uts') {
+    let operation: SidebarOperation = { type: 'list' };
+    if (procedure === 'workspaceFolders.moveWorktree') {
+      const target = z
+        .object({
+          cloudAgentSessionId: workspaceSessionIdSchema,
+          worktreeId: cloudAgentWorktreeIdSchema,
+        })
+        .safeParse(rawInput);
+      if (!target.success) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'A child workspace is required' });
+      }
+      operation = {
+        type: 'move',
+        childSessionId: target.data.cloudAgentSessionId,
+        worktreeId: target.data.worktreeId,
+      };
+    }
+    const derived = z
+      .strictObject({ proof: z.string().min(1).max(8192) })
+      .safeParse(
+        await client.authorizeWorkspaceSidebar({ operation }).catch(rethrowCloudAgentError)
+      );
+    if (!derived.success) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
+    }
+    const verified = z.strictObject({ verified: z.literal(true) }).safeParse(
+      await client
+        .authorizeWorkspaceSidebar({
+          operation,
+          proof: derived.data.proof,
+        })
+        .catch(rethrowCloudAgentError)
+    );
+    if (!verified.success) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
+    }
+    return;
+  }
 
   if (procedure === 'workspaceFolders.list') {
     await client

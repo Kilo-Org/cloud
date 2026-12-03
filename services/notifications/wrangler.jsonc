@@ -32,6 +32,7 @@
     // Secrets Store bindings. Any other value refuses every read.
     "WORKER_ENV": "production",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
+    "GLANCEABLE_SNAPSHOT_SENDER_AUTH": "sts",
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",

@@ -124,6 +124,28 @@ export async function logWebhookEvent(data: {
   );
 }
 
+export async function releaseWebhookEvent(
+  event: WebhookEventRef,
+  signature: string
+): Promise<void> {
+  await db.transaction(async tx => {
+    await tx
+      .delete(webhook_event_signatures)
+      .where(
+        and(
+          eq(webhook_event_signatures.event_signature, signature),
+          eq(webhook_event_signatures.webhook_event_id, event.id),
+          eq(webhook_event_signatures.webhook_event_created_at, event.createdAt)
+        )
+      );
+    await tx
+      .delete(webhook_events_v2)
+      .where(
+        and(eq(webhook_events_v2.id, event.id), eq(webhook_events_v2.created_at, event.createdAt))
+      );
+  });
+}
+
 /**
  * Updates webhook event processing status
  */

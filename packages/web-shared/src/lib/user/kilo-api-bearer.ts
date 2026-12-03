@@ -1,5 +1,7 @@
 import 'server-only';
+import type { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import type { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
 /**
@@ -27,6 +29,12 @@ export const KILO_API_BEARER_ACCEPT_MODES = [
 export type KiloApiBearerAcceptMode = (typeof KILO_API_BEARER_ACCEPT_MODES)[number];
 
 export const KILO_API_BEARER_ACCEPT_ENV = 'KILO_API_BEARER_ACCEPT';
+
+export const PERMISSION_POLICY_UTS_AUTH_ENV = 'PERMISSION_POLICY_UTS_AUTH';
+
+export function permissionPolicyUtsAuthEnabled(): boolean {
+  return process.env[PERMISSION_POLICY_UTS_AUTH_ENV] === 'true';
+}
 
 export type KiloApiBearerAcceptance = {
   legacy: boolean;
@@ -63,10 +71,13 @@ export const KILO_API_UTS_SCOPES = {
   profileRead: `${KILO_API_AUDIENCE}:profile.read`,
   /** `GET /api/users/notifications`. */
   notificationsRead: `${KILO_API_AUDIENCE}:notifications.read`,
+  /** This mobile session's push and Live Activity registrations. */
+  deliveryManage: `${KILO_API_AUDIENCE}:delivery.manage`,
   /** `GET /api/organizations` and the organization settings reads under `/api/organizations/[id]`. */
   organizationsRead: `${KILO_API_AUDIENCE}:organizations.read`,
   /** `POST /api/organizations/[id]/guardrails/mcp-connections`. */
   organizationsWrite: `${KILO_API_AUDIENCE}:organizations.write`,
+  permissionPolicyRead: `${KILO_API_AUDIENCE}:permission-policy.read`,
   /** `GET /api/auto-routing/mode`. */
   autoRoutingRead: `${KILO_API_AUDIENCE}:auto-routing.read`,
   /** `PUT /api/auto-routing/mode`. */
@@ -85,8 +96,16 @@ export const KILO_API_UTS_SCOPES = {
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
+  hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
+  /** The mobile app's personal Cloud Agent history reads: session lists and transcripts. */
+  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
+  /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
+  cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
 } as const;
-export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
+export type KiloApiUtsScope =
+  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
+  | typeof KILO_API_MCP_READ_SCOPE
+  | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
 
 /**
  * The environment transport plus this app's RFC 9728 resource: the exact origin UTS maps to
@@ -108,12 +127,24 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
+  benchmarkBotOnly?: true;
   /**
    * The client ids this receiver admits, enforced here after the UTS verification. The shared
    * verifier must not enforce a registry client list itself: the Gateway applies its own CI
    * policy after verification, so a scope's registry clients do not bound every receiver.
    */
   allowedClients?: readonly string[];
+  /**
+   * The one workload whose delegated runtime token this route admits, and only that token: a
+   * route that names it refuses a user's own token, and every other route refuses any actor.
+   */
+  runtimeActor?: 'cloud-agent-next';
+  /**
+   * The request names no procedure the presented token's scope covers: a token that verifies gets
+   * 403 and the request never runs, while an invalid, expired or revoked one keeps its 401.
+   */
+  refuseVerified?: true;
 };
 
 /**

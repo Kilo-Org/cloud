@@ -407,15 +407,18 @@ describe('runSecurityNotificationSweep secrets source', () => {
     }
   );
 
-  it('dispatches with the bundle value under sts and never reads the Secrets Store', async () => {
+  it.each([
+    ['development', 'sts'],
+    ['production', 'secrets-store'],
+  ])('dispatches with the STS bundle in %s even with source %s', async (environment, source) => {
     const { db } = createSourceDispatchDb();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const getBundle = vi.fn<BundleBinding['getBundle']>(async () =>
       okBundle({ INTERNAL_API_SECRET: BUNDLE_SECRET })
     );
-    const { env, storeGet, mintTokens } = sourceDispatchEnv('sts', getBundle);
+    const { env, storeGet, mintTokens } = sourceDispatchEnv(source, getBundle);
 
-    const result = await runSecurityNotificationSweep(env);
+    const result = await runSecurityNotificationSweep({ ...env, ENVIRONMENT: environment });
 
     expect(result).toMatchObject({ processed: 1, sent: 1 });
     expect(sentHeader()).toBe(BUNDLE_SECRET);

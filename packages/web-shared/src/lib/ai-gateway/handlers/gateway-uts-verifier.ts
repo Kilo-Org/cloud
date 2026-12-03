@@ -3,7 +3,6 @@ import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
   KILO_GATEWAY_AUDIENCE,
-  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_FEED_HTTPS_WORKLOADS,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
@@ -19,8 +18,6 @@ import {
   gatewayUtsRequest,
   type GatewayChatContext,
 } from './gateway-uts-access';
-
-const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 
 function configureVerifier(): Verifier<true> | null {
   const config = utsEnvironmentTransport();

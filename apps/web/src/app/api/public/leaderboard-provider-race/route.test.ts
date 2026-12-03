@@ -2,31 +2,11 @@ import { describe, test, expect, beforeEach } from '@jest/globals';
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
 import { GET, OPTIONS } from './route';
-import * as providerRaceData from './leaderboard-provider-race-data';
 import {
   HISTORICAL_PROVIDER_RACE,
   LIVE_PROVIDER_RACE_START,
   providerRaceSchema,
 } from './leaderboard-provider-race-data';
-
-// The route leaves the current week out, and its `now()` is the database's, so
-// the route tests start the live weeks one week before the real start: that week
-// is always over, and stored rows of it are moved out of the historical weeks.
-jest.mock('./leaderboard-provider-race-data', () => {
-  const testLiveStart = '2026-11-23';
-  const actual = jest.requireActual<typeof providerRaceData>('./leaderboard-provider-race-data');
-  return {
-    ...actual,
-    LIVE_PROVIDER_RACE_START: testLiveStart,
-    HISTORICAL_PROVIDER_RACE: actual.HISTORICAL_PROVIDER_RACE.filter(
-      row => row.weekStart < testLiveStart
-    ),
-    actualData: actual,
-  };
-});
-const actualData = (
-  providerRaceData as typeof providerRaceData & { actualData: typeof providerRaceData }
-).actualData;
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -154,33 +134,26 @@ describe('GET /api/public/leaderboard-provider-race', () => {
 });
 
 describe('HISTORICAL_PROVIDER_RACE', () => {
-  test('the route tests start the live weeks one week early', () => {
-    expect(Date.parse(`${LIVE_PROVIDER_RACE_START}T00:00:00Z`) + WEEK_MS).toBe(
-      Date.parse(`${actualData.LIVE_PROVIDER_RACE_START}T00:00:00Z`)
-    );
-  });
-
-
   test('matches the provider race schema', () => {
-    const rows = providerRaceSchema.parse(actualData.HISTORICAL_PROVIDER_RACE);
+    const rows = providerRaceSchema.parse(HISTORICAL_PROVIDER_RACE);
 
     expect(rows.every(row => row.tokens > 0)).toBe(true);
   });
 
-  test('covers contiguous weeks from 2025-06-30 up to the first live week', () => {
-    const weeks = [...new Set(actualData.HISTORICAL_PROVIDER_RACE.map(row => row.weekStart))];
+  test('covers contiguous weeks from 2025-04-21 up to the first live week', () => {
+    const weeks = [...new Set(HISTORICAL_PROVIDER_RACE.map(row => row.weekStart))];
 
-    expect(weeks[0]).toBe('2025-06-30');
+    expect(weeks[0]).toBe('2025-04-21');
     weeks.forEach((week, index) => {
       expect(new Date(`${week}T00:00:00Z`).getTime()).toBe(
-        new Date('2025-06-30T00:00:00Z').getTime() + index * WEEK_MS
+        new Date('2025-04-21T00:00:00Z').getTime() + index * WEEK_MS
       );
     });
-    expect(Date.parse(`${weeks.at(-1)}T00:00:00Z`) + WEEK_MS).toBe(Date.parse(`${actualData.LIVE_PROVIDER_RACE_START}T00:00:00Z`));
+    expect(Date.parse(`${weeks.at(-1)}T00:00:00Z`) + WEEK_MS).toBe(Date.parse(`${LIVE_PROVIDER_RACE_START}T00:00:00Z`));
   });
 
   test('has one row per week, provider and open-weights group', () => {
-    const keys = actualData.HISTORICAL_PROVIDER_RACE.map(
+    const keys = HISTORICAL_PROVIDER_RACE.map(
       row => `${row.weekStart}|${row.provider}|${row.isOpenWeights}`
     );
 

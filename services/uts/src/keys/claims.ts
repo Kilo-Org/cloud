@@ -2,6 +2,7 @@ import {
   BotRuntimeClaimFields,
   isPersonalRuntimeControlScope,
   isValidBotRuntimeBinding,
+  KILO_API_MCP_CALL_SCOPE,
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
   UtsEnvironmentSchema,
@@ -88,13 +89,13 @@ export const SignableClaimsSchema = z
   .refine(
     claims =>
       claims.target === undefined ||
-      (claims.workflow_grant === true &&
+      ((claims.workflow_grant === true || claims.scope === KILO_API_MCP_CALL_SCOPE) &&
         claims.sid !== undefined &&
         claims.act !== undefined &&
         claims.act.act === undefined &&
         claims.act.sub === claims.req &&
         claims.exp - claims.iat <= 300),
-    'a bound target requires a short-lived work grant and a single requesting actor'
+    'a bound target requires a short-lived work grant or MCP call and a single requesting actor'
   )
   .refine(
     claims =>

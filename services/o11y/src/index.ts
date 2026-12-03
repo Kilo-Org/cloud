@@ -14,7 +14,7 @@ export { AlertConfigDO } from './alerting/AlertConfigDO';
 
 const app = new Hono<{ Bindings: Env }>();
 
-// RFC 9728 metadata for the STS admin challenge; the ordinary 404 unless an STS mode is on.
+// RFC 9728 metadata for the STS admin challenge; the ordinary 404 unless STS_ENVIRONMENT is set.
 app.get(RESOURCE_METADATA_PATH, c => protectedResourceMetadata(c.env) ?? c.notFound());
 registerApiMetricsRoutes(app);
 registerAlertingConfigRoutes(app);

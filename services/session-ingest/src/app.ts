@@ -104,11 +104,10 @@ const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
 });
 
 /**
- * The invalidation route's guard: the shared secret, or under
- * `SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT` web's STS token
+ * The invalidation route's guard: web's STS token
  * (`session-access-invalidate-auth.ts`). The other internal routes keep the shared secret.
  */
-const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>(requireValidInternalSecret);
+const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>();
 
 export const app = new Hono<AppEnv>();
 

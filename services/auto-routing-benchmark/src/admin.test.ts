@@ -15,6 +15,7 @@ import {
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 import type * as DbModule from './db';
 import type * as ExecutableModelsModule from './executable-models';
 import type * as ProfilesModule from './profiles';
@@ -237,6 +238,7 @@ function schedulerDatabase(db: DatabaseSync): D1Database {
 }
 
 const env = {
+  ...STS_ENV,
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
   BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
   BENCH_DB: undefined,
@@ -261,23 +263,28 @@ function request(path: string, init: RequestInit = {}) {
   return app.request(`https://bench.example.com${path}`, init, env, executionCtx);
 }
 
-function authedGet(path: string) {
-  return request(path, { headers: { authorization: 'Bearer bench-token' } });
+async function authedGet(path: string) {
+  return request(path, {
+    headers: { authorization: `Bearer ${await stsBearer('GET', path.split('?')[0] ?? path)}` },
+  });
 }
 
-function authedPost(path: string, body: unknown) {
+async function authedPost(path: string, body: unknown) {
   return request(path, {
     method: 'POST',
-    headers: { authorization: 'Bearer bench-token', 'content-type': 'application/json' },
+    headers: {
+      authorization: `Bearer ${await stsBearer('POST', path.split('?')[0] ?? path)}`,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify(body),
   });
 }
 
-function authedPut(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
+async function authedPut(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
   return request(path, {
     method: 'PUT',
     headers: {
-      authorization: 'Bearer bench-token',
+      authorization: `Bearer ${await stsBearer('PUT', path.split('?')[0] ?? path)}`,
       'content-type': 'application/json',
       ...extraHeaders,
     },
@@ -290,7 +297,9 @@ afterEach(() => {
   sqlite.close();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+  await warmStsVerifier();
   vi.clearAllMocks();
   sqlite = new DatabaseSync(':memory:');
   // The real migration set, not a hand-written subset: the save path drains a queue that
@@ -405,7 +414,7 @@ describe('auth middleware', () => {
   it('rejects requests without a bearer token', async () => {
     const res = await request('/admin/config');
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
   });
 
   it('rejects requests with the wrong bearer token', async () => {
@@ -422,7 +431,7 @@ describe('auth middleware', () => {
       body: JSON.stringify(TEST_CONFIG),
     });
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(getConfigRows).not.toHaveBeenCalled();
     expect(replaceConfig).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
@@ -443,7 +452,7 @@ describe('auth middleware', () => {
   it('requires a bearer token to read the routing table', async () => {
     const res = await request('/admin/routing-table');
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(getLatestRoutingTable).not.toHaveBeenCalled();
   });
 
@@ -588,7 +597,7 @@ describe('PUT /admin/config', () => {
     const res = await request('/admin/config', {
       method: 'PUT',
       headers: {
-        authorization: 'Bearer bench-token',
+        authorization: `Bearer ${await stsBearer('PUT', '/admin/config')}`,
         'content-type': 'application/json',
       },
       body: 'not json {{{',
@@ -1032,12 +1041,23 @@ describe('PUT /admin/config', () => {
       Promise.withResolvers<{ model: string; variant: string; requested_at: string }[]>();
     vi.mocked(listPendingCurrentProfiles).mockReturnValue(pendingGate.promise);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.useFakeTimers();
+    const authorization = `Bearer ${await stsBearer('PUT', '/admin/config')}`;
+    // The STS guard verifies with WebCrypto, a real async boundary: keep real macrotasks so the
+    // handler reaches its deadline timer, then advance that faked timer.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
     try {
-      const pending = authedPut('/admin/config', TEST_CONFIG);
-      await vi.advanceTimersByTimeAsync(5_001);
-      const res = await pending;
+      const pending = request('/admin/config', {
+        method: 'PUT',
+        headers: { authorization, 'content-type': 'application/json' },
+        body: JSON.stringify(TEST_CONFIG),
+      });
+      let res: Response | undefined;
+      while (res === undefined) {
+        await new Promise(resolve => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(5_001);
+        res = await Promise.race([pending, Promise.resolve(undefined)]);
+      }
 
       expect(res.status).toBe(200);
       const body = (await res.json()) as {
@@ -1523,7 +1543,7 @@ describe('POST /admin/runs', () => {
     const res = await request('/admin/runs', {
       method: 'POST',
       headers: {
-        authorization: 'Bearer bench-token',
+        authorization: `Bearer ${await stsBearer('POST', '/admin/runs')}`,
         'content-type': 'application/json',
       },
       body: '<<<',

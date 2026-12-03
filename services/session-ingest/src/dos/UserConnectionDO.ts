@@ -2908,7 +2908,8 @@ export class UserConnectionDO extends DurableObject<Env> {
   /**
    * The grandfathered organization arm: the caller's tenant decision is held through the
    * pending-entry write and the socket send, so a reclassified session cannot take an
-   * organization delivery.
+   * organization delivery. The committed title is checked under the same lock so a late
+   * notice cannot overwrite a newer pending rename.
    */
   async notifyOrganizationSessionRenamed(
     kiloUserId: string,
@@ -2919,7 +2920,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     return db.transaction(async tx => {
       const [row] = await tx
-        .select({ sessionId: cli_sessions_v2.session_id })
+        .select({ sessionId: cli_sessions_v2.session_id, title: cli_sessions_v2.title })
         .from(cli_sessions_v2)
         .where(
           and(
@@ -2930,7 +2931,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         )
         .limit(1)
         .for('share');
-      if (row === undefined) return null;
+      if (row === undefined || row.title !== title) return null;
       this.ensureState();
       if (this.isSessionDeleted(sessionId)) return { delivered: false };
       await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
@@ -2969,7 +2970,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     return db.transaction(async tx => {
       const [row] = await tx
-        .select({ sessionId: cli_sessions_v2.session_id })
+        .select({ sessionId: cli_sessions_v2.session_id, title: cli_sessions_v2.title })
         .from(cli_sessions_v2)
         .where(
           and(
@@ -2980,7 +2981,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         )
         .limit(1)
         .for('share');
-      if (row === undefined) return false;
+      if (row === undefined || row.title !== title) return false;
       const ws = this.findCliForSession(sessionId);
       if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
       const attachment = ws.deserializeAttachment() as WSAttachment | null;

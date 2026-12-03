@@ -558,10 +558,26 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
   );
   expect(notifySessionRenamed).not.toHaveBeenCalled();
 
-  // An organization session keeps the legacy workload path, held by the tenant lock.
+  // An organization session keeps the legacy workload path, held by the tenant lock; a mixed
+  // receiver never forces that legacy sender to present the STS proof.
   authorizedSessions = [
     { kiloSessionId: SESSION_ID, organizationId: 'org_fixture', cloudAgentSessionScopeId: null },
   ];
+  expect(
+    (
+      await request(RENAME_PATH, {
+        ...legacy,
+        service: undefined,
+        headers: { 'x-internal-secret': 'fixture-secret' },
+      })
+    ).status
+  ).toBe(200);
+  expect(notifyOrganizationSessionRenamed).toHaveBeenLastCalledWith(
+    USER_ID,
+    'org_fixture',
+    SESSION_ID,
+    'Fixture title'
+  );
   expect((await request(RENAME_PATH, legacy)).status).toBe(200);
   expect(notifyOrganizationSessionRenamed).toHaveBeenCalledExactlyOnceWith(
     USER_ID,

@@ -626,6 +626,10 @@ describe('Session Ingest personal rename relay', () => {
   it('marks an offline organization notice and rechecks owner and tenant on replay', async () => {
     const id = await seedSession(null, userId, orgId);
     const title = 'Organization offline title';
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title })
+      .where(eq(cli_sessions_v2.session_id, id));
     const env = renameEnv();
     const stored = new Map<string, unknown>();
     const connection = new UserConnection(
@@ -693,6 +697,77 @@ describe('Session Ingest personal rename relay', () => {
       .update(cli_sessions_v2)
       .set({ organization_id: null })
       .where(eq(cli_sessions_v2.session_id, id));
+    await host.catchUpPendingRenames(socket as unknown as WebSocket, [
+      { id, title: 'Heartbeat title', status: 'idle' },
+    ]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stale organization notice and never overwrites a newer pending rename', async () => {
+    const id = await seedSession(null, userId, orgId);
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title: 'Newer committed title' })
+      .where(eq(cli_sessions_v2.session_id, id));
+    const env = renameEnv();
+    const newer = {
+      title: 'Newer committed title',
+      at: Date.now(),
+      organizationId: orgId,
+      organizationKiloUserId: userId,
+    };
+    const stored = new Map<string, unknown>([[`rename:${id}`, newer]]);
+    const connection = new UserConnection(
+      {
+        getWebSockets: () => [],
+        storage: {
+          put: async (key: string, value: unknown) => void stored.set(key, value),
+          get: async (key: string) => stored.get(key),
+          delete: async (key: string) => void stored.delete(key),
+          kv: { get: () => undefined },
+        },
+      } as never,
+      env
+    );
+
+    await expect(
+      connection.notifyOrganizationSessionRenamed(userId, orgId, id, 'Stale older title')
+    ).resolves.toBeNull();
+    expect(stored.get(`rename:${id}`)).toEqual(newer);
+
+    // Catch-up refuses the stale marked notice as well.
+    const connectionId = crypto.randomUUID();
+    const send = vi.fn();
+    const socket = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => ({
+        role: 'cli',
+        connectionId,
+        kiloUserId: userId,
+        heartbeatAt: Date.now(),
+        sessions: [{ id, title: 'Heartbeat title', status: 'idle' }],
+      }),
+      send,
+    };
+    stored.set(`rename:${id}`, { ...newer, title: 'Stale older title' });
+    const replay = new UserConnection(
+      {
+        getWebSockets: () => [socket],
+        storage: {
+          put: async (key: string, value: unknown) => void stored.set(key, value),
+          get: async (key: string) => stored.get(key),
+          delete: async (key: string) => void stored.delete(key),
+          kv: { get: () => undefined },
+        },
+      } as never,
+      env
+    );
+    type CatchUpHost = {
+      ensureState(): void;
+      catchUpPendingRenames(ws: WebSocket, sessions: unknown[]): Promise<void>;
+    };
+    const host = replay as unknown as CatchUpHost;
+    host.ensureState();
     await host.catchUpPendingRenames(socket as unknown as WebSocket, [
       { id, title: 'Heartbeat title', status: 'idle' },
     ]);

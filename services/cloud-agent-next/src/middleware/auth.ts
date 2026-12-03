@@ -4,6 +4,13 @@ import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD } from '@kilocode/sts-contracts';
+import {
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  orgPendingInteractionsGrant,
+} from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import {
   createUtsUserGate,
@@ -17,6 +24,7 @@ import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { validateKiloToken } from '../validate-kilo-token.js';
 import { logger } from '../logger.js';
+import { INTERNAL_API_KEY_HEADER, verifyServiceToken } from '../internal-service-auth.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
@@ -81,6 +89,25 @@ const kiloApiOperationGate = createUtsUserGate({
   routes: kiloApiOperationRoutes,
 });
 
+const orgPendingInteractionsGate = createUtsUserGate({
+  audience: 'kilo-api',
+  routes: {
+    mobile: {
+      ...operationRoute(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+    },
+    mcp: {
+      ...operationRoute(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+    },
+  },
+});
+
+const orgPendingInteractionsForward = {
+  scope: STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
+  workloads: ['web'],
+};
+
 const routingClaims = z.object({
   aud: z.union([z.string(), z.array(z.string())]).optional(),
   org: z.uuid().optional(),
@@ -106,6 +133,12 @@ const pendingInteractionsRead = {
   scope: 'cloud-agent-next:pending-interactions.read',
   requiresSession: true,
   org: 'forbidden',
+} as const;
+
+const orgMessageResultRead = {
+  scope: 'cloud-agent-next:org-message-result.read',
+  requiresSession: true,
+  org: 'required',
 } as const;
 
 const allocationOffersRead = {
@@ -163,6 +196,11 @@ const pendingInteractionsReaderGate = createUtsUserGate({
   routes: { getPendingInteractions: pendingInteractionsRead },
 });
 
+const orgMessageResultReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getMessageResult: orgMessageResultRead },
+});
+
 const allocationOffersReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getSandboxSelectionOptions: allocationOffersRead },
@@ -190,6 +228,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true') {
     Object.assign(routes, environmentBuildReaderRoutes);
+  }
+  if (env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true') {
+    routes.getMessageResult = orgMessageResultRead;
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
@@ -264,6 +305,65 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
           ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
           : undefined;
+      if (
+        c.env.UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT === 'true' &&
+        pathname === '/trpc/getPendingInteractions' &&
+        family === 'uts' &&
+        token !== null
+      ) {
+        const claims = readRoutingClaims(token);
+        if (claims?.audience === 'kilo-api') {
+          if (c.req.method !== 'GET' || url.searchParams.has('batch')) {
+            return buildTrpcErrorResponse(400, 'Expected one query', 'getPendingInteractions');
+          }
+          const route =
+            claims.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
+              ? 'mobile'
+              : claims.scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+                ? 'mcp'
+                : null;
+          if (route === null || requestOrg === undefined || requestOrg === null) {
+            return buildTrpcErrorResponse(403, 'Session access denied', 'getPendingInteractions');
+          }
+          const decision = await orgPendingInteractionsGate.decide(
+            token,
+            sessionReaderEnv(c.env),
+            route,
+            promise => executionCtx?.waitUntil(promise),
+            requestOrg
+          );
+          if (decision.kind !== 'uts') {
+            return decision.kind === 'refused'
+              ? sessionReaderRefusal(decision.response, 'getPendingInteractions')
+              : buildTrpcErrorResponse(401, 'Invalid or expired token', 'getPendingInteractions');
+          }
+          const serviceAuthorization = c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+          if (!serviceAuthorization || c.req.raw.headers.has(INTERNAL_API_KEY_HEADER)) {
+            return buildTrpcErrorResponse(401, 'Web service proof required', 'getPendingInteractions');
+          }
+          const service = await verifyServiceToken(
+            c.env,
+            serviceAuthorization,
+            orgPendingInteractionsForward,
+            executionCtx
+          );
+          if (!service.ok) {
+            return sessionReaderRefusal(service.response, 'getPendingInteractions');
+          }
+          const { userId } = decision.caller;
+          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+          if (!account || account.blocked) {
+            return buildTrpcErrorResponse(401, 'Invalid or expired token', 'getPendingInteractions');
+          }
+          c.set('userId', userId);
+          c.set('utsSessionReaderUserId', userId);
+          c.set('utsSessionReaderOrganizationId', requestOrg);
+          return next();
+        }
+      }
+      const messageResultRead =
+        pathname === '/trpc/getMessageResult' &&
+        c.env.UTS_ORG_MESSAGE_RESULT_READ_ACCEPT === 'true';
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
         c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
@@ -323,6 +423,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             (readRoute !== null ||
               pendingInteractionsReadRoute ||
               offersRead ||
+              messageResultRead ||
               environmentBuildRead !== undefined)))
       ) {
         const env = sessionReaderEnv(c.env);
@@ -338,34 +439,31 @@ export const authMiddleware = createMiddleware<HonoContext>(
               )
             : scopedDelete
               ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
-              : offersRead
-                ? await allocationOffersReaderGate.decide(
-                    token,
-                    env,
-                    'getSandboxSelectionOptions',
-                    waitUntil
-                  )
-                : readRoute !== null
-                  ? await cloudAgentOperationGate.decide(
+              : messageResultRead
+                ? await orgMessageResultReaderGate.decide(token, env, 'getMessageResult', waitUntil)
+                : offersRead
+                  ? await allocationOffersReaderGate.decide(
                       token,
                       env,
-                      readRoute.route,
-                      waitUntil,
-                      readRoute.requestOrg
+                      'getSandboxSelectionOptions',
+                      waitUntil
                     )
-                  : environmentBuildRead !== undefined
-                    ? await environmentBuildReaderGate.decide(
+                  : readRoute !== null
+                    ? await cloudAgentOperationGate.decide(
                         token,
                         env,
-                        environmentBuildRead,
-                        waitUntil
+                        readRoute.route,
+                        waitUntil,
+                        readRoute.requestOrg
                       )
-                    : await pendingInteractionsReaderGate.decide(
-                        token,
-                        env,
-                        'getPendingInteractions',
-                        waitUntil
-                      );
+                    : environmentBuildRead !== undefined
+                      ? await environmentBuildReaderGate.decide(token, env, environmentBuildRead, waitUntil)
+                      : await pendingInteractionsReaderGate.decide(
+                          token,
+                          env,
+                          'getPendingInteractions',
+                          waitUntil
+                        );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })

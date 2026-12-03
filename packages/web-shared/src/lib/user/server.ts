@@ -96,12 +96,7 @@ import {
   readBrowserAuthority,
   type BrowserAuthorityFamily,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import {
-  KILO_API_MCP_CALL_SCOPE,
-  KILO_API_MCP_READ_SCOPE,
-  UTS_TOKEN_EXCHANGE_ACTOR,
-  type UtsEnvironment,
-} from '@kilocode/uts-contracts';
+import { KILO_API_MCP_CALL_SCOPE, KILO_API_MCP_READ_SCOPE, UTS_TOKEN_EXCHANGE_ACTOR } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -127,6 +122,12 @@ import {
   prewarmsFeedToken,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import type { KiloApiUtsRefusalCode } from '@kilocode/web-shared/lib/trpc/transport';
+import {
+  orgPendingInteractionsGrant,
+  utsScopeEntry,
+  type OrgPendingInteractionsGrant,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 
 // NextAuth calls a user-provided `debug` logger regardless of the `debug` option,
 // and its debug payloads contain sensitive data (tokens, secrets, provider config).
@@ -820,6 +821,7 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      orgPendingInteractionsGrant?: undefined;
     }
   | {
       user: User;
@@ -868,6 +870,7 @@ type GetAuthResponse =
       utsBrowserRefusal?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
+      orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -1497,7 +1500,7 @@ async function resolveKiloApiBearer(
   // spelling. The shared verifier compares the signed `org` with it exactly and UTS signs the
   // canonical spelling (a Postgres `uuid`), so a path naming the same organization in another
   // case is not refused.
-  const routeOrganizationId =
+  let routeOrganizationId =
     uts.organizationId === undefined ? null : canonicalOrganizationId(uts.organizationId);
   // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
   // not spend its deadline minting it. Scheduling only: the verifier below decides.
@@ -1516,7 +1519,8 @@ async function resolveKiloApiBearer(
       verified.headers
     );
   }
-  if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
+  // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
+  if (verified.caller.kind !== 'user' || verified.credential !== 'access_token') {
     return bearerGateRefusal(
       401,
       'caller_kind',
@@ -1533,7 +1537,20 @@ async function resolveKiloApiBearer(
       actor.act === undefined &&
       verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
     : actor === null;
-  if (!actorAllowed) {
+  let pendingGrant: (OrgPendingInteractionsGrant & { environment: UtsEnvironment }) | undefined;
+  if (uts.orgPendingInteractions === true) {
+    const grant = orgPendingInteractionsGrant(verified.claims);
+    const scope = utsScopeEntry(uts.scope);
+    if (
+      grant === null ||
+      scope === null ||
+      verified.claims.exp - verified.claims.iat > scope.maxLifetimeSeconds
+    ) {
+      return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
+    }
+    routeOrganizationId = grant.organizationId;
+    pendingGrant = { ...grant, environment: verified.claims.env };
+  } else if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
   // A call token names exactly the one procedure the policy resolved from this request; a read
@@ -1624,6 +1641,7 @@ async function resolveKiloApiBearer(
       can_export_api_request_logs: false,
     },
     userBearerFamily: 'uts',
+    ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
   };
 }
 

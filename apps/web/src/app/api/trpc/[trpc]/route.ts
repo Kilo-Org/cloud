@@ -10,6 +10,7 @@ import {
   kiloApiUtsResponseMeta,
   presentedUtsScope,
 } from '@/lib/trpc/kilo-api-uts-procedures';
+import { orgPendingInteractionsUtsPolicy } from '@/lib/trpc/org-pending-interactions-policy';
 
 export const maxDuration = 800;
 
@@ -86,14 +87,16 @@ const handler = async (req: Request): Promise<Response> => {
       try {
         const ctx = await createTRPCContext({
           ...opts,
-          uts: kiloApiUtsProcedurePolicy(
-            {
-              ...opts.info,
-              method: req.method,
-              methodOverride: req.headers.get('x-http-method-override'),
-            },
-            presentedUtsScope(req.headers.get('authorization'))
-          ),
+          uts:
+            orgPendingInteractionsUtsPolicy(req, opts.info) ??
+            kiloApiUtsProcedurePolicy(
+              {
+                ...opts.info,
+                method: req.method,
+                methodOverride: req.headers.get('x-http-method-override'),
+              },
+              presentedUtsScope(req.headers.get('authorization'))
+            ),
         });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;

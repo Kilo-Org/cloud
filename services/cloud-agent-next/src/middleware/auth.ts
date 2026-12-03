@@ -319,6 +319,10 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
   }
+  if (env.UTS_WORKTREE_CHAT_ACCEPT === 'true') {
+    routes.worktreeChatCreatePersonal = worktreeChatCreateRoutes.personal;
+    routes.worktreeChatCreateOrganization = worktreeChatCreateRoutes.organization;
+  }
   if (env.UTS_PERSONAL_RUNTIME_CONTROL_ACCEPT === 'true') {
     Object.assign(routes, personalRuntimeControlRoutes);
   }

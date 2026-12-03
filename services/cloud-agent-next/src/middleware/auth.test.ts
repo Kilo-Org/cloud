@@ -967,6 +967,11 @@ describe('UTS resource metadata', () => {
       ['cloud-agent-next:sessions.read', 'cloud-agent-next:worktrees.delete-sole-session'],
     ],
     [
+      { UTS_WORKTREE_CHAT_ACCEPT: 'true' },
+      ['cloud-agent-next:sessions.read', 'cloud-agent-next:worktrees.chat.create'],
+    ],
+    [{ UTS_WORKTREE_CHAT_ACCEPT: 'false' }, ['cloud-agent-next:sessions.read']],
+    [
       {
         UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
         UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true',

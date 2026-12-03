@@ -5543,7 +5543,7 @@ describe('completion ownership and transport bounds', () => {
           );
         }
       }
-      h.manager.shutdown();
+      await h.manager.shutdown();
     }
   );
 

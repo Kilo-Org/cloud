@@ -350,7 +350,7 @@ describe('PR maintenance storage contracts', () => {
 
   it('makes concurrent chat metadata indexes retry-safe without changing generated definitions', () => {
     const migration = readFileSync(
-      join(__dirname, 'migrations/0358_cloud_agent_pr_maintenance.sql'),
+      join(__dirname, 'migrations/0426_cloud_agent_pr_maintenance.sql'),
       'utf8'
     );
     const statements = migration
@@ -359,23 +359,31 @@ describe('PR maintenance storage contracts', () => {
     expect(statements[0]).toContain(
       "IF to_regclass('public.cloud_agent_pr_feedback_dispositions') IS NULL THEN"
     );
-    expect(statements[0]).toContain('ADD COLUMN "chat_kind"');
+    expect(statements[0]).not.toContain('ADD COLUMN "chat_kind"');
     expect(statements[0]).toMatch(/END IF;\s*END \$\$;$/);
-    const commit = statements.indexOf('COMMIT;');
-    expect(statements.slice(commit, commit + 13)).toEqual([
+    const chatKind = statements.findIndex(statement =>
+      statement.includes('ADD COLUMN "chat_kind"')
+    );
+    expect(statements.slice(chatKind - 2, chatKind + 2)).toEqual([
+      'BEGIN;',
+      "SET LOCAL lock_timeout = '1s';",
+      expect.stringContaining("attname = 'chat_kind'"),
+      'COMMIT;',
+    ]);
+    const commit = statements.indexOf('SET statement_timeout = 0;') - 1;
+    expect(statements.slice(commit)).toEqual([
       'COMMIT;',
       'SET statement_timeout = 0;',
       'SET lock_timeout = 0;',
       'DROP INDEX CONCURRENTLY IF EXISTS "IDX_cli_sessions_v2_maintenance_watch";',
-      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_cli_sessions_v2_maintenance_attempt";',
-      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_cloud_agent_pr_watches_due";',
       'CREATE INDEX CONCURRENTLY "IDX_cli_sessions_v2_maintenance_watch" ON "cli_sessions_v2" USING btree ("maintenance_watch_id") WHERE "cli_sessions_v2"."maintenance_watch_id" is not null;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_cli_sessions_v2_maintenance_attempt";',
       'CREATE INDEX CONCURRENTLY "IDX_cli_sessions_v2_maintenance_attempt" ON "cli_sessions_v2" USING btree ("maintenance_attempt_id") WHERE "cli_sessions_v2"."maintenance_attempt_id" is not null;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_cloud_agent_pr_watches_due";',
       'CREATE INDEX CONCURRENTLY "IDX_cloud_agent_pr_watches_due" ON "cloud_agent_pr_watches" USING btree ("next_run_at") WHERE "cloud_agent_pr_watches"."status" = \'watching\' AND "cloud_agent_pr_watches"."next_run_at" IS NOT NULL;',
       'RESET lock_timeout;',
       'RESET statement_timeout;',
       'BEGIN;',
-      expect.stringContaining('cloud_agent_pr_watches_execution_status_check'),
     ]);
   });
 });

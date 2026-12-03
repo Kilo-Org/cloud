@@ -477,7 +477,7 @@ describe('Kilo startup lifecycle', () => {
     } finally {
       refresh.resolve();
       await installation;
-      turns.release('workspace_sibling');
+      await turns.release('workspace_sibling');
       await runtime.shutdown();
     }
   });

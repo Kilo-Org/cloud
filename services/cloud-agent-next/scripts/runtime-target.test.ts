@@ -315,10 +315,7 @@ it('keeps the deployed E2E Worker off the production PR-maintenance queue and cr
 
   const output = buildE2eWorkerConfig(
     renderRuntimeTarget({ config: source, environment: 'production', startup, release }),
-    {
-      workerUrl: 'https://e2e.example.test',
-      kiloOpenRouterBase: 'https://fake.example.test/api/openrouter',
-    }
+    { fakeLlmHostname: 'fake.example.test' }
   );
   const producers: Array<{ binding: string; queue: string }> = output.queues.producers;
   const consumers: Array<{ queue: string }> = output.queues.consumers;
@@ -329,10 +326,7 @@ it('keeps the deployed E2E Worker off the production PR-maintenance queue and cr
   expect(consumers.map(consumer => consumer.queue)).toContain(
     'cloud-agent-next-callback-queue-e2e-test'
   );
-  expect(output.triggers.crons).not.toContain(PR_MAINTENANCE_RECOVERY_CRON);
-  expect(output.triggers.crons).toEqual(
-    source.triggers.crons.filter((cron: string) => cron !== PR_MAINTENANCE_RECOVERY_CRON)
-  );
+  expect(output.triggers.crons).toEqual([]);
 });
 
 it('rebases only the runtime-free base for local HTTP E2E startup', () => {

@@ -8,7 +8,7 @@ const mockRedisEval = jest.fn();
 import { executeGitHubGraphQl, validateGitHubGraphQl } from '@/tests/helpers/github-graphql-schema';
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({ logExceptInTest: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { eval: (...args: unknown[]) => mockRedisEval(...args) },
+  getRedisClient: async () => ({ eval: (...args: unknown[]) => mockRedisEval(...args) }),
 }));
 
 jest.mock('./adapter', () => {

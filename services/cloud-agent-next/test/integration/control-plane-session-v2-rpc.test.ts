@@ -966,7 +966,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     });
   });
 
-  it('fences Stop that arrives after registration precheck but before authorization finishes', async () => {
+  it('fences maintenance admission when Stop queues behind in-progress split registration', async () => {
     const { stub, sessionMetadata, sandboxSelection } = await setupGeneratedTitleSession();
     const identity = {
       watchId: crypto.randomUUID(),
@@ -1000,13 +1000,22 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         sandboxSelection,
       });
       await entered.promise;
-      expect(await instance.stopMaintenanceBeforeRegistration(identity)).toEqual({ stopped: true });
+      const stopping = instance.stopMaintenanceBeforeRegistration(identity);
       release.resolve();
-      expect(await registration).toMatchObject({
+      expect(await registration).toMatchObject({ success: true });
+      expect(await stopping).toEqual({ stopped: true });
+      expect(await instance.send(promptPayload(identity.messageId))).toEqual({
+        type: 'maintenance-stopped',
+      });
+      expect(await instance.getMessageResult(identity.messageId)).toEqual({
+        type: 'message-not-found',
+      });
+      expect(
+        await instance.registerSessionFromMetadata({ metadata: sessionMetadata, sandboxSelection })
+      ).toMatchObject({
         success: false,
         error: 'maintenance_attempt_stopped',
       });
-      expect(await instance.getMetadata()).toBeNull();
     });
   });
   it('keeps maintenance questions through sandbox stop and eviction; answers continue the same chat without auto-commit', async () => {
@@ -1053,14 +1062,20 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     await runInDurableObject(stub, instance => {
       instance.sandboxPeerFor = () => peer;
     });
-    await stub.answer({
+    const answer = {
       sessionId,
       reply: {
         action: 'answer',
         questionId: 'maintenance-question',
         answers: [['Use the smaller change.']],
       },
-    });
+    } satisfies Parameters<typeof stub.answer>[0];
+    const continuation = await stub.answer(answer);
+    if (typeof continuation !== 'object' || continuation.result !== 'continuation')
+      throw new Error('Expected a cold answer continuation');
+    expect(await stub.admitAnswerContinuation({ ...answer, intent: continuation.intent })).toBe(
+      'sent'
+    );
     const resumed = await stub.getMaintenanceStatus(first);
     expect(resumed?.waitingForInput).toBe(false);
     expect(resumed?.latestMessage?.cloudAgentSessionId).toBe(sessionId);

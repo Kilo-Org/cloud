@@ -93,6 +93,10 @@ const FUNCTION_ONLY_TABLES = [
   'bot_runtime_stops',
   'runtime_delegation_pepper_generations',
   'runtime_delegation_revoked_keys',
+  // Migrations 0053 and 0054: only the worktree runtime and workspace sidebar grant functions.
+  'worktree_runtime_grants',
+  'worktree_runtime_grant_revocations',
+  'workspace_sidebar_grants',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */
@@ -829,6 +833,8 @@ describe('functions', () => {
       { routine: 'take_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'verify_email_code', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
+      { routine: 'workspace_sidebar_grant', grantee: 'uts_app' },
+      { routine: 'worktree_runtime_grant', grantee: 'uts_app' },
     ]);
   });
 });

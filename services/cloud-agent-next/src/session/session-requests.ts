@@ -11,6 +11,7 @@ import type { SessionProfileBundle } from '../session-profile.js';
 import type { EnvironmentScope } from '../environment-build/reference.js';
 import type { HostedGitHubRepositories } from '../persistence/hosted-github-repositories.js';
 import type { EnvironmentSetupBinding } from '../shared/environment-setup.js';
+import type { BitbucketReviewTarget } from '../shared/bitbucket-review-target.js';
 
 export type ProfileOverrides = {
   envVars?: Record<string, string>;
@@ -51,6 +52,7 @@ export type SessionRepositoryRequest =
       workspaceUuid: string;
       repositoryUuid: string;
       bitbucketIntegrationId?: string;
+      reviewTarget?: BitbucketReviewTarget;
       branch?: string;
       baseBranch?: string;
       baseSha?: string;

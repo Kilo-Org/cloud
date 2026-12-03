@@ -194,6 +194,15 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
         workspaceUuid: input.bitbucketWorkspaceUuid,
         repositoryUuid: input.bitbucketRepositoryUuid,
         bitbucketIntegrationId: input.bitbucketIntegrationId,
+        ...(input.bitbucketPullRequestId !== undefined &&
+        input.bitbucketExpectedHeadSha !== undefined
+          ? {
+              reviewTarget: {
+                pullRequestId: input.bitbucketPullRequestId,
+                expectedHeadSha: input.bitbucketExpectedHeadSha,
+              },
+            }
+          : {}),
         branch: input.upstreamBranch,
       };
     } else {

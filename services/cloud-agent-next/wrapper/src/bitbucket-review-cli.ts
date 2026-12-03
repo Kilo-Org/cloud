@@ -1,5 +1,11 @@
 #!/usr/bin/env bun
 
+import {
+  BITBUCKET_REVIEW_TARGET_ENV,
+  bitbucketReviewTargetSchema,
+  type BitbucketReviewTarget,
+} from '../../src/shared/bitbucket-review-target.js';
+
 type FetchFunction = (url: string, init: RequestInit) => Promise<Response>;
 type DebugLogger = (event: string, fields?: Record<string, unknown>) => void;
 
@@ -24,6 +30,8 @@ type TrustedRepository = {
 type PullRequestTarget = TrustedRepository & {
   pullRequestId: number;
 };
+
+type ReviewWriteTarget = PullRequestTarget & BitbucketReviewTarget;
 
 type SummaryInput = { kind: 'summary'; body: string };
 type FindingInput = { kind: 'finding'; body: string; path: string; line: number };
@@ -62,6 +70,9 @@ const MAX_JSON_RESPONSE_BYTES = 1024 * 1024;
 const MAX_DIFF_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MAX_DIFFSTAT_PAGES = 50;
 const MAX_DIFFSTAT_FILES = 1000;
+// The provider's default diffstat page is larger than the comment page size.
+const MAX_DIFFSTAT_PAGE_ENTRIES = 500;
+const DIFFSTAT_REQUEST_PAGE_SIZE = 100;
 const MAX_DIFFSTAT_TOTAL_BYTES = 10 * 1024 * 1024;
 const MAX_COMMENT_PAGES = 50;
 const MAX_COMMENTS = 1000;
@@ -154,6 +165,7 @@ Environment:
   Provider-backed commands require BITBUCKET_TOKEN, KILO_BITBUCKET_WORKSPACE_SLUG,
   KILO_BITBUCKET_WORKSPACE_UUID, KILO_BITBUCKET_REPOSITORY_SLUG, and
   KILO_BITBUCKET_REPOSITORY_UUID.
+  Comment writes also require a platform-provisioned review target.
 
 Debug:
   Set BB_DEBUG=1 to print sanitized request and error metadata to stderr.
@@ -268,6 +280,25 @@ function pullRequestTarget(
   pullRequestId: number
 ): PullRequestTarget {
   return { ...repository, pullRequestId };
+}
+
+function reviewWriteTarget(
+  repository: TrustedRepository,
+  pullRequestId: number,
+  env: CliOptions['env']
+): ReviewWriteTarget {
+  const raw = env[BITBUCKET_REVIEW_TARGET_ENV];
+  if (!raw) throw new CliError('review_target_required');
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new CliError('invalid_review_target');
+  }
+  const target = bitbucketReviewTargetSchema.safeParse(value);
+  if (!target.success) throw new CliError('invalid_review_target');
+  if (target.data.pullRequestId !== pullRequestId) throw new CliError('review_target_mismatch');
+  return { ...repository, ...target.data };
 }
 
 function pullRequestUrl(target: PullRequestTarget): string {
@@ -641,7 +672,7 @@ async function createPullRequest(
 
 async function assertWritablePullRequest(
   fetchFunction: FetchFunction,
-  target: PullRequestTarget
+  target: ReviewWriteTarget
 ): Promise<void> {
   const value = await requestJson(fetchFunction, target, pullRequestUrl(target));
   if (!isRecord(value)) throw new CliError('invalid_provider_response');
@@ -659,6 +690,10 @@ async function assertWritablePullRequest(
     target
   );
   if (state !== 'OPEN' || draft) throw new CliError('pull_request_not_writable');
+  const sourceCommit = requiredRecord(requiredRecord(value, 'source'), 'commit');
+  if (requiredString(sourceCommit, 'hash') !== target.expectedHeadSha) {
+    throw new CliError('review_head_changed');
+  }
 }
 
 function diffRequest(repository: TrustedRepository, accept = 'text/plain'): RequestInit {
@@ -746,6 +781,9 @@ async function requestDiff(
   // Bitbucket returns 555 when the diff is too large to produce in one response.
   if (response.status === 555) throw new CliError('provider_response_too_large');
   assertSuccessfulResponse(response);
+  if (response.status !== 200 || response.headers.has('Content-Range')) {
+    throw new CliError('incomplete_diff_response');
+  }
   return (await readBoundedBody(response, MAX_DIFF_RESPONSE_BYTES)).text;
 }
 
@@ -824,7 +862,10 @@ async function listComments(
       throw new CliError('pagination_limit_exceeded');
     }
     visitedUrls.add(nextUrl);
-    const result = await requestJsonResponse(fetchFunction, target, nextUrl);
+    const result = await requestJsonResponse(fetchFunction, target, nextUrl, {
+      method: 'GET',
+      expectedStatus: 200,
+    });
     totalBytes += result.byteLength;
     if (totalBytes > MAX_COMMENT_TOTAL_BYTES) {
       throw new CliError('pagination_limit_exceeded');
@@ -854,33 +895,43 @@ async function listComments(
   return comments;
 }
 
+function diffstatRequestUrl(url: string): string {
+  const parsed = new URL(url);
+  parsed.searchParams.set('pagelen', String(DIFFSTAT_REQUEST_PAGE_SIZE));
+  return parsed.toString();
+}
+
 async function listChangedFilePaths(
   fetchFunction: FetchFunction,
   target: PullRequestTarget
 ): Promise<string[]> {
-  const response = await fetchProvider(fetchFunction, diffstatUrl(target), {
+  const firstUrl = diffstatRequestUrl(diffstatUrl(target));
+  const response = await fetchProvider(fetchFunction, firstUrl, {
     ...diffRequest(target, 'application/json'),
     redirect: 'manual',
   });
 
   let nextUrl: string | null;
   let pendingResult: JsonResponse | null = null;
-  let expectedPath = new URL(diffstatUrl(target)).pathname;
+  let expectedPath = new URL(firstUrl).pathname;
 
   if (response.status >= 300 && response.status < 400) {
-    nextUrl = validatedDiffstatRedirect(response, target);
+    nextUrl = diffstatRequestUrl(validatedDiffstatRedirect(response, target));
     expectedPath = new URL(nextUrl).pathname;
   } else {
     assertSuccessfulResponse(response);
+    if (response.status !== 200) throw new CliError('invalid_provider_response');
     pendingResult = await readJsonResponseBody(response);
     nextUrl = null;
   }
 
   const seenPaths = new Set<string>();
+  const visitedUrls = new Set([firstUrl]);
   const paths: string[] = [];
   let totalBytes = 0;
+  let totalEntries = 0;
 
-  for (let page = 0; page < MAX_DIFFSTAT_PAGES; page += 1) {
+  for (let page = 1; page <= MAX_DIFFSTAT_PAGES; page += 1) {
     if (pendingResult === null && nextUrl === null) break;
 
     let result: JsonResponse;
@@ -888,20 +939,40 @@ async function listChangedFilePaths(
       result = pendingResult;
       pendingResult = null;
     } else if (nextUrl !== null) {
-      result = await requestJsonResponse(fetchFunction, target, nextUrl);
+      visitedUrls.add(nextUrl);
+      result = await requestJsonResponse(fetchFunction, target, nextUrl, {
+        method: 'GET',
+        expectedStatus: 200,
+      });
     } else {
       break;
     }
     totalBytes += result.byteLength;
-    if (totalBytes > MAX_DIFFSTAT_TOTAL_BYTES) throw new CliError('pagination_limit_exceeded');
+    if (totalBytes > MAX_DIFFSTAT_TOTAL_BYTES) {
+      throw new CliError('diffstat_total_byte_limit_exceeded', {
+        page,
+        observed: totalBytes,
+        limit: MAX_DIFFSTAT_TOTAL_BYTES,
+      });
+    }
     if (!isRecord(result.value) || !Array.isArray(result.value.values)) {
       throw new CliError('invalid_provider_response');
     }
-    if (
-      result.value.values.length > MAX_COMMENTS_PER_PAGE ||
-      paths.length + result.value.values.length > MAX_DIFFSTAT_FILES
-    ) {
-      throw new CliError('pagination_limit_exceeded');
+    const pageEntries = result.value.values.length;
+    if (pageEntries > MAX_DIFFSTAT_PAGE_ENTRIES) {
+      throw new CliError('diffstat_page_entry_limit_exceeded', {
+        page,
+        observed: pageEntries,
+        limit: MAX_DIFFSTAT_PAGE_ENTRIES,
+      });
+    }
+    totalEntries += pageEntries;
+    if (totalEntries > MAX_DIFFSTAT_FILES) {
+      throw new CliError('diffstat_file_limit_exceeded', {
+        page,
+        observed: totalEntries,
+        limit: MAX_DIFFSTAT_FILES,
+      });
     }
 
     for (const entry of result.value.values) {
@@ -916,13 +987,19 @@ async function listChangedFilePaths(
     if (next === undefined || next === null) {
       nextUrl = null;
     } else if (typeof next === 'string') {
-      nextUrl = validatePaginationUrl(next, expectedPath);
+      nextUrl = diffstatRequestUrl(validatePaginationUrl(next, expectedPath));
+      if (visitedUrls.has(nextUrl)) throw new CliError('diffstat_pagination_cycle', { page });
     } else {
       throw new CliError('invalid_provider_response');
     }
   }
 
-  if (nextUrl !== null) throw new CliError('pagination_limit_exceeded');
+  if (nextUrl !== null) {
+    throw new CliError('diffstat_page_limit_exceeded', {
+      limit: MAX_DIFFSTAT_PAGES,
+      hasNext: true,
+    });
+  }
   return paths;
 }
 
@@ -1136,14 +1213,15 @@ async function assertUpdatableSummaryComment(
 
 async function createComment(
   fetchFunction: FetchFunction,
-  target: PullRequestTarget,
+  target: ReviewWriteTarget,
   stdin: ReadableStream<Uint8Array>
 ): Promise<unknown> {
   const input = await readCommentInput(stdin, parseCreateInput, CREATE_COMMENT_INPUT_HINT);
-  await assertWritablePullRequest(fetchFunction, target);
+  await listChangedFilePaths(fetchFunction, target);
   if (input.kind === 'summary') {
     await assertNoExistingSummaryComment(fetchFunction, target);
   }
+  await assertWritablePullRequest(fetchFunction, target);
   return await requestJson(fetchFunction, target, commentsUrl(target), {
     method: 'POST',
     body: createCommentRequestBody(input),
@@ -1153,7 +1231,7 @@ async function createComment(
 
 async function createCommentsBatch(
   fetchFunction: FetchFunction,
-  target: PullRequestTarget,
+  target: ReviewWriteTarget,
   stdin: ReadableStream<Uint8Array>
 ): Promise<unknown[]> {
   const input = await readCommentInput(
@@ -1161,10 +1239,11 @@ async function createCommentsBatch(
     parseCreateBatchInput,
     CREATE_BATCH_COMMENT_INPUT_HINT
   );
-  await assertWritablePullRequest(fetchFunction, target);
+  await listChangedFilePaths(fetchFunction, target);
 
   const comments: unknown[] = [];
   for (const comment of input) {
+    await assertWritablePullRequest(fetchFunction, target);
     comments.push(
       await requestJson(fetchFunction, target, commentsUrl(target), {
         method: 'POST',
@@ -1178,7 +1257,7 @@ async function createCommentsBatch(
 
 async function updateComment(
   fetchFunction: FetchFunction,
-  target: PullRequestTarget,
+  target: ReviewWriteTarget,
   commentId: number,
   stdin: ReadableStream<Uint8Array>
 ): Promise<unknown> {
@@ -1187,8 +1266,9 @@ async function updateComment(
     throw new CliError('summary_body_required', undefined, UPDATE_COMMENT_BODY_HINT);
   }
   const requestBody = serializeRequestBody({ content: { raw: inputBody } });
-  await assertWritablePullRequest(fetchFunction, target);
+  await listChangedFilePaths(fetchFunction, target);
   await assertUpdatableSummaryComment(fetchFunction, target, commentId);
+  await assertWritablePullRequest(fetchFunction, target);
   return await requestJson(fetchFunction, target, `${commentsUrl(target)}/${commentId}`, {
     method: 'PUT',
     body: requestBody,
@@ -1434,7 +1514,7 @@ export async function runBitbucketReviewCli(options: CliOptions): Promise<number
           `${JSON.stringify(
             await createComment(
               fetchFunction,
-              pullRequestTarget(repository, command.pullRequestId),
+              reviewWriteTarget(repository, command.pullRequestId, options.env),
               stdin
             )
           )}\n`
@@ -1447,7 +1527,7 @@ export async function runBitbucketReviewCli(options: CliOptions): Promise<number
           `${JSON.stringify({
             comments: await createCommentsBatch(
               fetchFunction,
-              pullRequestTarget(repository, command.pullRequestId),
+              reviewWriteTarget(repository, command.pullRequestId, options.env),
               stdin
             ),
           })}\n`
@@ -1460,7 +1540,7 @@ export async function runBitbucketReviewCli(options: CliOptions): Promise<number
           `${JSON.stringify(
             await updateComment(
               fetchFunction,
-              pullRequestTarget(repository, command.pullRequestId),
+              reviewWriteTarget(repository, command.pullRequestId, options.env),
               command.commentId,
               stdin
             )

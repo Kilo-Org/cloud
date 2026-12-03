@@ -654,6 +654,10 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(rawMarkdown).toContain('pull request text, code, comments, diffs, and repository files');
     expect(rawMarkdown).toContain('complete changed-file list, complete diff');
     expect(rawMarkdown).toContain('Stop without writing on any cap overflow');
+    expect(rawMarkdown).toContain('Do not retry deterministic failures');
+    expect(rawMarkdown).toContain('a truncated preview does not prove completeness');
+    expect(rawMarkdown).toContain('Do not substitute the full diff for the changed-file list');
+    expect(rawMarkdown).toContain('Before writing scratch JSON or running any write command');
     expect(rawMarkdown).toContain('one complete comment list');
     expect(rawMarkdown).toContain('deduplicate every Code Review Finding before the first write');
     expect(rawMarkdown).toContain('Publish current new-side inline comments first');

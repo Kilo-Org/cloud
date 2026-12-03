@@ -142,6 +142,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
+import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   decide,
@@ -329,6 +330,15 @@ jest.mock(
 jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
   isNonTrialEnterpriseOrganization: jest.fn(async () => false),
 }));
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
+  () => ({
+    ...jest.requireActual<object>(
+      '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
+    ),
+    getProviderSlugsForModel: jest.fn(async () => new Set<string>()),
+  })
+);
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/get-provider');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModel: jest.fn(async () => null),
@@ -555,6 +565,7 @@ const mockedGetEffectiveModelDecision = jest.mocked(getEffectiveModelDecision);
 const mockedIsModelAllowedForProviderKey = jest.mocked(isModelAllowedForProviderKey);
 const mockedDecide = jest.mocked(decide);
 const mockedIsNonTrialEnterpriseOrganization = jest.mocked(isNonTrialEnterpriseOrganization);
+const mockedGetProviderSlugsForModel = jest.mocked(getProviderSlugsForModel);
 const mockedFindCustomLlm = jest.mocked(findCustomLlm);
 const mockedGetRuntimeOrganizationFeatures = jest.mocked(getRuntimeOrganizationFeatures);
 function mockCustomLlm(customLlm: CustomLlm) {
@@ -2891,14 +2902,94 @@ describe('POST /api/v1/chat/completions request handling', () => {
       expect(mockedIsNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
     });
 
-    it('allows Amazon Bedrock for OpenAI models of non-trial enterprise organizations', async () => {
+    it('ignores Amazon Bedrock for OpenAI models of non-trial enterprise organizations too', async () => {
       setOrganizationAuth('enterprise');
       mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);
 
       const { kiloIgnoredProviders, upstreamProvider } = await sendRequest(OPENAI_MODEL);
 
-      expect(kiloIgnoredProviders).toEqual([]);
-      expect(upstreamProvider).toEqual({ order: ['openai'] });
+      expect(kiloIgnoredProviders).toEqual(['amazon-bedrock']);
+      expect(upstreamProvider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
+    });
+
+    describe('when the provider settings leave only providers Kilo ignores', () => {
+      function allowOnly(eligibleProviderRoutes: string[]) {
+        setOrganizationAuth('enterprise');
+        mockedGetEffectiveModelDecision.mockResolvedValue({
+          allowed: true,
+          eligibleProviderRoutes: new Set(eligibleProviderRoutes),
+        });
+      }
+
+      async function send(model: string, route: Partial<ProviderRoute> = {}) {
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({
+            provider,
+            userByok: null,
+            isFree: false,
+            bypassAccessCheck: false,
+            ...route,
+          })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+        return handleLlmProxyRequest(makeRequest(makeBody(model)) as never);
+      }
+
+      it('refuses an OpenAI model and names the providers that can serve it', async () => {
+        allowOnly(['amazon-bedrock']);
+        mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);
+        mockedGetProviderSlugsForModel.mockResolvedValueOnce(
+          new Set(['openai', 'amazon-bedrock', 'azure'])
+        );
+
+        const response = await send(OPENAI_MODEL);
+
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toMatchObject({
+          error_type: 'provider_not_allowed',
+          message:
+            'No eligible provider can serve the selected model. Please enable provider: azure, openai',
+        });
+        expect(mockedGetProviderSlugsForModel).toHaveBeenCalledWith(OPENAI_MODEL);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
+
+      it('refuses Claude allowed only through Anthropic for a trial enterprise', async () => {
+        allowOnly(['anthropic']);
+        mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(false);
+        mockedGetProviderSlugsForModel.mockResolvedValueOnce(
+          new Set(['anthropic', 'google-vertex', 'virtual'])
+        );
+
+        const response = await send(CLAUDE_MODEL);
+
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toMatchObject({
+          message:
+            'No eligible provider can serve the selected model. Please enable provider: google-vertex',
+        });
+      });
+
+      it('serves Claude allowed only through Anthropic for a non-trial enterprise', async () => {
+        allowOnly(['anthropic']);
+        mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);
+
+        const response = await send(CLAUDE_MODEL);
+
+        expect(response.status).toBe(200);
+      });
+
+      it('serves the model on the caller’s own key', async () => {
+        allowOnly(['amazon-bedrock']);
+        mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);
+
+        const response = await send(OPENAI_MODEL, {
+          userByok: [{ providerId: 'bedrock', decryptedAPIKey: 'key' }] as never,
+        });
+
+        expect(response.status).toBe(200);
+        expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -2945,6 +3036,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       settings: { model_deny_list: ['openai/gpt-4o'] },
       plan: 'enterprise',
     });
+    mockedGetEffectiveModelDecision.mockResolvedValue({ allowed: true });
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);

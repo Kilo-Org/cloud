@@ -105,6 +105,8 @@ describe('session-ingest wrangler.jsonc', () => {
       WORKER_ENV: 'production',
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://ingest.kilosessions.ai',
+      SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT: 'sts-only',
     });
     expect(boundKinds(production)).toEqual([
       'durable_objects',

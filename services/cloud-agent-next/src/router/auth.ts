@@ -42,11 +42,15 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-type UtsCustomerPath =
-  | 'getPreparationAttempts'
-  | 'getSandboxSelectionOptions'
-  | 'deleteWorktree'
-  | 'environment-build';
+const utsCustomerIdentities = {
+  getPreparationAttempts: 'utsSessionReaderUserId',
+  getSandboxSelectionOptions: 'utsAllocationOffersUserId',
+  getPreviewOptions: 'utsSessionReaderUserId',
+  deleteWorktree: 'utsSoleWorktreeDeleteUserId',
+  deleteSession: 'utsSessionDeleteUserId',
+  deleteHostedWorkspaceSession: 'utsHostedWorkspaceDeleteUserId',
+} as const;
+type UtsCustomerPath = keyof typeof utsCustomerIdentities | 'environment-build';
 
 function utsIdentityFor(path: string, customerPath?: string): boolean {
   return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
@@ -65,12 +69,8 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
         ? PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
           ? ctx.utsEnvironmentBuildReadUserId
           : undefined
-        : path === utsPath
-          ? utsPath === 'deleteWorktree'
-            ? ctx.utsSoleWorktreeDeleteUserId
-            : utsPath === 'getSandboxSelectionOptions'
-              ? ctx.utsAllocationOffersUserId
-              : ctx.utsSessionReaderUserId
+        : utsPath !== undefined && path === utsPath
+          ? ctx[utsCustomerIdentities[utsPath]]
           : utsIdentityFor(path, utsPath)
             ? ctx.utsSessionReaderUserId
             : undefined;
@@ -88,9 +88,14 @@ export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
 export const personalEnvironmentBuildReadProcedure = customerProcedure('environment-build');
 export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
+export const cloudAgentPersonalSessionDeleteProcedure = customerProcedure('deleteSession');
+export const cloudAgentHostedWorkspaceDeleteProcedure = customerProcedure(
+  'deleteHostedWorkspaceSession'
+);
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
 );
+export const cloudAgentPreviewOptionsReadProcedure = customerProcedure('getPreviewOptions');
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority

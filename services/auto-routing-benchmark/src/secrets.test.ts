@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import { BUNDLE_REVALIDATE_AFTER_SECONDS } from '@kilocode/sts-contracts';
+import { BUNDLE_REVALIDATE_AFTER_SECONDS, type BundleResult } from '@kilocode/sts-contracts';
 import { createSystemOneClient } from './openrouter';
 import { readAutoRoutingBenchmarkSecret, type AutoRoutingBenchmarkSecretName } from './secrets';
 import { stsBinding as makeStsBinding } from './test-support/sts-bundle';
@@ -73,19 +73,24 @@ it('honors a broker denial after a warm classifier key read', async () => {
   const env = { STS };
   await expect(createSystemOneClient(env)).resolves.toMatchObject({ apiKey: 'synthetic-key' });
 
-  getBundle.mockResolvedValue({ status: 'denied', reason: 'environment_mismatch' });
+  const denied = { status: 'denied', reason: 'environment_mismatch' } as const;
+  const refresh = Promise.withResolvers<BundleResult>();
+  getBundle.mockReturnValueOnce(refresh.promise);
   const clock = vi
     .spyOn(Date, 'now')
     .mockReturnValue(Date.now() + BUNDLE_REVALIDATE_AFTER_SECONDS * 1000 + 1);
   try {
-    const pending: Promise<unknown>[] = [];
-    await readAutoRoutingBenchmarkSecret(env, 'OPENROUTER_API_KEY', {
-      waitUntil: request => pending.push(request),
+    const waitUntil = vi.fn<(p: Promise<unknown>) => void>();
+    await expect(createSystemOneClient(env, { waitUntil })).resolves.toMatchObject({
+      apiKey: 'synthetic-key',
     });
-    await Promise.all(pending);
+    expect(waitUntil).toHaveBeenCalledOnce();
+    refresh.resolve(denied);
+    await Promise.all(waitUntil.mock.calls.map(([p]) => p));
     expect(getBundle).toHaveBeenCalledTimes(2);
     await expect(createSystemOneClient(env)).rejects.toMatchObject({ reason: 'denied' });
   } finally {
+    refresh.resolve(denied);
     clock.mockRestore();
   }
 });

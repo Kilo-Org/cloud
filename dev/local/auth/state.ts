@@ -95,9 +95,12 @@ function localAppSecrets(): Record<string, string | undefined> {
     const file = existsSync(appFile) ? appFile : join(root, name);
     if (existsSync(file)) Object.assign(vars, parseEnv(readFileSync(file, 'utf8')));
   }
+  const openRouterKey = process.env.OPENROUTER_API_KEY ?? vars.OPENROUTER_API_KEY;
   return {
     INTERNAL_API_SECRET: process.env.INTERNAL_API_SECRET ?? vars.INTERNAL_API_SECRET,
     BOT_TOKEN_MINT_SECRET: process.env.BOT_TOKEN_MINT_SECRET ?? vars.BOT_TOKEN_MINT_SECRET,
+    OPENROUTER_API_KEY:
+      openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
   };
 }
 
@@ -109,16 +112,18 @@ export function localFixtureValues(
     Object.entries(workloads).map(([workload, { secrets }]) => [
       workload,
       Object.fromEntries(
-        secrets.map(name => [
-          name,
-          name === 'UTS_KILO_WEB_CLIENT_KEY'
-            ? JSON.stringify(localWebJwk())
-            : (shared[name] ??
-              readFileSync(
-                privateFile(`${workload}.${name}`, () => syntheticValue(name)),
-                'utf8'
-              )),
-        ])
+        secrets
+          .filter(name => name !== 'OPENROUTER_API_KEY' || shared[name])
+          .map(name => [
+            name,
+            name === 'UTS_KILO_WEB_CLIENT_KEY'
+              ? JSON.stringify(localWebJwk())
+              : (shared[name] ??
+                readFileSync(
+                  privateFile(`${workload}.${name}`, () => syntheticValue(name)),
+                  'utf8'
+                )),
+          ])
       ),
     ])
   );

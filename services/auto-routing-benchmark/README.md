@@ -1876,11 +1876,11 @@ the local database before `wrangler dev` starts, so a fresh stack has every tabl
   (`http://localhost:3000`) and `KILO_CLI_API_URL`
   (`http://host.docker.internal:3000` under OrbStack — containers can't reach
   `localhost`).
-- **Secrets store** (seeded via `pnpm dev:env -y auto-routing-benchmark`, not
-  `.dev.vars`): `INTERNAL_API_SECRET_PROD` (same value as the gateway's
-  `INTERNAL_API_SECRET`), `BOT_TOKEN_MINT_SECRET` (same value as the gateway's
-  `BOT_TOKEN_MINT_SECRET`; it authenticates only the decider CLI token mint)
-  and `OPENROUTER_API_KEY`.
+- **Local STS**: Put `OPENROUTER_API_KEY` in the repository's untracked `.env.local` before
+  starting the stack. The local secrets manager serves it to the Worker through STS; the example
+  placeholder is not used. Without a configured key the Worker fails closed before contacting
+  OpenRouter. The same manager supplies `INTERNAL_API_SECRET` and `BOT_TOKEN_MINT_SECRET` from
+  the local app configuration. Restart the local stack after changing a key.
 
 ### Hitting it locally
 

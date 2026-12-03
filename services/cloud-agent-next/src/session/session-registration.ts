@@ -107,6 +107,7 @@ import {
   buildControlPlaneRegisterInput,
   ControlPlaneRegistrationError,
 } from './control-plane-session-input.js';
+import { createWithInitialAdmissionReplay } from './initial-admission-rpc.js';
 import type { GroupedRegisterSessionInput } from './session-registration-metadata.js';
 import { getPgDb } from '../db/pg.js';
 import { generateSessionId, isControlSession } from '../session-identity.js';
@@ -256,6 +257,7 @@ export type SessionRegistrationContext = {
   env: Env;
   /** The invocation's context, for a secret read's bundle revalidation. */
   executionCtx?: SecretsExecutionContext;
+  signal?: AbortSignal;
   userId: string;
   authToken: string;
   utsPrepareBearer?: string;
@@ -2032,20 +2034,18 @@ async function admitInitialTurn(
       failureBoundary: 'registration',
     };
   }
-  return await withDORetry<DurableObjectStub<SandboxSessionV2>, SessionMessageAdmissionResult>(
+  return createWithInitialAdmissionReplay(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub =>
-      ctx.utsPrepareBearer === undefined
-        ? stub.createSessionWithInitialAdmission(v2Input)
-        : stub.createSessionWithInitialAdmission(v2Input, ctx.utsPrepareBearer),
-    'createSessionWithInitialAdmission'
+    v2Input,
+    ctx.signal,
+    ctx.utsPrepareBearer
   );
 }
 
 /**
  * Register the allocated session in its Durable Object and durably admit the
  * canonical initial turn through one grouped operation. The ownership row is an
- * external prerequisite; an explicit Durable Object rejection triggers
+ * external prerequisite; an explicit first-attempt rejection triggers
  * best-effort deletion of that row. RPC retries use the same DO key and
  * canonical message identity; an unrecovered transport error leaves the row in
  * place because the Durable Object commit outcome is unknown and may require

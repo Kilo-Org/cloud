@@ -2515,6 +2515,46 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     githubRepo: 'acme/repo',
   };
 
+  it('returns a non-retryable HTTP 503 when auto-initiated admission is unconfirmed', async () => {
+    const { organizationCloudAgentNextRouter } =
+      await import('./organization-cloud-agent-next-router');
+    const message = 'Initial session admission could not be confirmed';
+    mockPrepareSession.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: {
+            code: -32603,
+            message,
+            data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503, retryable: false },
+          },
+        },
+      })
+    );
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request('http://localhost/api/trpc/prepareSession', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...sandboxInput, autoInitiate: true }),
+      }),
+      router: organizationCloudAgentNextRouter,
+      createContext: async () => ({ user: { id: 'user-1', is_admin: false } as User }),
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        message,
+        data: { code: 'SERVICE_UNAVAILABLE', retryable: false, clientError: { retryable: false } },
+      },
+    });
+    expect(mockPrepareSession).toHaveBeenCalledTimes(1);
+    expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect.objectContaining({ autoInitiate: true, kilocodeOrganizationId: ORGANIZATION_ID })
+    );
+  });
+
   it('forwards the GitHub connection that owns the selected repository', async () => {
     const integrationId = '123e4567-e89b-12d3-a456-426614174030';
     mockResolveGitHubIntegrationIdForRepository.mockResolvedValueOnce(integrationId);

@@ -2721,16 +2721,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
-      const clearedTransportFailure = await this.ctx.storage.transaction(async () => {
-        await this.persistMessages(reduction.changed);
-        if (this.readRetainedTransportFailure() === null) return false;
-        this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
-        return true;
-      });
+      const { queuedEvents, clearedTransportFailure } = await this.ctx.storage.transaction(
+        async () => {
+          await this.persistMessages(reduction.changed);
+          this.ensureReportAnchor(reduction.changed[0]);
+          const clearedTransportFailure = this.readRetainedTransportFailure() !== null;
+          if (clearedTransportFailure) {
+            this.db.delete(events).where(eq(events.entity_id, CLOUD_STATUS_ENTITY_ID)).run();
+          }
+          return {
+            queuedEvents: reduction.changed.map(message => this.persistQueuedEvent(message)),
+            clearedTransportFailure,
+          };
+        }
+      );
       this.messages = reduction.messages;
       if (clearedTransportFailure) this.emitCloudStatus(null);
-      for (const message of reduction.changed) this.emitQueued(message);
-      this.ensureReportAnchor(reduction.changed[0]);
+      for (const event of queuedEvents) this.broadcast(event);
       if (this.messages.length === 1 && this.metadata !== null) {
         this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn));
       }
@@ -5954,8 +5961,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  private emitQueued(message: SessionMessage): void {
-    this.emitSynthetic(
+  private persistQueuedEvent(message: SessionMessage): StoredEvent {
+    return this.persistSynthetic(
       'cloud.message.queued',
       {
         messageId: message.messageId,
@@ -6052,13 +6059,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.emitSynthetic('cloud.status', { cloudStatus: status }, CLOUD_STATUS_ENTITY_ID);
   }
 
-  /** One row per entity keeps synthetic state replayable by cursor without unbounded growth. */
   private emitSynthetic(
     streamEventType: StoredEvent['stream_event_type'],
     data: unknown,
     entityId: string,
-    timestamp: number = Date.now()
+    timestamp?: number
   ): void {
+    this.broadcast(this.persistSynthetic(streamEventType, data, entityId, timestamp));
+  }
+
+  /** One row per entity keeps synthetic state replayable by cursor without unbounded growth. */
+  private persistSynthetic(
+    streamEventType: StoredEvent['stream_event_type'],
+    data: unknown,
+    entityId: string,
+    timestamp: number = Date.now()
+  ): StoredEvent {
     const payload = JSON.stringify(data);
     const id = this.eventQueries.upsert({
       executionId: '',
@@ -6068,14 +6084,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       timestamp,
       entityId,
     });
-    this.broadcast({
+    return {
       id,
       execution_id: '',
       session_id: this.sessionId,
       stream_event_type: streamEventType,
       payload,
       timestamp,
-    });
+    };
   }
 
   private broadcast(event: StoredEvent): void {

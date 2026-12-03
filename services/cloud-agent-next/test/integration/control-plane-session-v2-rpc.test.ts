@@ -1,5 +1,6 @@
 import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
   RuntimeAuthorizationExpiredError,
@@ -8,6 +9,7 @@ import {
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MintRequest } from '@kilocode/sts-contracts';
@@ -21,6 +23,7 @@ import type {
   ControlPlaneSessionRegistration,
   SandboxSessionV2,
 } from '../../src/control-plane/session/session-do.js';
+import { controlPlaneMessages, events } from '../../src/control-plane/session/sqlite-schema.js';
 import type {
   ProviderAdapter,
   ProviderCreateIntent,
@@ -36,6 +39,8 @@ import {
 } from '../../src/persistence/session-metadata.js';
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
 import { withStackedWorkspaceInstruction } from '../../src/session/stacked-workspace-instruction.js';
+import { createWithInitialAdmissionReplay } from '../../src/session/initial-admission-rpc.js';
+import { readReportAnchor } from '../../src/sandbox-session/report-outbox.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type {
   PublishCloudAgentSessionStatusParams,
@@ -549,6 +554,174 @@ describe('UTS runtime reservation', () => {
 });
 
 describe('SandboxSessionV2 worker RPC surface', () => {
+  it.each(['before commit', 'after message persistence', 'after admission commit', 'after commit'])(
+    'replays grouped initial admission after an RPC fault %s',
+    async faultPhase => {
+      const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
+        await setupGeneratedTitleSession();
+      peer.prepareView = peer.view('ready');
+      const firstMessageId = messageId();
+      const input = {
+        metadata: sessionMetadata,
+        sandboxSelection,
+        message: promptPayload(firstMessageId),
+      };
+      const queuedEvents = () =>
+        runInDurableObject(stub, (_instance, state) =>
+          drizzle(state.storage)
+            .select({
+              entity: events.entity_id,
+              cursor: events.mutation_cursor,
+              timestamp: events.timestamp,
+            })
+            .from(events)
+            .where(eq(events.stream_event_type, 'cloud.message.queued'))
+            .all()
+        );
+      const resetError = new Error('Durable Object reset because its code was updated.');
+      const storedMessageIds = (storage: DurableObjectStorage) =>
+        drizzle(storage)
+          .select({ id: controlPlaneMessages.message_id })
+          .from(controlPlaneMessages)
+          .all()
+          .map(row => row.id);
+      const readStoredMessageIds = () =>
+        runInDurableObject(stub, (_instance, state) => storedMessageIds(state.storage));
+      let interruptedMessageIds: string[] | undefined;
+      const reports: CloudAgentQueueReport[] = [];
+      if (faultPhase === 'after admission commit') {
+        await runInDurableObject(stub, (_instance, state) => {
+          const transaction = state.storage.transaction.bind(state.storage);
+          const intercept = vi
+            .spyOn(state.storage, 'transaction')
+            .mockImplementation(async callback => {
+              const result = await transaction(callback);
+              if (typeof result === 'object' && result !== null && 'queuedEvents' in result) {
+                intercept.mockRestore();
+                throw new Error('Interrupted after admission commit');
+              }
+              return result;
+            });
+        });
+      }
+      if (faultPhase === 'after message persistence') {
+        await runInDurableObject(stub, (instance, state) => {
+          const queries = instance['eventQueries'];
+          const upsert = queries.upsert;
+          const intercept = vi.spyOn(queries, 'upsert').mockImplementation(event => {
+            if (event.streamEventType !== 'cloud.message.queued') return upsert(event);
+            intercept.mockRestore();
+            interruptedMessageIds = storedMessageIds(state.storage);
+            expect(readReportAnchor(state.storage)).toMatchObject({
+              kiloSessionId: kiloId,
+              initialMessageId: firstMessageId,
+              createdAt: event.timestamp,
+            });
+            throw new Error('Interrupted before queue event write');
+          });
+        });
+      }
+      let committedEvents: Awaited<ReturnType<typeof queuedEvents>> | undefined;
+      const getStub = vi
+        .fn<Parameters<typeof createWithInitialAdmissionReplay>[0]>(() =>
+          sessions.getByName(sessionId)
+        )
+        .mockImplementationOnce(() => {
+          const firstStub = sessions.getByName(sessionId);
+          return {
+            createSessionWithInitialAdmission: async firstInput => {
+              if (
+                faultPhase === 'after message persistence' ||
+                faultPhase === 'after admission commit'
+              ) {
+                const failure = await runInDurableObject(firstStub, async instance => {
+                  try {
+                    await instance.createSessionWithInitialAdmission(firstInput);
+                  } catch (error) {
+                    return error instanceof Error ? error.message : undefined;
+                  }
+                });
+                if (faultPhase === 'after message persistence') {
+                  expect(failure).toBe('Interrupted before queue event write');
+                  expect(interruptedMessageIds).toEqual([firstMessageId]);
+                  expect(await readStoredMessageIds()).toEqual([]);
+                  expect(await queuedEvents()).toEqual([]);
+                  await expect(
+                    runInDurableObject(firstStub, (_instance, state) =>
+                      readReportAnchor(state.storage)
+                    )
+                  ).resolves.toBeUndefined();
+                } else {
+                  expect(failure).toBe('Interrupted after admission commit');
+                  expect(await readStoredMessageIds()).toEqual([firstMessageId]);
+                  committedEvents = await queuedEvents();
+                  expect(committedEvents).toHaveLength(1);
+                  expect(peer.deliverCalls).toHaveLength(0);
+                  await evictAllDurableObjects();
+                  await installGeneratedTitleFakes(stub);
+                  await runInDurableObject(stub, instance => {
+                    instance.sandboxPeerFor = () => peer;
+                    instance.env.CLOUD_AGENT_REPORT_QUEUE = {
+                      async send(report: CloudAgentQueueReport) {
+                        reports.push(report);
+                      },
+                    } as typeof instance.env.CLOUD_AGENT_REPORT_QUEUE;
+                  });
+                }
+              }
+              if (faultPhase === 'after commit') {
+                const result = await firstStub.createSessionWithInitialAdmission(firstInput);
+                expect(result).toMatchObject({
+                  success: true,
+                  messageId: firstMessageId,
+                  compatibilityDelivery: 'sent',
+                });
+                committedEvents = await queuedEvents();
+              }
+              throw resetError;
+            },
+          };
+        });
+
+      await expect(createWithInitialAdmissionReplay(getStub, input)).resolves.toEqual({
+        success: true,
+        outcome: 'queued',
+        messageId: firstMessageId,
+        compatibilityDelivery: 'sent',
+      });
+      expect(getStub).toHaveBeenCalledTimes(2);
+      expect(await readStoredMessageIds()).toEqual([firstMessageId]);
+      await expect(stub.getSession()).resolves.toMatchObject({
+        type: 'found',
+        messages: [{ messageId: firstMessageId, state: 'accepted' }],
+      });
+      expect(peer.deliverCalls).toHaveLength(1);
+      expect(peer.deliverCalls[0]?.messages.map(message => message.messageId)).toEqual([
+        firstMessageId,
+      ]);
+      const storedEvents = await queuedEvents();
+      expect(storedEvents).toEqual([
+        {
+          entity: `cloud-message/queued/${firstMessageId}`,
+          cursor: expect.any(Number),
+          timestamp: expect.any(Number),
+        },
+      ]);
+      if (committedEvents !== undefined) expect(storedEvents).toEqual(committedEvents);
+      if (faultPhase === 'after admission commit') {
+        const originalEvent = committedEvents?.[0];
+        if (originalEvent === undefined) throw new Error('Missing committed queue event');
+        await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: firstMessageId });
+        expect(reports).toHaveLength(1);
+        expect(reports[0]?.session).toMatchObject({
+          kiloSessionId: kiloId,
+          initialMessageId: firstMessageId,
+          reportingCreatedAt: new Date(originalEvent.timestamp).toISOString(),
+        });
+      }
+    }
+  );
+
   it('publishes background status for preparation, input waits, answers, completion, and failure without a chat socket', async () => {
     const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
       await setupGeneratedTitleSession();

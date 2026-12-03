@@ -211,6 +211,7 @@ const createHostedWorkspaceHandler = protectedProcedure
       {
         env: ctx.env,
         executionCtx: ctx.executionCtx,
+        signal: ctx.request.signal,
         userId: ctx.userId,
         authToken: ctx.authToken,
         botId: ctx.botId,

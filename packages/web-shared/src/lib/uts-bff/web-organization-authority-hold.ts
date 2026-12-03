@@ -44,7 +44,8 @@ export type OrganizationAuthorityMutation<Result> = {
 };
 
 type Transport = (
-  request: OrganizationAuthorityHoldRequest | OrganizationAuthorityHoldCancelRequest
+  request: OrganizationAuthorityHoldRequest | OrganizationAuthorityHoldCancelRequest,
+  deadline?: AbortSignal
 ) => Promise<OrganizationAuthorityHoldAnswer | OrganizationAuthorityHoldCancelAnswer | null>;
 const lease = sql<string>`clock_timestamp() + interval '75 seconds'`;
 const isCurrent = gt(intents.due_at, sql<string>`clock_timestamp()`);
@@ -161,9 +162,10 @@ export function createOrganizationAuthorityHoldTransport(
   mint: () => Promise<string>
 ): Transport {
   const url = new URL(UTS_ORGANIZATION_AUTHORITY_HOLD_PATH, issuer);
-  return async request => {
+  return async (request, deadline) => {
     try {
-      const signal = AbortSignal.timeout(8000);
+      const timeout = AbortSignal.timeout(8000);
+      const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
       const token = await mint();
       signal.throwIfAborted();
       const response = await fetch(url, {
@@ -268,10 +270,11 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
   if (!request) return null;
   const answer =
     send === production
-      ? await withWebAuthorityReadiness(AbortSignal.timeout(30_000), () => send(request), {
-          stream: 'organization',
-          intentId: request.intent_id,
-        })
+      ? await withWebAuthorityReadiness(
+          AbortSignal.timeout(30_000),
+          deadline => send(request, deadline),
+          { stream: 'organization', intentId: request.intent_id }
+        )
       : await send(request);
   const owned = and(eq(intents.intent_id, request.intent_id), eq(intents.lease_id, leaseId));
   if (

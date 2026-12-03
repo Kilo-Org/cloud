@@ -8,7 +8,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   drainWebAuthorityHold,
@@ -509,6 +509,72 @@ describe('durable Web authority hold', () => {
     }
   });
 
+  it('does not send a heartbeat if the transaction publishing the fence cannot commit', async () => {
+    await db.execute(sql`
+      CREATE FUNCTION web_uts_authority.reject_fixture_fence_commit() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_locks
+          WHERE pid = pg_backend_pid() AND locktype = 'advisory'
+            AND mode = 'ExclusiveLock' AND granted
+        ) THEN
+          RAISE EXCEPTION 'fixture refused fence commit';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE CONSTRAINT TRIGGER reject_fixture_fence_commit
+      AFTER INSERT ON web_uts_authority.uts_web_authority_sender_fences
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+      EXECUTE FUNCTION web_uts_authority.reject_fixture_fence_commit();
+    `);
+    try {
+      const heartbeat = jest.fn(async () => 'refused' as const);
+      await expect(
+        renewWebAuthorityReadiness(AbortSignal.timeout(5000), async () => undefined, heartbeat)
+      ).rejects.toThrow(/fixture refused fence commit|Failed query: commit/);
+      expect(heartbeat).not.toHaveBeenCalled();
+      const { rows } = await db.execute(sql`
+        SELECT 1 FROM web_uts_authority.uts_web_authority_sender_fences
+        WHERE held_until > clock_timestamp()
+      `);
+      expect(rows).toEqual([]);
+    } finally {
+      await db.execute(sql`
+        DROP TRIGGER reject_fixture_fence_commit ON web_uts_authority.uts_web_authority_sender_fences;
+        DROP FUNCTION web_uts_authority.reject_fixture_fence_commit();
+      `);
+    }
+  });
+
+  it('publishes the fence with just one free connection in the writer pool', async () => {
+    const max = pool.options.max;
+    if (max === undefined || max < 2) throw new Error('Expected a bounded writer pool');
+    const held = await Promise.all(Array.from({ length: max - 1 }, () => pool.connect()));
+    const heartbeat = jest.fn(async () => {
+      // This query can use the renewal's only connection once the fence commits.
+      const { rows } = await db.execute(sql`
+        SELECT 1 FROM web_uts_authority.uts_web_authority_sender_fences
+        WHERE held_until > clock_timestamp()
+      `);
+      expect(rows).toHaveLength(1);
+      return 'refused' as const;
+    });
+    const renewal = renewWebAuthorityReadiness(
+      AbortSignal.timeout(5000),
+      async () => undefined,
+      heartbeat
+    );
+    try {
+      await expect(Promise.race([renewal, sleep(3000, 'pool blocked')])).resolves.toBe(false);
+      expect(heartbeat).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const client of held) client.release();
+      await Promise.allSettled([renewal]);
+    }
+  });
+
   it('keeps writers fenced if the receiver clock lags and its heartbeat response is lost', async () => {
     const subject = await setup();
     const abort = new AbortController();
@@ -548,15 +614,18 @@ describe('durable Web authority hold', () => {
         return acquired[0]?.expired;
       });
       const pid = await writerStarted.promise;
-      let waiting = false;
-      for (let attempt = 0; attempt < 500 && !waiting; attempt++) {
-        const { rows } = await db.execute(
-          sql`SELECT 1 WHERE cardinality(pg_blocking_pids(${pid})) > 0`
-        );
-        waiting = rows.length === 1;
-        if (!waiting) await sleep(2);
+      let sleepingWithoutLock: boolean | undefined;
+      for (let attempt = 0; attempt < 500 && sleepingWithoutLock === undefined; attempt++) {
+        const { rows } = await db.execute<{ unlocked: boolean }>(sql`
+          SELECT NOT EXISTS (
+            SELECT 1 FROM pg_locks WHERE pid = ${pid} AND locktype = 'advisory' AND granted
+          ) AS unlocked
+          FROM pg_stat_activity WHERE pid = ${pid} AND wait_event = 'PgSleep'
+        `);
+        sleepingWithoutLock = rows[0]?.unlocked;
+        if (sleepingWithoutLock === undefined) await sleep(2);
       }
-      expect(waiting).toBe(true);
+      expect(sleepingWithoutLock).toBe(true);
       const skew = jest.spyOn(Date, 'now').mockReturnValue(cutoff + 60_000);
       try {
         abort.abort();
@@ -575,7 +644,7 @@ describe('durable Web authority hold', () => {
   it('keeps the renewal window durable when the renewing process is gone', async () => {
     const renewalId = randomUUID();
     const until = Date.now() + 1500;
-    await armWebAuthoritySenderFence(renewalId, until);
+    await db.transaction(tx => armWebAuthoritySenderFence(tx, renewalId, until));
     try {
       const started = Date.now();
       await db.transaction(tx => acquireWebAuthoritySenderFence(tx));
@@ -592,7 +661,7 @@ describe('durable Web authority hold', () => {
     'only drops the durable window immediately if the heartbeat is refused (%s)',
     async result => {
       const expired = randomUUID();
-      await armWebAuthoritySenderFence(expired, 1);
+      await db.transaction(tx => armWebAuthoritySenderFence(tx, expired, 1));
       let heldUntil: number | undefined;
       try {
         await expect(

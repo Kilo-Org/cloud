@@ -55,14 +55,14 @@ export async function renewWebAuthorityReadiness(
 
 export async function withWebAuthorityReadiness<T>(
   signal: AbortSignal,
-  guarded: () => Promise<T>,
+  guarded: (leaseDeadline: AbortSignal) => Promise<T>,
   allowed?: { stream: 'organization' | 'user'; intentId: string },
   verifyScopes = checkSenderScopes,
   heartbeat = sendUtsAuthorityHeartbeat
 ): Promise<T | undefined> {
   if (signal.aborted) return;
   await verifyScopes();
-  return db.transaction(async tx => {
+  const renewal = await db.transaction(async tx => {
     await lockWebAuthoritySenderFence(tx);
     if (signal.aborted) return undefined;
     const exclude = (
@@ -89,24 +89,30 @@ export async function withWebAuthorityReadiness<T>(
     const acceptBy = Number(state.accept_by);
     if (!Number.isSafeInteger(acceptBy) || acceptBy <= 0) return undefined;
 
-    // Commit the row on a separate connection while retaining the exclusive
-    // lock. A writer cannot race the heartbeat, even if the renewal process dies.
     const renewalId = randomUUID();
-    await armWebAuthoritySenderFence(renewalId, acceptBy + databaseClockMarginMs);
-    const result = signal.aborted
-      ? 'refused'
-      : await heartbeat(signal, { accept_by: acceptBy, generation: Number(state.generation) });
-    if (result === 'refused') {
-      await clearWebAuthoritySenderFence(tx, renewalId);
-      return undefined;
-    }
-
-    // Both acceptance and a lost response can leave the receiver ready. The
-    // durable row fences writers on the primary's clock after this transaction.
-    if (result !== 'accepted' || signal.aborted) return undefined;
-    const { rows: timely } = await tx.execute<{ open: boolean }>(sql`
-      SELECT clock_timestamp() < to_timestamp(${acceptBy} / 1000.0) AS open
-    `);
-    return timely[0]?.open === true && !signal.aborted ? guarded() : undefined;
+    await armWebAuthoritySenderFence(tx, renewalId, acceptBy + databaseClockMarginMs);
+    return { renewalId, acceptBy, generation: Number(state.generation) };
   });
+  if (!renewal) return;
+
+  // The committed row protects the settled view without a pinned connection.
+  // A failed commit or a lost commit acknowledgement sends no heartbeat.
+  const { renewalId, acceptBy, generation } = renewal;
+  const result = signal.aborted
+    ? 'refused'
+    : await heartbeat(signal, { accept_by: acceptBy, generation });
+  if (result === 'refused') {
+    await clearWebAuthoritySenderFence(renewalId);
+    return;
+  }
+  // Acceptance and a lost response both keep the durable window until expiry.
+  if (result !== 'accepted' || signal.aborted) return;
+  const started = performance.now();
+  const { rows } = await db.execute<{ remaining_ms: number }>(sql`
+    SELECT greatest(0, floor(${acceptBy} - extract(epoch FROM clock_timestamp()) * 1000))::int
+      AS remaining_ms
+  `);
+  const remainingMs = (rows[0]?.remaining_ms ?? 0) - Math.ceil(performance.now() - started);
+  if (remainingMs <= 0 || signal.aborted) return;
+  return guarded(AbortSignal.any([signal, AbortSignal.timeout(remainingMs)]));
 }

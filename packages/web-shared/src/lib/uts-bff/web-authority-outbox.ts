@@ -78,42 +78,45 @@ export function webAuthorityEnabled(): boolean {
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
  * the hold reservation.
  *
- * A writer takes the lock shared and keeps it to commit; renewal takes it
- * exclusive, so no writer can insert work between the emptiness read and the
- * heartbeat acceptance.
+ * A writer keeps the shared lock until commit once the fence is open. A renewal
+ * holds it exclusively until the durable window commits, before calling UTS.
+ * The locks order writer commits against the renewal's settled-state read.
  */
 const senderFenceKey = 'web-uts-authority-sender';
 
 export async function acquireWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
-  );
-  // Capture the active windows after taking the shared lock. Later renewals
-  // cannot send a heartbeat until this transaction releases that lock.
-  const { rows } = await tx.execute<{ held_until: string }>(sql`
-    SELECT max(held_until)::text AS held_until
-    FROM web_uts_authority.uts_web_authority_sender_fences
-    HAVING max(held_until) > clock_timestamp()
-  `);
-  const heldUntil = rows[0]?.held_until;
-  if (heldUntil === undefined) return;
+  await tx.execute(sql`SAVEPOINT web_authority_sender_fence`);
   for (;;) {
-    const { rows: waited } = await tx.execute(sql`
-      WITH remaining AS MATERIALIZED (
-        SELECT extract(epoch FROM ${heldUntil}::timestamptz - clock_timestamp()) AS seconds
-      )
-      SELECT pg_sleep(seconds) FROM remaining WHERE seconds > 0
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
+    );
+    const { rows } = await tx.execute<{ held_until: string }>(sql`
+      SELECT max(held_until)::text AS held_until
+      FROM web_uts_authority.uts_web_authority_sender_fences
+      HAVING max(held_until) > clock_timestamp()
     `);
-    if (waited.length === 0) return;
+    const heldUntil = rows[0]?.held_until;
+    if (heldUntil === undefined) {
+      await tx.execute(sql`RELEASE SAVEPOINT web_authority_sender_fence`);
+      return;
+    }
+
+    // Drop the lock without rolling back earlier work in the caller's transaction.
+    // A renewal can commit a new window while we sleep, so recheck under the lock.
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT web_authority_sender_fence`);
+    await tx.execute(sql`
+      SELECT pg_sleep(greatest(0, extract(epoch FROM ${heldUntil}::timestamptz - clock_timestamp())))
+    `);
   }
 }
 
-/** Publishes one renewal's acceptance window before its heartbeat can leave. */
+/** Records a renewal window in the transaction holding the exclusive sender lock. */
 export async function armWebAuthoritySenderFence(
+  tx: DrizzleTransaction,
   renewalId: string,
   untilMs: number
 ): Promise<void> {
-  await db.execute(sql`
+  await tx.execute(sql`
     WITH expired AS (
       DELETE FROM web_uts_authority.uts_web_authority_sender_fences
       WHERE held_until <= clock_timestamp()
@@ -124,11 +127,8 @@ export async function armWebAuthoritySenderFence(
 }
 
 /** Removes a known-unused renewal window by ID. */
-export async function clearWebAuthoritySenderFence(
-  tx: DrizzleTransaction,
-  renewalId: string
-): Promise<void> {
-  await tx.execute(sql`
+export async function clearWebAuthoritySenderFence(renewalId: string): Promise<void> {
+  await db.execute(sql`
     DELETE FROM web_uts_authority.uts_web_authority_sender_fences
     WHERE renewal_id = ${renewalId}::uuid
   `);
@@ -244,6 +244,7 @@ export async function enqueueOrganizationAuthority(
 
 export async function advanceUserAuthorityVersion(tx: DrizzleTransaction, subject: string) {
   if (!webAuthorityEnabled()) return;
+  await acquireWebAuthoritySenderFence(tx);
   const updated = await tx.execute(sql`
     INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
     SELECT 'user', u.id, 1 + greatest(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,

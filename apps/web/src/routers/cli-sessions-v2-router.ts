@@ -2393,7 +2393,13 @@ export const cliSessionsV2Router = createTRPCRouter({
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
 
       if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
-        const nativeUts = usesNativeUtsRuntimeRead(ctx, session.organization_id);
+        const nativeUts = ctx.userBearerFamily === 'uts';
+        if (nativeUts && !usesNativeUtsRuntimeRead(ctx, session.organization_id)) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Cloud Agent runtime state is unavailable',
+          });
+        }
         const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
         try {
           runtimeState = nativeUts

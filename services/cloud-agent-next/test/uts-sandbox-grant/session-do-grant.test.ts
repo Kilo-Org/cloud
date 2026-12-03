@@ -280,7 +280,8 @@ async function launchBot({
       });
     if (reservation !== 'none')
       await state.storage.put('bot_runtime_lease', {
-        delegationId: crypto.randomUUID(),
+        // UTS names a bot's delegation after its workspace session.
+        delegationId: sessionId.slice('workspace_'.length),
         token: kiloToken,
         expiresAt: now + 30 * 60,
         state: 'active',

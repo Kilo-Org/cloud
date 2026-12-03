@@ -603,6 +603,7 @@ describe('gateway models audience authentication', () => {
         const result = await fresh.verifyGatewayUtsBearer(`Bearer ${pat}`, {
           bearer: `Bearer ${pat}`,
           proof: null,
+          requestedOrganizationId: null,
           clientAddress,
         });
         answer.kind = result.kind;

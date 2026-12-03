@@ -1024,11 +1024,17 @@ describe('browser-session API', () => {
       ['cloud-agent-next:preview', 'preview', 'cloud-agent-preview'],
     ] as const) {
       const ok = await call(
-        formRequest(path('tickets'), await fields('tickets', { scope, purpose, resource: audience })),
+        formRequest(
+          path('tickets'),
+          await fields('tickets', { scope, purpose, resource: audience })
+        ),
         production
       );
       expect(ok.status).toBe(200);
-      expect(BrowserSessionTicketSchema.parse(await ok.json())).toMatchObject({ purpose, audience });
+      expect(BrowserSessionTicketSchema.parse(await ok.json())).toMatchObject({
+        purpose,
+        audience,
+      });
       const bearer = await call(
         formRequest(
           path('token'),

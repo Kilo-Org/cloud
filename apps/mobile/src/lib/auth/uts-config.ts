@@ -23,6 +23,7 @@ export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
 export const ORGANIZATIONS_SCOPE = 'kilo-api:organizations.read';
 export const DELIVERY_SCOPE = 'kilo-api:delivery.manage';
 export const AGENT_HISTORY_SCOPE = 'kilo-api:cloud-agent.sessions.read';
+export const SESSION_HISTORY_HYDRATE_SCOPE = 'kilo-api:cloud-agent.session-history.hydrate';
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
@@ -36,6 +37,7 @@ export const MOBILE_SCOPES: readonly string[] = [
   ORGANIZATIONS_SCOPE,
   DELIVERY_SCOPE,
   AGENT_HISTORY_SCOPE,
+  SESSION_HISTORY_HYDRATE_SCOPE,
   EVENT_SCOPE,
   GATEWAY_SCOPE,
   SESSION_SYNC_SCOPE,

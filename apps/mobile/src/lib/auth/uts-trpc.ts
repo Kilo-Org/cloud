@@ -11,6 +11,7 @@ import {
   DELIVERY_SCOPE,
   ORGANIZATIONS_SCOPE,
   PROFILE_SCOPE,
+  SESSION_HISTORY_HYDRATE_SCOPE,
 } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
@@ -39,7 +40,6 @@ const agentHistoryPaths = {
   'cliSessionsV2.getWithRuntimeState': true,
   'cliSessionsV2.getSessionMessagesPage': true,
   'cloudAgentNext.getSession': true,
-  'cloudAgentNext.getSessionMessagesPage': true,
 } satisfies Readonly<Record<string, true>>;
 
 const historyInput = z.looseObject({ organizationId: z.string().nullable().optional() });
@@ -48,7 +48,9 @@ const personalHistoryLink: TRPCLink<MobileRouter> =
   () =>
   ({ op, next }) => {
     const input = historyInput.optional().parse(op.input);
-    if (input?.organizationId != null) throw new MobileUtsError('route_not_available');
+    if (input?.organizationId != null) {
+      throw new MobileUtsError('route_not_available');
+    }
     if (
       op.path === 'activeSessions.list' ||
       op.path === 'cliSessionsV2.list' ||
@@ -113,13 +115,18 @@ export function createMobileUtsTrpcLink(): TRPCLink<MobileRouter> {
         condition: op => Object.hasOwn(deliveryPaths, op.path),
         true: scopedBatch(DELIVERY_SCOPE),
         false: splitLink({
-          condition: op => op.type === 'query' && Object.hasOwn(agentHistoryPaths, op.path),
-          true: [personalHistoryLink, scopedBatch(AGENT_HISTORY_SCOPE)],
-          false: httpLink({
-            url,
-            headers: () => {
-              throw new MobileUtsError('route_not_available');
-            },
+          condition: op =>
+            op.type === 'query' && op.path === 'cloudAgentNext.getSessionMessagesPage',
+          true: [personalHistoryLink, scopedBatch(SESSION_HISTORY_HYDRATE_SCOPE)],
+          false: splitLink({
+            condition: op => op.type === 'query' && Object.hasOwn(agentHistoryPaths, op.path),
+            true: [personalHistoryLink, scopedBatch(AGENT_HISTORY_SCOPE)],
+            false: httpLink({
+              url,
+              headers: () => {
+                throw new MobileUtsError('route_not_available');
+              },
+            }),
           }),
         }),
       }),

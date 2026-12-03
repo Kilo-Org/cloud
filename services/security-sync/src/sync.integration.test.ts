@@ -331,7 +331,7 @@ describe('security sync owner lease in PostgreSQL', () => {
       expect(result).toMatchObject({ exhaustedBudget: false, remainingRepoCount: 0, errors: 0 });
       const fetchedUrls = fetchStub.mock.calls.map(call => String((call as unknown[])[0]));
       expect(fetchedUrls).toHaveLength(1);
-      expect(fetchedUrls[0]).toContain('/repos/acme/c/dependabot/alerts');
+      expect(fetchedUrls[0]).toContain('/repositories/3/dependabot/alerts');
 
       const state = await readRuntimeState();
       expect(typeof state.last_synced_at).toBe('string');
@@ -896,4 +896,191 @@ describe('security sync owner lease in PostgreSQL', () => {
       }
     }
   );
+
+  describe('repository provenance', () => {
+    // Provider stand-in: alerts are served per immutable repository ID and only to the
+    // installation token that was granted that ID, as GitHub does.
+    function stubProvider(params: {
+      grants: Record<string, number[]>;
+      alertsById: Record<number, unknown[]>;
+    }) {
+      const fetchStub = vi.fn(async (input: unknown, init?: RequestInit) => {
+        const match = /^https:\/\/api\.github\.com\/repositories\/(\d+)\/dependabot\/alerts\?/.exec(
+          String(input)
+        );
+        const token = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '');
+        const repositoryId = Number(match?.[1]);
+        const installationId = token?.replace('token-', '') ?? '';
+        if (!match || !params.grants[installationId]?.includes(repositoryId)) {
+          return new Response('Not Found', { status: 404 });
+        }
+        return new Response(JSON.stringify(params.alertsById[repositoryId] ?? []), { status: 200 });
+      });
+      vi.stubGlobal('fetch', fetchStub);
+      return fetchStub;
+    }
+
+    function syncDeps() {
+      return {
+        db: client.db as never,
+        gitTokenService: {
+          getToken: vi.fn(async (installationId: string) => `token-${installationId}`),
+        } as never,
+        owner,
+        chunkIndex: 0,
+      };
+    }
+
+    async function setInstallationRepos(
+      integrationId: string,
+      repositories: Array<{ id: number; full_name: string }>
+    ) {
+      await client.db
+        .update(platform_integrations)
+        .set({
+          repositories: repositories.map(r => ({ ...r, name: 'repo', private: true })),
+        })
+        .where(eq(platform_integrations.id, integrationId));
+    }
+
+    async function installationOf(integrationId: string): Promise<string> {
+      const [row] = await client.db
+        .select({ id: platform_integrations.platform_installation_id })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integrationId));
+      if (!row?.id) throw new Error('Missing installation');
+      return row.id;
+    }
+
+    async function findingsFor(repoFullName: string) {
+      return client.db
+        .select()
+        .from(security_findings)
+        .where(
+          and(
+            eq(security_findings.repo_full_name, repoFullName),
+            eq(security_findings.owned_by_user_id, testUserId)
+          )
+        );
+    }
+
+    it('persists the repository ID the alerts were fetched through', async () => {
+      const repo = `acme/provenance-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(repo);
+      try {
+        await setInstallationRepos(integrationId, [{ id: 701, full_name: repo }]);
+        const fetchStub = stubProvider({
+          grants: { [await installationOf(integrationId)]: [701] },
+          alertsById: { 701: [relinkAlert] },
+        });
+
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-positive' });
+
+        expect(result.errors).toBe(0);
+        expect(String(fetchStub.mock.calls[0]?.[0])).toContain('/repositories/701/');
+        expect(await readRelinkFinding(repo)).toMatchObject({ provider_repository_id: '701' });
+      } finally {
+        await cleanupRelink(repo, [integrationId]);
+      }
+    });
+
+    it('never rebinds or overwrites a finding when a name is reused by another repository', async () => {
+      const repo = `acme/provenance-reuse-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(repo);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 801, full_name: repo }]);
+        stubProvider({ grants: { [installationId]: [801] }, alertsById: { 801: [relinkAlert] } });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-reuse-1' });
+
+        await setInstallationRepos(integrationId, [{ id: 802, full_name: repo }]);
+        stubProvider({
+          grants: { [installationId]: [802] },
+          alertsById: {
+            802: [{ ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' }],
+          },
+        });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-reuse-2' });
+
+        expect(result.errors).toBe(1);
+        const rows = await findingsFor(repo);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ provider_repository_id: '801', status: 'open' });
+      } finally {
+        await cleanupRelink(repo, [integrationId]);
+      }
+    });
+
+    it('keeps the old finding bound to its ID when the repository is renamed', async () => {
+      const oldName = `acme/provenance-old-${randomUUID()}`;
+      const newName = `acme/provenance-new-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(oldName);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 901, full_name: oldName }]);
+        stubProvider({ grants: { [installationId]: [901] }, alertsById: { 901: [relinkAlert] } });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-rename-1' });
+
+        await setInstallationRepos(integrationId, [{ id: 901, full_name: newName }]);
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-rename-2' });
+
+        expect(result.errors).toBe(0);
+        expect(await readRelinkFinding(oldName)).toMatchObject({ provider_repository_id: '901' });
+        expect(await readRelinkFinding(newName)).toMatchObject({ provider_repository_id: '901' });
+      } finally {
+        await cleanupRelink(oldName, [integrationId]);
+        await cleanupRelink(newName, []);
+      }
+    });
+
+    it('acquires nothing for a repository ID the installation was not granted', async () => {
+      const repo = `acme/provenance-foreign-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(repo);
+      try {
+        await setInstallationRepos(integrationId, [{ id: 1001, full_name: repo }]);
+        stubProvider({
+          grants: { 'another-installation': [1001] },
+          alertsById: { 1001: [relinkAlert] },
+        });
+
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-foreign' });
+
+        expect(result.staleRepos).toEqual([repo]);
+        expect(await findingsFor(repo)).toHaveLength(0);
+      } finally {
+        await cleanupRelink(repo, [integrationId]);
+      }
+    });
+
+    it('leaves an older finding without an ID unbound after a re-sync', async () => {
+      const repo = `acme/provenance-legacy-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(repo);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 1101, full_name: repo }]);
+        stubProvider({ grants: { [installationId]: [1101] }, alertsById: { 1101: [relinkAlert] } });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-legacy-1' });
+        await client.db
+          .update(security_findings)
+          .set({ provider_repository_id: null })
+          .where(eq(security_findings.repo_full_name, repo));
+
+        stubProvider({
+          grants: { [installationId]: [1101] },
+          alertsById: {
+            1101: [{ ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' }],
+          },
+        });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-legacy-2' });
+
+        expect(result.errors).toBe(0);
+        expect(await readRelinkFinding(repo)).toMatchObject({
+          provider_repository_id: null,
+          status: 'fixed',
+        });
+      } finally {
+        await cleanupRelink(repo, [integrationId]);
+      }
+    });
+  });
 });

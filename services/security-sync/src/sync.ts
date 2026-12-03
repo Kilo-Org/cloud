@@ -1005,14 +1005,18 @@ async function clearIntegrationAuthInvalid(
   }
 }
 
+/**
+ * Fetch alerts through GitHub's repository-ID route. GitHub resolves the immutable ID
+ * (not the mutable name) under the installation token, so every returned alert belongs
+ * to `repositoryId`; GitHub's own pagination links use this same route.
+ */
 export async function fetchAllDependabotAlerts(
   token: string,
-  repoOwner: string,
-  repoName: string
+  repositoryId: number
 ): Promise<FetchAlertsResult> {
   const allAlerts: DependabotAlertRaw[] = [];
-  let url: string | null =
-    `https://api.github.com/repos/${repoOwner}/${repoName}/dependabot/alerts?per_page=100`;
+  const routePrefix = `https://api.github.com/repositories/${repositoryId}/dependabot/alerts?`;
+  let url: string | null = `${routePrefix}per_page=100`;
 
   while (url) {
     const response = await fetch(url, {
@@ -1061,7 +1065,7 @@ export async function fetchAllDependabotAlerts(
         };
       }
 
-      throw new Error(`GitHub API error ${response.status} for ${repoOwner}/${repoName}`);
+      throw new Error(`GitHub API error ${response.status} for repository ${repositoryId}`);
     }
 
     const json: unknown = await response.json();
@@ -1071,12 +1075,15 @@ export async function fetchAllDependabotAlerts(
     // Follow pagination via Link header
     const linkHeader = response.headers.get('link');
     url = parseLinkNext(linkHeader);
+    if (url !== null && !url.startsWith(routePrefix)) {
+      throw new Error(`GitHub pagination left repository ${repositoryId}`);
+    }
 
     // Check rate limit
     const remaining = response.headers.get('x-ratelimit-remaining');
     if (remaining !== null && Number(remaining) < 100) {
       console.warn(
-        `GitHub API rate limit low: ${remaining} remaining for ${repoOwner}/${repoName}`
+        `GitHub API rate limit low: ${remaining} remaining for repository ${repositoryId}`
       );
     }
   }
@@ -1206,10 +1213,13 @@ async function upsertSecurityFinding(
     owner: SecurityReviewOwner;
     platformIntegrationId: string;
     repoFullName: string;
+    /** Immutable GitHub repository ID the finding was fetched through. */
+    repositoryId: number;
     slaDueAt: string;
   }
 ): Promise<UpsertSecurityFindingResult> {
-  const { finding, owner, platformIntegrationId, repoFullName, slaDueAt } = params;
+  const { finding, owner, platformIntegrationId, repoFullName, repositoryId, slaDueAt } = params;
+  const providerRepositoryId = String(repositoryId);
   const ownerOrganizationId = isOrgOwner(owner) ? owner.organizationId : null;
   const ownerUserId = isOrgOwner(owner) ? null : owner.userId;
 
@@ -1245,6 +1255,8 @@ async function upsertSecurityFinding(
           SELECT 1
           FROM jsonb_array_elements(COALESCE(${github_app_installations.repositories}, ${platform_integrations.repositories}, '[]'::jsonb)) AS repository
           WHERE lower(repository->>'full_name') = lower(${repoFullName})
+            AND jsonb_typeof(repository->'id') = 'number'
+            AND (repository->>'id') = ${providerRepositoryId}
         )
     ),
     upserted AS (
@@ -1253,6 +1265,7 @@ async function upsertSecurityFinding(
         ${sql.identifier(security_findings.owned_by_user_id.name)},
         ${sql.identifier(security_findings.platform_integration_id.name)},
         ${sql.identifier(security_findings.repo_full_name.name)},
+        ${sql.identifier(security_findings.provider_repository_id.name)},
         ${sql.identifier(security_findings.source.name)},
         ${sql.identifier(security_findings.source_id.name)},
         ${sql.identifier(security_findings.severity.name)},
@@ -1282,6 +1295,7 @@ async function upsertSecurityFinding(
         ${ownerUserId},
         ${platformIntegrationId},
         ${repoFullName},
+        ${providerRepositoryId},
         ${finding.source},
         ${finding.source_id},
         ${finding.severity},
@@ -1347,7 +1361,13 @@ async function upsertSecurityFinding(
         ${sql.identifier(security_findings.dependency_scope.name)} = EXCLUDED.${sql.identifier(security_findings.dependency_scope.name)},
         ${sql.identifier(security_findings.last_synced_at.name)} = now(),
         ${sql.identifier(security_findings.updated_at.name)} = now()
-      WHERE EXISTS (SELECT 1 FROM existing_match) AND ${materialChangePredicate}
+      WHERE EXISTS (SELECT 1 FROM existing_match)
+        AND ${materialChangePredicate}
+        -- A reused name never rebinds or overwrites a finding acquired from another repository.
+        AND (
+          ${security_findings.provider_repository_id} IS NULL
+          OR ${security_findings.provider_repository_id} = EXCLUDED.${sql.identifier(security_findings.provider_repository_id.name)}
+        )
       RETURNING
         ${security_findings.id} AS id,
         (xmax = 0) AS was_inserted,
@@ -1445,6 +1465,10 @@ async function upsertSecurityFinding(
       AND ${security_findings.source} = ${finding.source}
       AND ${security_findings.source_id} = ${finding.source_id}
       AND ${findingOwnerPredicate(owner)}
+      AND (
+        ${security_findings.provider_repository_id} IS NULL
+        OR ${security_findings.provider_repository_id} = ${providerRepositoryId}
+      )
     LIMIT 1
   `);
   const recovered = fallback.rows[0];
@@ -2157,6 +2181,17 @@ export function selectRepositoriesForSync(
   return config.repoNameToId.has(repoFullName) ? [repoFullName] : [];
 }
 
+function selectedRepositoryId(
+  config: Pick<EnabledOwnerConfig, 'repoNameToId'>,
+  repoFullName: string
+): number {
+  const repositoryId = config.repoNameToId.get(repoFullName);
+  if (repositoryId === undefined) {
+    throw new Error(`Repository ${repoFullName} is not in the installation`);
+  }
+  return repositoryId;
+}
+
 export async function syncOwner(params: {
   db: WorkerDb;
   gitTokenService: GitTokenService;
@@ -2389,6 +2424,7 @@ export async function syncOwner(params: {
         runId,
         platformIntegrationId: config.platformIntegrationId,
         repoFullName: selectedRepoFullName,
+        repositoryId: selectedRepositoryId(config, selectedRepoFullName),
         slaConfig: config.slaConfig,
         notificationPolicy,
         notificationRecipientUserIds,
@@ -2703,6 +2739,7 @@ async function syncRepo(params: {
   runId: string;
   platformIntegrationId: string;
   repoFullName: string;
+  repositoryId: number;
   slaConfig: SecurityAgentConfig;
   notificationPolicy: SecurityNotificationPolicy | null;
   notificationRecipientUserIds: string[];
@@ -2717,6 +2754,7 @@ async function syncRepo(params: {
     runId,
     platformIntegrationId,
     repoFullName,
+    repositoryId,
     slaConfig,
     notificationPolicy,
     notificationRecipientUserIds,
@@ -2731,12 +2769,7 @@ async function syncRepo(params: {
   );
   const result = createEmptySyncResult();
 
-  const [repoOwner, repoName] = repoFullName.split('/');
-  if (!repoOwner || !repoName) {
-    throw new Error(`Invalid repo full name: ${repoFullName}`);
-  }
-
-  const fetchResult = await fetchAllDependabotAlerts(token, repoOwner, repoName);
+  const fetchResult = await fetchAllDependabotAlerts(token, repositoryId);
 
   if (fetchResult.status === 'auth_invalid') {
     console.warn('GitHub installation needs reauthorization; skipping repo sync', {
@@ -2810,6 +2843,7 @@ async function syncRepo(params: {
           owner,
           platformIntegrationId,
           repoFullName,
+          repositoryId,
           slaDueAt,
         });
 

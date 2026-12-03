@@ -8640,6 +8640,8 @@ export const security_findings = pgTable(
 
     // Repository
     repo_full_name: text().notNull(),
+    // Immutable GitHub repository ID the finding was fetched through; null for older rows.
+    provider_repository_id: text(),
 
     // Source identification
     source: text().notNull(), // 'dependabot' | 'pnpm_audit' | 'github_issue'

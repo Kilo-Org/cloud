@@ -269,7 +269,7 @@ describe('Worker GitHub auth-invalid sync', () => {
     });
     stubFetch(new Response(JSON.stringify([alert]), { status: 200 }));
 
-    await expect(fetchAllDependabotAlerts('github-token', 'acme', 'widgets')).resolves.toEqual({
+    await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual({
       status: 'success',
       alerts: [alert],
     });
@@ -278,7 +278,7 @@ describe('Worker GitHub auth-invalid sync', () => {
   it('classifies a direct GitHub 401 as auth_invalid', async () => {
     stubFetch(new Response('Bad credentials', { status: 401 }));
 
-    await expect(fetchAllDependabotAlerts('github-token', 'acme', 'widgets')).resolves.toEqual({
+    await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual({
       status: 'auth_invalid',
     });
   });

@@ -25,7 +25,9 @@ export async function createWithInitialAdmissionReplay(
   sidebarAdmission?: string
 ) {
   try {
-    return await getStub().createSessionWithInitialAdmission(input, sidebarAdmission);
+    return await (sidebarAdmission === undefined
+      ? getStub().createSessionWithInitialAdmission(input)
+      : getStub().createSessionWithInitialAdmission(input, sidebarAdmission));
   } catch (firstError) {
     const rejectedAt = Date.now();
     const cfKind = confirmedTransientCloudflareErrorKind(firstError);
@@ -48,7 +50,9 @@ export async function createWithInitialAdmissionReplay(
           if (Date.now() >= deadlineAt)
             throw new Error('Initial admission replay deadline exceeded');
           try {
-            return await stub.createSessionWithInitialAdmission(input, sidebarAdmission);
+            return await (sidebarAdmission === undefined
+              ? stub.createSessionWithInitialAdmission(input)
+              : stub.createSessionWithInitialAdmission(input, sidebarAdmission));
           } catch (cause) {
             throw new Error('Initial admission replay RPC failed', { cause });
           }

@@ -1884,7 +1884,12 @@ async function registerControlPlaneSession(
   }
   return invoke(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub => stub.registerSessionFromMetadata(input, botOwnership, ctx.sidebarAdmission)
+    stub =>
+      ctx.sidebarAdmission !== undefined
+        ? stub.registerSessionFromMetadata(input, botOwnership, ctx.sidebarAdmission)
+        : botOwnership === undefined
+          ? stub.registerSessionFromMetadata(input)
+          : stub.registerSessionFromMetadata(input, botOwnership)
   );
 }
 

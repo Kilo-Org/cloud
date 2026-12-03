@@ -274,5 +274,4 @@ describe('Cloud Agent session ownership', () => {
       })
     ).resolves.toBeNull();
   });
-
 });

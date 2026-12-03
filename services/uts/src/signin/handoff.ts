@@ -17,12 +17,17 @@ import type { BrowserSession } from './store';
 /** The browser session the request's cookie names, or null. */
 export async function requestSession(
   request: Request,
-  deps: SignInDeps
+  deps: SignInDeps,
+  selectedOrganizationId?: string
 ): Promise<BrowserSession | null> {
   const value = sessionCookieValue(request);
   if (value === null) return null;
   const tokenHash = await sha256(value);
-  return await deps.signIn(store => store.readSession(tokenHash));
+  return await deps.signIn(store =>
+    selectedOrganizationId === undefined
+      ? store.readSession(tokenHash)
+      : store.readSession(tokenHash, selectedOrganizationId)
+  );
 }
 
 /**
@@ -51,14 +56,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       ? pending.orgHint
       : null;
     try {
-      session = await requestSession(request, deps);
-      if (session !== null && selectedOrganization !== null) {
-        const browser = session;
-        const eligible = await deps.signIn(store =>
-          store.selectedOrganizationSsoIsCurrent(browser, selectedOrganization)
-        );
-        if (!eligible) session = null;
-      }
+      session = await requestSession(request, deps, selectedOrganization ?? undefined);
     } catch (error) {
       return {
         status: 'interaction',

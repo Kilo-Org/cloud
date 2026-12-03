@@ -358,6 +358,9 @@ async function main() {
     if (form.get('client_secret') !== settings.workosKey) return json(response, 401, {});
     const grant = redeem(form, form.get('client_id') ?? '');
     if (grant === null) return json(response, 400, { error: 'invalid_grant' });
+    const beforeResponse = beforeWorkosResponse;
+    beforeWorkosResponse = undefined;
+    await beforeResponse?.();
     json(response, 200, {
       access_token: randomBytes(16).toString('hex'),
       profile: {
@@ -625,6 +628,7 @@ async function sessionOf(accountEmail: string) {
 }
 
 let adminClient: pg.Client;
+let beforeWorkosResponse: (() => Promise<void>) | undefined;
 
 async function runGuided(admin: pg.Client) {
   const legacyEmail = keep(`legacy-${randomUUID()}@example.test`);
@@ -1042,9 +1046,8 @@ async function runMobileSelected(admin: pg.Client) {
   );
   const providerSubject = `prof_${randomUUID()}`;
   async function signInWithSso(url: string) {
-    const page = await (await browse(url)).text();
-    const returnTo =
-      /name="return_to" value="([^"]+)"/.exec(page)?.[1]?.replaceAll('&amp;', '&') ?? '';
+    const target = new URL(url);
+    const returnTo = target.pathname + target.search;
     queued.push({ subject: providerSubject, email, verified: false });
     const start = await browse('/signin/sso/start', formPost({ email, return_to: returnTo }));
     check(start.status === 200, `selected organization SSO start ${start.status}`);
@@ -1282,24 +1285,67 @@ async function runMobileSelected(admin: pg.Client) {
     await admin.query('ROLLBACK');
   }
   check(await current(organizationId), 'unchanged grant remains current after contention');
+  const intent = randomUUID();
+  await admin.query('BEGIN');
+  await admin.query(
+    `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version, batch_digest, state)
+     VALUES ($1, $2, 0, 1, $3, 'prepared')`,
+    [intent, subject, randomBytes(32)]
+  );
+  await admin.query('SELECT uts.mask_held_account($1, $2)', [subject, intent]);
+  await admin.query('COMMIT');
+  const held = await browse(selected.url);
+  check(
+    held.status === 503 && held.headers.has('Retry-After'),
+    'prepared subject hold is retryable with the existing cookie'
+  );
+  await admin.query('BEGIN');
+  await admin.query('SELECT uts.restore_held_account($1, $2)', [subject, intent]);
+  await admin.query(
+    `UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE intent_id = $1`,
+    [intent]
+  );
+  await admin.query('COMMIT');
+  check(
+    (await (await browse(selected.url)).text()).includes('Continue to the app'),
+    'same browser session recovered after hold abort'
+  );
+  console.log('Prepared subject hold: retryable, same browser session recovered after abort');
   const unused = await mobileAuthorization(scope, organizationId);
   const unusedCode = await codeOf(unused.url, MOBILE_REDIRECT);
-  await admin.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
-    organizationId,
-  ]);
-  check(!(await current(organizationId)), 'connection revocation invalidates fresh lookup');
-  check(!(await introspect(selected, activeRefresh)), 'revoked connection introspects inactive');
+  beforeWorkosResponse = async () => {
+    await admin.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
+      organizationId,
+    ]);
+    check(!(await current(organizationId)), 'connection revocation invalidates fresh lookup');
+    check(!(await introspect(selected, activeRefresh)), 'revoked connection introspects inactive');
+    check(
+      (await renew(selected, activeRefresh, scope)).status === 400,
+      'connection revocation refuses refresh'
+    );
+    check(
+      (await redeem(unused, unusedCode)).status === 400,
+      'connection revocation refuses outstanding code'
+    );
+    await admin.query(`UPDATE uts.sso_connections SET status = 'active' WHERE org_id = $1`, [
+      organizationId,
+    ]);
+  };
+  await signInWithSso(selected.url);
+  const stale = await sessionOf(email);
   check(
-    (await renew(selected, activeRefresh, scope)).status === 400,
-    'connection revocation refuses refresh'
+    stale.account_id === subject && stale.session_id !== browserSessionId,
+    'stale flow settled only as ordinary sign-in'
+  );
+  const provenance = await admin.query<{ selected_sso_activation: string | null }>(
+    'SELECT selected_sso_activation FROM uts.browser_sessions WHERE id = $1',
+    [stale.session_id]
   );
   check(
-    (await redeem(unused, unusedCode)).status === 400,
-    'connection revocation refuses outstanding code'
+    provenance.rows[0].selected_sso_activation === null,
+    'stale callback did not inherit the new activation'
   );
-  await admin.query(`UPDATE uts.sso_connections SET status = 'active' WHERE org_id = $1`, [
-    organizationId,
-  ]);
+  console.log('Connection rotated while verified WorkOS response was pending');
   check(
     !(await current(organizationId)) && !(await introspect(selected, activeRefresh)),
     'reactivation does not revive the old grant'

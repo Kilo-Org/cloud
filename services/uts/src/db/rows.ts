@@ -402,6 +402,7 @@ export const SignInFlowRowSchema = z.strictObject({
   expires_at: timestamp,
   status: z.enum(enums.CODE_STATUSES),
   consumed_at: timestamp.nullable(),
+  selected_sso_activation: uuid.nullable(),
 });
 
 const GuidedProviderAttemptRowSchema = z.strictObject({

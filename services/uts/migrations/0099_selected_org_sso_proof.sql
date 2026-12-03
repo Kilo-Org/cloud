@@ -2,6 +2,7 @@ SET LOCAL ROLE uts_owner;
 
 ALTER TABLE uts.sso_connections ADD COLUMN selected_sso_activation uuid NOT NULL DEFAULT gen_random_uuid();
 ALTER TABLE uts.browser_sessions ADD COLUMN selected_sso_activation uuid;
+ALTER TABLE uts.sign_in_flows ADD COLUMN selected_sso_activation uuid;
 
 CREATE FUNCTION uts.rotate_selected_sso_activation() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
@@ -19,28 +20,60 @@ FOR EACH ROW WHEN ((OLD.status, OLD.org_id, OLD.workos_connection_id, OLD.workos
   IS DISTINCT FROM (NEW.status, NEW.org_id, NEW.workos_connection_id, NEW.workos_organization_id))
 EXECUTE FUNCTION uts.rotate_selected_sso_activation();
 
-CREATE FUNCTION uts.record_selected_sso_activation() RETURNS trigger
+CREATE FUNCTION uts.pin_selected_sso_activation() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' AND (OLD.sso_connection_id, OLD.sso_organization_id)
-    IS NOT DISTINCT FROM (NEW.sso_connection_id, NEW.sso_organization_id) THEN
-    RETURN NEW;
-  END IF;
   SELECT connection.selected_sso_activation INTO NEW.selected_sso_activation
   FROM uts.sso_connections AS connection
-  WHERE connection.workos_connection_id = NEW.sso_connection_id
-    AND connection.workos_organization_id = NEW.sso_organization_id
-    AND connection.status = 'active'
+  WHERE connection.id = NEW.sso_connection_id AND connection.status = 'active'
   FOR SHARE NOWAIT;
   RETURN NEW;
 END
 $$;
-REVOKE ALL ON FUNCTION uts.record_selected_sso_activation() FROM PUBLIC;
+REVOKE ALL ON FUNCTION uts.pin_selected_sso_activation() FROM PUBLIC;
 
-CREATE TRIGGER record_selected_sso_activation
-BEFORE INSERT OR UPDATE OF sso_connection_id, sso_organization_id ON uts.browser_sessions
-FOR EACH ROW EXECUTE FUNCTION uts.record_selected_sso_activation();
+CREATE TRIGGER pin_selected_sso_activation
+BEFORE INSERT ON uts.sign_in_flows FOR EACH ROW WHEN (NEW.provider = 'workos')
+EXECUTE FUNCTION uts.pin_selected_sso_activation();
+
+CREATE OR REPLACE FUNCTION uts.complete_provider_sign_in(
+  p_environment text, p_state_hash bytea, p_binder_hash bytea, p_provider uts.sign_in_provider,
+  p_subject text, p_email text, p_email_proven boolean, p_workos_connection_id text,
+  p_workos_organization_id text, p_session_token_hash bytea, p_user_agent text,
+  p_client_ip inet, p_asn integer, p_country text, p_city text, p_new_account_id text
+) RETURNS TABLE (
+  outcome text, flow_return_to text, session_id uuid, session_account text,
+  signed_in_at timestamptz, account_created boolean, method_linked boolean
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  completed record;
+  activation uuid;
+BEGIN
+  SELECT * INTO completed FROM uts.complete_provider_sign_in(
+    p_environment, p_state_hash, p_binder_hash, p_provider, p_subject, p_email, p_email_proven,
+    p_workos_connection_id, p_session_token_hash, p_user_agent, p_client_ip, p_asn, p_country,
+    p_city, p_new_account_id
+  );
+  IF completed.outcome = 'signed_in' AND p_provider = 'workos' THEN
+    SELECT flow.selected_sso_activation INTO activation FROM uts.sign_in_flows AS flow
+    JOIN uts.sso_connections AS connection ON connection.id = flow.sso_connection_id
+    WHERE flow.state_hash = p_state_hash AND connection.status = 'active'
+      AND connection.workos_connection_id = p_workos_connection_id
+      AND connection.workos_organization_id = p_workos_organization_id
+      AND connection.selected_sso_activation = flow.selected_sso_activation
+    FOR SHARE OF connection NOWAIT;
+    UPDATE uts.browser_sessions AS session
+    SET sso_connection_id = p_workos_connection_id, sso_organization_id = p_workos_organization_id,
+      selected_sso_activation = activation
+    WHERE session.id = completed.session_id;
+  END IF;
+  RETURN QUERY SELECT completed.outcome, completed.flow_return_to, completed.session_id,
+    completed.session_account, completed.signed_in_at, completed.account_created, completed.method_linked;
+END
+$$;
 
 ALTER TABLE uts.authorization_codes
   ADD COLUMN selected_sso_connection text,
@@ -118,7 +151,6 @@ END
 $$;
 
 REVOKE ALL ON FUNCTION uts.selected_org_sso_from_browser(uuid, text, uuid, timestamptz) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION uts.selected_org_sso_from_browser(uuid, text, uuid, timestamptz) TO uts_app;
 
 ALTER FUNCTION uts.issue_authorization_code(
   text, bytea, text, uts.client_kind, text, uuid, text, text[], text[], uuid, text, bytea,
@@ -443,3 +475,33 @@ $$;
 
 REVOKE ALL ON FUNCTION uts.introspect_refresh_token(bytea, text, bytea, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION uts.introspect_refresh_token(bytea, text, bytea, text) TO uts_app;
+
+CREATE FUNCTION uts.read_selected_org_browser_session(p_token_hash bytea, p_org uuid)
+RETURNS TABLE (session_id uuid, session_account text, session_auth_time timestamptz, session_amr text[])
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  account_subject text;
+  live record;
+BEGIN
+  SELECT session.account_id INTO account_subject FROM uts.browser_sessions AS session
+  WHERE session.token_hash = p_token_hash AND session.status = 'active'
+    AND now() < least(session.idle_expires_at, session.expires_at);
+  IF NOT FOUND THEN RETURN; END IF;
+  IF NOT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || account_subject, 0))
+    OR EXISTS (SELECT 1 FROM uts.authority_holds AS hold
+      WHERE hold.subject = account_subject AND hold.state = 'prepared')
+  THEN
+    RAISE EXCEPTION 'Selected organization subject authority is being changed' USING ERRCODE = '40001';
+  END IF;
+  SELECT * INTO live FROM uts.read_browser_session(p_token_hash);
+  IF FOUND AND EXISTS (SELECT 1 FROM uts.selected_org_sso_from_browser(
+    live.session_id, live.session_account, p_org, date_trunc('milliseconds', live.session_auth_time)
+  )) THEN
+    RETURN QUERY SELECT live.session_id, live.session_account, live.session_auth_time, live.session_amr;
+  END IF;
+END
+$$;
+
+REVOKE ALL ON FUNCTION uts.read_selected_org_browser_session(bytea, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.read_selected_org_browser_session(bytea, uuid) TO uts_app;

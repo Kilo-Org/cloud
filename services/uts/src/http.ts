@@ -115,6 +115,18 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
   metadataFetcher: (url, init) => fetch(url, init),
 };
 
+/**
+ * The personal Cloud Agent history hydrate scope is registered but issued only while
+ * `UTS_HISTORY_HYDRATE_ISSUANCE === 'true'`. The overlay hides exactly that one scope from the
+ * existing authorize and token checks; every other entry answers as the deployed registry does.
+ */
+const HISTORY_HYDRATE_SCOPE = 'kilo-api:cloud-agent.session-history.hydrate';
+
+function deployedScopeRegistry(env: Env): ScopeRegistry {
+  if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
+  return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
+}
+
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
 
@@ -317,6 +329,7 @@ export async function handleRequest(
   const { pathname } = new URL(request.url);
   const mint = options ?? {
     ...DEPLOYED,
+    scopes: deployedScopeRegistry(env),
     ...deployedStsCallers(
       config,
       ctx,

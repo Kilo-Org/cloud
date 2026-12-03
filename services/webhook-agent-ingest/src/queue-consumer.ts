@@ -662,6 +662,7 @@ async function processWebhookMessage(
             ...dispatch,
             capabilityExpiresAt: callbackCapability.expiresAt,
             startedAt: new Date().toISOString(),
+            workGrantId: triggerConfig.utsWorkGrantId ?? undefined,
           }),
         'claimDispatch'
       );

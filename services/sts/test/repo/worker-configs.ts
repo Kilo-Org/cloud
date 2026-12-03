@@ -695,15 +695,18 @@ function blocksOf({ path, config }: WorkerConfig): Block[] {
   ];
 }
 
-const BINDING_PROP_RECEIVERS: Readonly<Record<string, readonly string[]>> = {
-  'cloudflare-webhook-agent-ingest': ['cloud-agent-next'],
-  'security-auto-analysis': ['cloud-agent-next'],
-  'session-ingest': ['cloud-agent-next'],
-  'cloud-agent-next': [
-    'kilo-code-review-worker',
-    'cloudflare-webhook-agent-ingest',
-    'security-auto-analysis',
-  ],
+type BindingCallersByEntrypoint = Readonly<Record<string, readonly string[]>>;
+
+const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint>> = {
+  'cloudflare-webhook-agent-ingest': {
+    '': ['cloud-agent-next'],
+    WebhookRuntimeAdmission: ['cloud-agent-next', 'uts'],
+  },
+  'security-auto-analysis': { '': ['cloud-agent-next'] },
+  'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
+  'cloud-agent-next': {
+    '': ['kilo-code-review-worker', 'cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
+  },
 };
 
 type BindingEdge = {
@@ -719,6 +722,20 @@ const BINDING_EDGES: readonly BindingEdge[] = [
     caller: 'cloud-agent-next',
     binding: 'WEBHOOK_AGENT_INGEST',
     service: 'cloudflare-webhook-agent-ingest',
+    envs: [null],
+  },
+  {
+    caller: 'cloud-agent-next',
+    binding: 'WEBHOOK_RUNTIME_ADMISSION',
+    service: 'cloudflare-webhook-agent-ingest',
+    entrypoint: 'WebhookRuntimeAdmission',
+    envs: [null],
+  },
+  {
+    caller: 'uts',
+    binding: 'WEBHOOK_RUNTIME_ADMISSION',
+    service: 'cloudflare-webhook-agent-ingest',
+    entrypoint: 'WebhookRuntimeAdmission',
     envs: [null],
   },
   {
@@ -772,7 +789,10 @@ function serviceBindingCallerProblems(
     for (const binding of block.bindings.services ?? []) {
       const receiver = receivers.get(binding.service);
       if (receiver === undefined || binding.props === undefined) continue;
-      const allowed = BINDING_PROP_RECEIVERS[receiver];
+      const entrypoints = BINDING_PROP_RECEIVERS[receiver];
+      const entrypoint = binding.entrypoint ?? '';
+      const allowed =
+        entrypoints && Object.hasOwn(entrypoints, entrypoint) ? entrypoints[entrypoint] : undefined;
       const where = `${block.where}: ${binding.binding}`;
       const props = BindingPropsSchema.safeParse(binding.props);
       if (block.preview) {
@@ -783,7 +803,7 @@ function serviceBindingCallerProblems(
         problems.push(`${where}: caller props may bind only ${receiver}, not ${binding.service}`);
       } else if (props.data.caller !== caller) {
         problems.push(`${where}: props.caller must match its top-level name ${caller}`);
-      } else if (!allowed.includes(props.data.caller)) {
+      } else if (!allowed?.includes(props.data.caller)) {
         problems.push(`${where}: caller ${props.data.caller} is not allowed by ${binding.service}`);
       }
     }
@@ -791,12 +811,17 @@ function serviceBindingCallerProblems(
 
   for (const edge of BINDING_EDGES) {
     if (edge.caller !== caller) continue;
+    const matchesEdge = (binding: ServiceBinding) =>
+      binding.binding === edge.binding ||
+      (receivers.get(binding.service) === edge.service &&
+        (binding.entrypoint === edge.entrypoint ||
+          !BINDING_EDGES.some(
+            candidate =>
+              candidate.service === edge.service && candidate.entrypoint === binding.entrypoint
+          )));
     for (const env of edge.envs) {
       const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
-      const matching = block?.bindings.services?.filter(
-        binding =>
-          receivers.get(binding.service) === edge.service || binding.binding === edge.binding
-      );
+      const matching = block?.bindings.services?.filter(matchesEdge);
       const binding = matching?.[0];
       if (
         matching?.length !== 1 ||
@@ -812,9 +837,7 @@ function serviceBindingCallerProblems(
     }
     for (const block of blocks) {
       if (!block.preview && edge.envs.includes(block.env)) continue;
-      if (
-        block.bindings.services?.some(binding => receivers.get(binding.service) === edge.service)
-      ) {
+      if (block.bindings.services?.some(matchesEdge)) {
         problems.push(`${block.where}: ${edge.binding} is not required or permitted in this block`);
       }
     }

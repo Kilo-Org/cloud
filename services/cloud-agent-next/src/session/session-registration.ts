@@ -127,6 +127,7 @@ import { generateKiloSessionId } from '../utils/kilo-session-id.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import { modelValidationAudience } from '../model-validation-audience.js';
+import type { AutomationRepository } from '@kilocode/uts-contracts';
 import {
   authorizeBotSession,
   botDependencyUnavailable,
@@ -182,6 +183,19 @@ import {
 } from '../shared/runtime-profile.js';
 
 export type SessionRegistrationInput = SessionCreateRequest;
+
+export function automationRepositoryIdentity(
+  repository: SessionRepositoryRequest
+): AutomationRepository {
+  if (repository.type === 'github') return { platform: 'github', identity: repository.repo };
+  if (repository.type !== 'gitlab' && repository.type !== 'bitbucket') throw botGrantDenied();
+  const url = new URL(repository.url);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
+    throw botGrantDenied();
+  return repository.type === 'gitlab'
+    ? { platform: 'gitlab', identity: url.href }
+    : { platform: 'bitbucket', identity: repository.repositoryUuid, cloneUrl: url.href };
+}
 
 function assertSupportedSandboxAllocation(
   input: SessionRegistrationInput,
@@ -1070,6 +1084,9 @@ async function filterUnavailableBuiltinAgentModels(
               sessionId,
               phase: 'prepare',
               modelId: dispatchedKilocodeModelId(model) ?? model,
+              ...('scope' in grant.binding
+                ? { repository: automationRepositoryIdentity(input.repository) }
+                : {}),
             })
           : assertKiloModelAvailable({
               env: ctx.env,
@@ -1180,6 +1197,9 @@ async function allocateNewSession(
       sessionId,
       phase: 'prepare',
       modelId,
+      ...('scope' in grant.binding
+        ? { repository: automationRepositoryIdentity(input.repository) }
+        : {}),
     });
     const secret = await readCloudAgentNextSecret(
       ctx.env,
@@ -1723,7 +1743,10 @@ function buildSessionRegistrationCommand(
       sessionId: allocation.cloudAgentSessionId,
       userId: ctx.userId,
       orgId: input.options?.kilocodeOrganizationId,
-      botId: ctx.botWorkGrant?.binding.purpose ?? ctx.botId,
+      botId:
+        ctx.botWorkGrant && 'purpose' in ctx.botWorkGrant.binding
+          ? ctx.botWorkGrant.binding.purpose
+          : ctx.botId,
       createdOnPlatform: input.options?.createdOnPlatform,
       billingOrigin: options?.billingOrigin,
     },

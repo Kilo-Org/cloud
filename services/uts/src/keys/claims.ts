@@ -76,6 +76,8 @@ export const SignableClaimsSchema = z
     root_session_id: SessionIngestRootSessionIdSchema.optional(),
     workflow_grant: z.literal(true).optional(),
     workflow_root: z.uuid().optional(),
+    workflow_source: z.uuid().optional(),
+    automation_runtime: z.literal(true).optional(),
     target: UtsWorkGrantTargetSchema.optional(),
     ...BotRuntimeClaimFields,
   })
@@ -103,6 +105,28 @@ export const SignableClaimsSchema = z
       (claims.target !== undefined && claims.sid !== claims.workflow_root),
     'a workflow root must accompany a distinct bound child'
   )
+  .refine(claims => {
+    if (claims.automation_runtime !== true) return claims.workflow_source === undefined;
+    return (
+      claims.client_id === 'kilo-web' &&
+      claims.aud === 'kilo-gateway' &&
+      claims.scope === 'kilo-gateway:inference' &&
+      claims.act?.sub === 'cloud-agent-next' &&
+      claims.req === 'cloud-agent-next' &&
+      claims.workflow_grant === true &&
+      claims.workflow_root !== undefined &&
+      claims.sid !== undefined &&
+      claims.target === `workspace_${claims.sid}` &&
+      claims.workflow_source !== claims.workflow_root &&
+      claims.workflow_source !== claims.sid &&
+      claims.bot_purpose === undefined &&
+      claims.bot_provider === undefined &&
+      (claims.bot_user === undefined ||
+        (claims.workflow_source === undefined &&
+          claims.org !== undefined &&
+          claims.sub === `bot-webhook-${claims.org}`))
+    );
+  }, 'an automation lease requires one bound workspace and requesting worker')
   .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
   .refine(
     claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,

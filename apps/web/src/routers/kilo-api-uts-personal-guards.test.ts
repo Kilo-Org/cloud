@@ -7,7 +7,6 @@ import { eq } from 'drizzle-orm';
 import type { Organization, User } from '@kilocode/db/schema';
 import { baseGetSessionNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
 
-
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual: Record<string, unknown> = jest.requireActual(
     '@kilocode/web-shared/lib/config.server'

@@ -228,7 +228,6 @@ describe('UTS session-reader admission', () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   });
 
-
   async function request(
     token: string,
     {
@@ -1217,9 +1216,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       ).status
     ).toBe(403);
     // The switch off refuses the same signed hydrate token.
-    expect(
-      (await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status
-    ).toBe(401);
+    expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(401);
   });
 
   it('refuses an organization-bearing hydrate token', async () => {

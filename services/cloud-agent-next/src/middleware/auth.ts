@@ -510,7 +510,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
         pathname === '/trpc/getSession' &&
         claims?.scope === 'kilo-api:cloud-agent.sessions.write'
           ? 'sessions.write'
-          : kiloApiOperation;
+          : kiloApiOperation === 'sessions.read' || kiloApiOperation === 'sessions.write'
+            ? kiloApiOperation
+            : null;
       if (audience === 'kilo-api' && kiloApiBaseRoute !== null && signedOrg !== undefined) {
         if (requestOrg !== undefined && requestOrg !== signedOrg) {
           return buildTrpcErrorResponse(
@@ -524,10 +526,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // never derives an organization-bound route. Any organization on the credential or request
       // is refused outright.
       const kiloApiHistoryHydrateRoute = kiloApiOperation === 'sessions.history.hydrate';
-      if (
-        kiloApiHistoryHydrateRoute &&
-        (signedOrg !== undefined || requestOrg !== undefined)
-      ) {
+      if (kiloApiHistoryHydrateRoute && (signedOrg !== undefined || requestOrg !== undefined)) {
         return buildTrpcErrorResponse(403, 'Session access denied', procedureName ?? undefined);
       }
       const kiloApiRoute = kiloApiHistoryHydrateRoute

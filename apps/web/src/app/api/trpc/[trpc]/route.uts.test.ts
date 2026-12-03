@@ -296,60 +296,59 @@ test('hosted organization inventory distinguishes a nonmember from an invalid si
 });
 
 describe('/api/trpc with a UTS token', () => {
-test('forwards the signed inbound bearer for personal runtime and first page', async () => {
-  const user = await insertTestUser();
-  const cloud = 'workspace_00000000-0000-4000-8000-000000000002';
-  const kilo = 'ses_uts_route_forward_01';
-  await db.insert(cli_sessions_v2).values({
-    session_id: kilo,
-    kilo_user_id: user.id,
-    title: 'UTS route forwarding',
-    created_on_platform: 'cli',
-    cloud_agent_session_id: cloud,
+  test('forwards the signed inbound bearer for personal runtime and first page', async () => {
+    const user = await insertTestUser();
+    const cloud = 'workspace_00000000-0000-4000-8000-000000000002';
+    const kilo = 'ses_uts_route_forward_01';
+    await db.insert(cli_sessions_v2).values({
+      session_id: kilo,
+      kilo_user_id: user.id,
+      title: 'UTS route forwarding',
+      created_on_platform: 'cli',
+      cloud_agent_session_id: cloud,
+    });
+    process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
+    process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER = 'uts';
+    try {
+      const token = await fixture.token({
+        sub: user.id,
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      });
+      mockCloudClient.mockReset();
+      mockCloudClient.mockImplementation(() => ({
+        getSession: async () => ({
+          sessionId: cloud,
+          userId: user.id,
+          execution: null,
+          timestamp: 1,
+          version: 1,
+          latestEventId: 11,
+        }),
+        getPreparationAttempts: async () => [],
+      }));
+      mockPage.mockReset();
+      mockPage.mockResolvedValue({
+        kiloSessionId: kilo,
+        history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+        sessionMetadata: null,
+      });
+      const response = await trpcBatch(
+        ['cliSessionsV2.getWithRuntimeState', 'cliSessionsV2.getSessionMessagesPage'],
+        token,
+        {},
+        { 0: { session_id: kilo }, 1: { session_id: kilo } }
+      );
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(JSON.stringify(body)).toContain(cloud);
+      expect(JSON.stringify(body)).toContain('"watermarkEventId":11');
+      expect(mockCloudClient).toHaveBeenCalledWith(token);
+    } finally {
+      delete process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER;
+      delete process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER;
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, kilo));
+    }
   });
-  process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER = 'uts';
-  process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER = 'uts';
-  try {
-    const token = await fixture.token({
-      sub: user.id,
-      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-    });
-    mockCloudClient.mockReset();
-    mockCloudClient.mockImplementation(() => ({
-      getSession: async () => ({
-        sessionId: cloud,
-        userId: user.id,
-        execution: null,
-        timestamp: 1,
-        version: 1,
-        latestEventId: 11,
-      }),
-      getPreparationAttempts: async () => [],
-    }));
-    mockPage.mockReset();
-    mockPage.mockResolvedValue({
-      kiloSessionId: kilo,
-      history: { messages: [], nextCursor: null, omittedItemCount: 0 },
-      sessionMetadata: null,
-    });
-    const response = await trpcBatch(
-      ['cliSessionsV2.getWithRuntimeState', 'cliSessionsV2.getSessionMessagesPage'],
-      token,
-      {},
-      { 0: { session_id: kilo }, 1: { session_id: kilo } }
-    );
-    expect(response.status).toBe(200);
-    const body = await response.json();
-    expect(JSON.stringify(body)).toContain(cloud);
-    expect(JSON.stringify(body)).toContain('"watermarkEventId":11');
-    expect(mockCloudClient).toHaveBeenCalledWith(token);
-  } finally {
-    delete process.env.CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER;
-    delete process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER;
-    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, kilo));
-  }
-});
-
 
   test('an approved procedure answers for the token subject', async () => {
     const user = await insertTestUser();

@@ -2405,12 +2405,12 @@ export const cliSessionsV2Router = createTRPCRouter({
           runtimeState = nativeUts
             ? await readNativeUtsSession(ctx, session.cloud_agent_session_id)
             : useUts
-            ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
-            : await readLegacyRuntimeSession(
-                ctx,
-                session.organization_id,
-                session.cloud_agent_session_id
-              );
+              ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
+              : await readLegacyRuntimeSession(
+                  ctx,
+                  session.organization_id,
+                  session.cloud_agent_session_id
+                );
         } catch (error) {
           if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
           // Only swallow "not found" errors - these indicate legacy sessions

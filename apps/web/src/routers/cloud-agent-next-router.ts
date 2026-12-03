@@ -1207,7 +1207,9 @@ export const cloudAgentNextRouter = createTRPCRouter({
       } else {
         client = scoped
           ? null
-          : createCloudAgentNextClient(await createCloudAgentControlToken(ctx.user, ctx.headersList));
+          : createCloudAgentNextClient(
+              await createCloudAgentControlToken(ctx.user, ctx.headersList)
+            );
       }
 
       try {

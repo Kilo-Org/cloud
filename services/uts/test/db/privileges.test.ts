@@ -40,6 +40,7 @@ const FUNCTION_WRITTEN_TABLES = [
   'device_codes',
   'tickets',
   'webauthn_challenges',
+  'workflow_grants',
   'sign_in_methods',
   'email_codes',
   'email_code_limits',
@@ -86,6 +87,8 @@ const FUNCTION_ONLY_TABLES = [
   // Migration 0017: only the attestation claim and settle functions reach them.
   'app_attest_keys',
   'code_attestations',
+  // Only the runtime Session Ingest functions reach it.
+  'session_ingest_runtime_parents',
 ];
 
 /** A column each table has, for the refused UPDATE; `status` unless named here. */
@@ -718,6 +721,7 @@ describe('functions', () => {
       { routine: 'create_device_code', grantee: 'uts_app' },
       { routine: 'create_pat', grantee: 'uts_app' },
       { routine: 'create_webauthn_challenge', grantee: 'uts_app' },
+      { routine: 'create_workflow_grant', grantee: 'uts_app' },
       { routine: 'decide_device_code', grantee: 'uts_app' },
       { routine: 'end_all_web_sessions', grantee: 'uts_app' },
       { routine: 'end_issuer_browser_session', grantee: 'uts_app' },
@@ -747,6 +751,7 @@ describe('functions', () => {
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'issue_authorization_code', grantee: 'uts_app' },
       { routine: 'issue_ticket', grantee: 'uts_app' },
+      { routine: 'issue_web_session_ticket', grantee: 'uts_app' },
       { routine: 'keep_bot_key', grantee: 'uts_app' },
       { routine: 'launch_guided_provider_attempt', grantee: 'uts_app' },
       { routine: 'list_bot_keys', grantee: 'uts_app' },
@@ -766,7 +771,9 @@ describe('functions', () => {
       { routine: 'maintain_subject_operation_rows', grantee: 'uts_app' },
       { routine: 'maintain_third_party_client_rows', grantee: 'uts_app' },
       { routine: 'mint_bot_token', grantee: 'uts_app' },
+      { routine: 'mint_session_ingest_runtime_token', grantee: 'uts_app' },
       { routine: 'mint_web_session_token', grantee: 'uts_app' },
+      { routine: 'mint_workflow_token', grantee: 'uts_app' },
       { routine: 'open_browser_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'open_tier_a_gate_pass', grantee: 'uts_app' },
       { routine: 'organization_authority_hold', grantee: 'uts_app' },

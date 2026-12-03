@@ -294,6 +294,7 @@ it('keeps verified downloaded runtime selection in deployed E2E configuration', 
     'BYOC_LOOKUP_SENDER_AUTH',
     'PR_REFRESH_SENDER_AUTH',
     'CALLBACK_SENDER_AUTH_WEB',
+    'CALLBACK_SENDER_AUTH_CODE_REVIEW',
     'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',
     'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS',
   ]) {

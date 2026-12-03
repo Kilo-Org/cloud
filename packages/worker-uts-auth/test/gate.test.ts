@@ -7,6 +7,7 @@ import {
   FIXTURE_CLIENT,
   FIXTURE_REVOKED_SESSION,
   FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
   createUtsFixture,
   fixtureScopeRegistry,
   type FixtureClaims,
@@ -32,9 +33,15 @@ async function setup(mode = 'legacy-and-uts') {
       read: { scope: READ, requiresSession: true, org: 'forbidden' },
       write: { scope: WRITE, requiresSession: true, org: 'forbidden' },
       org: { scope: ORG, requiresSession: true, org: 'required' },
+      workflow: {
+        scope: READ,
+        requiresSession: true,
+        org: 'forbidden',
+        actorWorkloads: ['web'],
+      },
     },
     scopeRegistry: fixtureScopeRegistry({
-      [READ]: { allowedClients: [FIXTURE_CLIENT] },
+      [READ]: { allowedClients: [FIXTURE_CLIENT], delegable: true },
       [WRITE]: { allowedClients: [FIXTURE_CLIENT] },
       [ORG]: { allowedClients: [FIXTURE_CLIENT], orgMember: true },
     }),
@@ -43,7 +50,7 @@ async function setup(mode = 'legacy-and-uts') {
   const pending: Promise<unknown>[] = [];
   const decide = async (
     token: string | null,
-    route: 'read' | 'write' | 'org' = 'read',
+    route: 'read' | 'write' | 'org' | 'workflow' = 'read',
     overrides: Partial<UserBearerEnv> = {},
     requestOrg?: string
   ) => {
@@ -215,7 +222,7 @@ describe('a UTS user token', () => {
       userId: 'user-1',
       clientId: FIXTURE_CLIENT,
       org: null,
-      sessionId: 'uts-fixture-live-session',
+      sessionId: FIXTURE_SESSION,
     });
     expect(decision.claims.scope).toBe(READ);
     expect(decision.claims.exp - decision.claims.iat).toBe(600);
@@ -273,6 +280,46 @@ describe('a UTS user token', () => {
     );
   });
 
+  it('admits a delegable workflow scope only on the opted-in route and preserves direct client checks', async () => {
+    const { fixture, decide } = await setup();
+    const now = Math.floor(Date.now() / 1000);
+    const workflow = {
+      workflow_grant: true,
+      client_id: 'kilo-web',
+      iat: now,
+      exp: now + 300,
+    } as const;
+    const token = await read(fixture, { ...workflow, act: { sub: 'web' }, req: 'web' });
+    const admitted = await decide(token, 'workflow');
+    expect(admitted.kind).toBe('uts');
+    expect((await refusal(decide(token, 'read'))).reason).toBe('delegation');
+    expect(
+      (await refusal(decide(await read(fixture, { client_id: 'kilo-web' }), 'workflow'))).reason
+    ).toBe('client_not_allowed');
+    expect(
+      (await refusal(decide(await read(fixture, { act: { sub: 'web' }, req: 'web' }), 'workflow')))
+        .reason
+    ).toBe('delegation');
+    const otherWorkload = await refusal(
+      decide(
+        await read(fixture, { ...workflow, act: { sub: 'kilo-bot' }, req: 'kilo-bot' }),
+        'workflow'
+      )
+    );
+    expect([otherWorkload.status, otherWorkload.reason]).toEqual([403, 'delegation']);
+    const twoHops = await refusal(
+      decide(
+        await read(fixture, {
+          ...workflow,
+          act: { sub: 'web', act: { sub: 'other' } },
+          req: 'web',
+        }),
+        'workflow'
+      )
+    );
+    expect([twoHops.status, twoHops.reason]).toEqual([403, 'delegation']);
+  });
+
   it('refuses a token that outlives the scope registry lifetime', async () => {
     const { fixture, decide } = await setup();
     const now = Math.floor(Date.now() / 1000);
@@ -315,6 +362,98 @@ describe('a UTS user token', () => {
     // An empty request organization is still a request organization, never a personal route.
     const empty = await refusal(decide(await mint('org-1'), 'org', {}, ''));
     expect([empty.status, empty.reason]).toEqual([403, 'org_mismatch']);
+  });
+});
+
+describe('a runtime-lease route', () => {
+  const RUNTIME = `${AUDIENCE}:runtime.write`;
+  const WORKLOAD = 'cloud-agent-next';
+  const ROOT = 'ses_0123456789abcdefghijklmnop';
+
+  async function runtimeSetup(runtimeLease = true) {
+    const fixture = await createUtsFixture();
+    const gate = createUtsUserGate({
+      audience: AUDIENCE,
+      resourceOriginOf: () => 'https://example.kiloapps.io',
+      routes: {
+        runtime: { scope: RUNTIME, requiresSession: true, org: 'optional', runtimeActor: WORKLOAD },
+        write: { scope: WRITE, requiresSession: true, org: 'forbidden' },
+      },
+      scopeRegistry: fixtureScopeRegistry({
+        [RUNTIME]: { allowedClients: [], runtimeLease },
+        [WRITE]: { allowedClients: [FIXTURE_CLIENT] },
+      }),
+    });
+    const env: UserBearerEnv = {
+      mode: 'legacy-and-uts',
+      environment: 'development',
+      feed: fixture.feed,
+    };
+    const decide = (token: string, route: 'runtime' | 'write' = 'runtime') =>
+      gate.decide(token, env, route, () => {});
+    const now = Math.floor(Date.now() / 1000);
+    const mint = (claims: Partial<FixtureClaims> = {}) =>
+      fixture.mint({
+        aud: AUDIENCE,
+        scope: RUNTIME,
+        sub: 'owner-1',
+        client_id: WORKLOAD,
+        req: WORKLOAD,
+        act: { sub: WORKLOAD },
+        root_session_id: ROOT,
+        iat: now,
+        exp: now + 300,
+        ...claims,
+      });
+    return { gate, env, decide, mint };
+  }
+
+  it('admits a token its one workload holds for the owner, with the root session claim', async () => {
+    const { decide, mint } = await runtimeSetup();
+    const decision = await decide(await mint({ org: 'org-1' }));
+    if (decision.kind !== 'uts') throw new Error(`expected uts, got ${decision.kind}`);
+    expect(decision.caller).toMatchObject({ userId: 'owner-1', clientId: WORKLOAD, org: 'org-1' });
+    expect(decision.claims.root_session_id).toBe(ROOT);
+    expect((await decide(await mint())).kind).toBe('uts');
+  });
+
+  it.each([
+    ['no actor', { act: undefined }],
+    ['another workload as actor', { act: { sub: 'kilo-mcp' } }],
+    ['another requesting workload', { req: 'kilo-mcp' }],
+    ['another client', { client_id: FIXTURE_CLIENT }],
+  ] as const)('refuses a token with %s', async (_name, claims) => {
+    const { decide, mint } = await runtimeSetup();
+    const refused = await refusal(decide(await mint(claims)));
+    expect([refused.status, refused.reason]).toEqual([403, 'runtime_actor']);
+  });
+
+  it('refuses a token that outlives the five-minute runtime lifetime', async () => {
+    const { decide, mint } = await runtimeSetup();
+    const now = Math.floor(Date.now() / 1000);
+    const refused = await refusal(decide(await mint({ iat: now, exp: now + 301 })));
+    expect([refused.status, refused.reason]).toEqual([401, 'lifetime']);
+  });
+
+  it('refuses a workload token for a scope the registry does not mint from a runtime lease', async () => {
+    const { decide, mint } = await runtimeSetup(false);
+    const refused = await refusal(decide(await mint()));
+    expect([refused.status, refused.reason]).toEqual([403, 'runtime_actor']);
+  });
+
+  it('refuses a runtime token at its expiry, with no clock-skew grace', async () => {
+    const { decide, mint } = await runtimeSetup();
+    const now = Math.floor(Date.now() / 1000);
+    const refused = await refusal(decide(await mint({ iat: now - 60, exp: now - 1 })));
+    expect([refused.status, refused.reason]).toEqual([401, 'expired']);
+  });
+
+  it('keeps every other route closed to the runtime workload, and its scope out of metadata', async () => {
+    const { gate, env, decide, mint } = await runtimeSetup();
+    const refused = await refusal(decide(await mint({ scope: WRITE }), 'write'));
+    expect([refused.status, refused.reason]).toEqual([403, 'delegation']);
+    const metadata = (await gate.metadata(env).json()) as { scopes_supported: string[] };
+    expect(metadata.scopes_supported).toEqual([WRITE]);
   });
 });
 

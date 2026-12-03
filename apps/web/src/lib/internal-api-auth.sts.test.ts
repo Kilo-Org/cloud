@@ -11,6 +11,7 @@ import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
+import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { timingSafeEqual } from '@kilocode/encryption';
 import type * as StsContracts from '@kilocode/sts-contracts';
@@ -21,6 +22,9 @@ import { POST as recordUsage } from '@/app/api/internal/usage/record/route';
 import { POST as recordEnkryptUsage } from '@/app/api/internal/enkrypt-usage/record/route';
 import { POST as recordExaUsage } from '@/app/api/internal/exa-usage/record/route';
 import { POST as securityNotification } from '@/app/api/internal/security-agent/notifications/route';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import type * as ServerSecret from '@kilocode/web-shared/lib/server-secret';
+import { POST as reviewStatus } from '@/app/api/internal/code-review-status/[reviewId]/route';
 import { GET as internalResourceMetadata } from '@/app/.well-known/oauth-protected-resource/api/internal/route';
 import { GET as utsResourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import {
@@ -85,6 +89,30 @@ jest.mock('next/server', () => ({
   after: (fn: () => unknown) => void fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/server-secret', () => {
+  const actual = jest.requireActual<typeof ServerSecret>('@kilocode/web-shared/lib/server-secret');
+  return {
+    ...actual,
+    // Only the review-attempt proof uses this fixture; every other read stays real so the
+    // shared-secret legacy checks keep working.
+    readServerSecret: jest.fn((name: string, envValue?: string | (() => string)) =>
+      name === 'CALLBACK_TOKEN_SECRET'
+        ? Promise.resolve('review-callback-fixture')
+        : actual.readServerSecret(name, envValue)
+    ),
+  };
+});
+
+jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/lib/code-reviews/db/code-reviews'),
+  getCodeReviewAttemptForReview: jest.fn(async (reviewId: string, attemptId: string) =>
+    reviewId === '124d36d8-c080-4d60-bd6e-59be30b83748' &&
+    attemptId === '430a0336-9aae-4631-9db1-5ff952cdbc00'
+      ? { id: attemptId }
+      : null
+  ),
+}));
+
 const KID = 'internal-service-test';
 const ORIGIN = new URL(APP_URL).origin;
 // The STS resource `/api/internal`, never the origin document that describes the UTS `kilo-api`.
@@ -95,6 +123,7 @@ const SWITCHES = [
   'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
   'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
   'BYOC_CREDENTIALS_RECEIVER_AUTH',
+  'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
   'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
@@ -246,6 +275,61 @@ describe('an unknown switch value', () => {
       }
     }
   );
+});
+
+describe('code review callbacks', () => {
+  it.each([
+    [
+      'kilo-code-review-worker',
+      'web:code-review.status-callback',
+      'web:code-review.agent-callback',
+    ],
+    ['cloud-agent-next', 'web:code-review.agent-callback', 'web:code-review.status-callback'],
+  ])('requires the exact callback scope for %s', async (workload, scope, foreignScope) => {
+    process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';
+    const admitted = await authorize('code_review_status', await bearer({ workload, scope }));
+    expect(admitted.result).toEqual({ credential: 'sts', scope });
+    expect(admitted.legacyCalls).toBe(0);
+    const refused = await authorize(
+      'code_review_status',
+      await bearer({ workload, scope: foreignScope })
+    );
+    await expectRefused(refused, 403);
+    expect(refused.legacyCalls).toBe(0);
+  });
+
+  it('admits a scoped callback body only for its persisted review attempt', async () => {
+    process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';
+    const headers = await bearer({
+      workload: 'kilo-code-review-worker',
+      scope: 'web:code-review.status-callback',
+    });
+    const attempt = '430a0336-9aae-4631-9db1-5ff952cdbc00';
+    const review = '124d36d8-c080-4d60-bd6e-59be30b83748';
+    const proof = await deriveCallbackToken({
+      secret: 'review-callback-fixture',
+      scope: 'code-review-attempt-proof',
+      resourceParts: [review, attempt],
+    });
+    for (const [reviewId, attemptId, attemptProof, status] of [
+      [review, undefined, proof, 401],
+      [review, attempt, undefined, 401],
+      [review, attempt, 'a'.repeat(64), 401],
+      ['e29acaa5-869c-4482-b883-1fb27d315645', attempt, proof, 401],
+      [review, attempt, proof, 503],
+      [review, attempt, proof, 400],
+    ] as const) {
+      const url = new URL(`/api/internal/code-review-status/${reviewId}`, ORIGIN);
+      if (attemptId !== undefined) url.searchParams.set('attemptId', attemptId);
+      const callbackHeaders = new Headers(headers);
+      if (attemptProof) callbackHeaders.set('X-Code-Review-Attempt-Proof', attemptProof);
+      if (status === 503) jest.mocked(readServerSecret).mockRejectedValueOnce(new Error('offline'));
+      const req = new NextRequest(url, { method: 'POST', headers: callbackHeaders, body: '{}' });
+      const response = await reviewStatus(req, { params: Promise.resolve({ reviewId }) });
+      expect(response.status).toBe(status);
+      expect(req.bodyUsed).toBe(status === 400);
+    }
+  });
 });
 
 describe('dual', () => {

@@ -51,7 +51,7 @@ describe('importKiloWebSigningKey', () => {
 });
 
 describe('kiloWebSigningKeyProvider', () => {
-  test('local development reads its environment unless SECRETS_SOURCE=sts', async () => {
+  test('local development reads its environment', async () => {
     const key = await generateKiloWebTestKey();
     const neverRead = () => Promise.reject(new Error('the bundle must not be read'));
     const local = kiloWebSigningKeyProvider(
@@ -63,14 +63,6 @@ describe('kiloWebSigningKeyProvider', () => {
     expect(await kiloWebSigningKeyProvider('development', {}, neverRead)()).toEqual({
       status: 'invalid',
     });
-
-    const names: string[] = [];
-    const fromSts = kiloWebSigningKeyProvider('development', { SECRETS_SOURCE: 'sts' }, name => {
-      names.push(name);
-      return Promise.resolve(key.privateJwk);
-    });
-    expect((await fromSts()).status).toBe('ready');
-    expect(names).toEqual(['UTS_KILO_WEB_CLIENT_KEY']);
 
     // A Vercel runtime never reads the key from its environment, whatever it calls itself.
     const onVercel = kiloWebSigningKeyProvider(

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BenchmarkRoutingTableResponseSchema,
   type RoutingTable,
@@ -96,6 +97,7 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
         },
       },
       INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
     } as unknown as Env;
   });
 

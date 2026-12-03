@@ -18,16 +18,18 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type * as DbModule from '@kilocode/db';
 import type { SQL } from 'drizzle-orm';
-import { signKiloToken, clearSecretCacheForTest } from '@kilocode/worker-utils';
+import { signKiloToken } from '@kilocode/worker-utils';
 import type * as WorkerUtilsModule from '@kilocode/worker-utils';
 import type * as AccountAccessModule from '@kilocode/worker-utils/account-access';
 import type { OrganizationMemberBalanceRow } from '@kilocode/worker-utils/account-access';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
+import { BUNDLE_REVALIDATE_AFTER_SECONDS } from '@kilocode/sts-contracts';
 import type * as ClassifierConfigModule from './classifier-config';
 import type * as CustomRouterStoreModule from './custom-router-store';
 import type * as ModelCapabilitiesModule from './model-capabilities';
 import type * as ModelClassifierModule from './model-classifier';
+import { stsBinding } from './test-support/sts-bundle';
 import { AUTO_ROUTING_UTS_AUDIENCE, AUTO_ROUTING_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   createUtsFixture,
@@ -44,7 +46,9 @@ import {
 import { clearClassificationHotCache } from './decision-cache';
 import type { DecisionTimings } from './decide';
 import { clearOrganizationPolicyCache } from './organization-policy';
+import { readAutoRoutingSecret } from './secrets';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
 
 const findCustomRouter = vi.hoisted(() => vi.fn());
 const findServingCustomRouter = vi.hoisted(() => vi.fn());
@@ -248,6 +252,11 @@ const env = {
   HYPERDRIVE: { connectionString: 'postgres://worker' },
   AUTO_ROUTING_CONFIG: { get: async () => null, put: async () => {}, delete: async () => {} },
   BENCHMARK_SERVICE: { fetch: benchmarkFetch },
+  STS: stsBinding({
+    INTERNAL_API_SECRET: 'internal-secret',
+    NEXTAUTH_SECRET,
+    AUTO_ROUTING_DECISION_SECRET: DECISION_SECRET,
+  }),
   AUTO_ROUTING_CLASSIFIER_METRICS_V2: { writeDataPoint: () => {} },
   AUTO_ROUTING_DECISION_CACHE: {
     idFromName: cacheIdFromName,
@@ -431,7 +440,6 @@ function requestUrl(input: RequestInfo | URL): string {
 }
 
 beforeEach(() => {
-  clearSecretCacheForTest();
   clearCustomRouterTableCache();
   clearClassificationHotCache();
   clearOrganizationPolicyCache();
@@ -467,7 +475,11 @@ beforeEach(() => {
     }
     return new Response('not found', { status: 404 });
   });
-  vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal(
+    'fetch',
+    async (input: RequestInfo | URL, init?: RequestInit) =>
+      (await stsJwks(input)) ?? fetchMock(input, init)
+  );
   dbRows.user = [
     {
       api_token_pepper: 'pepper-1',
@@ -618,12 +630,12 @@ describe('public custom router decide', () => {
           {
             method: 'PUT',
             headers: {
-              authorization: 'Bearer internal-secret',
+              authorization: `Bearer ${await stsBearer('PUT', '/admin/routing-mode')}`,
               'content-type': 'application/json',
             },
             body: JSON.stringify({ ownerType, ownerId, mode: 'best_accuracy' }),
           },
-          env,
+          { ...env, ...STS_ENV },
           executionCtx
         );
         expect(updated.status).toBe(200);
@@ -1774,7 +1786,7 @@ describe('public custom router decide', () => {
 });
 
 describe('internal custom router decide', () => {
-  function internalDecide(
+  async function internalDecide(
     payload: Partial<MirrorPayload>,
     requestedModel = 'kilo-auto/custom/mine'
   ) {
@@ -1782,7 +1794,10 @@ describe('internal custom router decide', () => {
       'https://auto-routing.example.com/decide',
       {
         method: 'POST',
-        headers: { authorization: 'Bearer internal-secret', 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${await stsBearer('POST', '/decide')}`,
+          'content-type': 'application/json',
+        },
         body: JSON.stringify({
           input: {
             apiKind: 'chat_completions',
@@ -1806,7 +1821,7 @@ describe('internal custom router decide', () => {
           ...payload,
         }),
       },
-      env,
+      { ...env, ...STS_ENV },
       executionCtx
     );
   }
@@ -1907,7 +1922,11 @@ describe('internal custom router decide', () => {
       clientEntries: [{ provider: 'ollama', model: 'qwen3:32b' }],
     });
     expect(res.status).toBe(200);
-    expect(findCustomRouter).toHaveBeenCalledWith(env, { type: 'user', id: USER_ID }, 'mine');
+    expect(findCustomRouter).toHaveBeenCalledWith(
+      { ...env, ...STS_ENV },
+      { type: 'user', id: USER_ID },
+      'mine'
+    );
     expect(await res.json()).toHaveProperty(
       'decision',
       expect.objectContaining({ model: 'client:ollama/qwen3:32b' })
@@ -2028,7 +2047,7 @@ describe('internal custom router decide', () => {
     const res = await app.request(
       'https://auto-routing.example.com/decide',
       { method: 'POST', body: '{}' },
-      env,
+      { ...env, ...STS_ENV },
       executionCtx
     );
     expect(res.status).toBe(401);
@@ -2317,6 +2336,49 @@ describe('custom router user bearer acceptance', () => {
     expect(fixture.calls.bootstrap + fixture.calls.jwks).toBeGreaterThan(0);
     await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, target));
   });
+
+  it('does not verify a legacy token with an empty bundle key', async () => {
+    const target = utsEnv('legacy-only', { STS: stsBinding({ NEXTAUTH_SECRET: '' }) });
+    const response = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, target);
+    expect(response.status).toBe(500);
+    expect(await errorCode(response)).toBe('internal_error');
+    expect(verifyLegacyCalls).toHaveLength(0);
+  });
+
+  it.each(['legacy-only', 'uts-only'] as const)(
+    'honors a broker denial after a warm %s request',
+    async mode => {
+      const broker = stsBinding({
+        NEXTAUTH_SECRET,
+        INTERNAL_API_SECRET: 'internal-secret',
+        AUTO_ROUTING_DECISION_SECRET: DECISION_SECRET,
+      });
+      const getBundle = vi.spyOn(broker, 'getBundle');
+      const target = utsEnv(mode, { STS: broker });
+      const decide = async () =>
+        post(
+          CUSTOM_ROUTER_DECIDE_PATH,
+          decideBody(),
+          mode === 'uts-only' ? { authorization: `Bearer ${await utsToken()}` } : {},
+          target
+        );
+      await decisionOf(await decide());
+      expect(getBundle).toHaveBeenCalledOnce();
+
+      getBundle.mockResolvedValue({ status: 'denied', reason: 'environment_mismatch' });
+      vi.spyOn(Date, 'now').mockReturnValue(
+        Date.now() + BUNDLE_REVALIDATE_AFTER_SECONDS * 1000 + 1
+      );
+      await readAutoRoutingSecret(target, 'AUTO_ROUTING_DECISION_SECRET', executionCtx);
+      await drainBackgroundTasks();
+      expect(getBundle).toHaveBeenCalledTimes(2);
+
+      const response = await decide();
+      expect(response.status).toBe(500);
+      expect(await errorCode(response)).toBe('internal_error');
+      expect(verifyLegacyCalls).toHaveLength(mode === 'legacy-only' ? 1 : 0);
+    }
+  );
 
   it('keeps organization ownership, role and payer on a UTS token', async () => {
     const target = utsEnv('legacy-and-uts');

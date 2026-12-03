@@ -36,7 +36,7 @@ scopes:
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
 # events; bouncer:signup.decide for signup), beside the legacy key while Bouncer runs
-# STS_AUTH=dual. The web app makes no signup-history call, so it holds no bouncer:signup.history.
+# STS_AUTH=dual.
 # The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
 # retry), its session access invalidation at Session Ingest (session-ingest), its manual sync and
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
@@ -127,6 +127,7 @@ environmentGrants:
       - user-data-export:internal.dispatch
       - user-data-export:internal.download
       - session-ingest:session-access.invalidate
+      - session-ingest:account-erasure.delete-leaf
       - security-sync:manual-sync.enqueue
       - security-sync:dismiss-finding.enqueue
       - security-auto-analysis:internal.call

@@ -35,6 +35,9 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'web_authority_readiness.environment': 'development',
   'web_organization_authority_holds.state': 'prepared',
   'refresh_grants.audit_environment': 'development',
+  'session_ingest_runtime_parents.kind': 'bot_lease',
+  'session_ingest_runtime_parents.environment': 'development',
+  'session_ingest_runtime_parents.root_session_id': 'ses_00000000000000000000000000',
 };
 
 const SCALAR_SAMPLES: Record<string, string> = {

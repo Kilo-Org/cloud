@@ -144,12 +144,6 @@ export const STS_BOUNCER_SIGNUP_DECIDE = {
   scope: 'bouncer:signup.decide',
 } as const;
 
-/** The signup-history import job writes signup history to Bouncer; no app holds this scope. */
-export const STS_BOUNCER_SIGNUP_HISTORY = {
-  audience: 'bouncer',
-  scope: 'bouncer:signup.history',
-} as const;
-
 /**
  * Security Auto Analysis pushes a finding's lifecycle event to the web app's
  * `POST /api/internal/security-agent/notifications`. Only the `security-auto-analysis` workload
@@ -384,6 +378,44 @@ export const STS_USER_DATA_EXPORT_DOWNLOAD = {
   scope: 'user-data-export:internal.download',
 } as const;
 
+/** These scopes authenticate Web as the caller, not the user or organization it acts for. */
+export const STS_GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
+
+export const STS_GIT_TOKEN_SERVICE_ROUTES = {
+  '/internal/github-user-authorizations/disconnect': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:github-user-authorizations.disconnect',
+  },
+  '/internal/github-user-authorizations/token': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:github-user-authorizations.token',
+  },
+  '/internal/gitlab/credentials': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:gitlab-credentials.resolve',
+  },
+  '/internal/bitbucket/repositories': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.repositories.read',
+  },
+  '/internal/bitbucket/workspace-access-token': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.workspace-access-token',
+  },
+  '/internal/bitbucket/code-review/pull-request': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.pull-request.read',
+  },
+  '/internal/bitbucket/code-review/webhooks/ensure': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.webhooks.ensure',
+  },
+  '/internal/bitbucket/code-review/webhooks/delete': {
+    audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    scope: 'git-token-service:bitbucket.webhooks.delete',
+  },
+} as const;
+
 /**
  * The web app invalidates a user's session access at Session Ingest's service-only
  * `POST /internal/session-access/invalidate`. Only the `web` workload may send it. UTS's user
@@ -522,6 +554,12 @@ export const STS_AUTO_ROUTING_DECIDE = {
 export const STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ = {
   audience: 'ai-gateway',
   scope: 'ai-gateway:auto-routing.denied-models.read',
+} as const;
+
+/** A persisted benchmark assignment forwarded by the Benchmark Worker. */
+export const STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE = {
+  audience: 'ai-gateway',
+  scope: 'ai-gateway:benchmark-case.inference',
 } as const;
 
 /**
@@ -796,6 +834,26 @@ export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
 } as const;
 
 /**
+ * The Cloud Agent workload issues one sandbox grant at launch
+ * (`POST /internal/sandbox-grants`, `packages/uts-contracts` `UTS_SANDBOX_GRANT_ISSUE_SCOPE`).
+ * Registered so a policy can grant it; no shipped policy grants it yet.
+ */
+export const STS_UTS_SANDBOX_GRANT_ISSUE = {
+  audience: 'uts',
+  scope: 'uts:sandbox-grant.issue',
+} as const;
+
+/**
+ * The same workload's sandbox broker mints one token per destination scope
+ * (`POST /internal/sandbox-tokens`, `UTS_SANDBOX_TOKEN_MINT_SCOPE`). Registered so a policy can
+ * grant it; no shipped policy grants it yet.
+ */
+export const STS_UTS_SANDBOX_TOKEN_MINT = {
+  audience: 'uts',
+  scope: 'uts:sandbox-token.mint',
+} as const;
+
+/**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
@@ -865,11 +923,14 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:api-credentials.revoke',
       'uts:token-exchange',
       'uts:bot-token.mint',
+      'uts:workflow-token.mint',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
       STS_UTS_ACCOUNTS_GUIDED_START.scope,
       STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
       STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
+      STS_UTS_SANDBOX_GRANT_ISSUE.scope,
+      STS_UTS_SANDBOX_TOKEN_MINT.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
@@ -901,7 +962,6 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_BOUNCER_DECIDE.scope,
       STS_BOUNCER_USAGE_WRITE.scope,
       STS_BOUNCER_SIGNUP_DECIDE.scope,
-      STS_BOUNCER_SIGNUP_HISTORY.scope,
     ],
   },
   'webhook-agent-ingest': {
@@ -928,6 +988,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'user-data-export': {
     scopes: [STS_USER_DATA_EXPORT_DISPATCH.scope, STS_USER_DATA_EXPORT_DOWNLOAD.scope],
   },
+  [STS_GIT_TOKEN_SERVICE_AUDIENCE]: {
+    scopes: Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope),
+  },
   'session-ingest': {
     scopes: [
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
@@ -952,7 +1015,12 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
-  'ai-gateway': { scopes: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope] },
+  'ai-gateway': {
+    scopes: [
+      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope,
+      STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope,
+    ],
+  },
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,

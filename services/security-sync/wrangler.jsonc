@@ -41,7 +41,6 @@
     "ENVIRONMENT": "production",
     "MANUAL_SYNC_COMMAND_ROUTING_ENABLED": "true",
     "DISMISS_FINDING_COMMAND_ROUTING_ENABLED": "true",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://security-sync.kilosessions.ai",
     "BACKEND_API_URL": "https://app.kilo.ai",

@@ -29,9 +29,10 @@ The consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an ac
 pnpm dev
 ```
 
-The `dev` environment is local-only: `pnpm dev` (`wrangler dev --env dev`) runs it against the
-local database, with no hosted cron or Worker. Do not run bare `wrangler dev`, which selects the
-production config, or `pnpm deploy:dev`.
+`pnpm dev` uses the isolated local Worker configuration and local database. It can receive Web
+commands, but it does not provision the shared launch credentials needed for Cloud Agent credit
+admission and session preparation. The default local stack therefore does not launch analysis
+sandboxes. Do not copy hosted credentials into the local stack.
 
 ## Operational commands (production)
 

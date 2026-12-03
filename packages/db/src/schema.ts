@@ -7517,6 +7517,26 @@ export const cli_sessions_v2 = pgTable(
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
 
+export const cli_session_retirements = pgTable(
+  'cli_session_retirements',
+  {
+    kilo_user_id: text().notNull(),
+    session_id: text().notNull(),
+    retired_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    erase_root_session_id: text().notNull(),
+    erase_after: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    primaryKey({ columns: [table.kilo_user_id, table.session_id] }),
+    index('cli_session_retirements_pending_tree')
+      .on(table.kilo_user_id, table.erase_root_session_id, table.session_id)
+      .where(sql`${table.erase_after} IS NOT NULL`),
+    index('cli_session_retirements_pending_due')
+      .on(table.erase_after, table.kilo_user_id, table.session_id)
+      .where(sql`${table.erase_after} IS NOT NULL`),
+  ]
+);
+
 export const cli_session_ingest_publications = pgTable(
   'cli_session_ingest_publications',
   {
@@ -8121,6 +8141,15 @@ export const github_branch_pull_requests = pgTable(
 export type GithubBranchPullRequest = typeof github_branch_pull_requests.$inferSelect;
 export type NewGithubBranchPullRequest = typeof github_branch_pull_requests.$inferInsert;
 
+export const legacy_device_auth_issuance = pgTable(
+  'legacy_device_auth_issuance',
+  {
+    id: integer().primaryKey(),
+    retired: boolean().notNull(),
+  },
+  table => [check('legacy_device_auth_issuance_singleton', sql`${table.id} = 1`)]
+);
+
 export const device_auth_requests = pgTable(
   'device_auth_requests',
   {
@@ -8640,6 +8669,8 @@ export const security_findings = pgTable(
 
     // Repository
     repo_full_name: text().notNull(),
+    // Immutable GitHub repository ID the finding was fetched through; null for older rows.
+    provider_repository_id: text(),
 
     // Source identification
     source: text().notNull(), // 'dependabot' | 'pnpm_audit' | 'github_issue'
@@ -8712,6 +8743,24 @@ export const security_findings = pgTable(
     uniqueIndex('uq_security_findings_org_source')
       .on(table.owned_by_organization_id, table.repo_full_name, table.source, table.source_id)
       .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    // Immutable repository identity: one row per owner, repository ID and alert, whatever the name.
+    uniqueIndex('uq_security_findings_user_repository_source')
+      .on(table.owned_by_user_id, table.provider_repository_id, table.source, table.source_id)
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.provider_repository_id} IS NOT NULL`
+      )
+      .concurrently(),
+    uniqueIndex('uq_security_findings_org_repository_source')
+      .on(
+        table.owned_by_organization_id,
+        table.provider_repository_id,
+        table.source,
+        table.source_id
+      )
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.provider_repository_id} IS NOT NULL`
+      )
+      .concurrently(),
     // Indexes
     index('idx_security_findings_org_id').on(table.owned_by_organization_id),
     index('idx_security_findings_user_id').on(table.owned_by_user_id),

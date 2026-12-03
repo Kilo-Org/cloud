@@ -1,9 +1,18 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import Worker from '../src/index';
 import { stsBundle } from './sts-bundle-fixture';
+import { STS_ENV, o11yBearer, stsOnlyFetch } from './sts-request-auth';
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const TEST_CLIENT_SECRET = 'test-client-secret-value';
 
@@ -42,6 +51,7 @@ function makeAlertConfigDOMock(): Env['ALERT_CONFIG_DO'] {
 
 function makeTestEnv(overrides?: Partial<Env>): Env {
   return {
+    ...STS_ENV,
     STS: stsBundle({
       O11Y_KILO_GATEWAY_CLIENT_SECRET: TEST_CLIENT_SECRET,
       CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
@@ -101,7 +111,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ statusCode: 429 })),
     });
@@ -117,7 +127,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ provider: ' custom-public.v2_beta ' })),
     });
@@ -140,7 +150,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ provider })),
     });
@@ -163,7 +173,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ statusCode: 200 })),
     });
@@ -213,7 +223,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(body),
     });
@@ -235,7 +245,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ statusCode: 500 })),
     });
@@ -263,7 +273,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify({}),
     });

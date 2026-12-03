@@ -34,6 +34,7 @@ export default defineConfig({
   test: {
     name: 'integration',
     globals: true,
+    setupFiles: ['./test/retirement-fixture.ts'],
     include: ['test/integration/**/*.test.ts'],
   },
 });

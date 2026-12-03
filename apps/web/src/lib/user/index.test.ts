@@ -89,6 +89,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  cli_session_retirements,
   spend_alert_settings,
   spend_alert_rules,
   spend_alert_rule_state,
@@ -2815,6 +2816,41 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const id = crypto.randomUUID();
+      await db.insert(cli_session_retirements).values(
+        [user, other].map(owner => ({
+          kilo_user_id: owner.id,
+          session_id: id,
+          erase_root_session_id: id,
+          erase_after: owner.id === user.id ? new Date().toISOString() : null,
+        }))
+      );
+
+      await expect(db.transaction(tx => anonymizeCloudUserData(tx, user.id))).rejects.toThrow(
+        SoftDeletePreconditionError
+      );
+      expect(
+        await db
+          .select()
+          .from(cli_session_retirements)
+          .where(eq(cli_session_retirements.session_id, id))
+      ).toHaveLength(2);
+      await db
+        .update(cli_session_retirements)
+        .set({ erase_after: null })
+        .where(eq(cli_session_retirements.kilo_user_id, user.id));
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      expect(
+        await db
+          .select({ owner: cli_session_retirements.kilo_user_id })
+          .from(cli_session_retirements)
+          .where(eq(cli_session_retirements.session_id, id))
+      ).toEqual([{ owner: other.id }]);
+    });
 
     it('replaces queued authority PII with a terminal deletion event', async () => {
       const flags = jest.replaceProperty(process, 'env', {

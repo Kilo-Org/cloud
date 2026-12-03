@@ -498,6 +498,124 @@ describe('Session Ingest personal rename relay', () => {
     await catchUp(socket as unknown as WebSocket, sessions);
     expect(send).not.toHaveBeenCalled();
   });
+
+  it('discards a pre-cutover personal entry whose title is no longer committed', async () => {
+    const id = await seedSession();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title: 'Committed now' })
+      .where(eq(cli_sessions_v2.session_id, id));
+    const env = renameEnv();
+    const connectionId = crypto.randomUUID();
+    const send = vi.fn();
+    const socket = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => ({
+        role: 'cli',
+        connectionId,
+        kiloUserId: userId,
+        heartbeatAt: Date.now(),
+        sessions: [{ id, title: 'Heartbeat title', status: 'idle' }],
+      }),
+      send,
+    };
+    const stored = new Map<string, unknown>([
+      [`rename:${id}`, { title: 'Old pending title', at: Date.now() }],
+    ]);
+    const connection = new UserConnection(
+      {
+        getWebSockets: () => [socket],
+        storage: {
+          put: async (key: string, value: unknown) => void stored.set(key, value),
+          get: async (key: string) => stored.get(key),
+          delete: async (key: string) => void stored.delete(key),
+          kv: { get: () => undefined },
+        },
+      } as never,
+      env
+    );
+    type CatchUpHost = {
+      ensureState(): void;
+      catchUpPendingRenames(ws: WebSocket, sessions: unknown[]): Promise<void>;
+    };
+    const catchUpHost = connection as unknown as CatchUpHost;
+    catchUpHost.ensureState();
+    await catchUpHost.catchUpPendingRenames(socket as unknown as WebSocket, [
+      { id, title: 'Heartbeat title', status: 'idle' },
+    ]);
+
+    expect(send).not.toHaveBeenCalled();
+    expect(stored.has(`rename:${id}`)).toBe(false);
+  });
+
+  it('holds the committed-title lock while persisting the pending notice', async () => {
+    const title = 'Locked title';
+    const id = await seedSession();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title })
+      .where(eq(cli_sessions_v2.session_id, id));
+    const env = renameEnv();
+    const connectionId = crypto.randomUUID();
+    const send = vi.fn();
+    const socket = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => ({
+        role: 'cli',
+        connectionId,
+        kiloUserId: userId,
+        heartbeatAt: Date.now(),
+        sessions: [{ id, title: 'Heartbeat title', status: 'idle' }],
+      }),
+      send,
+    };
+    let updateSettled = false;
+    let resolveUpdate: (() => void) | undefined;
+    const updateDone = new Promise<void>(resolve => {
+      resolveUpdate = resolve;
+    });
+    const put = vi.fn(async () => {
+      // A newer title committing during the notification must wait for the committed-title lock.
+      void client.db
+        .update(cli_sessions_v2)
+        .set({ title: 'Newer committed title' })
+        .where(eq(cli_sessions_v2.session_id, id))
+        .then(() => {
+          updateSettled = true;
+          resolveUpdate?.();
+        });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(updateSettled).toBe(false);
+    });
+    const connection = new UserConnection(
+      { getWebSockets: () => [socket], storage: { put, kv: { get: () => undefined } } } as never,
+      env
+    );
+    notifyPersonalSessionRenamed.mockImplementation(
+      connection.notifyPersonalSessionRenamed.bind(connection)
+    );
+    const renameBearer = await mutationBearer('session-ingest:sessions.rename-notify');
+    const service = await renameServiceBearer();
+    const response = await request(
+      `/api/session/${id}/rename-notify`,
+      renameBearer,
+      { ...rename(title), service },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ delivered: true });
+    await updateDone;
+    expect(put).toHaveBeenCalledWith(
+      `rename:${id}`,
+      expect.objectContaining({ title, personalKiloUserId: userId })
+    );
+    const [row] = await client.db
+      .select({ title: cli_sessions_v2.title })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, id));
+    expect(row?.title).toBe('Newer committed title');
+  });
 });
 
 describe('Session Ingest user bearer boundaries', () => {

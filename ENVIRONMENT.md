@@ -35,6 +35,15 @@ Before enabling issuance, qualify the UTS browser sign-in and the matching infer
 - `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER` - Set to `uts` to use `session-ingest:sessions.rename-notify` for the personal title notification after the Web rename has committed. This scoped arm also requires the route's STS workload proof: `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH` must be `sts`, and a deployment without it refuses the arm rather than sending the shared secret. The rename never waits on it and a refused notification never undoes it. Unset or any other value keeps the existing credential. [SERVER]
 - `SESSION_INGEST_UTS_RENAME_NOTIFY` - On the Session Ingest worker, set to `legacy-and-uts` before enabling the matching Web issuer. Unset or any other value leaves the route on its existing credential and keeps the scope out of the resource metadata. [WORKER]
 
+Activation order for the scoped rename arm (each step is a separate reviewed change; none is bundled with this one):
+
+1. The STS policy must grant `session-ingest:session-rename.notify` to the `web` workload in `services/sts/policy/web.yaml` and be deployed. The shipped policy does **not** grant it, so until that lands the Web mint is denied and a switched deployment sends no notification (the SQL rename still commits).
+2. The Session Ingest web-route receiver must accept STS at all (`SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts` or `sts-only`). The scoped arm honors that value: with `legacy-only`, unset, `disabled` or an invalid value it refuses the scoped request rather than admitting the shared secret. Organization, bearer and in-process renames stay on their existing user credential throughout, including in a mixed receiver.
+3. Set `SESSION_INGEST_UTS_RENAME_NOTIFY=legacy-and-uts` on the worker (receiver first).
+4. Set `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER=uts` on the Web deployment, with `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`.
+
+Rollback reverses 4, then 3. A `USER_BEARER_ACCEPT` of `uts-only` closes the legacy rename path even while the local rename selector is off.
+
 Before enabling any of these switches, verify the current scoped UTS browser session, the issuer's Session Ingest resource in that environment, and the receiver's UTS feed and acceptance. `SESSION_INGEST_WORKER_URL` must equal the registered Session Ingest origin (local UTS proof: `http://localhost:8821`; no staging resource is registered). An eligible request fails rather than falling back if the selected session, issuer, or receiver cannot serve it. Organization sessions, bearer clients, and in-process callers keep their existing credentials. The receiver relays a personal rename only while the notification title equals the title committed in SQL and the session is the caller's own personal row.
 
 ### UTS account import

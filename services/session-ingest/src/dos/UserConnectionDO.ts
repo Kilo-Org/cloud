@@ -1142,6 +1142,34 @@ export class UserConnectionDO extends DurableObject<Env> {
         continue;
       }
 
+      // An entry queued before the scoped arm carried the owner marker can still name a personal
+      // session. Apply the cutover checks instead of replaying an obsolete title; organization
+      // sessions keep their existing replay.
+      const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+      const [row] = await db
+        .select({
+          owner: cli_sessions_v2.kilo_user_id,
+          organizationId: cli_sessions_v2.organization_id,
+          title: cli_sessions_v2.title,
+        })
+        .from(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.session_id, session.id))
+        .limit(1);
+      if (row && row.organizationId === null) {
+        const attachment = ws.deserializeAttachment() as WSAttachment | null;
+        if (row.title !== entry.title || attachment?.kiloUserId !== row.owner) {
+          try {
+            await this.ctx.storage.delete(key);
+          } catch (error: unknown) {
+            console.error('Failed to delete stale personal rename entry', {
+              sessionId: session.id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+          continue;
+        }
+      }
+
       this.sendToCli(ws, {
         type: 'system',
         event: 'session.renamed',
@@ -2597,12 +2625,25 @@ export class UserConnectionDO extends DurableObject<Env> {
     title: string
   ): Promise<{ delivered: boolean } | null> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-    if (!(await this.isCurrentPersonalRename(db, kiloUserId, sessionId, title))) return null;
-    this.ensureState();
-    return this.persistAndDeliverRename(sessionId, {
-      title,
-      at: Date.now(),
-      personalKiloUserId: kiloUserId,
+    return db.transaction(async tx => {
+      // The committed-title lock spans the pending-entry write and the socket handoff: a late
+      // notice for an older title cannot replace a newer one that committed first.
+      if (!(await this.isCurrentPersonalRename(tx, kiloUserId, sessionId, title))) return null;
+      this.ensureState();
+      if (this.isSessionDeleted(sessionId)) return { delivered: false };
+      await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
+        title,
+        at: Date.now(),
+        personalKiloUserId: kiloUserId,
+      } satisfies RenameEntry);
+      const ws = this.findCliForSession(sessionId);
+      if (!ws) return { delivered: false };
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
+        return { delivered: false };
+      }
+      this.sendToCli(ws, { type: 'system', event: 'session.renamed', data: { sessionId, title } });
+      return { delivered: true };
     });
   }
 

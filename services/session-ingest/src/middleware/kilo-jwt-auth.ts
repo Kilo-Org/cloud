@@ -113,11 +113,18 @@ export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsR
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
     if (route === 'dev-cli' && c.env.WORKER_ENV !== 'development') return next();
-    if (
-      route === 'renameNotify' &&
-      (c.env.USER_BEARER_ACCEPT !== 'legacy-and-uts' ||
-        c.env.SESSION_INGEST_UTS_RENAME_NOTIFY !== 'legacy-and-uts')
-    ) {
+    if (route === 'renameNotify') {
+      const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
+      if (acceptance?.uts !== true) return next();
+      if (c.env.SESSION_INGEST_UTS_RENAME_NOTIFY !== 'legacy-and-uts') return next();
+      if (c.req.raw.method !== method) return next();
+      // In a mixed receiver only a UTS-family bearer is claimed here; the legacy callers
+      // (organization, bearer, in-process) keep the grandfathered user path. A UTS-only
+      // receiver claims every rename so the legacy path cannot reopen.
+      if (acceptance.legacy && !isUtsFamily(extractBearerToken(c.req.header('Authorization')))) {
+        return next();
+      }
+      c.set('utsRoute', route);
       return next();
     }
     const mode = c.env.USER_BEARER_ACCEPT;
@@ -127,6 +134,7 @@ export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsR
 }
 
 const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
+const SESSION_RENAME_NOTIFY_PATH = /^\/api\/session\/[^/]+\/rename-notify$/;
 const CLI_WEBSOCKET_PATH = '/api/user/cli';
 const WEB_WEBSOCKET_PATH = '/api/user/web';
 
@@ -276,6 +284,18 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     // A selected mutation arm accepts only the scoped UTS user bearer; a legacy user
     // assertion never satisfies it, whatever else authenticated the request.
     if (route === 'renameNotify') return refuseUtsBearer();
+  }
+  // A UTS-only user receiver closes the rename route even while its scoped selector is off:
+  // the legacy user assertion must not reopen it.
+  const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
+  if (
+    route === undefined &&
+    acceptance !== null &&
+    !acceptance.legacy &&
+    c.req.raw.method === 'POST' &&
+    SESSION_RENAME_NOTIFY_PATH.test(c.req.path)
+  ) {
+    return refuseUtsBearer();
   }
   if (!token && websocketUpgrade) {
     token = c.req.query('token') ?? null;

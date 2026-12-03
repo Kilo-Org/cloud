@@ -75,14 +75,16 @@ export function requireWebRouteCredential(route: keyof typeof routes, method: 'G
       : undefined;
     const refusal = await serviceReceiver.admit(
       c.req.raw,
-      utsSelected
-        ? { ...receiverEnv(c.env), INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' }
-        : receiverEnv(c.env),
+      // The configured admission policy stays in force: `disabled`, an invalid value and a
+      // legacy-only receiver all decide here, and the scoped arm never substitutes a mode.
+      receiverEnv(c.env),
       routes[route],
       // Always keep the downstream user check. A switched sender must not silently succeed
-      // with just its user assertion if the service receiver has not been switched yet.
+      // with just its user assertion if the service receiver has not been switched yet. On the
+      // selected scoped arm the legacy credential and its fallthrough are refused outright, so
+      // a legacy-only receiver fails closed instead of admitting a UTS-only request.
       async () => {
-        if (!hasServiceBearer) return null;
+        if (utsSelected || !hasServiceBearer) return unsupportedServiceBearer();
         const response = unsupportedServiceBearer();
         return onRefusal?.(response, 'service_credential_not_supported') ?? response;
       },

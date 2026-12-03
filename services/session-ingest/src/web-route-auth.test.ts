@@ -456,18 +456,22 @@ it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
   }
 );
 
-it('requires the STS workload proof beside the scoped user bearer on the selected rename arm', async () => {
-  const utsEnv = {
+function scopedUtsEnv(overrides: Record<string, unknown> = {}) {
+  return {
     UTS_FEED: utsFixture.feed,
     WORKER_ENV: 'development',
     USER_BEARER_ACCEPT: 'legacy-and-uts',
     SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+    ...overrides,
   };
+}
+
+it('requires the exact STS workload proof beside the scoped user bearer', async () => {
   const selected = {
     method: 'POST',
     mode: 'legacy-and-sts',
     bearer: utsRenameBearer,
-    env: utsEnv,
+    env: scopedUtsEnv(),
     body: JSON.stringify({ title: 'Fixture title' }),
   };
   const service = await serviceBearer(RENAME_SCOPE);
@@ -506,11 +510,99 @@ it('requires the STS workload proof beside the scoped user bearer on the selecte
       })
     ).status
   ).toBe(403);
-  // A legacy user assertion is never the selected arm's user proof.
-  expect((await request(RENAME_PATH, { ...selected, bearer: userBearer, service })).status).toBe(
-    401
-  );
   expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(1);
+});
+
+it('honors the configured STS admission policy instead of substituting sts-only', async () => {
+  const service = await serviceBearer(RENAME_SCOPE);
+  const body = JSON.stringify({ title: 'Fixture title' });
+  const dual = {
+    method: 'POST',
+    bearer: utsRenameBearer,
+    env: scopedUtsEnv(),
+    body,
+    service,
+  };
+  // The kill switch and an invalid mode decide before any scoped arm.
+  expect((await request(RENAME_PATH, { ...dual, mode: 'disabled' })).status).toBe(401);
+  expect((await request(RENAME_PATH, { ...dual, mode: 'unsupported-mode' })).status).toBe(500);
+  // A legacy-only receiver cannot verify the workload proof: the scoped arm fails closed.
+  expect((await request(RENAME_PATH, { ...dual, mode: 'legacy-only' })).status).toBe(401);
+  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+});
+
+it('keeps grandfathered legacy renames on their own path in a mixed receiver', async () => {
+  const service = await serviceBearer(RENAME_SCOPE);
+  const body = JSON.stringify({ title: 'Fixture title' });
+  const legacy = {
+    method: 'POST',
+    mode: 'legacy-and-sts',
+    bearer: userBearer,
+    env: scopedUtsEnv(),
+    body,
+    service,
+  };
+  authorizedSessions = [
+    { kiloSessionId: SESSION_ID, organizationId: null, cloudAgentSessionScopeId: null },
+  ];
+  expect((await request(RENAME_PATH, legacy)).status).toBe(200);
+  expect(notifySessionRenamed).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'Fixture title');
+  expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+
+  authorizedSessions = [
+    { kiloSessionId: SESSION_ID, organizationId: 'org_fixture', cloudAgentSessionScopeId: null },
+  ];
+  expect((await request(RENAME_PATH, legacy)).status).toBe(200);
+  expect(notifySessionRenamed).toHaveBeenCalledTimes(2);
+});
+
+it('closes the legacy rename path in a UTS-only user receiver', async () => {
+  const service = await serviceBearer(RENAME_SCOPE);
+  const body = JSON.stringify({ title: 'Fixture title' });
+  const utsOnly = scopedUtsEnv({ USER_BEARER_ACCEPT: 'uts-only' });
+  // The scoped arm still works for its own bearer.
+  expect(
+    (
+      await request(RENAME_PATH, {
+        method: 'POST',
+        mode: 'legacy-and-sts',
+        bearer: utsRenameBearer,
+        env: utsOnly,
+        body,
+        service,
+      })
+    ).status
+  ).toBe(200);
+  // A legacy assertion is refused, with the selector on or off.
+  expect(
+    (
+      await request(RENAME_PATH, {
+        method: 'POST',
+        mode: 'legacy-and-sts',
+        bearer: userBearer,
+        env: utsOnly,
+        body,
+        service,
+      })
+    ).status
+  ).toBe(401);
+  expect(
+    (
+      await request(RENAME_PATH, {
+        method: 'POST',
+        mode: 'legacy-and-sts',
+        bearer: userBearer,
+        env: scopedUtsEnv({
+          USER_BEARER_ACCEPT: 'uts-only',
+          SESSION_INGEST_UTS_RENAME_NOTIFY: undefined,
+        }),
+        body,
+        service,
+      })
+    ).status
+  ).toBe(401);
+  expect(notifyPersonalSessionRenamed).toHaveBeenCalledTimes(1);
+  expect(notifySessionRenamed).not.toHaveBeenCalled();
 });
 
 it('grants no access to adjacent routes or to invalidation', async () => {

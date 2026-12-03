@@ -5098,7 +5098,7 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'web renamed title',
-        userId: regularUser.id,
+        credential: regularUser.id,
       });
     });
 
@@ -5119,7 +5119,7 @@ describe('cli-sessions-v2-router', () => {
       expect(mockedNotifyCliSessionRenamed).toHaveBeenCalledWith({
         sessionId,
         title: 'still renamed',
-        userId: regularUser.id,
+        credential: regularUser.id,
       });
       expect(mockedCaptureException).toHaveBeenCalledWith(
         notifyError,

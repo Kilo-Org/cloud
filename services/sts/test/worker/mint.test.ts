@@ -49,6 +49,7 @@ import {
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
@@ -1228,6 +1229,29 @@ function refusalReason(
   if (policy === null) return 'unknown_workload';
   return policy.audiences.includes(audience) ? 'scope_not_allowed' : 'audience_not_allowed';
 }
+
+describe('scoped session rename notify issuance under the effective policies', () => {
+  it('denies the scope under the shipped web policy until its separate grant lands', async () => {
+    const entry = STS_SESSION_INGEST_SESSION_RENAME_NOTIFY;
+    // The web policy already names the session-ingest audience, so the denial is the scope the
+    // activation step adds — never a bundled grant.
+    expect(refusalReason('production', 'web', entry.audience)).toBe('scope_not_allowed');
+    expect(await mintAsShipped('production', 'web', entry)).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+    });
+    // No other shipped workload may mint it, including after the intended web grant, because
+    // the grant lives only in the web policy file.
+    for (const workload of ['ai-gateway', 'o11y', 'session-ingest']) {
+      expect(await mintAsShipped('production', workload, entry)).toMatchObject({
+        status: 'ok',
+        tokens: [{ status: 'denied' }],
+      });
+    }
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
+});
 
 describe('phase 4 service scopes and CI scopes under the shipped policies', () => {
   // A mint holds one token per audience, so each scope is asked for in a request of its own.

@@ -15,13 +15,17 @@ export class RetryableGitHubRepositoryError extends Error {
   }
 }
 
-function isRateLimited(response: Response): boolean {
-  return (
-    response.status === 429 ||
-    (response.status === 403 &&
-      (response.headers.get('x-ratelimit-remaining') === '0' ||
-        response.headers.has('retry-after')))
-  );
+/** Primary and secondary rate limits are retryable; GitHub reports both as 403 or 429. */
+async function isRateLimited(response: Response): Promise<boolean> {
+  if (response.status === 429) return true;
+  if (response.status !== 403) return false;
+  if (
+    response.headers.get('x-ratelimit-remaining') === '0' ||
+    response.headers.has('retry-after')
+  ) {
+    return true;
+  }
+  return /secondary rate limit/i.test(await response.clone().text());
 }
 
 /**
@@ -59,7 +63,7 @@ export async function resolveFindingRepository(params: {
       'User-Agent': 'cloudflare-security-auto-analysis',
     },
   });
-  if (isRateLimited(response)) throw new RetryableGitHubRepositoryError(response.status);
+  if (await isRateLimited(response)) throw new RetryableGitHubRepositoryError(response.status);
   if (response.status === 404 || response.status === 403) return { status: 'missing' };
   if (!response.ok) throw new RetryableGitHubRepositoryError(response.status);
   const repository = githubRepositorySchema.parse(await response.json());

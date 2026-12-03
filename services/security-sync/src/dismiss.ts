@@ -213,7 +213,7 @@ async function timedDismissalStage<T>(
 
 export async function processSecurityFindingDismissal(params: {
   db: WorkerDb;
-  gitTokenService: GitTokenService;
+  gitTokenService: DismissTokenService;
   message: SecurityDismissMessage;
 }): Promise<FindingDismissalResult> {
   const stageContext = {
@@ -247,6 +247,7 @@ export async function processSecurityFindingDismissal(params: {
         owned_by_organization_id: security_findings.owned_by_organization_id,
         owned_by_user_id: security_findings.owned_by_user_id,
         platform_integration_id: security_findings.platform_integration_id,
+        provider_repository_id: security_findings.provider_repository_id,
       })
       .from(security_findings)
       .where(eq(security_findings.id, params.message.findingId))
@@ -426,14 +427,25 @@ export async function processSecurityFindingDismissal(params: {
 
     const installationId = integration.installationId;
     const writeback = await timedDismissalStage('github_writeback', stageContext, async () => {
+      // A finding with an immutable repository ID is dismissed by that ID with a token restricted
+      // to it, never by its stored name, which may now belong to another repository. Older rows
+      // without an ID keep the name and the installation token.
+      const repositoryId = finding.provider_repository_id;
       let token: string;
       try {
         // Queued installation IDs and finding links can predate an App reinstall.
-        token = await params.gitTokenService.getToken(
-          installationId,
-          integration.githubAppType ?? 'standard',
-          integration.id
-        );
+        token = repositoryId
+          ? await params.gitTokenService.getRepositoryToken(
+              installationId,
+              integration.githubAppType ?? 'standard',
+              integration.id,
+              Number(repositoryId)
+            )
+          : await params.gitTokenService.getToken(
+              installationId,
+              integration.githubAppType ?? 'standard',
+              integration.id
+            );
       } catch (error) {
         if (error instanceof Error && error.name === 'GitHubInstallationAccessDeniedError') {
           return {
@@ -447,8 +459,11 @@ export async function processSecurityFindingDismissal(params: {
         }
         throw error;
       }
+      const alertPath = repositoryId
+        ? `repositories/${repositoryId}`
+        : `repos/${target.repoOwner}/${target.repoName}`;
       const response = await fetch(
-        `https://api.github.com/repos/${target.repoOwner}/${target.repoName}/dependabot/alerts/${target.alertNumber}`,
+        `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
         {
           method: 'PATCH',
           headers: {

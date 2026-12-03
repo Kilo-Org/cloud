@@ -1224,6 +1224,28 @@ describe('GitTokenRPCEntrypoint.getTokenForRepositoryId', () => {
   });
 });
 
+describe('GitTokenRPCEntrypoint.getRepositoryToken', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('checks the active association and mints a token restricted to the repository ID', async () => {
+    serviceMocks.assertActiveAssociationForInstallation.mockResolvedValue(undefined);
+    serviceMocks.getTokenForRepositoryIds.mockResolvedValue('repository-token');
+
+    await expect(
+      createService().getRepositoryToken('123', 'standard', 'integration-1', 4242)
+    ).resolves.toBe('repository-token');
+    expect(serviceMocks.assertActiveAssociationForInstallation).toHaveBeenCalledWith(
+      '123',
+      'standard',
+      'integration-1'
+    );
+    expect(serviceMocks.getTokenForRepositoryIds).toHaveBeenCalledWith('123', [4242], 'standard');
+    expect(serviceMocks.getToken).not.toHaveBeenCalled();
+  });
+});
+
 describe('GitTokenRPCEntrypoint.getTokenForRepo', () => {
   beforeEach(() => {
     vi.clearAllMocks();

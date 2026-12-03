@@ -559,6 +559,7 @@ type GitTokenRpcOperation =
   | 'issueGitHubSessionCapability'
   | 'redeemGitHubSessionCapability'
   | 'getToken'
+  | 'getRepositoryToken'
   | 'getTokenForIntegration'
   | 'getGitLabToken'
   | 'getBitbucketToken'
@@ -1256,6 +1257,26 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         allowAuthenticationRecovery
       );
       return this.githubService.getToken(installationId, appType);
+    });
+  }
+
+  /**
+   * Like getToken, but the token is restricted to one repository identified by its immutable
+   * GitHub ID, so the caller can only act on that repository whatever its current name.
+   */
+  async getRepositoryToken(
+    installationId: string,
+    appType: GitHubAppType,
+    expectedIntegrationId: string,
+    repositoryId: number
+  ): Promise<string> {
+    return guardRpc('getRepositoryToken', async () => {
+      await this.installationLookupService.assertActiveAssociationForInstallation(
+        installationId,
+        appType,
+        expectedIntegrationId
+      );
+      return this.githubService.getTokenForRepositoryIds(installationId, [repositoryId], appType);
     });
   }
 

@@ -62,6 +62,12 @@ declare type GitTokenService = {
     appType?: 'standard' | 'lite',
     expectedIntegrationId?: string
   ): Promise<string>;
+  getRepositoryToken(
+    installationId: string,
+    appType: 'standard' | 'lite',
+    expectedIntegrationId: string,
+    repositoryId: number
+  ): Promise<string>;
 };
 
 declare type SecretBinding = {

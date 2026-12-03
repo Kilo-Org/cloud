@@ -234,21 +234,33 @@ describe('maybeAutoDismissCompletedAnalysis', () => {
     const { db } = createDbHarness({ finding });
     const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
     vi.stubGlobal('fetch', fetchSpy);
+    const getRepositoryToken = vi.fn(async () => 'repository-token');
+    const getToken = vi.fn(async () => 'installation-token');
 
     await maybeAutoDismissCompletedAnalysis({
       db: db as never,
       env: {
-        GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+        GIT_TOKEN_SERVICE: { getToken, getRepositoryToken },
       } as unknown as CloudflareEnv,
       findingId: FINDING_ID,
       finding: finding as never,
       analysis: sandboxAnalysis('correlation-id-route'),
     });
 
+    expect(getRepositoryToken).toHaveBeenCalledWith(
+      'installation-123',
+      'standard',
+      INTEGRATION_ID,
+      4242
+    );
+    expect(getToken).not.toHaveBeenCalled();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalledWith(
       'https://api.github.com/repositories/4242/dependabot/alerts/42',
-      expect.objectContaining({ method: 'PATCH' })
+      expect.objectContaining({
+        method: 'PATCH',
+        headers: expect.objectContaining({ Authorization: 'Bearer repository-token' }),
+      })
     );
   });
 

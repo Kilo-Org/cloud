@@ -112,7 +112,7 @@ async function createFixture(db: WorkerDb, ownerType: 'org' | 'user') {
       processSecurityFindingDismissal({
         db,
         message,
-        gitTokenService: { getToken } as unknown as GitTokenService,
+        gitTokenService: { getToken } as unknown as DismissTokenService,
       }),
     readFinding: async () => {
       const [finding] = await db

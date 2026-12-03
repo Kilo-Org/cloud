@@ -153,16 +153,17 @@ describe('consumeOwnerBatch repository identity', () => {
     expect(message.ack).toHaveBeenCalledTimes(1);
   });
 
-  it('requeues when GitHub rate-limits the repository lookup', async () => {
+  it.each([
+    ['a primary rate limit', 'API rate limit exceeded', { 'x-ratelimit-remaining': '0' }],
+    [
+      'a secondary rate limit',
+      '{"message":"You have exceeded a secondary rate limit. Please wait a few minutes."}',
+      {},
+    ],
+  ])('requeues when GitHub reports %s on the repository lookup', async (_label, body, headers) => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(
-        async () =>
-          new Response('API rate limit exceeded', {
-            status: 403,
-            headers: { 'x-ratelimit-remaining': '0' },
-          })
-      )
+      vi.fn(async () => new Response(body, { status: 403, headers }))
     );
     const message = scheduledMessage();
 

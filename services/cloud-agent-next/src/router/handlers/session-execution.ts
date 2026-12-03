@@ -172,9 +172,10 @@ export function createSessionExecutionV2Handlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
-            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            expectedOrganizationId: ctx.botWorkGrant
+              ? ctx.botWorkGrant.binding.organizationId
+              : ctx.utsSessionReaderOrganizationId,
             validatedSessionAccess: ctx.validatedSessionAccess,
-            expectedOrganizationId: ctx.botWorkGrant?.binding.organizationId,
           });
 
           const commandPayload =

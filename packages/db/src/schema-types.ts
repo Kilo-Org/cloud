@@ -2944,6 +2944,7 @@ export type SecurityFindingAnalysis = {
   triageModel?: string;
   analysisModel?: string;
   triggeredByUserId?: string;
+  manualTriageCommandId?: string;
   resultReadAuth?: 'sts';
   correlationId?: string;
 };

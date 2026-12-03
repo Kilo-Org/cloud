@@ -50,6 +50,7 @@ type PeerRequest = { path: string; body: unknown };
 const cloudAgentRequests: PeerRequest[] = [];
 let admissionOutcome: 'unavailable' | 'admitted' | 'refused' = 'unavailable';
 let beforePrepare: (() => Promise<void>) | undefined;
+let mintTokens = mintPrepareToken;
 
 /**
  * Cloud Agent peer. `unavailable` answers the admission query the way a peer
@@ -163,6 +164,7 @@ beforeEach(() => {
   admissionOutcome = 'unavailable';
   beforePrepare = undefined;
   beforeTriage = undefined;
+  mintTokens = mintPrepareToken;
 });
 
 afterEach(async () => {
@@ -213,7 +215,7 @@ function analysisEnv(): CloudflareEnv {
       }),
     },
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
-    STS: { mintTokens: mintPrepareToken },
+    STS: { mintTokens },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
     CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
     KILOCODE_BACKEND_BASE_URL: backendUrl,
@@ -382,6 +384,35 @@ describe('manual analysis command replay', () => {
     expect(await readFinding(findingId)).toEqual({
       analysisStatus: 'running',
       sessionId: 'agent-session-1',
+    });
+  });
+
+  it('reuses paid triage across repeated STS outages before preparing a session', async () => {
+    const findingId = await insertFinding({ analysisStatus: null });
+    const command = await insertCommand({ findingId });
+    admissionOutcome = 'admitted';
+    mintTokens = vi
+      .fn(mintPrepareToken)
+      .mockRejectedValueOnce(new Error('STS unavailable'))
+      .mockRejectedValueOnce(new Error('STS unavailable'));
+
+    for (const attempt of [1, 2]) {
+      const delivery = await deliver(command, attempt);
+      expect(delivery.retry).toHaveBeenCalledOnce();
+      expect(delivery.ack).not.toHaveBeenCalled();
+    }
+    expect(cloudAgentRequests.some(request => request.path === '/trpc/prepareSession')).toBe(false);
+
+    const delivery = await deliver(command, 3);
+
+    expect(delivery.ack).toHaveBeenCalledTimes(1);
+    expect(delivery.retry).not.toHaveBeenCalled();
+    expect(triageRequests).toHaveLength(1);
+    const prepares = cloudAgentRequests.filter(request => request.path === '/trpc/prepareSession');
+    expect(prepares).toHaveLength(1);
+    expect(await readCommand(command.commandId)).toEqual({
+      status: 'succeeded',
+      resultCode: 'ANALYSIS_LAUNCH_STARTED',
     });
   });
 

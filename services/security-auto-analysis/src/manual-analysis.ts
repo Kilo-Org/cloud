@@ -397,6 +397,7 @@ export async function processManualAnalysisStart(params: {
       callbackTokenSecret,
       forceSandbox: isActiveRestart ? true : params.command.forceSandbox,
       retrySandboxOnly: isActiveRestart ? true : params.command.retrySandboxOnly,
+      manualCommandId: params.command.commandId,
       preReserved: isActiveRestart ? false : preReserved,
       lifecycleClaim: {
         source: 'manual',
@@ -428,11 +429,9 @@ export async function processManualAnalysisStart(params: {
     if (result.failureNeedsLifecycleTransition) {
       if (result.failureCode === 'REQUEUE_TEMPORARY_PRECONDITION') {
         if (!params.isFinalAttempt) {
-          // The admission read could not decide and no paid work ran, so this
-          // attempt writes nothing: the queue row keeps this command's claim
-          // and the finding keeps its reservation. The consumer retries the
-          // command message, and the next delivery replays the same payload
-          // with the same parameters.
+          // Keep this command's pending claim and reservation. If triage
+          // finished before STS became unavailable, the next delivery reuses
+          // the result already saved for this command.
           throw new RetryableManualAnalysisStartError(
             result.error ?? 'Security analysis start failed'
           );

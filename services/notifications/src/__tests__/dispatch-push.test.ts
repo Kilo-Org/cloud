@@ -2801,7 +2801,7 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
         expiresAt: Math.floor(Date.now() / 1000) + 300,
       })),
     }));
-    vi.spyOn(env.UTS, 'fetch').mockImplementation(async (input, init) => {
+    const utsFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const body = (await new Request(input, init).json()) as {
         pairs: { user_id: string; sid: string }[];
       };
@@ -2810,19 +2810,34 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
         ? Response.json({ live: body.pairs.filter(pair => pair.sid === LIVE_SID) })
         : new Response(null, { status });
     });
+    restoreFetch = () => utsFetch.mockRestore();
+    return utsFetch;
   }
 
-  function sentTokens(): string[] {
-    return vi
-      .mocked(sendPushNotifications)
-      .mock.calls.flatMap(([messages]) => messages.map(message => String(message.to)));
-  }
+  let restoreFetch = () => {};
+  /** The tokens Expo received: what the send's own admission let through before submitting. */
+  const submitted: string[] = [];
 
   beforeEach(() => {
     vi.clearAllMocks();
     asked.length = 0;
+    submitted.length = 0;
     vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
+    vi.mocked(sendPushNotifications).mockImplementation(
+      async (messages, _accessToken, _isCurrent, admit) => {
+        const sent = admit === undefined ? messages : await admit(messages);
+        submitted.push(...sent.map(message => String(message.to)));
+        return {
+          ticketTokenPairs: sent.map((message, index) => ({
+            ticketId: `t${index}`,
+            token: String(message.to),
+          })),
+          staleTokens: [],
+          ticketErrors: [],
+        };
+      }
+    );
     installDbMock({
       tokens: [
         { user_id: 'user-1', token: 'legacy-token' },
@@ -2832,14 +2847,25 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
     });
   });
 
+  afterEach(() => {
+    restoreFetch();
+    restoreFetch = () => {};
+    // Later suites get the module mock's fixed answer back.
+    vi.mocked(sendPushNotifications).mockImplementation(async () => ({
+      ticketTokenPairs: [{ ticketId: 't1', token: 'tok1' }],
+      staleTokens: [],
+      ticketErrors: [],
+    }));
+  });
+
   it('sends to a legacy token and a live grant, never to a revoked grant', async () => {
     grantsAnswer(200);
 
     const result = await getDO('grants-live').dispatchPush(baseInput({ idempotencyKey: 'g1' }));
 
     expect(result.kind).toBe('delivered');
-    expect(sentTokens().sort()).toEqual(['legacy-token', 'live-token']);
-    // Once at the token read and again right before the Expo batch.
+    expect(submitted.sort()).toEqual(['legacy-token', 'live-token']);
+    // Once at the token read and again right before the Expo submission.
     expect(asked).toEqual([
       [
         { user_id: 'user-1', sid: LIVE_SID },
@@ -2855,26 +2881,26 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
     const result = await getDO('grants-outage').dispatchPush(baseInput({ idempotencyKey: 'g2' }));
 
     expect(result.kind).toBe('delivered');
-    expect(sentTokens()).toEqual(['legacy-token']);
+    expect(submitted).toEqual(['legacy-token']);
   });
 
   it('skips a grant revoked between the token read and the Expo batch', async () => {
-    grantsAnswer(200);
-    vi.mocked(env.UTS.fetch).mockImplementationOnce(async (input, init) => {
+    const utsFetch = grantsAnswer(200);
+    utsFetch.mockImplementationOnce(async (input, init) => {
       const body = (await new Request(input, init).json()) as {
         pairs: { user_id: string; sid: string }[];
       };
       asked.push(body.pairs);
       return Response.json({ live: body.pairs.filter(pair => pair.sid === LIVE_SID) });
     });
-    vi.mocked(env.UTS.fetch).mockImplementationOnce(async () => Response.json({ live: [] }));
+    utsFetch.mockImplementationOnce(async () => Response.json({ live: [] }));
 
     const result = await getDO('grants-revoked-late').dispatchPush(
       baseInput({ idempotencyKey: 'g4' })
     );
 
     expect(result.kind).toBe('delivered');
-    expect(sentTokens()).toEqual(['legacy-token']);
+    expect(submitted).toEqual(['legacy-token']);
   });
 
   it('answers no_tokens when every token belongs to a grant that is not live', async () => {
@@ -2887,5 +2913,23 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
 
     expect(result).toEqual({ kind: 'no_tokens' });
     expect(sendPushNotifications).not.toHaveBeenCalled();
+  });
+
+  it('answers no_tokens when the only grant ends between the token read and the send', async () => {
+    const utsFetch = grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'live-token', uts_sid: LIVE_SID }],
+    });
+    utsFetch.mockImplementationOnce(async () =>
+      Response.json({ live: [{ user_id: 'user-1', sid: LIVE_SID }] })
+    );
+    utsFetch.mockImplementationOnce(async () => Response.json({ live: [] }));
+
+    const result = await getDO('grants-ended-late').dispatchPush(
+      baseInput({ idempotencyKey: 'g5' })
+    );
+
+    expect(result).toEqual({ kind: 'no_tokens' });
+    expect(submitted).toEqual([]);
   });
 });

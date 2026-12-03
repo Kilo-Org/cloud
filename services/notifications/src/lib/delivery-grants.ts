@@ -2,6 +2,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
 import {
   GrantsLiveAnswerSchema,
+  UTS_ENDPOINTS,
   UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_GRANTS_LIVE_PATH,
   UTS_GRANTS_LIVE_SCOPE,
@@ -34,24 +35,36 @@ export function pairKey(userId: string, sid: string): string {
   return `${userId}\u0000${sid}`;
 }
 
-/** The UTS mint Worker's default entrypoint; the host is never resolved. */
-const GRANTS_LIVE_URL = `https://uts${UTS_GRANTS_LIVE_PATH}`;
+/**
+ * The UTS custom domain a same-zone fetch reaches, for production and local development. Staging
+ * and every other `WORKER_ENV` ask nowhere, so every stamped row is skipped there.
+ */
+const PRODUCTION_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`;
+const DEVELOPMENT_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.development.issuer}${UTS_GRANTS_LIVE_PATH}`;
 
-export type DeliveryGrantsEnv = { STS?: MintBinding; UTS?: Fetcher };
+/** How long one liveness call may take before its stamped rows are skipped. */
+const GRANTS_LIVE_TIMEOUT_MS = 5_000;
+
+export type DeliveryGrantsEnv = { STS?: MintBinding; WORKER_ENV?: string };
 
 /**
  * One UTS call per invocation, with a `uts:grants.live.read` STS token. Nothing is cached: a
- * caller asks right before each provider batch, so a grant ended between two batches stops the
- * later one.
+ * caller asks right before each provider submission, so a grant ended between two submissions
+ * stops the later one.
  */
 export function utsGrantLiveness(
   env: DeliveryGrantsEnv,
   ctx: SecretsExecutionContext
 ): GrantLiveness {
   return async pairs => {
-    const uts = env.UTS;
-    if (uts === undefined) {
-      console.warn('delivery_grants_unavailable', { reason: 'uts_unbound' });
+    const url =
+      env.WORKER_ENV === 'production'
+        ? PRODUCTION_GRANTS_LIVE_URL
+        : env.WORKER_ENV === 'development'
+          ? DEVELOPMENT_GRANTS_LIVE_URL
+          : undefined;
+    if (url === undefined) {
+      console.warn('delivery_grants_unavailable', { reason: 'environment' });
       return null;
     }
     try {
@@ -60,11 +73,12 @@ export function utsGrantLiveness(
         console.warn('delivery_grants_unavailable', { reason: read.reason });
         return null;
       }
-      const response = await uts.fetch(GRANTS_LIVE_URL, {
+      const response = await fetch(url, {
         method: 'POST',
         headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
         body: JSON.stringify({ pairs }),
         redirect: 'manual',
+        signal: AbortSignal.timeout(GRANTS_LIVE_TIMEOUT_MS),
       });
       if (response.status !== 200) {
         console.warn('delivery_grants_unavailable', { reason: 'status', status: response.status });

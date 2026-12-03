@@ -59,10 +59,10 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Narrows a chunk to the messages that may still be sent, right before a retry submits it again.
- * The first submission is the caller's own, already admitted list.
+ * Narrows a chunk to the messages that may still be sent, right before every submission: each
+ * chunk's first one and every retry.
  */
-export type ExpoRetryAdmission = (messages: ExpoPushMessage[]) => Promise<ExpoPushMessage[]>;
+export type ExpoAdmission = (messages: ExpoPushMessage[]) => Promise<ExpoPushMessage[]>;
 
 /** The tickets of one submission, index-aligned with the exact messages it submitted. */
 type Submission = { tickets: ExpoPushTicket[]; submitted: ExpoPushMessage[] };
@@ -71,14 +71,12 @@ async function sendChunkWithTransientRetry(
   expo: ExpoClient,
   chunk: ExpoPushMessage[],
   isCurrent: (() => Promise<boolean>) | undefined,
-  readmit: ExpoRetryAdmission | undefined,
-  isRetry: boolean
+  admit: ExpoAdmission | undefined
 ): Promise<Submission> {
   for (let attempt = 0; ; attempt++) {
     // A newer refresh can supersede this chunk during a retry delay.
     if (isCurrent && !(await isCurrent())) return { tickets: [], submitted: [] };
-    const submitted =
-      readmit !== undefined && (isRetry || attempt > 0) ? await readmit(chunk) : chunk;
+    const submitted = admit === undefined ? chunk : await admit(chunk);
     if (submitted.length === 0) return { tickets: [], submitted };
     try {
       return {
@@ -104,7 +102,7 @@ export async function sendPushNotifications(
   messages: ExpoPushMessage[],
   accessToken: string,
   isCurrent?: () => Promise<boolean>,
-  readmit?: ExpoRetryAdmission
+  admit?: ExpoAdmission
 ): Promise<SendResult> {
   if (messages.length === 0) return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
 
@@ -119,14 +117,13 @@ export async function sendPushNotifications(
     let pendingChunk: ExpoPushMessage[] = chunk;
 
     for (let attempt = 0; ; attempt++) {
-      // Tickets are matched to the messages this submission actually sent, which a retry's
-      // readmission may have narrowed.
+      // Tickets are matched to the messages this submission actually sent, which its admission
+      // may have narrowed.
       const { tickets, submitted } = await sendChunkWithTransientRetry(
         expo,
         pendingChunk,
         isCurrent,
-        readmit,
-        attempt > 0
+        admit
       );
       const retryChunk: ExpoPushMessage[] = [];
 

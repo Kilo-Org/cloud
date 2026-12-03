@@ -15,9 +15,6 @@ declare global {
     // `Service`; this layers on the `SecretsBroker` RPC shape: the secret
     // bundle and the service-token mint.
     STS?: Service & BundleBinding & MintBinding;
-    // The UTS mint Worker's default entrypoint: the mobile delivery grant liveness read
-    // (`lib/delivery-grants.ts`). Unbound outside production, where every stamped row is skipped.
-    UTS?: Fetcher;
     // The glanceable snapshot request's credential switch
     // (`lib/glanceable-snapshot-auth.ts`, ENVIRONMENT.md): unset means `legacy`.
     GLANCEABLE_SNAPSHOT_SENDER_AUTH?: string;

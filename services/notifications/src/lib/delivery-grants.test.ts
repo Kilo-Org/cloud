@@ -1,6 +1,6 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
-import { UTS_GRANTS_LIVE_PATH, type GrantPair } from '@kilocode/uts-contracts';
-import { describe, expect, it, vi } from 'vitest';
+import { UTS_ENDPOINTS, UTS_GRANTS_LIVE_PATH, type GrantPair } from '@kilocode/uts-contracts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { deliverableRows, pairKey, utsGrantLiveness, type GrantLiveness } from './delivery-grants';
 
@@ -28,23 +28,25 @@ function mintBinding(issued: boolean) {
   };
 }
 
-/** A UTS stand-in that answers `answer(pairs)` and records each request. */
-function utsFetcher(answer: (pairs: GrantPair[]) => Response) {
+/** A UTS stand-in on the global fetch that answers `answer(pairs)` and records each request. */
+function utsAnswers(answer: (pairs: GrantPair[]) => Response) {
   const requests: { url: string; authorization: string | null; pairs: GrantPair[] }[] = [];
-  const fetcher = {
-    fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = new Request(input, init);
-      const body = (await request.json()) as { pairs: GrantPair[] };
-      requests.push({
-        url: request.url,
-        authorization: request.headers.get('authorization'),
-        pairs: body.pairs,
-      });
-      return answer(body.pairs);
-    }),
-  };
-  return { fetcher: fetcher as unknown as Fetcher, requests };
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    const body = (await request.json()) as { pairs: GrantPair[] };
+    requests.push({
+      url: request.url,
+      authorization: request.headers.get('authorization'),
+      pairs: body.pairs,
+    });
+    return answer(body.pairs);
+  });
+  return requests;
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const liveOnly = (pairs: GrantPair[]) =>
   Response.json({ live: pairs.filter(pair => pair.sid === LIVE_SID) });
@@ -62,18 +64,18 @@ function rows() {
 
 describe('delivery grant liveness', () => {
   it('sends to null rows and to stamped rows whose exact pair UTS answers live', async () => {
-    const { fetcher, requests } = utsFetcher(pairs =>
+    const requests = utsAnswers(pairs =>
       Response.json({
         live: pairs.filter(pair => pair.sid === LIVE_SID && pair.user_id === 'user-a'),
       })
     );
-    const liveness = utsGrantLiveness({ STS: mintBinding(true), UTS: fetcher }, ctx);
+    const liveness = utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx);
 
     const kept = await deliverableRows(rows(), liveness);
 
     expect(kept.map(row => row.token)).toEqual(['legacy', 'live']);
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.url).toBe(`https://uts${UTS_GRANTS_LIVE_PATH}`);
+    expect(requests[0]?.url).toBe(`${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`);
     expect(requests[0]?.authorization).toBe('Bearer minted.uts.token');
     expect(requests[0]?.pairs).toEqual([
       { user_id: 'user-a', sid: LIVE_SID },
@@ -83,53 +85,39 @@ describe('delivery grant liveness', () => {
   });
 
   it('asks nothing when no row is stamped', async () => {
-    const { fetcher, requests } = utsFetcher(liveOnly);
+    const requests = utsAnswers(liveOnly);
     const kept = await deliverableRows(
       [{ token: 'legacy', userId: 'user-a', utsSid: null }],
-      utsGrantLiveness({ STS: mintBinding(true), UTS: fetcher }, ctx)
+      utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx)
     );
     expect(kept.map(row => row.token)).toEqual(['legacy']);
     expect(requests).toEqual([]);
   });
 
-  it.each([
-    ['UTS unbound', () => ({ STS: mintBinding(true), UTS: undefined })],
-    ['STS refused', () => ({ STS: mintBinding(false), UTS: utsFetcher(liveOnly).fetcher })],
-    [
-      'a 503',
-      () => ({
-        STS: mintBinding(true),
-        UTS: utsFetcher(() => new Response(null, { status: 503 })).fetcher,
-      }),
-    ],
-    [
-      'a malformed answer',
-      () => ({
-        STS: mintBinding(true),
-        UTS: utsFetcher(() => Response.json({ live: 'x' })).fetcher,
-      }),
-    ],
+  it.each<[string, { workerEnv?: string; issued?: boolean; answer: (pairs: GrantPair[]) => Response }]>([
+    ['staging, which asks nowhere', { workerEnv: 'staging', answer: liveOnly }],
+    ['STS refused', { issued: false, answer: liveOnly }],
+    ['a 503', { answer: () => new Response(null, { status: 503 }) }],
+    ['a malformed answer', { answer: () => Response.json({ live: 'x' }) }],
     [
       'an answer naming an unasked pair',
-      () => ({
-        STS: mintBinding(true),
-        UTS: utsFetcher(() => Response.json({ live: [{ user_id: 'user-z', sid: LIVE_SID }] }))
-          .fetcher,
-      }),
+      { answer: () => Response.json({ live: [{ user_id: 'user-z', sid: LIVE_SID }] }) },
     ],
     [
       'a thrown fetch',
-      () => ({
-        STS: mintBinding(true),
-        UTS: {
-          fetch: async () => {
-            throw new Error('down');
-          },
-        } as unknown as Fetcher,
-      }),
+      {
+        answer: () => {
+          throw new Error('down');
+        },
+      },
     ],
-  ])('skips every stamped row and still sends null rows on %s', async (_label, envOf) => {
-    const kept = await deliverableRows(rows(), utsGrantLiveness(envOf(), ctx));
+  ])('skips every stamped row and still sends null rows on %s', async (_label, setup) => {
+    utsAnswers(setup.answer);
+    const liveness = utsGrantLiveness(
+      { STS: mintBinding(setup.issued ?? true), WORKER_ENV: setup.workerEnv ?? 'production' },
+      ctx
+    );
+    const kept = await deliverableRows(rows(), liveness);
     expect(kept.map(row => row.token)).toEqual(['legacy']);
   });
 

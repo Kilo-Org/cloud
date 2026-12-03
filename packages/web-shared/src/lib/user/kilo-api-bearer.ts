@@ -1,5 +1,6 @@
 import 'server-only';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import type { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
 /**
@@ -92,10 +93,10 @@ export const KILO_API_UTS_SCOPES = {
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
-  /** `GET /api/organizations/[id]/models`, read by a Cloud Agent runtime for its organization. */
-  runtimeOrganizationModelsRead: `${KILO_API_AUDIENCE}:runtime-organization-models.read`,
 } as const;
-export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
+export type KiloApiUtsScope =
+  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
+  | typeof KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
 
 /**
  * The environment transport plus this app's RFC 9728 resource: the exact origin UTS maps to

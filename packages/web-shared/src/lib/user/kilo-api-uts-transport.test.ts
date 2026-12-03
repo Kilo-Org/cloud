@@ -12,6 +12,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_JWKS_PATH,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE,
   utsScopeEntry,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -126,6 +127,25 @@ describe('UTS deployment selection', () => {
       patEligible: entry?.patEligible,
     });
     expect(transport.scopeRegistry('kilo-web', scope)).toBeNull();
+  });
+
+  test('serves the runtime catalog scope at kilo-api without public issuance', () => {
+    const scope = KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE;
+    expect(utsScopeEntry(scope)).toMatchObject({
+      audience: 'kilo-api',
+      issuance: 'runtime_lease',
+      allowedClients: [],
+      requiresSession: true,
+      patEligible: false,
+      delegatesTo: [],
+    });
+    const transport = environmentTransport('development');
+    expect(transport.scopeRegistry('kilo-api', scope)).toEqual({
+      requiresSession: true,
+      patEligible: false,
+    });
+    expect(transport.scopeRegistry('kilo-web', scope)).toBeNull();
+    expect(transport.scopeRegistry('kilo-gateway', scope)).toBeNull();
   });
 
   test('an extension-less Web scope stays closed to the extension', () => {

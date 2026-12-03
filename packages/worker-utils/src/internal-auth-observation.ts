@@ -122,6 +122,7 @@ export const INTERNAL_CALLERS: readonly string[] = [
   'kilo-mcp',
   'kiloclaw',
   'model-eval-ingest',
+  'models-health-check',
   'notifications',
   'o11y',
   'pages',

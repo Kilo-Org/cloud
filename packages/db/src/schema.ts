@@ -665,6 +665,7 @@ export const uts_web_authority_versions = web_uts_authority_schema.table(
     source_version: bigint({ mode: 'number' }).notNull(),
     workos_organization_id: text(),
     deleted: boolean().notNull().default(false),
+    hold_required: boolean().notNull().default(false),
   },
   table => [primaryKey({ columns: [table.stream, table.subject] })]
 );
@@ -692,6 +693,51 @@ export const uts_web_authority_outbox = web_uts_authority_schema.table(
     index('uts_web_authority_outbox_due_idx')
       .on(table.due_at, table.operation_id)
       .where(sql`${table.dead_reason} IS NULL`),
+  ]
+);
+
+export const uts_web_authority_intents = web_uts_authority_schema.table(
+  'uts_web_authority_intents',
+  {
+    subject: text().primaryKey(),
+    intent_id: uuid().notNull().unique(),
+    phase: text({ enum: ['reserved', 'prepared', 'committed', 'aborted'] }).notNull(),
+    request: jsonb().$type<Record<string, unknown>>().notNull(),
+    batch_digest: text(),
+    lease_id: uuid().notNull(),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    recovery_required: boolean().notNull().default(false),
+  },
+  table => [
+    index('uts_web_authority_intents_due_idx').on(table.due_at, table.subject),
+    check(
+      'uts_web_authority_intents_phase_check',
+      sql`${table.phase} IN ('reserved', 'prepared', 'committed', 'aborted')`
+    ),
+    check(
+      'uts_web_authority_intents_digest_check',
+      sql`${table.phase} NOT IN ('prepared', 'committed') OR ${table.batch_digest} IS NOT NULL`
+    ),
+  ]
+);
+
+export const uts_web_organization_authority_intents = web_uts_authority_schema.table(
+  'uts_web_organization_authority_intents',
+  {
+    organization_id: uuid().primaryKey(),
+    intent_id: uuid().notNull().unique(),
+    phase: text({
+      enum: ['reserved', 'prepared', 'external_pending', 'committed', 'aborted'],
+    }).notNull(),
+    request: jsonb().$type<Record<string, unknown>>().notNull(),
+    batch_digest: text(),
+    lease_id: uuid().notNull(),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('uts_web_org_authority_intents_due_idx')
+      .on(table.due_at, table.organization_id)
+      .where(sql`${table.phase} <> 'external_pending'`),
   ]
 );
 
@@ -4498,6 +4544,7 @@ export const organization_named_policies = pgTable(
     name: text().notNull(),
     schema_version: integer().notNull(),
     document: jsonb().notNull(),
+    restrict_to_organization: boolean().default(false).notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -6577,6 +6624,8 @@ export const ai_gateway_config = pgTable(
     vercel_model_id_overrides: jsonb().$type<VercelModelIdOverridesConfig>(),
     latest_alias_targets: jsonb().$type<LatestAliasTargetsConfig>(),
     preferred_provider_order: jsonb().$type<PreferredProviderOrderConfig>(),
+    /** Per-model custom pricing configured in the admin UI was removed in
+     * https://github.com/Kilo-Org/cloud/pull/13568; revert that PR to restore it. */
     custom_pricing: jsonb().$type<CustomPricingConfig>(),
   },
   table => [check('ai_gateway_config_singleton', sql`${table.id} = 1`)]
@@ -6729,6 +6778,13 @@ export const cloud_agent_code_reviews = pgTable(
 
     // Platform-specific project ID (e.g., GitLab numeric project ID)
     platform_project_id: integer(),
+    gitlab_instance_url: text(),
+
+    // Immutable provider repository identity: GitHub numeric repository ID,
+    // instance-qualified GitLab project ID, or Bitbucket repository UUID.
+    // Null on legacy rows and on rows whose ingress could not
+    // establish it; such rows are ineligible for name-independent grants.
+    provider_repository_id: text(),
 
     // Cloud agent session
     session_id: text(), // Cloud agent session ID (agent_xxx)
@@ -6774,14 +6830,24 @@ export const cloud_agent_code_reviews = pgTable(
       .$onUpdateFn(() => sql`now()`),
   },
   table => [
-    uniqueIndex('UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha')
-      .on(table.platform_integration_id, table.repo_full_name, table.pr_number, table.head_sha)
+    uniqueIndex('UQ_code_reviews_webhook_integration_repo_pr_sha_identity')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        table.head_sha,
+        sql`(CASE WHEN ${table.platform} = 'gitlab' THEN COALESCE(${table.provider_repository_id}, '') ELSE '' END)`
+      )
+      .concurrently()
       .where(sql`${table.manual_config} IS NULL`),
-    uniqueIndex('UQ_cloud_agent_code_reviews_active_provider_publisher').on(
-      table.platform_integration_id,
-      table.repo_full_name,
-      table.pr_number
-    ).where(sql`${table.platform_integration_id} IS NOT NULL
+    uniqueIndex('UQ_code_reviews_active_publisher_instance')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        sql`COALESCE(${table.gitlab_instance_url}, '')`
+      )
+      .concurrently().where(sql`${table.platform_integration_id} IS NOT NULL
         AND ${table.status} IN ('pending', 'queued', 'running')
         AND (${table.manual_config} IS NULL OR ${table.manual_config}->>'outputMode' = 'provider')`),
     // Manual-start retry identity, one index per owner branch for the same
@@ -7450,6 +7516,25 @@ export const cli_sessions_v2 = pgTable(
 
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
+
+export const cli_session_ingest_publications = pgTable(
+  'cli_session_ingest_publications',
+  {
+    session_id: text().notNull(),
+    kilo_user_id: text().notNull(),
+    publication_id: uuid().notNull(),
+    organization_id: uuid(),
+    manifest_sha256: text().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.session_id, table.kilo_user_id] }),
+    foreignKey({
+      columns: [table.session_id, table.kilo_user_id],
+      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+      name: 'cli_session_ingest_publications_session_fk',
+    }).onDelete('cascade'),
+  ]
+);
 
 export const cloud_agent_pr_watches = pgTable(
   'cloud_agent_pr_watches',
@@ -8169,6 +8254,13 @@ export const app_shell_handoff_tokens = pgTable(
       .references(() => kilocode_users.id, { onDelete: 'cascade' }),
     /** The allow-listed shell path this token opens, including its query. */
     target_path: text().notNull(),
+    /**
+     * The UTS browser session the hand-off was minted from, when the mint
+     * required one (`APP_SHELL_HANDOFF_ISSUER=uts`). Null for a hand-off
+     * minted before that, or by a legacy web session. The consume refuses
+     * unless the request still carries this live session for the same account.
+     */
+    uts_session_id: text(),
     // The account's web-session pepper when the token was minted. Any rotation
     // (sign-out of browser sessions, an admin sign-out, account recovery)
     // leaves an unconsumed token unusable. See `revokeWebSessions`.

@@ -462,7 +462,8 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const builds = await environmentBuildClientFor(
         ctx.user,
         ctx.headersList,
-        input.organizationId
+        input.organizationId,
+        ctx
       );
       return builds.status({
         environmentId: input.environmentId,
@@ -514,7 +515,8 @@ export const cloudEnvironmentsRouter = createTRPCRouter({
       const builds = await environmentBuildClientFor(
         ctx.user,
         ctx.headersList,
-        input.organizationId
+        input.organizationId,
+        ctx
       );
       return builds.logs({
         environmentId: input.environmentId,

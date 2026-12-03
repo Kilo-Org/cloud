@@ -4,7 +4,13 @@ import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/or
 import { simHash64 } from '@kilocode/web-shared/lib/bouncer/simhash';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
-import { agent_briefing_snapshots, api_request_log_2, type User } from '@kilocode/db/schema';
+import {
+  agent_briefing_snapshots,
+  api_request_log_2,
+  organization_memberships,
+  organizations,
+  type User,
+} from '@kilocode/db/schema';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
 import { REPLACED_ANSWER_HEADER } from '@kilocode/web-shared/lib/ai-gateway/replaced-answer-header';
 import type {
@@ -165,10 +171,14 @@ import {
   type MintResult,
 } from '@kilocode/sts-contracts';
 import {
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_FEED_AUDIENCE,
   UTS_FEED_READ_SCOPE,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import { isGatewayAccountRateLimited } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import type * as GatewayAccountRateLimitModule from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
@@ -771,11 +781,12 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         expiresAt: Math.floor(Date.now() / 1000) + SERVICE_TOKEN_LIFETIME_SECONDS,
       })),
     }));
-    const scopeRegistry = jest.fn((audience: string, scope: string) =>
-      audience === target.aud && scope === target.scope
-        ? { requiresSession: false, patEligible: true }
-        : null
-    );
+    const scopeRegistry = jest.fn((audience: string, scope: string) => {
+      const entry = utsScopeEntry(scope);
+      return entry?.audience === audience
+        ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
+        : null;
+    });
     let fixture: UtsFixture;
     let user: User;
 
@@ -906,6 +917,109 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         } finally {
           globalThis.__kilocodeServerSecretRead = originalSigner;
         }
+      });
+    });
+
+    it('checks the balance and charges personal delegated inference to the subject', async () => {
+      await runWithDualMode(async () => {
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          client_id: 'kilo-web',
+          act: { sub: 'cloud-agent-next' },
+        });
+        const response = await handleLlmProxyRequest(
+          makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+        );
+        expect(response.status).toBe(200);
+        expect(jest.mocked(findUserById).mock.calls[0]?.[0]).toBe(user.id);
+        const balanceCall = mockedGetBalanceAndOrgSettings.mock.calls[0];
+        expect(balanceCall?.[0]).toBeUndefined();
+        expect(balanceCall?.[1].id).toBe(user.id);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: user.id,
+          organizationId: undefined,
+          is_free: false,
+        });
+      });
+    });
+
+    it('bills an org-bound delegation only to its matching organization and only for members', async () => {
+      const organizationId = randomUUID();
+      const otherOrganizationId = randomUUID();
+      await db.insert(organizations).values([
+        { id: organizationId, name: 'Delegated payer fixture' },
+        { id: otherOrganizationId, name: 'Other payer fixture' },
+      ]);
+      const membership = jest.requireActual<typeof OrganizationMembershipModule>(
+        '@kilocode/worker-utils/organization-membership'
+      );
+      await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
+        // This suite stubs the replica; use its local fixture database for the real lookup.
+        (_, query) => membership.hasEffectiveOrganizationAccess(db, query),
+        () =>
+          runWithDualMode(async () => {
+            mockedGetProvider.mockResolvedValue(
+              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+            );
+            const token = await fixture.token({
+              ...target,
+              sub: user.id,
+              act: { sub: 'cloud-agent-next' },
+              org: organizationId,
+            });
+            const infer = (org?: string) =>
+              handleLlmProxyRequest(
+                makeRequest(makeBody(), {
+                  authorization: `Bearer ${token}`,
+                  ...(org ? { 'x-kilocode-organizationid': org } : {}),
+                })
+              );
+
+            expect((await infer(organizationId)).status).toBe(403);
+            await db.insert(organization_memberships).values(
+              [organizationId, otherOrganizationId].map(organization_id => ({
+                organization_id,
+                kilo_user_id: user.id,
+                role: 'member' as const,
+              }))
+            );
+            expect((await infer()).status).toBe(403);
+            expect((await infer(otherOrganizationId)).status).toBe(403);
+            expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+            expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+
+            expect((await infer(organizationId.toUpperCase())).status).toBe(200);
+            const balanceCall = mockedGetBalanceAndOrgSettings.mock.calls[0];
+            expect(balanceCall?.[0]).toBe(organizationId);
+            expect(balanceCall?.[1].id).toBe(user.id);
+            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+              kiloUserId: user.id,
+              organizationId,
+              is_free: false,
+            });
+          })
+      );
+    });
+
+    it.each([
+      { act: { sub: 'another-workload' } },
+      { act: { sub: 'cloud-agent-next' }, scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE },
+      { act: { sub: 'cloud-agent-next' }, req: 'cloud-agent-next' },
+      { client_id: 'kilo-web' },
+      { org: '9d278969-5453-4ae3-a51f-a8d2274a7b56' },
+    ])('refuses inference with disallowed claims %j', async claims => {
+      await runWithDualMode(async () => {
+        const token = await fixture.token({ ...target, sub: user.id, ...claims });
+        const response = await handleLlmProxyRequest(
+          makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+        );
+        expect(response.status).toBe(403);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
       });
     });
 
@@ -3448,6 +3562,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
   it.each([
     { kind: 'chatgpt-connection-unreadable', subject: 'Your ChatGPT connection' },
     { kind: 'byok-key-unreadable', subject: 'Your BYOK API key' },
+    { kind: 'custom-llm-credential-unreadable', subject: "This model's credentials" },
   ] as const)(
     'returns a retryable 503 instead of serving another billing path for $kind',
     async ({ kind, subject }) => {

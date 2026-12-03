@@ -7,7 +7,6 @@ import {
   getOpenRouterModelsMetadataFromDatabase,
   getVercelModelsMetadataFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
 import { handleModelEndpointsRequest } from './model-endpoints';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
@@ -29,7 +28,6 @@ beforeAll(async () => {
   await cleanupDbForTest();
   await db.insert(ai_gateway_config).values({
     unavailable_models: { models: ['google/gemma-4-31b-it:free'] },
-    custom_pricing: TEST_CUSTOM_PRICING_CONFIG,
   });
 });
 
@@ -146,29 +144,6 @@ describe('GET /api/openrouter/models/[provider]/[model]/endpoints', () => {
       expect(mockedGetOpenRouterModelsMetadataFromDatabase).not.toHaveBeenCalled();
     }
   );
-
-  test('ignores custom pricing for provider prices', async () => {
-    const model = {
-      id: 'google/gemini-3.8-flash',
-      name: 'Google: Gemini 3.8 Flash',
-      endpoints: [
-        {
-          provider_name: 'Google',
-          pricing: { prompt: '0.000001', completion: '0.000002' },
-        },
-        { provider_name: 'Unpriced' },
-      ],
-    };
-    mockedGetOpenRouterModelsMetadataFromDatabase.mockResolvedValue({ [model.id]: model });
-    const [provider, modelName] = model.id.split('/');
-
-    const response = await handleModelEndpointsRequest(request(model.id), {
-      params: Promise.resolve({ provider, model: modelName }),
-    });
-
-    expect(response.status).toBe(200);
-    expect((await response.json()).data.endpoints).toEqual(model.endpoints);
-  });
 
   test('shows the higher of the OpenRouter and Vercel price of each provider', async () => {
     const model = {

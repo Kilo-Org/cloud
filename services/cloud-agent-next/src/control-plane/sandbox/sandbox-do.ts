@@ -2880,12 +2880,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // without failing routes. A member that left the grant, or whose route
       // directory/root drifts while renewing, is a member-level denial and the
       // next candidate is tried.
-      const latestGrant = readScopeGrant(this.db, match.scopeGrantId);
       const latestRoutes = await listRoutes(this.db);
       const latestRoute = latestRoutes.find(
         route => route.sessionId === candidate.member.sessionId
       );
       const latestFence = this.runtimeProxyFenceFor(await this.readAllocation());
+      const latestGrant = readScopeGrant(this.db, match.scopeGrantId);
       const decision = decideRenewedScopeCandidate({
         bindingMatches:
           latestFence !== null &&
@@ -4509,7 +4509,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     };
     let committed = true;
     this.ctx.storage.transactionSync(() => {
-      const added = addAcceptedHandleSync(this.ctx.storage.kv, scopeKey, entry, now, exactConnection);
+      const added = addAcceptedHandleSync(
+        this.ctx.storage.kv,
+        scopeKey,
+        entry,
+        now,
+        exactConnection
+      );
       if (added !== 'added' && added !== 'present') {
         committed = false;
         return;
@@ -4605,7 +4611,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const fence = this.runtimeProxyFenceFor(state);
     if (!(await this.isAdoptedScopeAtFence(grant, fence))) return;
     if (this.env.RUNTIME_HANDLE_ISSUER === 'uts' && fence !== null) {
-      const entries = await listAcceptedHandlesForScope(this.ctx.storage, scopeGrantId(grant), fence);
+      const entries = await listAcceptedHandlesForScope(
+        this.ctx.storage,
+        scopeGrantId(grant),
+        fence
+      );
       if (!entries.some(entry => entry.fence.connectionId === fence.connectionId)) {
         const maintained = await this.maintainAdoptedScopeHandle(grant, state);
         if (maintained.grant === grant) return;
@@ -5503,9 +5513,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       } else if (choice.action === 'adopt-candidate' && candidate !== null) {
         candidateDigest = await digestRuntimeProxyHandle(candidate.handle);
         const present = acceptedDigests.has(candidateDigest);
-        const liveCount = this.env.RUNTIME_HANDLE_ISSUER === 'uts'
-          ? entries.filter(entry => entry.fence.connectionId === fence.connectionId).length
-          : entries.length;
+        const liveCount =
+          this.env.RUNTIME_HANDLE_ISSUER === 'uts'
+            ? entries.filter(entry => entry.fence.connectionId === fence.connectionId).length
+            : entries.length;
         if (!present && liveCount >= ACCEPTED_HANDLES_MAX) {
           // The set is full: keep serving a valid canonical if there is one.
           if (canonical !== null && canonical.usable && canonical.exp > now) {
@@ -5553,7 +5564,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
 
       const claims = await verifyRuntimeCredentialProxyHandle(this.env, finalHandle, this.ctx);
-      if (!claims || claims.userId !== input.ownerId || !runtimeProxyClaimsMatchFence(claims, fence)) {
+      if (
+        !claims ||
+        claims.userId !== input.ownerId ||
+        !runtimeProxyClaimsMatchFence(claims, fence)
+      ) {
         return { kind: 'fail' };
       }
       const issuerIsMember = grant.members.some(member => member.sessionId === claims.sessionId);
@@ -5586,7 +5601,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       let committed = true;
       this.ctx.storage.transactionSync(() => {
         if (entry !== null) {
-          const added = addAcceptedHandleSync(this.ctx.storage.kv, scopeKey, entry, now, 'fence' in claims);
+          const added = addAcceptedHandleSync(
+            this.ctx.storage.kv,
+            scopeKey,
+            entry,
+            now,
+            'fence' in claims
+          );
           if (added !== 'added' && added !== 'present') {
             committed = false;
             return;

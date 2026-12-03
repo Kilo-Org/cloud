@@ -61,9 +61,13 @@ const OPAQUE_ENTRY_TICKET = /^[A-Za-z0-9_-]{43}$/;
 function utsPreviewTransportAllowed(url: URL, environment: string | undefined): boolean {
   if (url.protocol === 'https:') return true;
   const { hostname } = url;
-  return environment === 'development' && url.protocol === 'http:' && (
-    hostname === 'localhost' || hostname.endsWith('.localhost') ||
-    hostname === '127.0.0.1' || hostname === '[::1]'
+  return (
+    environment === 'development' &&
+    url.protocol === 'http:' &&
+    (hostname === 'localhost' ||
+      hostname.endsWith('.localhost') ||
+      hostname === '127.0.0.1' ||
+      hostname === '[::1]')
   );
 }
 /** Worker-host path the web app links to; it redirects to the preview host. */
@@ -286,7 +290,8 @@ export async function handlePreviewOpen(
   if (issuer === null) return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
   if (selected) {
     if (issuer !== 'uts') return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
-    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) return entryResponse(401, 'Secure preview transport required');
+    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT))
+      return entryResponse(401, 'Secure preview transport required');
     const target = PreviewTicketTargetSchema.safeParse({
       targetId: url.searchParams.get('target'),
       port: Number(url.searchParams.get('port')),
@@ -345,7 +350,8 @@ async function handleEntry(
   let claims: PreviewEntryClaims;
   let legacy: { secret: string; nonce: string; expiresAtMs: number } | null = null;
   if (selected === UTS_ENTRY_MARKER) {
-    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) return entryResponse(401, 'Secure preview transport required');
+    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT))
+      return entryResponse(401, 'Secure preview transport required');
     if (!rawTicket || !OPAQUE_ENTRY_TICKET.test(rawTicket)) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }

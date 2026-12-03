@@ -32,14 +32,19 @@ export async function handlePreviewSessionRequest(request: Request, deps: LocalC
   const { body, connectionString } = read;
   try {
     if (issue) {
-      const parsed = z.union([PreviewSessionInspectSchema, PreviewSessionIssueSchema]).safeParse(body);
+      const parsed = z
+        .union([PreviewSessionInspectSchema, PreviewSessionIssueSchema])
+        .safeParse(body);
       if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
       const ticketHash = await sha256(parsed.data.ticket);
       if ('target' in parsed.data) {
         const resource = previewTicketResource(parsed.data.target);
         const row = await withIdentityStore(connectionString, deps.context, store =>
           store.maybeOne(
-            { text: 'SELECT uts.inspect_preview_entry($1, $2) AS owner', values: [ticketHash, resource] },
+            {
+              text: 'SELECT uts.inspect_preview_entry($1, $2) AS owner',
+              values: [ticketHash, resource],
+            },
             z.object({ owner: PreviewSessionOwnerSchema.nullable() })
           )
         );

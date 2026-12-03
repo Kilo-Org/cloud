@@ -253,7 +253,13 @@ export function addAcceptedHandleSync(
   const data: Record<string, AcceptedRuntimeProxyHandle[]> = parsed?.success ? parsed.data : {};
   const previous = data[scopeGrantId] ?? [];
   const current = pruneForAdd(
-    exactConnection ? previous.filter(candidate => candidate.fence.connectionId === entry.fence.connectionId) : previous,
+    exactConnection
+      ? previous.filter(
+          candidate =>
+            candidate.fence.connectionId === entry.fence.connectionId &&
+            sameRuntimeProxyControlBinding(candidate.fence, entry.fence)
+        )
+      : previous,
     now
   );
   const existingIndex = current.findIndex(candidate =>

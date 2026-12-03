@@ -72,9 +72,11 @@ async function verify(hash: Buffer, host: string) {
 it('inspects without consuming and issues only once for the exact target and port', async () => {
   const { userId, browserId, ticket, resource, binding } = await entry();
   const cookieHash = randomHash();
-  const inspect = () => app.query<{ owner: unknown }>(
-    'SELECT uts.inspect_preview_entry($1, $2) AS owner', [ticket, resource]
-  );
+  const inspect = () =>
+    app.query<{ owner: unknown }>('SELECT uts.inspect_preview_entry($1, $2) AS owner', [
+      ticket,
+      resource,
+    ]);
   expect((await inspect()).rows).toEqual([{ owner: { userId } }]);
   expect(await issue(ticket, cookieHash, `${resource}1`, { ...binding, port: 30001 })).toBeNull();
   expect((await inspect()).rows).toEqual([{ owner: { userId } }]);

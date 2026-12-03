@@ -423,12 +423,12 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   });
   if (!resolved?.token) return reject('resolve', { metadata, fence });
 
+  const latestFence = renewalStarted || 'fence' in claims ? await input.fence() : fence;
   const [latestMetadata, latestAuthorization, latestGrant] = await Promise.all([
     input.metadata(),
     input.authorization(),
     input.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
   ]);
-  const latestFence = renewalStarted || 'fence' in claims ? await input.fence() : fence;
   const latest = latestMetadata && latestFence ? context(latestMetadata, latestFence) : null;
   const latestNow = Date.now();
   if (

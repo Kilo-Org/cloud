@@ -153,10 +153,15 @@ it('preserves the one-use entry until the target is ready', async () => {
   const { deps, resolvePreviewTarget } = fixture();
   resolvePreviewTarget.mockResolvedValueOnce({ status: 'not_ready' });
   const inspect = vi.spyOn(utsSession, 'inspectUtsPreviewEntry').mockResolvedValue({
-    status: 'ok', value: { userId: 'fixture-owner', cloudAgentSessionId: SESSION_ID, port: PORT },
+    status: 'ok',
+    value: { userId: 'fixture-owner', cloudAgentSessionId: SESSION_ID, port: PORT },
   });
   const issue = vi.spyOn(utsSession, 'issueUtsPreviewSession').mockResolvedValue({
-    status: 'ok', value: { credential: `kilo_pvs_${'a'.repeat(43)}`, expiresAt: Math.floor(Date.now() / 1000) + 60 },
+    status: 'ok',
+    value: {
+      credential: `kilo_pvs_${'a'.repeat(43)}`,
+      expiresAt: Math.floor(Date.now() / 1000) + 60,
+    },
   });
   try {
     const selected = { ...env, PREVIEW_SESSION_ISSUER: 'uts', ENVIRONMENT: 'production' };
@@ -180,7 +185,9 @@ it('refuses selected preview entry and cookies over non-loopback HTTP', async ()
   const selected = { ...env, PREVIEW_SESSION_ISSUER: 'uts', ENVIRONMENT: 'development' };
   const entry = new Request(`${ORIGIN}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`);
   expect((await handlePreviewRequest(entry, selected, deps)).status).toBe(401);
-  expect((await handlePreviewRequest(proxyRequest(`kilo_pvs_${'a'.repeat(43)}`), selected, deps)).status).toBe(401);
+  expect(
+    (await handlePreviewRequest(proxyRequest(`kilo_pvs_${'a'.repeat(43)}`), selected, deps)).status
+  ).toBe(401);
   expect(resolvePreviewTarget).not.toHaveBeenCalled();
 });
 

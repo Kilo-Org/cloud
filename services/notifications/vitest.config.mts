@@ -38,6 +38,9 @@ export default defineConfig({
           UTS_FEED: () => {
             throw new Error('Tests requiring UTS must install their own feed');
           },
+          UTS: () => {
+            throw new Error('Tests requiring UTS must install their own grant liveness');
+          },
           SELF: kCurrentWorker,
         },
         workers: [
@@ -60,6 +63,17 @@ export default defineConfig({
               export class SecretsBroker extends WorkerEntrypoint {
                 async getBundle() {
                   return { status: 'denied', reason: 'unknown_workload' };
+                }
+                async mintTokens(request) {
+                  return {
+                    status: 'ok',
+                    tokens: request.tokens.map(({ audience, scope }) => ({
+                      status: 'denied',
+                      audience,
+                      scope,
+                      reason: 'unknown_scope',
+                    })),
+                  };
                 }
               }
             `,

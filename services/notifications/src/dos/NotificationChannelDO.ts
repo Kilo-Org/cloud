@@ -22,6 +22,7 @@ import { isPushSinkEnabled } from '../lib/push-sink';
 import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
 import { sendPushNotifications } from '../lib/expo-push';
 import { glanceableDeliveryDeps } from '../lib/glanceable-delivery-deps';
+import { deliverableRows, utsGrantLiveness } from '../lib/delivery-grants';
 import {
   foldPendingGlanceableRefreshDeadline,
   flushDueGlanceableRefreshesSafely,
@@ -222,15 +223,22 @@ export class NotificationChannelDO extends DurableObject<Env> {
 
     // 5. Tokens. Missing Expo tokens only means no OS push can be sent; the
     //    in-app badge state above is still authoritative for client hydration.
-    const tokens = await withDiagnosticStage('push_token_lookup', () =>
+    //    A token a UTS delivery grant registered is sent to only while UTS
+    //    answers that grant live, checked on every attempt, retries included.
+    const tokenRows = await withDiagnosticStage('push_token_lookup', () =>
       db
         .select({
           token: user_push_tokens.token,
           app_version: user_push_tokens.app_version,
           locale: user_push_tokens.locale,
+          utsSid: user_push_tokens.uts_sid,
         })
         .from(user_push_tokens)
         .where(eq(user_push_tokens.user_id, input.userId))
+    );
+    const tokens = await deliverableRows(
+      tokenRows.map(row => ({ ...row, userId: input.userId })),
+      utsGrantLiveness(this.env, this.ctx)
     );
 
     // Preview mode + notification kind routing. Resolved before the sink

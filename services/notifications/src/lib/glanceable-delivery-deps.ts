@@ -11,6 +11,7 @@ import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import { glanceableSnapshotAuth } from './glanceable-snapshot-auth';
+import { deliverableRows, perPassLiveness, utsGrantLiveness } from './delivery-grants';
 import { sendPushNotifications } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
 import { skipProviderPush } from './push-gate';
@@ -31,6 +32,14 @@ export function glanceableDeliveryDeps(
 ): GlanceableDeliveryDeps {
   let db: ReturnType<typeof getWorkerDb> | undefined;
   const getDbForCall = () => (db ??= getWorkerDb(env.HYPERDRIVE.connectionString));
+  // Rows a UTS delivery grant registered reach a device only while that grant is live: one
+  // batched check for the pairs of this refresh, never reused by another refresh.
+  const liveness = perPassLiveness(utsGrantLiveness(env, ctx));
+  const deliverable = <Row extends { utsSid: string | null }>(userId: string, rows: Row[]) =>
+    deliverableRows(
+      rows.map(row => ({ ...row, userId })),
+      liveness
+    );
   const iosTargets = new Map<
     string,
     Pick<typeof user_activity_tokens.$inferSelect, 'id' | 'updated_at' | 'kind'>
@@ -147,6 +156,7 @@ export function glanceableDeliveryDeps(
           kind: user_activity_tokens.kind,
           id: user_activity_tokens.id,
           updated_at: user_activity_tokens.updated_at,
+          utsSid: user_activity_tokens.uts_sid,
           expired,
         })
         .from(user_activity_tokens)
@@ -181,7 +191,10 @@ export function glanceableDeliveryDeps(
             )
         )
       );
-      const live = rows.filter(row => !row.expired);
+      const live = await deliverable(
+        userId,
+        rows.filter(row => !row.expired)
+      );
       for (const row of live) {
         iosTargets.set(row.token, row);
       }
@@ -214,7 +227,11 @@ export function glanceableDeliveryDeps(
     },
     listAndroidSessionTokens: async (userId, organizationId) => {
       const rows = await getDbForCall()
-        .select({ token: user_activity_tokens.token, sessionId: user_activity_tokens.session_id })
+        .select({
+          token: user_activity_tokens.token,
+          sessionId: user_activity_tokens.session_id,
+          utsSid: user_activity_tokens.uts_sid,
+        })
         .from(user_activity_tokens)
         .where(
           and(
@@ -227,7 +244,7 @@ export function glanceableDeliveryDeps(
             isNotNull(user_activity_tokens.session_id)
           )
         );
-      return rows.flatMap(row =>
+      return (await deliverable(userId, rows)).flatMap(row =>
         row.sessionId === null ? [] : [{ token: row.token, sessionId: row.sessionId }]
       );
     },
@@ -274,6 +291,7 @@ export function glanceableDeliveryDeps(
           id: user_activity_tokens.id,
           updated_at: user_activity_tokens.updated_at,
           superseded_at: user_activity_tokens.superseded_at,
+          utsSid: user_activity_tokens.uts_sid,
         })
         .from(user_activity_tokens)
         .where(
@@ -285,7 +303,8 @@ export function glanceableDeliveryDeps(
         )
         // Newest registration first, so `apnsSendsForTokens` can pick one live
         // target deterministically and never thrash between two candidates.
-        .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id));
+        .orderBy(desc(user_activity_tokens.updated_at), desc(user_activity_tokens.id))
+        .then(selected => deliverable(userId, selected));
       // Both kinds: an APNs 410 retires whichever registration it names, and a
       // dead push-to-start row would otherwise keep raising rejected starts.
       for (const row of rows) {
@@ -380,14 +399,23 @@ export function glanceableDeliveryDeps(
     },
     listIosExpoTokens: async userId => {
       const rows = await getDbForCall()
-        .select({ token: user_push_tokens.token, locale: user_push_tokens.locale })
+        .select({
+          token: user_push_tokens.token,
+          locale: user_push_tokens.locale,
+          utsSid: user_push_tokens.uts_sid,
+        })
         .from(user_push_tokens)
-        .where(and(eq(user_push_tokens.user_id, userId), eq(user_push_tokens.platform, 'ios')));
+        .where(and(eq(user_push_tokens.user_id, userId), eq(user_push_tokens.platform, 'ios')))
+        .then(selected => deliverable(userId, selected));
       return rows.map(row => ({ token: row.token, locale: row.locale }));
     },
     listAndroidExpoTokens: async userId => {
       const rows = await getDbForCall()
-        .select({ token: user_push_tokens.token, locale: user_push_tokens.locale })
+        .select({
+          token: user_push_tokens.token,
+          locale: user_push_tokens.locale,
+          utsSid: user_push_tokens.uts_sid,
+        })
         .from(user_push_tokens)
         .where(
           and(
@@ -395,7 +423,8 @@ export function glanceableDeliveryDeps(
             eq(user_push_tokens.platform, 'android'),
             isNotNull(user_push_tokens.app_version)
           )
-        );
+        )
+        .then(selected => deliverable(userId, selected));
       return rows.map(row => ({ token: row.token, locale: row.locale }));
     },
     hasAndroidOngoingToken: async (userId, organizationId) => {
@@ -403,8 +432,8 @@ export function glanceableDeliveryDeps(
         organizationId === null
           ? isNull(user_activity_tokens.organization_id)
           : eq(user_activity_tokens.organization_id, organizationId);
-      const [row] = await getDbForCall()
-        .select({ id: user_activity_tokens.id })
+      const rows = await getDbForCall()
+        .select({ id: user_activity_tokens.id, utsSid: user_activity_tokens.uts_sid })
         .from(user_activity_tokens)
         .where(
           and(
@@ -412,9 +441,8 @@ export function glanceableDeliveryDeps(
             orgPredicate,
             eq(user_activity_tokens.kind, 'android_ongoing')
           )
-        )
-        .limit(1);
-      return row !== undefined;
+        );
+      return (await deliverable(userId, rows)).length > 0;
     },
     sendExpoPush: async (messages, isCurrent) => {
       if (skipProviderPush(env, 'expo_push')) return;

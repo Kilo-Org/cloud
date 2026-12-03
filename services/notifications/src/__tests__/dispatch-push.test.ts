@@ -19,7 +19,13 @@ vi.mock('../lib/expo-push', () => ({
 }));
 
 type DbState = {
-  tokens: { user_id: string; token: string; app_version?: string | null; locale?: string | null }[];
+  tokens: {
+    user_id: string;
+    token: string;
+    app_version?: string | null;
+    locale?: string | null;
+    uts_sid?: string | null;
+  }[];
   staleTokensToDelete?: string[];
   deleteCalls?: number;
   /** When set, every delete throws this error. */
@@ -53,6 +59,7 @@ function installDbMock(state: DbState) {
               token: t.token,
               app_version: t.app_version ?? null,
               locale: t.locale ?? null,
+              utsSid: t.uts_sid ?? null,
             }));
           }
           if (tableName === 'user_notification_preferences') {
@@ -2773,6 +2780,91 @@ describe('NotificationChannelDO — staging push gate', () => {
     expect(dbSpy).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(env.EXPO_ACCESS_TOKEN.get).not.toHaveBeenCalled();
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+  });
+});
+
+describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
+  const LIVE_SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
+  const DEAD_SID = '6a8f8e43-1d2f-4c84-9f62-0d6c4c1b2e33';
+  const asked: unknown[] = [];
+
+  function grantsAnswer(status: number) {
+    vi.spyOn(env.STS, 'mintTokens').mockImplementation(async request => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'minted.uts.token',
+        jti: crypto.randomUUID(),
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    vi.spyOn(env.UTS, 'fetch').mockImplementation(async (input, init) => {
+      const body = (await new Request(input, init).json()) as {
+        pairs: { user_id: string; sid: string }[];
+      };
+      asked.push(body.pairs);
+      return status === 200
+        ? Response.json({ live: body.pairs.filter(pair => pair.sid === LIVE_SID) })
+        : new Response(null, { status });
+    });
+  }
+
+  function sentTokens(): string[] {
+    return vi
+      .mocked(sendPushNotifications)
+      .mock.calls.flatMap(([messages]) => messages.map(message => String(message.to)));
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    asked.length = 0;
+    vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
+    vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
+    installDbMock({
+      tokens: [
+        { user_id: 'user-1', token: 'legacy-token' },
+        { user_id: 'user-1', token: 'live-token', uts_sid: LIVE_SID },
+        { user_id: 'user-1', token: 'revoked-token', uts_sid: DEAD_SID },
+      ],
+    });
+  });
+
+  it('sends to a legacy token and a live grant, never to a revoked grant', async () => {
+    grantsAnswer(200);
+
+    const result = await getDO('grants-live').dispatchPush(baseInput({ idempotencyKey: 'g1' }));
+
+    expect(result.kind).toBe('delivered');
+    expect(sentTokens().sort()).toEqual(['legacy-token', 'live-token']);
+    expect(asked).toEqual([
+      [
+        { user_id: 'user-1', sid: LIVE_SID },
+        { user_id: 'user-1', sid: DEAD_SID },
+      ],
+    ]);
+  });
+
+  it('skips every stamped token while UTS cannot answer, and still sends the legacy one', async () => {
+    grantsAnswer(503);
+
+    const result = await getDO('grants-outage').dispatchPush(baseInput({ idempotencyKey: 'g2' }));
+
+    expect(result.kind).toBe('delivered');
+    expect(sentTokens()).toEqual(['legacy-token']);
+  });
+
+  it('answers no_tokens when every token belongs to a grant that is not live', async () => {
+    grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'revoked-token', uts_sid: DEAD_SID }],
+    });
+
+    const result = await getDO('grants-dead').dispatchPush(baseInput({ idempotencyKey: 'g3' }));
+
+    expect(result).toEqual({ kind: 'no_tokens' });
     expect(sendPushNotifications).not.toHaveBeenCalled();
   });
 });

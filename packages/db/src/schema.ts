@@ -11713,6 +11713,10 @@ export const user_push_tokens = pgTable(
     app_version: text(),
     // Locale tag (e.g. "es") captured at token registration. Null means English.
     locale: text('locale'),
+    // The `sid` (UTS refresh grant id) of the verified `kilo-mobile` delivery grant that wrote
+    // this row. Null for a legacy-bearer row, which delivers as before. A stamped row is sent to
+    // only while UTS answers its (user_id, uts_sid) pair live.
+    uts_sid: text(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -11722,6 +11726,10 @@ export const user_push_tokens = pgTable(
   table => [
     uniqueIndex('UQ_user_push_tokens_token').on(table.token),
     index('IDX_user_push_tokens_user_id').on(table.user_id),
+    index('IDX_user_push_tokens_uts_sid')
+      .on(table.uts_sid)
+      .concurrently()
+      .where(sql`${table.uts_sid} IS NOT NULL`),
   ]
 );
 
@@ -11766,6 +11774,11 @@ export const user_activity_tokens = pgTable(
     // `android_session_ongoing` notification; null for every other kind.
     // Server-only lookup key; never sent in an aggregate payload.
     session_id: text(),
+    // The `sid` (UTS refresh grant id) of the verified `kilo-mobile` delivery grant that wrote
+    // this row; not the followed session above. Null for legacy-bearer and WidgetKit rows, which
+    // deliver as before. A stamped row is sent to only while UTS answers its (user_id, uts_sid)
+    // pair live.
+    uts_sid: text(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
@@ -11799,6 +11812,10 @@ export const user_activity_tokens = pgTable(
       .where(
         sql`${table.kind} IN ('ios_session_activity', 'android_session_ongoing') AND ${table.superseded_at} IS NULL`
       ),
+    index('IDX_user_activity_tokens_uts_sid')
+      .on(table.uts_sid)
+      .concurrently()
+      .where(sql`${table.uts_sid} IS NOT NULL`),
   ]
 );
 

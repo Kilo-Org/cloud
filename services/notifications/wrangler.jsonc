@@ -118,6 +118,13 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "notifications" },
     },
+    // UTS answers whether a mobile delivery registration's grant is live
+    // (POST /internal/grants/live) to a uts:grants.live.read STS token. A
+    // registration stamped with a grant is sent to only on a live answer.
+    {
+      "binding": "UTS",
+      "service": "uts",
+    },
   ],
 
   // Secrets Store bindings. Production never reads them (src/secrets.ts);

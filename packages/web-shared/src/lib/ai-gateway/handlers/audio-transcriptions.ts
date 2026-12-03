@@ -145,12 +145,13 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
   },
 
   async resolveProvider({ requestedModelLowerCased, user, organizationId }) {
-    const { provider, userByok } = await getTranscriptionProvider({
+    const route = await getTranscriptionProvider({
       requestedModel: requestedModelLowerCased,
       user,
       organizationId,
     });
-    return { provider, userByok, isFree: isFreeModel(requestedModelLowerCased) };
+    if ('kind' in route) return route;
+    return { ...route, isFree: await isFreeModel(requestedModelLowerCased) };
   },
 
   // Transcriptions only route to OpenRouter, through the owner's OpenRouter key or Kilo's account.

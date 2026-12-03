@@ -19,6 +19,7 @@ export type Env = Omit<
   SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
   /** The scoped personal user API defaults to `legacy-only`. */
   USER_BEARER_ACCEPT?: string;
+  SESSION_INGEST_UTS_INGEST?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
@@ -27,7 +28,8 @@ export type Env = Omit<
    * `legacy-and-sts`, `sts-only` or `disabled`.
    */
   SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT?: string;
-  /** The STS environment whose tokens that route accepts; read only in an STS mode. */
+  SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
+  /** The STS environment for the service credential; read only in an STS mode. */
   STS_ENVIRONMENT?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;

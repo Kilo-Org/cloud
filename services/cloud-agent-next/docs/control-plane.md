@@ -252,21 +252,38 @@ RPCs may still finish remotely; queued replay keeps immutable IDs/intents and ac
 duplicate delivery. Accepted messages are never replayed and terminal messages remain final.
 
 Exhausted transport retries preserve queued intent and schedule at most one durable Session-level
-deadline, 15 seconds later, folded into the existing alarm. The alarm consumes it before one
-bounded recovery pass. It reads the passive `status(sessionId).view`, then prepares unknown/old
-failed work or delivers ready work. A returned ready view after `not_ready` does not recursively
-deliver. A failed recovery pass does not self-rearm: owner notifications and the original backstops
-remain, and a fresh user interaction or new authoritative recovery hint permits another opportunity.
-Delivered/terminal queued work and normal preparing/reconnecting owner views cancel the obligation.
-Reconstruction honors the stored deadline without moving message or Sandbox-owned deadlines.
+deadline, folded into the existing alarm. The stored obligation is the due time and `since`, the
+start of the current window of unanswered passes. The alarm runs one bounded recovery pass and keeps
+the obligation until the pass replaces or clears it. A reset during the pass preserves `since`.
+The pass reads the passive `status(sessionId).view`, then prepares
+unknown/old failed work or delivers ready work. A returned ready view after `not_ready` does not
+recursively deliver. A pass that the Sandbox does not answer (no peer, or an RPC that misses the
+pass deadline) arms the next pass of the same window: 15 s after the window opens, then 30 s, then
+60 s apart. The delay comes from `now - since`, never from a pass counter. The first such pass at
+least 90 s after `since` ends the window instead: queued work fails as `sandbox_unreachable` and an
+open preparation row closes with that reason. Accepted work keeps its own backstop. With the 2 s
+pass deadline, a window that opens at the first failure ends about 111 s later; the queued backstop
+stays the last resort. The bound is per window, so a message sent late in an open window can fail
+within seconds. Any answer ends the window, so the next failure opens a new one. That includes an
+answer without progress, such as `not_ready` then a `ready` view, or a prepare that returns the
+same failed attempt: queued work then waits on the status check and the queued backstop. Delivered
+or terminal queued work cancels the obligation; normal preparing/reconnecting owner views end the
+window. While work stays queued and no pass is due, the obligation is a slow status check 60 s
+later, stored without `since`. It reads the passive view and acts on it like a recovery pass, so
+a lost route notification or a rolled-back acceptance is found within a minute. A check that reads
+the same preparing or reconnecting attempt only arms the next check; an unanswered check opens a
+window.
+Reconstruction honors the stored deadline and window without moving message or Sandbox-owned
+deadlines. A stored bare due time from an earlier deploy reads as a window opened one delay
+earlier.
 
-When queued work still names a failed attempt, transport recovery is unresolved, or a preparing
+When queued work still names a failed attempt, an unanswered recovery window is open, or a preparing
 route receives terminal/readiness or different-attempt hints, notifications first confirm the
 Sandbox's current passive view. That authority, never UUID ordering,
 rebinds the attempt fence. New-attempt progress/ready is adopted; genuinely failed new attempts settle
 work with their own reason. The old failed attempt cannot settle an unstarted retry; if still current,
 preparation is retried within the bounded pass. Failed confirmation keeps the existing scheduled
-obligation, but cannot rearm a consumed pass for a replay of that old attempt. Stale notifications
+obligation and its window: a notification never moves the deadline or `since`. Stale notifications
 remain rejected after rebinding, and transport errors never synthesize an `unknown` route view.
 Matching preparing notifications retain their step; matching failed notifications retain their
 subtype only when the passive view also confirms the failure reason, before terminal settlement.
@@ -278,8 +295,9 @@ preparing work before adding a new message, so a known retired attempt's queued 
 explicitly without failing that new message. A queued message has no per-attempt ledger: when
 confirmation is unavailable, or replacement already occurred without a known failure boundary,
 old and new queued intent cannot safely be split retroactively. Keep that queued intent for the
-authoritative owner rather than guess membership from IDs or timestamps. These are bounded
-user/notification-triggered reads, not periodic preparation polling; original backstops remain.
+authoritative owner rather than guess membership from IDs or timestamps. These reads are bounded.
+Apart from user and notification triggers, the only periodic read is the slow status check of
+queued work, one per minute; original backstops remain.
 
 ### Route view
 
@@ -481,12 +499,15 @@ notification, so a lost notification never leaves it waiting.
 | Allocation enters `creating`, `starting` or `stopping` | Notify each preparing route of the sandbox step (`sandbox_create`, `sandbox_start`; a create retry or a pending stop adds a detail). `prepare` and `status` return the same step while the allocation is in one of those states (`creating`, `starting`, `stopping`, `stopped`). |
 | Wrapper `session.ready` | `ready`; notify. |
 | Wrapper `session.failed` (while preparing, or later when Kilo is unavailable) | `failed`; notify. |
-| Deadline while `preparing` | `failed` (`preparation_timeout`); notify. |
+| Deadline while `preparing` | `failed` (`preparation_timeout`); send `session.release` to cancel preparation; notify. |
 | Socket lost | Notify `reconnecting`. Route state unchanged. |
 | `hello`, same `wrapperId` | Notify `ready` again for ready routes; send `session.prepare` again for preparing routes. |
 | `hello`, new `wrapperId` | Ready routes → `preparing`; notify `route lost` (`agent_restarted`); send `session.prepare` again. |
 | `release` (session deleted) | Remove the route; send `session.release`. |
 | `cancelWorkspace(sessionId, requestedAt)` | Workspace Stop during preparation. A fresh call retires every route that exists now, persists each retired session's `workspace_stopped` payload before deleting the route, notifies the Session DO, and stops the allocation when no newer route remains. The Sandbox alarm replays unacknowledged payloads. The same `requestedAt` is idempotent and preserves routes that started afterwards. |
+
+On wrapper connection, the Sandbox DO resends `session.release` for failed routes. This cancels
+preparation that continued while the wrapper was disconnected.
 
 ### Forwarding
 
@@ -1170,6 +1191,11 @@ Environment builds use the same pinned helper and a record in their fixed HOME d
 setup. Pre-capture cleanup verifies removal of that record before the build can report ready;
 caches and toolchains remain available to sessions restored from the environment.
 
+Repeated preparation for the same attempt shares its pending result. A new attempt cancels the old
+preparation and waits for it to finish before starting. Release cancels clone, fetch, setup and start
+commands, and commit reads. Commit reads, Git origin normalization, and Git commands that remove
+credentials before an environment snapshot have a 30-second limit per command.
+
 Eligible managed GitHub HTTPS preparation clone and fetch, and only those invocations, pass two
 invocation-scoped options together: `proactiveAuth=basic` so the first request carries the existing
 control alias from the helper, and `followRedirects=false` so every redirect fails instead of
@@ -1355,6 +1381,17 @@ the legacy profile restrictions.
   releases dispatch through an uncertain abort. Only known cleanup interruption signals are suppressed.
   Successful cleanup releases the barrier and re-arms confirmation from the original eligible close
   when no newer intake exists.
+- A GitLab code review carries a trusted publication target, derived at launch from the credential
+  repository's merge request IID and the issued grant's project path. Its summary is posted directly
+  with `glab`, so the wrapper's recovery signal is a completed `bash` (v1) or `shell` (v2) tool whose
+  own command is one canonical `glab api --method POST` to the target merge request's notes, or a
+  `--method PUT` on one of its notes, exiting 0. Quoted paths and backslash-newline continuations are
+  accepted, and the JSON body may come from `--input <path>` or a `--input -` here-doc whose body is
+  never read; a compound shell line, trailing command, read-only call, discussion, redirect or
+  another project or merge request keeps no signal. A missing signal buys the same single 15-second recovery prompt as
+  GitHub, with GitLab wording and no GitHub tool name. A rejected or timed-out submission and an
+  unverified summary warn with stable, countable text and continue ordinary finalization; the command
+  text is never logged or persisted. GitHub behavior and its MCP-based verification are unchanged.
 - Native deadline and quiet-drain failures are reported immediately. The wrapper parks later prompts
   while interruption is pending, even without auto-commit, and suppresses cancellation errors from
   that runtime until a new root turn opens. With auto-commit enabled, the wrapper commits and pushes
@@ -1526,7 +1563,8 @@ them through one development-only override.
 | Session DO | Queued backstop | From send: reconnect window + one preparation attempt + 3 min | `failed` (`preparation_timeout`) |
 | Session DO | Accepted backstop | 12 h 5 min from accept | `failed` (`no_outcome`) |
 | Session DO | Sandbox transport pass / best-effort abort | 2 s including RPC retries, not scaled | Retain queued intent / return from abort |
-| Session DO | Queued transport recovery | 15 s after exhaustion; development-only scaling | Consume once; passive status then bounded prepare/deliver, no self-rearm |
+| Session DO | Queued transport recovery | 15 s, 30 s, then 60 s apart inside one 90 s window of unanswered passes; development-only scaling | Passive status then bounded prepare/deliver; an unanswered pass arms the next one, and the first unanswered pass at least 90 s into the window fails queued work (`sandbox_unreachable`) |
+| Session DO | Queued status check | 60 s while work is queued and no recovery pass is due; development-only scaling | Passive status; act on a changed view, arm the next check for the same preparing/reconnecting attempt, open a recovery window if unanswered |
 | Sandbox DO | Provider create call | 2 min | Retry after the pause below while a route deadline remains |
 | Sandbox DO | Native billing admission | 1 min across meter retries, durable per route attempt | Route `failed` (`billing_unavailable`) |
 | Sandbox DO | Provider create retry pause | 10 s after a transient failed create | Create again within the unchanged route attempt; classified permanent errors fail promptly |
@@ -1588,7 +1626,8 @@ them through one development-only override.
 | Native execution over 12 h | Native session supervisor | Bounded tree abort | Accepted fail (`execution_limit`), or routed error without a current turn |
 | Idle 10 min, question pending | Sandbox DO | Stop the sandbox | Accepted fail (`sandbox_stopped`); a later answer is a new message |
 | Sandbox gone | Provider via Sandbox DO | New allocation on next `prepare` | Accepted fail (`sandbox_lost`); queued re-prepare |
-| Notification lost | Session DO backstop | — | Fail at the queued or accepted backstop |
+| Notification lost | Session DO queued status check; backstops | Status read every 60 s while work is queued | Queued: act on the Sandbox view at the next check; accepted: fail at the accepted backstop |
+| Sandbox DO does not answer (RPC error, reset or timeout) | Session DO transport recovery | Passes 15 s, 30 s and 60 s apart | Queued fail (`sandbox_unreachable`) about 111 s after the first failure; accepted work keeps its backstop |
 | User Stop while preparing | Session DO + Sandbox DO | Cancel every chat in the workspace and stop the allocation; a ready route aborts the Kilo session only | Queued and accepted `cancelled`; preparation closes as `preparation_cancelled` |
 | Auto-commit or condense fails | Wrapper | None | Warning event; turn `completed` |
 | Provider stop not confirmed | Sandbox DO | Logged; next `prepare` may create again | None; worktree deletion reports incomplete |
@@ -2705,6 +2744,7 @@ runtime. Rows created before this record stay `0` until a new delivery records i
 | `billing_unavailable` (existing Vercel admission failure) | `pre_dispatch` / `admission_billing_unavailable` |
 | `invalid_configuration` (proven provider configuration failure) | `pre_dispatch` / `sandbox_connect_failed` |
 | `sandbox_create_failed` (create attempt budget spent) | `pre_dispatch` / `sandbox_connect_failed` |
+| `sandbox_unreachable` (queued transport recovery found no answer from the Sandbox DO within its window) | `pre_dispatch` / `sandbox_connect_failed` |
 | `agent_unavailable` | queued: `pre_dispatch` / `kilo_server_failed`; accepted: `post_dispatch_no_activity` / `wrapper_disconnected` |
 | `connection_lost`, `sandbox_lost`, `agent_restarted`, `agent_unresponsive`, `sandbox_out_of_memory` | `post_dispatch_no_activity` / `wrapper_disconnected` |
 | `no_progress`, `no_outcome`, `completion_unconfirmed`, `completion_quiet_drain` | `post_dispatch_no_activity` / `wrapper_no_output` |
@@ -2753,13 +2793,16 @@ counts.
 8. **Stop during a turn.** Messages `cancelled` at once; Kilo aborted; the sandbox and the other
    routes keep running; the next message works on the warm route.
 9. **Setup command fails.** Queued message fails with a visible reason; after fixing the setup the
-   next message prepares again. Exhausted prepare/deliver transport retries recover through one
-   scheduled pass without another send. A hung RPC releases admission and Stop within their transport
-   bounds; late completions cannot revive cancelled messages. If attempt B starts but its prepare
-   response is lost, B progress/ready is adopted from passive authority and stale A ready/failed cannot
-   settle B's work. Reconstruction retains recovery/backstop deadlines; Stop, cancellation and deletion
-   clear queued recovery without dispatch or duplicate reports/callbacks. Persistent transport loss
-   exhausts the one pass without polling preparation or replaying accepted work.
+    next message prepares again. Exhausted prepare/deliver RPC retries schedule bounded recovery
+    passes without another send: after 15 s, then 30 s, then 60 s between passes. The first unanswered
+    pass at least 90 s after the window opened fails queued work as `sandbox_unreachable` without
+    replaying accepted work. While work stays queued and no recovery pass is due, a passive status
+    check after 60 s recovers lost route notifications. A hung RPC releases admission and Stop within
+    their transport bounds; late completions cannot revive cancelled messages. If attempt B starts
+    but its prepare response is lost, B progress/ready is adopted from passive authority and stale A
+    ready/failed cannot settle B's work. A reset during a recovery pass preserves its window and the
+    original backstop deadlines. Stop, cancellation and deletion clear queued recovery without
+    dispatch or duplicate reports/callbacks.
 10. **Socket drop, wrapper returns within 90 seconds.** The turn completes; no message fails.
 11. **Socket down for 90 seconds.** The sandbox stops; accepted messages fail (`connection_lost`);
     the next message creates a new sandbox in the same chat with restored history.

@@ -29,9 +29,8 @@ type CallbackBinding = 'WEBHOOK_AGENT_INGEST';
 /**
  * A Kilo service route that receives this Worker's execution callbacks. `legacyHeaders` name the
  * receiver-issued callback token the target carries: the receiver derives it from
- * `CALLBACK_TOKEN_SECRET` and this Worker passes it through unread. Under `sts` the request
- * carries only the STS token, so those headers are left out (a receiver refuses a request that
- * names two credential families).
+ * `CALLBACK_TOKEN_SECRET` and this Worker passes it through unread. Under `sts` the legacy
+ * token is left out; the webhook execution capability remains a separate resource proof.
  */
 type CallbackRoute = {
   audience: string;

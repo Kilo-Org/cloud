@@ -65,6 +65,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     lifecycle: { timestamp: 1, version: 1 },
   });
   const stub = {
+    stop: vi.fn(),
     kiloRequest: vi.fn().mockResolvedValue({
       ok: true,
       result: {
@@ -102,6 +103,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     getCurrentMessageWork: vi.fn().mockResolvedValue(null),
     getLatestEventId: vi.fn().mockResolvedValue(null),
     getLatestPreparationAttempt: vi.fn().mockResolvedValue(null),
+    getPreparationAttempts: vi.fn().mockResolvedValue([{ id: 'attempt-test', steps: [] }]),
   };
   const session = { idFromName: vi.fn(name => name), get: vi.fn(() => stub) };
   const ingest = { fetch: vi.fn() };
@@ -119,6 +121,28 @@ beforeEach(() => {
   vi.clearAllMocks();
   access.mockResolvedValue({ kiloSessionId, organizationId: null });
   getPgDb.mockReturnValue(database().db);
+});
+
+describe('interruptSession', () => {
+  it('returns a conflict with the retry prompt when workspace Stop is unconfirmed', async () => {
+    const { caller, stub } = setup();
+    stub.stop.mockResolvedValueOnce({ state: 'workspace-stop-retry' });
+
+    await expect(caller.interruptSession({ sessionId })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Could not stop workspace preparation. Try Stop again.',
+    });
+  });
+
+  it('keeps unexpected Stop failures as internal errors', async () => {
+    const { caller, stub } = setup();
+    stub.stop.mockRejectedValueOnce(new Error('Stop failed'));
+
+    await expect(caller.interruptSession({ sessionId })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to interrupt session: Stop failed',
+    });
+  });
 });
 
 describe('background activity authorization', () => {
@@ -219,7 +243,7 @@ describe('agent board reads', () => {
   });
 });
 
-describe('getSession with a scoped reader identity', () => {
+describe('personal scoped session reads', () => {
   it('reads an owned personal session but refuses an owned org session and a foreign personal session before obtaining a DO stub', async () => {
     const orgSessionId = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const foreignSessionId = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -253,6 +277,10 @@ describe('getSession with a scoped reader identity', () => {
       sessionId,
       userId,
     });
+    await expect(
+      scoped.getPreparationAttempts({ cloudAgentSessionId: sessionId })
+    ).resolves.toEqual([{ id: 'attempt-test', steps: [] }]);
+    expect(stub.getPreparationAttempts).toHaveBeenCalledOnce();
     expect(stub.getSessionMetadataSummary).toHaveBeenCalledOnce();
     session.idFromName.mockClear();
     session.get.mockClear();
@@ -261,9 +289,22 @@ describe('getSession with a scoped reader identity', () => {
       await expect(scoped.getSession({ cloudAgentSessionId })).rejects.toMatchObject({
         code: 'FORBIDDEN',
       });
+      await expect(scoped.getPreparationAttempts({ cloudAgentSessionId })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
     }
     expect(session.idFromName).not.toHaveBeenCalled();
     expect(session.get).not.toHaveBeenCalled();
+
+    const legacy = router(createSessionManagementHandlers()).createCaller(context);
+    await expect(
+      legacy.getPreparationAttempts({ cloudAgentSessionId: orgSessionId })
+    ).resolves.toEqual([{ id: 'attempt-test', steps: [] }]);
+    expect(access).toHaveBeenLastCalledWith({
+      env: context.env,
+      kiloUserId: userId,
+      cloudAgentSessionId: orgSessionId,
+    });
   });
 });
 

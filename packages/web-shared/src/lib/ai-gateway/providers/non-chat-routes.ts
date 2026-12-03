@@ -2,10 +2,13 @@ import type { User } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { isAnonymousContext, type AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
 import {
+  BYOK_KEYS_UNREADABLE,
   byokOwner,
   getStoredByokKeys,
   isGatewayUserByokEligibleModel,
+  type ByokDecryption,
   type ByokKeyState,
+  type ByokKeysUnreadable,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { createByokRouteRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import { getAllowedGatewayRoutedByokProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
@@ -53,7 +56,7 @@ export async function isVercelNonChatModel(
 async function loadEnabledKeysInRouteOrder(
   user: User,
   organizationId: string | undefined
-): Promise<{ keys: ByokKeyState[]; decrypt: (key: ByokKeyState) => Promise<BYOKResult> }> {
+): Promise<{ keys: ByokKeyState[]; decrypt: (key: ByokKeyState) => Promise<ByokDecryption> }> {
   const stored = await getStoredByokKeys(readDb, byokOwner(user.id, organizationId));
   const rank = createByokRouteRank(stored.keys);
   return {
@@ -88,7 +91,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
   /** The OpenRouter provider slugs the organization policy allows, or undefined for any. */
   allowedProviders: ReadonlySet<string> | undefined;
   openRouterDisabled: boolean;
-}): Promise<NonChatRoute> {
+}): Promise<NonChatRoute | ByokKeysUnreadable> {
   const { requestedModel, modelType, user, organizationId } = input;
   let vercelServesModel: Promise<boolean> | undefined;
   const servesOnVercel = () =>
@@ -96,7 +99,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
 
   if (!isAnonymousContext(user)) {
     const allowedProviderIds = await getAllowedGatewayRoutedByokProviders(requestedModel, {
-      includeGatewayKeys: isGatewayUserByokEligibleModel(requestedModel),
+      includeGatewayKeys: await isGatewayUserByokEligibleModel(requestedModel),
       getAllowedProviders: async () => input.allowedProviders,
     });
     if (allowedProviderIds.length > 0) {
@@ -104,18 +107,20 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
       const candidates = keys.filter(key => allowedProviderIds.includes(key.providerId));
       for (const key of candidates) {
         if (key.providerId === 'openrouter') {
-          const credential = await decrypt(key);
+          const decryption = await decrypt(key);
+          if (decryption.kind === 'unreadable') return decryption;
           return {
-            provider: createUserOpenRouterProvider(credential.decryptedAPIKey),
-            userByok: [credential],
+            provider: createUserOpenRouterProvider(decryption.credential.decryptedAPIKey),
+            userByok: [decryption.credential],
           };
         }
         if (key.providerId === 'vercel-ai-gateway') {
           if (!(await servesOnVercel())) continue;
-          const credential = await decrypt(key);
+          const decryption = await decrypt(key);
+          if (decryption.kind === 'unreadable') return decryption;
           return {
-            provider: createUserVercelAiGatewayProvider(credential.decryptedAPIKey),
-            userByok: [credential],
+            provider: createUserVercelAiGatewayProvider(decryption.credential.decryptedAPIKey),
+            userByok: [decryption.credential],
           };
         }
         if (!(await servesOnVercel())) continue;
@@ -126,11 +131,14 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
         // does, fail closed so the request never falls back to a route Kilo pays for.
         const results = await Promise.allSettled(providerKeys.map(decrypt));
         const credentials = results.flatMap(result =>
-          result.status === 'fulfilled' ? [result.value] : []
+          result.status === 'fulfilled' && result.value.kind === 'decrypted'
+            ? [result.value.credential]
+            : []
         );
         if (credentials.length === 0) {
-          const [failure] = results;
-          throw failure?.status === 'rejected' ? failure.reason : new Error('No provider key');
+          const [first] = results;
+          if (first?.status === 'rejected') throw first.reason;
+          return BYOK_KEYS_UNREADABLE;
         }
         return { provider: VERCEL_AI_GATEWAY, userByok: credentials };
       }
@@ -152,16 +160,17 @@ export async function resolveTranscriptionRoute(input: {
   requestedModel: string;
   user: User | AnonymousUserContext;
   organizationId: string | undefined;
-}): Promise<NonChatRoute> {
+}): Promise<NonChatRoute | ByokKeysUnreadable> {
   const { requestedModel, user, organizationId } = input;
-  if (!isAnonymousContext(user) && isGatewayUserByokEligibleModel(requestedModel)) {
+  if (!isAnonymousContext(user) && (await isGatewayUserByokEligibleModel(requestedModel))) {
     const { keys, decrypt } = await loadEnabledKeysInRouteOrder(user, organizationId);
     const key = keys.find(candidate => candidate.providerId === 'openrouter');
     if (key) {
-      const credential = await decrypt(key);
+      const decryption = await decrypt(key);
+      if (decryption.kind === 'unreadable') return decryption;
       return {
-        provider: createUserOpenRouterProvider(credential.decryptedAPIKey),
-        userByok: [credential],
+        provider: createUserOpenRouterProvider(decryption.credential.decryptedAPIKey),
+        userByok: [decryption.credential],
       };
     }
   }

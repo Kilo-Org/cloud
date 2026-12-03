@@ -1,3 +1,5 @@
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+
 type AgentWorkingIndicatorInput = {
   isStreaming: boolean;
   pendingMessageCount: number;
@@ -13,7 +15,7 @@ type SessionFooterRowInput = {
   /** True only when the transcript shows a live (running) PreparationGroup. */
   hasInProgressTranscriptPreparation: boolean;
   shouldShowFooterWorking: boolean;
-  hasStatusIndicator: boolean;
+  statusIndicatorMessage: string | undefined;
   /** True when the composer resolved a cannot-send reason to state. */
   hasSendReason: boolean;
   messageCount: number;
@@ -72,17 +74,20 @@ export function resolveSessionFooterRowItem({
   cloudStatusType,
   hasInProgressTranscriptPreparation,
   shouldShowFooterWorking,
-  hasStatusIndicator,
+  statusIndicatorMessage,
   hasSendReason,
   messageCount,
 }: SessionFooterRowInput): SessionFooterRowItem | null {
+  if (statusIndicatorMessage === WORKSPACE_STOP_RETRY_MESSAGE) {
+    return 'status';
+  }
   const transcriptOwnsProgress =
     messageCount === 0 || (cloudStatusType === 'preparing' && hasInProgressTranscriptPreparation);
   if (!transcriptOwnsProgress) {
     if (shouldShowFooterWorking) {
       return 'working';
     }
-    if (hasStatusIndicator) {
+    if (statusIndicatorMessage !== undefined) {
       return 'status';
     }
   }

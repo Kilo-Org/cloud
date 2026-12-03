@@ -8,10 +8,9 @@ import { applyMigrations, loadMigrations } from './migrator';
  * A fresh identity-store database for one local end-to-end run.
  *
  * `UTS_E2E_ADMIN_URL` names the local admin login (`scripts/local-db.sh up`), on a loopback host
- * and without query parameters, as for `scripts/migrate.ts`. The run drops and recreates the
- * database it asks for, applies every migration, and gives the logins the run binds a random
- * password, so no password from the repository reaches a Worker. Roles are cluster-wide, so two
- * runs against one cluster change the same logins: run the end-to-end scripts one at a time.
+ * and without query parameters. The run drops and recreates the database it asks for, applies
+ * every migration, and gives the logins random passwords so no password from the repository
+ * reaches a Worker. Roles are cluster-wide, so run the end-to-end scripts one at a time.
  */
 
 const DEFAULT_ADMIN_URL = 'postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts';

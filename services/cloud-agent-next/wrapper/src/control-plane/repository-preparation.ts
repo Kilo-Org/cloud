@@ -15,7 +15,12 @@ import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { createOutputRedactor } from '../redact-output.js';
 import { isSyntheticReviewRef } from '../git-review-ref.js';
 import { isBloblessReviewCloneEligible, createGitProgressReporter } from '../session-bootstrap.js';
-import type { ExecResult, ProcessOptions, ProcessOutputStream } from '../utils.js';
+import {
+  isTimeoutTermination,
+  type ExecResult,
+  type ProcessOptions,
+  type ProcessOutputStream,
+} from '../utils.js';
 
 /**
  * Repository preparation shared by session preparation (`prepare.ts`) and the
@@ -29,6 +34,7 @@ import type { ExecResult, ProcessOptions, ProcessOutputStream } from '../utils.j
 /** Spec §7 "Setup commands": current per-command limits. */
 export const SETUP_COMMAND_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 export const SETUP_COMMAND_HARD_TIMEOUT_MS = 8 * 60_000;
+export const LOCAL_GIT_TIMEOUT_MS = 30_000;
 /** Spec §7 "Clone or fetch": network errors get 3 attempts with backoff. */
 const CLONE_RETRY_ATTEMPTS = 3;
 const CLONE_RETRY_BACKOFF_MS = [1_000, 2_000];
@@ -152,7 +158,11 @@ export type RepositoryPreparation = {
   ) => Promise<ExecResult>;
   cloneRepository: (input: CloneInput) => Promise<void>;
   runSetupCommands: (input: SetupCommandsInput) => Promise<ControlPlaneCommandFailure[]>;
-  headCommit: (directory: string, env: Record<string, string>) => Promise<string>;
+  headCommit: (
+    directory: string,
+    env: Record<string, string>,
+    signal: AbortSignal
+  ) => Promise<string>;
 };
 
 const SETUP_COMMAND_LABEL: Record<ControlPlaneSetupCommandKind, string> = {
@@ -326,6 +336,7 @@ export function createRepositoryPreparation(
       );
       const startedAt = Date.now();
       const result = await runSetup(command, directory, env, output.onOutput, signal);
+      signal.throwIfAborted();
       output.flush();
       const elapsedMs = result.elapsedMs ?? Date.now() - startedAt;
       if (result.exitCode !== 0) {
@@ -376,12 +387,28 @@ export function createRepositoryPreparation(
     return failures;
   }
 
-  async function headCommit(directory: string, env: Record<string, string>): Promise<string> {
+  async function headCommit(
+    directory: string,
+    env: Record<string, string>,
+    signal: AbortSignal
+  ): Promise<string> {
+    signal.throwIfAborted();
     const result = await runGit(['rev-parse', 'HEAD'], {
       cwd: directory,
       env,
       inheritEnv: false,
+      timeoutMs: LOCAL_GIT_TIMEOUT_MS,
+      signal,
     });
+    signal.throwIfAborted();
+    if (isTimeoutTermination(result)) {
+      throw new WrapperBootstrapError({
+        code: 'WORKSPACE_SETUP_FAILED',
+        subtype: 'workspace_setup_unknown',
+        message: 'Reading the repository commit timed out',
+        retryable: true,
+      });
+    }
     return result.exitCode === 0 ? result.stdout.trim() : '';
   }
 

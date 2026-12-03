@@ -3,12 +3,14 @@ import {
   markSecurityAgentCommandQueueAdmissionFailed,
 } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
+import { STS_ISSUERS, STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as RemediationModule from './remediation.js';
 import { startManualRemediation } from './remediation.js';
 import { dispatchDueOwners } from './dispatcher.js';
 import worker from './index.js';
+import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
 
 vi.mock('@kilocode/db', () => ({
   createSecurityAgentCommand: vi.fn(),
@@ -238,6 +240,111 @@ describe('manual remediation ingress', () => {
       attemptId: REMEDIATION_ATTEMPT_ID,
       attemptNumber: 1,
     });
+  });
+});
+
+describe('internal web credentials', () => {
+  const ORIGIN = 'https://security-auto-analysis.kilosessions.ai';
+  const ISSUER = STS_ISSUERS.production;
+  const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
+  const { audience, scope } = STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL;
+  const DUAL = {
+    ENVIRONMENT: 'development',
+    INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: ORIGIN,
+  } as unknown as CloudflareEnv;
+  let signer: TestSigner;
+
+  beforeAll(async () => {
+    signer = await testSigner();
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url === JWKS_URL) return Response.json(signer.jwks);
+        return new Response('unexpected', { status: 599 });
+      })
+    );
+    vi.mocked(startManualRemediation).mockResolvedValue({
+      admitted: true,
+      remediationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      attemptId: REMEDIATION_ATTEMPT_ID,
+      attemptNumber: 1,
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function token(overrides: Record<string, unknown> = {}, workload = 'web') {
+    return await signToken(signer, {
+      ...serviceClaims({ issuer: ISSUER, workload, audience, scope }),
+      ...overrides,
+    });
+  }
+
+  function stsRemediationRequest(bearer: string): Request {
+    const base = manualRemediationRequest();
+    const headers = new Headers(base.headers);
+    headers.delete('x-internal-api-key');
+    headers.set('authorization', `Bearer ${bearer}`);
+    return new Request(base, { headers });
+  }
+
+  it('admits the shared secret on the internal route', async () => {
+    const response = await worker.fetch(manualRemediationRequest(), DUAL);
+
+    expect(response.status).toBe(202);
+    expect(startManualRemediation).toHaveBeenCalledOnce();
+  });
+
+  it('admits a scoped web STS token without reading the shared secret', async () => {
+    const readSecret = vi.spyOn(DUAL.INTERNAL_API_SECRET, 'get');
+    const response = await worker.fetch(stsRemediationRequest(await token()), DUAL);
+
+    expect(response.status).toBe(202);
+    expect(startManualRemediation).toHaveBeenCalledOnce();
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => Promise<string>]>([
+    ['another scope', async () => token({ scope: 'security-auto-analysis:internal.read' })],
+    ['a workload other than web', async () => token({}, 'ai-gateway')],
+  ])('refuses %s with no admission side effect', async (_label, make) => {
+    const response = await worker.fetch(stsRemediationRequest(await make()), DUAL);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
+    expect(startManualRemediation).not.toHaveBeenCalled();
+  });
+
+  it('serves the protected-resource metadata with static values only', async () => {
+    const response = await worker.fetch(
+      new Request(`${ORIGIN}/.well-known/oauth-protected-resource`),
+      DUAL
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(body).toMatchObject({
+      resource: ORIGIN,
+      authorization_servers: [ISSUER],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [scope],
+    });
+    expect(JSON.stringify(body)).not.toContain('worker-secret');
   });
 });
 

@@ -2,8 +2,8 @@ import 'server-only';
 
 import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   type STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
-  type STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
 } from '@kilocode/sts-contracts';
 import {
   SESSION_INGEST_RENAME_SENDER_AUTH,
@@ -18,7 +18,10 @@ import {
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import {
+  generateBoundedInternalServiceToken,
+  generatePurposeLabelledInternalServiceToken,
+} from '@/lib/auth/kilo-token-signing';
 
 type RouteScope =
   | typeof STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
@@ -92,10 +95,19 @@ export async function sessionIngestWebRequest(
   return buildSessionIngestWebRequest(
     path,
     async () => ({
-      Authorization: `Bearer ${await generateBoundedInternalServiceToken(userId, {
-        audience: SESSION_INGEST_AUDIENCE,
-        expiresIn: 60 * 60,
-      })}`,
+      // The rename relay must name internal-service provenance even while bounded issuance is
+      // off, so a grandfathered personal rename survives the receiver-first step.
+      Authorization: `Bearer ${
+        request.scope === STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope
+          ? await generatePurposeLabelledInternalServiceToken(userId, {
+              audience: SESSION_INGEST_AUDIENCE,
+              expiresIn: 60 * 60,
+            })
+          : await generateBoundedInternalServiceToken(userId, {
+              audience: SESSION_INGEST_AUDIENCE,
+              expiresIn: 60 * 60,
+            })
+      }`,
     }),
     request,
     { sender, variable: SENDER_VARIABLE, label: 'session ingest web routes' }

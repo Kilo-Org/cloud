@@ -1,7 +1,11 @@
 import { testSts } from '../../src/sts-test-fixture';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, organizations } from '@kilocode/db/schema';
-import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
+import {
+  clearSecretCacheForTest,
+  signKiloToken,
+  signModernKiloToken,
+} from '@kilocode/worker-utils';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
@@ -122,6 +126,7 @@ const jwksFetch = vi.fn(async (input: RequestInfo | URL) => {
   return Response.json(stsSigner.jwks);
 });
 let legacyBearer: string;
+let purposeBearer: string;
 let readBearer: string;
 let writeBearer: string;
 let shareBearer: string;
@@ -156,6 +161,16 @@ beforeAll(async () => {
     secret: legacySecret,
     expiresInSeconds: 600,
     env: 'development',
+  }));
+  ({ token: purposeBearer } = await signModernKiloToken({
+    userId,
+    secret: legacySecret,
+    expiresInSeconds: 600,
+    pepper: 'r9a-pepper',
+    env: 'development',
+    audience: 'session-ingest',
+    tokenPurpose: 'internal-service',
+    credentialExchange: false,
   }));
   readBearer = await fixture.mint({
     aud: 'session-ingest',
@@ -373,6 +388,19 @@ describe('Session Ingest personal rename relay', () => {
     expect(scopesSupported.parse(await noSts.json()).scopes_supported).not.toContain(
       'session-ingest:sessions.rename-notify'
     );
+    // A mixed mode without a valid STS environment/origin is not ready either.
+    const missingEnvironment = await request(
+      '/.well-known/oauth-protected-resource',
+      null,
+      {},
+      makeEnv({
+        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      })
+    );
+    expect(scopesSupported.parse(await missingEnvironment.json()).scopes_supported).not.toContain(
+      'session-ingest:sessions.rename-notify'
+    );
 
     const id = await seedSession();
     const renameBearer = await mutationBearer('session-ingest:sessions.rename-notify');
@@ -482,6 +510,28 @@ describe('Session Ingest personal rename relay', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('admits a purpose-labelled internal legacy rename and refuses an unpurposed assertion', async () => {
+    const title = 'Committed personal title';
+    const id = await seedSession();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ title })
+      .where(eq(cli_sessions_v2.session_id, id));
+    const env = renameEnv();
+    const service = await renameServiceBearer();
+    const path = `/api/session/${id}/rename-notify`;
+
+    const accepted = await request(path, purposeBearer, { ...rename(title), service }, env);
+    expect(accepted.status).toBe(200);
+    expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith(userId, id, title);
+
+    notifyPersonalSessionRenamed.mockClear();
+    const refused = await request(path, legacyBearer, { ...rename(title), service }, env);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ success: false, error: 'scoped_rename_required' });
+    expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
+  });
+
   it('replays a persisted personal rename on catch-up only while the title is still committed', async () => {
     const title = 'Committed catch-up title';
     const id = await seedSession();
@@ -543,7 +593,7 @@ describe('Session Ingest personal rename relay', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('discards a pre-cutover personal entry whose title is no longer committed', async () => {
+  it('defers an unmarked entry after cutover instead of replaying it', async () => {
     const id = await seedSession();
     await client.db
       .update(cli_sessions_v2)
@@ -589,7 +639,7 @@ describe('Session Ingest personal rename relay', () => {
     ]);
 
     expect(send).not.toHaveBeenCalled();
-    expect(stored.has(`rename:${id}`)).toBe(false);
+    expect(stored.has(`rename:${id}`)).toBe(true);
   });
 
   it('keeps the selector-off legacy replay unchanged', async () => {
@@ -695,12 +745,9 @@ describe('Session Ingest personal rename relay', () => {
     expect(stored.has(`rename:${id}`)).toBe(true);
   });
 
-  it('does not delete a newer entry that replaced the stale one during the check', async () => {
+  it('does not delete a newer entry that replaced the one it read', async () => {
     const id = await seedSession();
-    await client.db
-      .update(cli_sessions_v2)
-      .set({ title: 'Committed now' })
-      .where(eq(cli_sessions_v2.session_id, id));
+    const title = 'Same heartbeat title';
     const env = renameEnv();
     const connectionId = crypto.randomUUID();
     const send = vi.fn();
@@ -711,16 +758,12 @@ describe('Session Ingest personal rename relay', () => {
         connectionId,
         kiloUserId: userId,
         heartbeatAt: Date.now(),
-        sessions: [{ id, title: 'Heartbeat title', status: 'idle' }],
+        sessions: [{ id, title, status: 'idle' }],
       }),
       send,
     };
-    const stale = { title: 'Old pending title', at: 1 };
-    const replacement = {
-      title: 'New pending title',
-      at: 2,
-      personalKiloUserId: userId,
-    };
+    const stale = { title, at: 1 };
+    const replacement = { title: 'New pending title', at: 2, personalKiloUserId: userId };
     let reads = 0;
     const get = vi.fn(async () => (reads++ === 0 ? stale : replacement));
     const remove = vi.fn(async () => undefined);
@@ -738,7 +781,7 @@ describe('Session Ingest personal rename relay', () => {
     const catchUpHost = connection as unknown as CatchUpHost;
     catchUpHost.ensureState();
     await catchUpHost.catchUpPendingRenames(socket as unknown as WebSocket, [
-      { id, title: 'Heartbeat title', status: 'idle' },
+      { id, title, status: 'idle' },
     ]);
 
     expect(send).not.toHaveBeenCalled();

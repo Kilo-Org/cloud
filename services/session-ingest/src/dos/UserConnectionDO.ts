@@ -1203,43 +1203,10 @@ export class UserConnectionDO extends DurableObject<Env> {
         continue;
       }
 
-      // A scoped cutover applies the trusted tenant/title policy to entries queued before the
-      // owner marker existed. With the selector off, the legacy replay below is unchanged.
-      if (this.env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts') {
-        const owner = (ws.deserializeAttachment() as WSAttachment | null)?.kiloUserId;
-        // Without an authenticated owner the tenant is ambiguous: defer to the TTL, never send.
-        if (!owner) continue;
-        let row: { organizationId: string | null; title: string | null } | undefined;
-        try {
-          const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-          [row] = await db
-            .select({
-              organizationId: cli_sessions_v2.organization_id,
-              title: cli_sessions_v2.title,
-            })
-            .from(cli_sessions_v2)
-            .where(
-              and(
-                eq(cli_sessions_v2.session_id, session.id),
-                eq(cli_sessions_v2.kilo_user_id, owner)
-              )
-            )
-            .limit(1);
-        } catch (error: unknown) {
-          // Unreadable is ambiguous: defer to the TTL rather than replay.
-          console.error('Failed to revalidate a pending rename', {
-            sessionId: session.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          continue;
-        }
-        // A missing row is another tenant's or a deleted session: defer without sending.
-        if (!row) continue;
-        if (row.organizationId === null && row.title !== entry.title) {
-          await this.deleteRenameEntryIfUnchanged(key, entry);
-          continue;
-        }
-      }
+      // An unmarked entry carries no tenant or title policy of its own, so after cutover it is
+      // deferred to its TTL instead of replayed: a current row cannot establish the tenant it
+      // was queued for. The selector-off legacy replay below is unchanged.
+      if (this.env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts') continue;
 
       this.sendToCli(ws, {
         type: 'system',
@@ -2768,6 +2735,49 @@ export class UserConnectionDO extends DurableObject<Env> {
         title,
         at: Date.now(),
         personalKiloUserId: kiloUserId,
+      } satisfies RenameEntry);
+      const ws = this.findCliForSession(sessionId);
+      if (!ws) return { delivered: false };
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
+        return { delivered: false };
+      }
+      this.sendToCli(ws, { type: 'system', event: 'session.renamed', data: { sessionId, title } });
+      return { delivered: true };
+    });
+  }
+
+  /**
+   * The grandfathered organization arm: the caller's tenant decision is held through the
+   * pending-entry write and the socket send, so a reclassified session cannot take an
+   * organization delivery.
+   */
+  async notifyOrganizationSessionRenamed(
+    kiloUserId: string,
+    organizationId: string,
+    sessionId: string,
+    title: string
+  ): Promise<{ delivered: boolean } | null> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      const [row] = await tx
+        .select({ sessionId: cli_sessions_v2.session_id })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            eq(cli_sessions_v2.session_id, sessionId),
+            eq(cli_sessions_v2.organization_id, organizationId)
+          )
+        )
+        .limit(1)
+        .for('share');
+      if (row === undefined) return null;
+      this.ensureState();
+      if (this.isSessionDeleted(sessionId)) return { delivered: false };
+      await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
+        title,
+        at: Date.now(),
       } satisfies RenameEntry);
       const ws = this.findCliForSession(sessionId);
       if (!ws) return { delivered: false };

@@ -4292,14 +4292,22 @@ describe('api routes', () => {
         USER_BEARER_ACCEPT: 'legacy-and-uts',
         SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
       });
 
-    it('refuses a personal rename from an unproven legacy callers after cutover', async () => {
+    function tenantRow(organizationId: string | null) {
+      const { db, selectResult } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      selectResult.mockResolvedValueOnce([{ organizationId }]);
+    }
+
+    it('classifies a personal row from SQL even when the access cache says organization', async () => {
       vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
         kiloSessionId: sessionId,
-        organizationId: null,
+        organizationId: 'org_cached',
         cloudAgentSessionScopeId: null,
       } as never);
+      tenantRow(null);
       const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
       vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
@@ -4327,6 +4335,7 @@ describe('api routes', () => {
         organizationId: null,
         cloudAgentSessionScopeId: null,
       } as never);
+      tenantRow(null);
       const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
       vi.mocked(getUserConnectionDO).mockReturnValue({ notifyPersonalSessionRenamed } as never);
 
@@ -4346,6 +4355,37 @@ describe('api routes', () => {
         'usr_test',
         sessionId,
         'Personal title'
+      );
+    });
+
+    it('holds an organization rename through the tenant-locked delivery', async () => {
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+        kiloSessionId: sessionId,
+        organizationId: 'org_current',
+        cloudAgentSessionScopeId: null,
+      } as never);
+      tenantRow('org_current');
+      const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        notifyOrganizationSessionRenamed,
+      } as never);
+
+      const app = makeApiApp();
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Organization title' }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(200);
+      expect(notifyOrganizationSessionRenamed).toHaveBeenCalledWith(
+        'usr_test',
+        'org_current',
+        sessionId,
+        'Organization title'
       );
     });
   });

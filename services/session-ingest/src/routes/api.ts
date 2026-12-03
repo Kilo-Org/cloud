@@ -1425,15 +1425,43 @@ api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), asyn
   }
 
   const stub = getUserConnectionDO(c.env, { kiloUserId });
-  if (renameArm(c.env) === 'ready' && accessibleSession.organizationId === null) {
-    // A personal rename after cutover carries the scoped workload proof. A grandfathered
-    // server-minted internal assertion may still deliver, but only with the committed title
-    // and owner; an ordinary user bearer is refused rather than downgrading the policy.
-    if (c.get('internalAssertion') !== true) {
-      return c.json({ success: false, error: 'scoped_rename_required' }, 403);
+  if (renameArm(c.env) !== 'off') {
+    // The access helper may answer from a cached row, so the tenant used for admission comes
+    // from the primary SQL row, and the Durable Object holds that exact decision under its lock
+    // through the pending write and the send.
+    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+    const [tenant] = await db
+      .select({ organizationId: cli_sessions_v2.organization_id })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.session_id, parsed.data),
+          eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+        )
+      )
+      .limit(1);
+    if (tenant === undefined) {
+      return c.json({ success: false, error: 'session_not_found' }, 404);
     }
-    const result = await stub.notifyPersonalSessionRenamed(
+    if (tenant.organizationId === null) {
+      // A personal rename after cutover carries the scoped workload proof. A grandfathered
+      // server-minted internal assertion may still deliver, but only with the committed title
+      // and owner; an ordinary user bearer is refused rather than downgrading the policy.
+      if (c.get('internalAssertion') !== true) {
+        return c.json({ success: false, error: 'scoped_rename_required' }, 403);
+      }
+      const result = await stub.notifyPersonalSessionRenamed(
+        kiloUserId,
+        parsed.data,
+        bodyParse.data.title
+      );
+      return result === null
+        ? c.json({ success: false, error: 'session_not_found' }, 404)
+        : c.json(result, 200);
+    }
+    const result = await stub.notifyOrganizationSessionRenamed(
       kiloUserId,
+      tenant.organizationId,
       parsed.data,
       bodyParse.data.title
     );

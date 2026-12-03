@@ -4,6 +4,8 @@ import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: (...args: unknown[]) => mockSignUser(...args),
+  generatePurposeLabelledInternalServiceToken: (...args: unknown[]) =>
+    mockSignPurposeLabelled(...args),
 }));
 jest.mock('@vercel/functions', () => ({ getCache: jest.fn(() => ({})), waitUntil: jest.fn() }));
 jest.mock('@kilocode/service-token-client/vercel', () => ({
@@ -18,8 +20,12 @@ const ORIGIN = 'https://ingest.kilosessions.ai';
 const USER_ID = 'usr_fixture';
 const SESSION_ID = 'ses_12345678901234567890123456';
 const fixtureUserAssertion = 'fixture-user-assertion';
+const fixturePurposeAssertion = 'fixture-purpose-assertion';
 const fixtureServiceToken = 'fixture-service-token';
 const mockSignUser = jest.fn<Promise<string>, unknown[]>(async () => fixtureUserAssertion);
+const mockSignPurposeLabelled = jest.fn<Promise<string>, unknown[]>(
+  async () => fixturePurposeAssertion
+);
 const mockGetToken = jest.fn<Promise<string>, [ServiceTokenRequest, unknown]>();
 const mockCreateTokens = jest.fn((_options: { stsUrl: string }) => ({ get: mockGetToken }));
 
@@ -72,6 +78,7 @@ let fetchMock: jest.SpiedFunction<typeof fetch>;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSignPurposeLabelled.mockReset().mockResolvedValue(fixturePurposeAssertion);
   mockGetToken.mockReset().mockResolvedValue(fixtureServiceToken);
   fetchMock = jest.spyOn(globalThis, 'fetch');
   jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -95,6 +102,8 @@ it.each([undefined, 'legacy', 'sts'])(
     await expect(client.rename()).resolves.toEqual({ delivered: true });
     expect(mockSignUser.mock.calls).toEqual([
       [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
+    ]);
+    expect(mockSignPurposeLabelled.mock.calls).toEqual([
       [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -106,9 +115,15 @@ it.each([undefined, 'legacy', 'sts'])(
     expect(rename?.[1]?.method).toBe('POST');
     expect(rename?.[1]?.body).toBe(JSON.stringify({ title: 'Renamed' }));
     expect(new Headers(rename?.[1]?.headers).get('content-type')).toBe('application/json');
+    // The rename relay names internal-service provenance even with bounded issuance off.
+    expect(new Headers(list?.[1]?.headers).get('authorization')).toBe(
+      `Bearer ${fixtureUserAssertion}`
+    );
+    expect(new Headers(rename?.[1]?.headers).get('authorization')).toBe(
+      `Bearer ${fixturePurposeAssertion}`
+    );
     for (const call of [list, rename]) {
       const headers = new Headers(call?.[1]?.headers);
-      expect(headers.get('authorization')).toBe(`Bearer ${fixtureUserAssertion}`);
       expect(headers.has('x-internal-secret')).toBe(false);
       expect(headers.get('x-kilo-service-authorization')).toBe(
         mode === 'sts' ? `Bearer ${fixtureServiceToken}` : null

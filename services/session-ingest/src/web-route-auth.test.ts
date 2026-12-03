@@ -39,6 +39,7 @@ const overlay = { session_id: SESSION_ID, title: 'Persisted title' };
 const getActiveSessions = vi.fn(async () => [{ ...activeSession }]);
 const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
 const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
+const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const sessionAccess = vi.fn();
 const invalidateOrganization = vi.fn();
 const secretRead = vi.fn(async () => fixtureKey);
@@ -104,6 +105,10 @@ beforeEach(() => {
           };
         }
         expect(table).toBe(cli_sessions_v2);
+        if ('organizationId' in columns && !('kiloSessionId' in columns)) {
+          // The rename cutover's primary tenant read.
+          return { from: () => ({ where: () => ({ limit: async () => authorizedSessions }) }) };
+        }
         if ('title' in columns) {
           return {
             where: async (predicate: SQL) => {
@@ -130,6 +135,7 @@ beforeEach(() => {
     getActiveSessions,
     notifySessionRenamed,
     notifyPersonalSessionRenamed,
+    notifyOrganizationSessionRenamed,
   } as unknown as DurableObjectStub<UserConnectionDO>);
   vi.mocked(getSessionAccessCacheDO).mockReturnValue({
     getAccess: sessionAccess,
@@ -551,12 +557,18 @@ it('keeps grandfathered legacy renames on their own path in a mixed receiver', a
   );
   expect(notifySessionRenamed).not.toHaveBeenCalled();
 
-  // An organization session keeps the legacy workload path.
+  // An organization session keeps the legacy workload path, held by the tenant lock.
   authorizedSessions = [
     { kiloSessionId: SESSION_ID, organizationId: 'org_fixture', cloudAgentSessionScopeId: null },
   ];
   expect((await request(RENAME_PATH, legacy)).status).toBe(200);
-  expect(notifySessionRenamed).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'Fixture title');
+  expect(notifyOrganizationSessionRenamed).toHaveBeenCalledExactlyOnceWith(
+    USER_ID,
+    'org_fixture',
+    SESSION_ID,
+    'Fixture title'
+  );
+  expect(notifySessionRenamed).not.toHaveBeenCalled();
 });
 
 it('closes the legacy rename path in a UTS-only user receiver', async () => {

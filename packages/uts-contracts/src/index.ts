@@ -24,3 +24,4 @@ export * from './subjects';
 export * from './authority-holds';
 export * from './authority-heartbeat';
 export * from './token';
+export * from './workflow-grants';

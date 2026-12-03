@@ -275,6 +275,7 @@ describe('STS scope registry', () => {
           'uts:api-credentials.revoke',
           'uts:token-exchange',
           'uts:bot-token.mint',
+          'uts:workflow-token.mint',
           'uts:accounts.import',
           'uts:accounts.read',
           'uts:accounts.guided.start',

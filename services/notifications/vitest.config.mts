@@ -38,9 +38,6 @@ export default defineConfig({
           UTS_FEED: () => {
             throw new Error('Tests requiring UTS must install their own feed');
           },
-          UTS: () => {
-            throw new Error('Tests requiring UTS must install their own grant liveness');
-          },
           SELF: kCurrentWorker,
         },
         workers: [

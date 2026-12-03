@@ -1664,6 +1664,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
+    'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
     'git-token-service:github-user-authorizations.disconnect':

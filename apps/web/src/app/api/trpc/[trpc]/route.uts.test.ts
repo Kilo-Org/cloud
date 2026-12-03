@@ -116,6 +116,7 @@ import {
   type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import {
+  KILO_CLI_CLIENT_ID,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
   utsScopeEntry,
@@ -261,6 +262,32 @@ type BatchItem = {
     };
   };
 };
+
+test('hosted organization inventory distinguishes a nonmember from an invalid sign-in', async () => {
+  useRegisteredPolicy();
+  const member = await insertTestUser();
+  const nonmember = await insertTestUser();
+  const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, member.id, 0);
+  const token = await policyFixture.token({
+    sub: nonmember.id,
+    client_id: KILO_CLI_CLIENT_ID,
+    sid: crypto.randomUUID(),
+    scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+  });
+  const url = new URL(
+    'http://localhost:3000/api/trpc/organizations.cloudAgentNext.listGitHubRepositories'
+  );
+  url.searchParams.set('input', JSON.stringify({ organizationId: organization.id }));
+
+  const request = (bearer: string) =>
+    trpcGet(new Request(url, { headers: { authorization: `Bearer ${bearer}` } }));
+  const denied = await request(token);
+  expect(denied.status).toBe(403);
+  await expect(denied.json()).resolves.toMatchObject({
+    error: { data: { code: 'FORBIDDEN' } },
+  });
+  expect((await request(`${token}x`)).status).toBe(401);
+});
 
 describe('/api/trpc with a UTS token', () => {
   test('an approved procedure answers for the token subject', async () => {

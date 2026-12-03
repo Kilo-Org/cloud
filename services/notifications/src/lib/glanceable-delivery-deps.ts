@@ -53,12 +53,15 @@ export function glanceableDeliveryDeps(
     }
   };
   const liveness = utsGrantLiveness(env, ctx);
-  // Every production target comes from a list above; a target no list returned carries no
-  // stamped grant to check, so it sends as before.
+  // Every production target comes from a list above. A target no list returned names no row
+  // whose grant could be checked, so it is never sent to.
   const sendable = async <Item>(items: readonly Item[], keyOf: (item: Item) => string) =>
     (
       await deliverableRows(
-        items.map(item => ({ item, ...(grants.get(keyOf(item)) ?? { userId: '', utsSid: null }) })),
+        items.flatMap(item => {
+          const grant = grants.get(keyOf(item));
+          return grant === undefined ? [] : [{ item, ...grant }];
+        }),
         liveness
       )
     ).map(row => row.item);
@@ -278,14 +281,12 @@ export function glanceableDeliveryDeps(
         ctx
       );
       if (isCurrent && !(await isCurrent())) return false;
-      if ((await sendable([send], item => grantKey(item.token, item.sessionId))).length === 0) {
-        return false;
-      }
+      // The send checks the grant right before every submission, retries included.
       const result = await sendPushNotifications(
         [sessionLiveUpdateExpoMessage(send)],
         accessToken,
         isCurrent,
-        retried => sendable(retried, () => grantKey(send.token, send.sessionId))
+        admitted => sendable(admitted, () => grantKey(send.token, send.sessionId))
       );
       const accepted = result.ticketTokenPairs.length > 0;
       // An accepted end and an unregistered device both leave nothing to
@@ -482,10 +483,9 @@ export function glanceableDeliveryDeps(
       );
       if (isCurrent && !(await isCurrent())) return;
       const keyOf = (message: ExpoPushMessage) => grantKey(String(message.to));
-      const allowed = await sendable(messages, keyOf);
-      if (allowed.length === 0) return;
-      await sendPushNotifications(allowed, accessToken, isCurrent, retried =>
-        sendable(retried, keyOf)
+      // The send checks every grant right before every submission, retries included.
+      await sendPushNotifications(messages, accessToken, isCurrent, admitted =>
+        sendable(admitted, keyOf)
       );
     },
   };

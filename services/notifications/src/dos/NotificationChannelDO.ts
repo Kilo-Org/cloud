@@ -425,12 +425,13 @@ export class NotificationChannelDO extends DurableObject<Env> {
     );
     let briefingSuppression = await agentBriefingDispatchGate(db, input);
     if (briefingSuppression) return briefingSuppression;
-    // The grant check repeats right before the provider batch: a grant ended
-    // since the token read above must not receive this push.
+    // The send checks the grants again right before every submission, each
+    // chunk's first and every Expo retry: a grant ended since the token read
+    // above must not receive this push.
     const grantOf = new Map(tokens.map(row => [row.token, row]));
-    // Every attempt Expo retries is checked again the same way.
-    const admit = async (candidates: ExpoPushMessage[]) =>
-      (
+    let admittedAny = false;
+    const admit = async (candidates: ExpoPushMessage[]) => {
+      const admitted = (
         await deliverableRows(
           candidates.map(message => {
             const row = grantOf.get(String(message.to));
@@ -444,18 +445,14 @@ export class NotificationChannelDO extends DurableObject<Env> {
           liveness
         )
       ).map(row => row.message);
-    const messages = await admit(builtMessages);
-    if (messages.length === 0) {
-      const ts = Date.now();
-      await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
-      await this.ensureCleanupAlarm(ts);
-      return { kind: 'no_tokens' };
-    }
+      if (admitted.length > 0) admittedAny = true;
+      return admitted;
+    };
     let result: SendResult;
     try {
       if (input.push.data.type === 'agent_briefing') {
         result = await sendPushNotifications(
-          messages,
+          builtMessages,
           accessToken,
           async () => {
             briefingSuppression = await agentBriefingDispatchGate(db, input);
@@ -464,7 +461,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
           admit
         );
       } else {
-        result = await sendPushNotifications(messages, accessToken, undefined, admit);
+        result = await sendPushNotifications(builtMessages, accessToken, undefined, admit);
       }
     } catch (err) {
       // Leave any `pending` marker in place — retries will re-attempt the
@@ -542,6 +539,14 @@ export class NotificationChannelDO extends DurableObject<Env> {
     }
 
     if (briefingSuppression) return briefingSuppression;
+
+    if (!admittedAny) {
+      // Every grant-stamped token's grant ended before its send.
+      const ts = Date.now();
+      await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
+      await this.ensureCleanupAlarm(ts);
+      return { kind: 'no_tokens' };
+    }
 
     console.warn('Expo returned no classified ticket outcomes for attempted push dispatch', {
       tokenCount: tokens.length,

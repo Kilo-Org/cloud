@@ -2,18 +2,28 @@ import * as dbClient from '@kilocode/db/client';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type { GrantPair } from '@kilocode/uts-contracts';
 import { getTableName } from 'drizzle-orm';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { sendLiveActivityApns } from './apns-live-activity';
-import { sendPushNotifications } from './expo-push';
 import { glanceableDeliveryDeps } from './glanceable-delivery-deps';
 
+const submitted = vi.hoisted((): string[] => []);
+
+// Expo itself is faked; the admission the deps pass runs before each submission, as it does in
+// `sendPushNotifications`, and only what it admits counts as sent.
 vi.mock('./expo-push', () => ({
-  sendPushNotifications: vi.fn(async () => ({
-    ticketTokenPairs: [],
-    staleTokens: [],
-    ticketErrors: [],
-  })),
+  sendPushNotifications: vi.fn(
+    async (
+      messages: { to: string }[],
+      _accessToken: string,
+      _isCurrent?: unknown,
+      admit?: (chunk: { to: string }[]) => Promise<{ to: string }[]>
+    ) => {
+      const sent = admit === undefined ? messages : await admit(messages);
+      submitted.push(...sent.map(message => String(message.to)));
+      return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
+    }
+  ),
 }));
 vi.mock('./apns-live-activity', () => ({
   sendLiveActivityApns: vi.fn(async () => ({ attempted: 1, ok: 1, failed: 0 })),
@@ -69,14 +79,12 @@ function grantsEnv() {
       expiresAt: Math.floor(Date.now() / 1000) + 300,
     })),
   }));
-  const uts = {
-    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-      const { pairs } = (await new Request(input, init).json()) as { pairs: GrantPair[] };
-      state.asked.push(pairs);
-      if (state.down) return new Response(null, { status: 503 });
-      return Response.json({ live: state.live ? pairs : [] });
-    },
-  };
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const { pairs } = (await new Request(input, init).json()) as { pairs: GrantPair[] };
+    state.asked.push(pairs);
+    if (state.down) return new Response(null, { status: 503 });
+    return Response.json({ live: state.live ? pairs : [] });
+  });
   const env = {
     WORKER_ENV: 'development',
     HYPERDRIVE: { connectionString: 'postgres://unused' },
@@ -86,22 +94,20 @@ function grantsEnv() {
     APNS_PRIVATE_KEY: { get: async () => 'pem-fixture' },
     EXPO_ACCESS_TOKEN: { get: async () => 'expo-fixture' },
     STS: { mintTokens, getBundle: vi.fn() },
-    UTS: uts,
   };
   return { env, state };
 }
 
 const ctx = { waitUntil: vi.fn() };
 
-function sentExpoTokens(): string[] {
-  return vi
-    .mocked(sendPushNotifications)
-    .mock.calls.flatMap(([messages]) => messages.map(message => String(message.to)));
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
+  submitted.length = 0;
   installDb();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('glanceable delivery of grant-stamped registrations', () => {
@@ -123,7 +129,7 @@ describe('glanceable delivery of grant-stamped registrations', () => {
     expect(vi.mocked(sendLiveActivityApns).mock.calls[0]?.[0].tokens).toEqual([
       { token: 'activity-managed', event: 'update' },
     ]);
-    expect(sentExpoTokens()).toEqual(['expo-legacy']);
+    expect(submitted).toEqual(['expo-legacy']);
     expect(state.asked).toEqual([
       [{ user_id: USER, sid: LIVE_SID }],
       [{ user_id: USER, sid: LIVE_SID }],
@@ -146,6 +152,20 @@ describe('glanceable delivery of grant-stamped registrations', () => {
     await deps.sendExpoPush(expoTokens.map(({ token }) => ({ to: token, title: 'Fixture' })));
 
     expect(sendLiveActivityApns).not.toHaveBeenCalled();
-    expect(sentExpoTokens()).toEqual(['expo-legacy']);
+    expect(submitted).toEqual(['expo-legacy']);
+  });
+
+  it('never sends to a target no list returned, since no row names its grant', async () => {
+    const { env, state } = grantsEnv();
+    const deps = glanceableDeliveryDeps(env as never, ctx);
+    await deps.listIosExpoTokens(USER, null);
+
+    await deps.sendExpoPush([
+      { to: 'expo-legacy', title: 'Fixture' },
+      { to: 'expo-unlisted', title: 'Fixture' },
+    ]);
+
+    expect(submitted).toEqual(['expo-legacy']);
+    expect(state.asked).toEqual([]);
   });
 });

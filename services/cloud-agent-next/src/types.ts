@@ -31,10 +31,12 @@ import type { SecretBinding } from './auth.js';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
 import { findReservedEnvVarName, RESERVED_ENV_VARS_MESSAGE } from './shared/runtime-environment.js';
+import type { HostedTenant } from './hosted-tenant.js';
 
 export const sessionIdSchema = z.string().regex(SESSION_ID_RE, 'Invalid session ID format');
 
@@ -512,6 +514,8 @@ export type Env = {
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
   UTS_PREPARATION_READ_ACCEPT?: string;
   UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
+  /** Opts only GET /trpc/getMessageResult into the personal message-result read. */
+  UTS_MESSAGE_RESULT_READ_ACCEPT?: string;
   UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
@@ -520,6 +524,10 @@ export type Env = {
   UTS_SESSION_DELETE_ACCEPT?: string;
   UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
+  /** `true` redeems UTS one-use stream and terminal tickets beside the legacy ones; unset is off. */
+  UTS_ENTRY_TICKET_ACCEPT?: string;
+  /** UTS `TicketRedeemer` entrypoint, `props.caller` = this Worker's name. */
+  UTS_TICKET_REDEEMER?: UtsTicketRedeemerBinding;
   /**
    * Where every runtime secret read goes outside production: `secrets-store` (the bindings below)
    * or `sts` (the bundle over the `STS` binding). Absent means `secrets-store`. Production ignores
@@ -751,6 +759,8 @@ export type TRPCContext = {
   request: Request;
   authToken: string;
   botId?: string;
+  /** Set only for a hosted CLI token; handlers enforce it against inputs and resources. */
+  hostedTenant?: HostedTenant;
   validatedSessionAccess?: ValidatedSessionAccess;
   /**
    * The verified STS workload whose service token admitted this internal procedure; set only by

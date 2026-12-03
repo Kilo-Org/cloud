@@ -24,8 +24,9 @@ export const metadata: Metadata = {
  * Device auth runs before the app has a session, so it cannot mint a hand-off token. This is the
  * one shell page that starts from an unauthenticated browser, with a callback path restricted to
  * the device-auth page. Where `UTS_BROWSER_SESSIONS` does not select UTS it is the NextAuth SSO
- * form, with no marketing aside and no link that leaves the shell, as before; where it does, it
- * starts the UTS sign-in.
+ * form, with no marketing aside and no link that leaves the shell, as before; where it does, a
+ * button submits the UTS sign-in start, which returns to that callback path. Like the SSO form,
+ * it renders no link.
  */
 const ALLOWED_CALLBACK_ROOTS = [APP_SHELL_PREFIX, '/device-auth'];
 
@@ -86,9 +87,6 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   }
 
   const reconnect = hasNextAuthSessionCookie((await headers()).get('cookie'));
-  const startPath = `/api/auth/uts/start?${new URLSearchParams({
-    callbackPath: getSignInCallbackUrl({ ...params, callbackPath, signup: undefined }),
-  })}`;
 
   return (
     <div className="flex flex-col items-center gap-4 text-center">
@@ -96,9 +94,14 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
         {reconnect ? 'Reconnect to Kilo' : 'Enterprise SSO'}
       </h1>
       <p className="text-muted-foreground">Use your work email to sign in to Kilo.</p>
-      <Button asChild>
-        <a href={startPath}>{reconnect ? 'Reconnect to Kilo' : 'Continue to Kilo'}</a>
-      </Button>
+      <form action="/api/auth/uts/start" method="get">
+        <input
+          type="hidden"
+          name="callbackPath"
+          value={getSignInCallbackUrl({ ...params, callbackPath, signup: undefined })}
+        />
+        <Button type="submit">{reconnect ? 'Reconnect to Kilo' : 'Continue to Kilo'}</Button>
+      </form>
     </div>
   );
 }

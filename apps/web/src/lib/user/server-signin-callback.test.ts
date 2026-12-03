@@ -205,9 +205,9 @@ beforeEach(() => {
   process.env = { ...originalEnv };
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
-  // The suite covers the legacy NextAuth callbacks; a serving deployment hands those to the
-  // scoped browser authority instead.
-  process.env.VERCEL_TARGET_ENV = 'preview';
+  // The suite covers the NextAuth callbacks, which serve while `UTS_BROWSER_SESSIONS` is off.
+  // The deployment still serves UTS, so the account-import receipts are recorded as before.
+  delete process.env.UTS_BROWSER_SESSIONS;
 });
 afterEach(() => {
   process.env = originalEnv;

@@ -13,7 +13,13 @@ import {
   identityStoreSignIn,
 } from '../../src/signin/store';
 import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertDeviceSession,
+  insertGatePass,
+  sqlStateOf,
+} from './harness';
 
 /**
  * The sign-in, device-grant and ticket functions (migration 0008) through the Worker's own
@@ -970,14 +976,12 @@ describe('device grant', () => {
 
 /**
  * A first-party grant made through a code exchange (migration 0004), and how to present it; bound
- * to `orgId` when given, whose membership the caller inserted. `clientId` names the client the
- * grant belongs to, a desktop CLI unless the mobile app is named.
+ * to `orgId` when given, whose membership the caller inserted.
  */
 async function firstPartyGrant(
   accountId: string,
   scopes = ['gateway:models.read', 'kilo-chat:messages.read'],
-  orgId: string | null = null,
-  clientId: 'kilo-cli' | 'kilo-mobile' = 'kilo-cli'
+  orgId: string | null = null
 ) {
   const code = token();
   const verifier = token();
@@ -987,7 +991,7 @@ async function firstPartyGrant(
     await grants.issueCode({
       environment,
       codeHash: sha256(code),
-      client: { kind: 'first_party', clientId, dpopJkt: jkt },
+      client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt },
       accountId,
       browserSessionId: null,
       redirectUri: 'http://127.0.0.1:4100/callback',
@@ -1004,13 +1008,13 @@ async function firstPartyGrant(
   const exchanged = await grants.exchangeCode({
     environment,
     codeHash: sha256(code),
-    clientId,
+    clientId: 'kilo-cli',
     redirectUri: 'http://127.0.0.1:4100/callback',
     codeChallenge: challengeValue,
     binding: {
       kind: 'first_party',
       proof: { jkt, jti: randomUUID() },
-      clientClass: clientId === 'kilo-mobile' ? 'mobile' : 'desktop',
+      clientClass: 'desktop',
       device,
     },
     grantId,
@@ -1019,6 +1023,26 @@ async function firstPartyGrant(
     resources: null,
   });
   expect(exchanged.outcome).toBe('issued');
+  return { refreshToken, grantId, jkt };
+}
+
+/**
+ * A live `kilo-mobile` grant of `accountId`, as an attested code exchange stores it, inserted as
+ * the owner; `scopes` must be in canonical order.
+ */
+async function mobileGrant(accountId: string, scopes: string[], orgId: string | null = null) {
+  const sessionId = await insertDeviceSession(owner, accountId, 'mobile');
+  const refreshToken = `kilo_rt_${token()}`;
+  const grantId = randomUUID();
+  const jkt = randomBytes(32);
+  await owner.query(
+    `INSERT INTO uts.refresh_grants (
+       id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+       allowed_scopes, org_id, idle_expires_at, expires_at
+     ) VALUES ($1, $2, $3, 'kilo-mobile', 'mobile', $4, $5, $6, $7, now() + interval '60 days',
+       now() + interval '365 days')`,
+    [grantId, accountId, sessionId, sha256(refreshToken), jkt, scopes, orgId]
+  );
   return { refreshToken, grantId, jkt };
 }
 
@@ -1248,12 +1272,7 @@ describe('one-time tickets', () => {
   it('mint a mapped audience ticket only from a grant holding its scope, under the organization rule', async () => {
     const STREAM_SCOPE = 'kilo-api:cloud-agent.sessions.read';
     const accountId = await insertAccount(owner);
-    const grant = await firstPartyGrant(
-      accountId,
-      ['gateway:models.read', STREAM_SCOPE],
-      null,
-      'kilo-mobile'
-    );
+    const grant = await mobileGrant(accountId, ['gateway:models.read', STREAM_SCOPE]);
     const issue = (
       overrides: Partial<Parameters<TicketStore['issueForScope']>[0]> = {},
       from = grant
@@ -1301,7 +1320,7 @@ describe('one-time tickets', () => {
     expect(await redeem(ticket)).toEqual({ outcome: 'unknown' });
 
     // A grant without the scope, another grant id and another key mint nothing.
-    const plain = await firstPartyGrant(accountId, undefined, null, 'kilo-mobile');
+    const plain = await mobileGrant(accountId, ['gateway:models.read', 'kilo-chat:messages.read']);
     expect(await issue({}, plain)).toEqual({ outcome: 'invalid_target' });
     expect(await issue({ grantId: randomUUID() })).toEqual({ outcome: 'invalid_grant' });
     expect(await issue({ proof: { jkt: randomBytes(32), jti: randomUUID() } })).toEqual({
@@ -1358,7 +1377,7 @@ describe('one-time tickets', () => {
       `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
       [boundOrg, accountId]
     );
-    const bound = await firstPartyGrant(accountId, [STREAM_SCOPE], boundOrg, 'kilo-mobile');
+    const bound = await mobileGrant(accountId, [STREAM_SCOPE], boundOrg);
     expect(await issue({ orgId }, bound)).toEqual({ outcome: 'org_denied' });
     const boundTicket = token();
     expect((await issue({ ticketHash: sha256(boundTicket) }, bound)).outcome).toBe('issued');

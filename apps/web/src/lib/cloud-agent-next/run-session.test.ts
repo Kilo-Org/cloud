@@ -84,15 +84,10 @@ describe('runSessionToCompletion', () => {
       delivery: 'queued',
       discordRunStreamReference: reference,
     });
-    const interrupt = jest.spyOn(client, 'interruptSession').mockResolvedValue({
-      success: true,
-      message: 'interrupted',
-      processesFound: true,
-    });
     issue
       .mockResolvedValueOnce('first-ticket')
       .mockResolvedValueOnce('renewed-ticket')
-      .mockRejectedValue(new Error('refused'));
+      .mockRejectedValue(Object.assign(new Error('refused'), { retryable: false }));
     mockEventToEmit = {
       eventId: 1,
       sessionId: 'agent-discord',
@@ -124,10 +119,10 @@ describe('runSessionToCompletion', () => {
         ticketPayload: { userId: 'fixture-owner' },
       });
       expect(refused).toMatchObject({ hasError: true, sessionId: 'agent-discord' });
+      expect(refused.response).toContain('agent-discord');
       expect(socket).not.toHaveBeenCalled();
       expect(legacy).not.toHaveBeenCalled();
-      expect(interrupt).toHaveBeenCalledWith('agent-discord', undefined);
-      expect(issue.mock.calls).toHaveLength(6);
+      expect(issue.mock.calls).toHaveLength(4);
     } finally {
       issue.mockReset();
       settings.restore();
@@ -158,7 +153,9 @@ describe('runSessionToCompletion', () => {
       delivery: 'queued',
       discordRunStreamReference: reference,
     });
-    issue.mockRejectedValueOnce(new Error('transient')).mockResolvedValueOnce('recovered-ticket');
+    issue
+      .mockRejectedValueOnce(Object.assign(new Error('transient'), { retryable: true }))
+      .mockResolvedValueOnce('recovered-ticket');
     mockEventToEmit = {
       eventId: 1,
       sessionId: 'agent-retry',
@@ -177,6 +174,47 @@ describe('runSessionToCompletion', () => {
         ticket: 'recovered-ticket',
         singleUseTicket: true,
       });
+    } finally {
+      issue.mockReset();
+      settings.restore();
+    }
+  });
+
+  it('fails a permanent Discord stream ticket refusal without retrying', async () => {
+    const settings = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      DISCORD_RUN_STREAM_TICKET_ISSUER: 'uts',
+      DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER: 'uts',
+    });
+    const issue = jest.mocked(issueDiscordRunStreamTicket);
+    const socket = jest.mocked(createWebSocketManager);
+    socket.mockClear();
+    const reference = '33333333-3333-4333-8333-333333333333';
+    const client = new SessionClient('synthetic-fixture');
+    jest.spyOn(client, 'prepareSession').mockResolvedValue({
+      cloudAgentSessionId: 'agent-refused',
+      kiloSessionId: 'ses_refused',
+    });
+    jest.spyOn(client, 'initiateFromPreparedSession').mockResolvedValue({
+      cloudAgentSessionId: 'agent-refused',
+      status: 'started',
+      streamUrl: '/stream',
+      messageId: 'msg_refused',
+      executionId: 'msg_refused',
+      delivery: 'queued',
+      discordRunStreamReference: reference,
+    });
+    issue.mockRejectedValue(Object.assign(new Error('refused'), { retryable: false }));
+    try {
+      const result = await runSessionToCompletion({
+        client,
+        prepareInput: { prompt: 'Fixture', mode: 'code', model: 'fixture/model' },
+        ticketPayload: { userId: 'fixture-owner' },
+      });
+      expect(result).toMatchObject({ hasError: true, sessionId: 'agent-refused' });
+      expect(result.response).toContain('agent-refused');
+      expect(issue).toHaveBeenCalledTimes(1);
+      expect(socket).not.toHaveBeenCalled();
     } finally {
       issue.mockReset();
       settings.restore();

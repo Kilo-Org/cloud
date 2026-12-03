@@ -1028,6 +1028,15 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
   );
   expect(renewed.ticket).not.toBe(first.ticket);
   expect((await call(redeem, { ...renewed, runId })).status).toBe(200);
+  const superseded = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  const superseding = discordStreamTicket.parse(
+    await (await call(issueTicket, { reference }, 'web')).json()
+  );
+  expect(superseded.ticket).not.toBe(superseding.ticket);
+  expect((await call(redeem, { ...superseded, runId })).status).toBe(403);
+  expect((await call(redeem, { ...superseding, runId })).status).toBe(200);
   const linked = discordStreamTicket.parse(
     await (await call(issueTicket, { reference }, 'web')).json()
   );

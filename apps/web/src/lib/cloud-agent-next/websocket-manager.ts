@@ -150,7 +150,9 @@ export function createWebSocketManager(config: WebSocketManagerConfig): {
         return;
       } catch (err) {
         if (epoch !== connectionEpoch) return;
-        if (attempt < MAX_TICKET_REFRESH_ATTEMPTS) {
+        const retryable =
+          typeof err === 'object' && err !== null && 'retryable' in err && err.retryable === true;
+        if (attempt < MAX_TICKET_REFRESH_ATTEMPTS && retryable) {
           console.error('[WebSocketManager] Ticket refresh failed, retrying:', err);
           const { promise, resolve } = Promise.withResolvers<void>();
           setTimeout(resolve, attempt * TICKET_REFRESH_RETRY_MS);

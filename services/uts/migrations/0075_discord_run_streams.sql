@@ -82,14 +82,16 @@ BEGIN
   WHERE stream.reference = p_reference AND lease.environment = p_environment;
   IF NOT FOUND THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('bot_runtime:' || p_environment || ':' || run::text, 0));
-  DELETE FROM uts.discord_run_stream_tickets WHERE run_id = run AND expires_at <= clock_timestamp();
   INSERT INTO uts.discord_run_stream_tickets (ticket_hash, run_id, expires_at)
   SELECT p_hash, run, least(live.deadline, clock_timestamp() + interval '60 seconds')
   FROM uts.live_discord_stream_run(p_environment, run) AS live
   JOIN uts.discord_run_streams AS stream ON stream.run_id = run
   WHERE live.root_id = p_root AND live.subject = stream.payer_id
     AND live.organization_id IS NOT DISTINCT FROM stream.payer_org;
-  RETURN FOUND;
+  IF NOT FOUND THEN RETURN false; END IF;
+  -- One live ticket per run: a new issuance supersedes every earlier ticket.
+  DELETE FROM uts.discord_run_stream_tickets WHERE run_id = run AND ticket_hash <> p_hash;
+  RETURN true;
 END;
 $$;
 

@@ -2,7 +2,7 @@ import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { signStreamTicket, type StreamTicketPayload } from '@/lib/cloud-agent/stream-ticket';
 import { discordStreamReference } from '@kilocode/uts-contracts';
-import { issueDiscordRunStreamTicket } from './discord-run-stream';
+import { issueDiscordRunStreamTicket, DiscordRunStreamError } from './discord-run-stream';
 import { createWebSocketManager } from './websocket-manager';
 import { createEventProcessor, type ProcessedMessage } from './processor';
 import type { CloudAgentEvent, StreamError } from './event-types';
@@ -69,7 +69,12 @@ async function issueTicketWithRetry(issue: () => Promise<string>): Promise<strin
     try {
       return await issue();
     } catch (error) {
-      if (attempt >= TICKET_ISSUE_ATTEMPTS) throw error;
+      if (
+        attempt >= TICKET_ISSUE_ATTEMPTS ||
+        !(error instanceof DiscordRunStreamError && error.retryable)
+      ) {
+        throw error;
+      }
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, attempt * TICKET_ISSUE_RETRY_MS);
       await promise;
@@ -292,11 +297,8 @@ export async function runSessionToCompletion(input: RunSessionInput): Promise<Ru
   } catch (error) {
     if (!useDiscordRunStream) throw error;
     console.error(`${logPrefix} Discord stream ticket issuance failed:`, error);
-    // The run has already started, so stop it: a stream we cannot open would
-    // otherwise keep consuming credits with no one watching it.
-    void client.interruptSession(sessionId, ticketPayload.organizationId).catch(() => {});
     return {
-      response: `Session stream authorization is unavailable. Cloud Agent session ${sessionId} was stopped.`,
+      response: `Live updates are unavailable for this run. Cloud Agent session ${sessionId} continues without them.`,
       sessionId,
       hasError: true,
       statusMessages: [...log.entries()],

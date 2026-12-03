@@ -493,7 +493,7 @@ describe('UTS browser session routes', () => {
       response.headers
         .getSetCookie()
         .map(firstPair)
-        .filter(pair => pair.startsWith('kilo-web-authority-'));
+        .filter(pair => pair.startsWith('kilo-web-authority-') && !pair.endsWith('='));
 
     test('the resumed sign-in finishes once as the proved account', async () => {
       const owner = await insertTestUser();

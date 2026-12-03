@@ -572,6 +572,8 @@ export function buildRemediationPrepareSessionBody(params: {
   prompt: string;
   model: string;
   repoFullName: string;
+  /** Immutable repository ID; binds the session's sandbox credentials to it. */
+  repositoryId?: number;
   organizationId: string | undefined;
   githubIntegrationId: string;
   callbackTarget: SecurityCallbackTarget | { url: string; headers: Record<string, string> };
@@ -581,6 +583,7 @@ export function buildRemediationPrepareSessionBody(params: {
     mode: 'code',
     model: params.model,
     githubRepo: params.repoFullName,
+    ...(params.repositoryId !== undefined ? { githubRepositoryId: params.repositoryId } : {}),
     kilocodeOrganizationId: params.organizationId,
     githubIntegrationId: params.githubIntegrationId,
     createdOnPlatform: 'security-remediation',
@@ -1416,6 +1419,9 @@ async function launchAttempt(params: {
           prompt,
           model: params.attempt.remediation_model_slug,
           repoFullName,
+          ...(params.finding.provider_repository_id
+            ? { repositoryId: Number(params.finding.provider_repository_id) }
+            : {}),
           organizationId: params.owner.type === 'org' ? params.owner.id : undefined,
           githubIntegrationId,
           callbackTarget,
@@ -1749,6 +1755,8 @@ type AttemptRepository = {
   repoFullName: string;
   /** API path prefix that addresses the repository, by ID when the finding has one. */
   apiPath: string;
+  /** Immutable repository ID when the finding has one; the PR is then matched by it. */
+  repositoryId: number | null;
 };
 
 async function getGitHubRepositoryForAttempt(params: {
@@ -1782,6 +1790,7 @@ async function getGitHubRepositoryForAttempt(params: {
           token: resolved.token,
           repoFullName: resolved.fullName,
           apiPath: `repositories/${finding.providerRepositoryId}`,
+          repositoryId: Number(finding.providerRepositoryId),
         }
       : null;
   }
@@ -1797,6 +1806,7 @@ async function getGitHubRepositoryForAttempt(params: {
         token: result.token,
         repoFullName: params.attempt.repo_full_name,
         apiPath: `repos/${params.attempt.repo_full_name}`,
+        repositoryId: null,
       }
     : null;
 }
@@ -1814,7 +1824,12 @@ async function verifyPr(params: {
     return null;
   }
   const repository = await getGitHubRepositoryForAttempt(params);
-  if (!repository || parsedUrl.repoFullName !== repository.repoFullName) return null;
+  if (!repository) return null;
+  // A finding with a repository ID verifies the PR by number in that repository, whatever name
+  // the URL carries (the repository may have been renamed) and whatever the PR state is.
+  if (repository.repositoryId === null && parsedUrl.repoFullName !== repository.repoFullName) {
+    return null;
+  }
   const response = await fetch(
     `https://api.github.com/${repository.apiPath}/pulls/${parsedUrl.number}`,
     {
@@ -1832,11 +1847,17 @@ async function verifyPr(params: {
     html_url?: string;
     draft?: boolean;
     base?: { ref?: string };
-    head?: { ref?: string; repo?: { full_name?: string } };
+    head?: { ref?: string; repo?: { id?: number; full_name?: string } };
   };
   if (pr.number !== parsedUrl.number) return null;
   if (pr.head?.ref !== params.attempt.branch_name) return null;
-  if (pr.head.repo?.full_name !== repository.repoFullName) return null;
+  if (
+    repository.repositoryId === null
+      ? pr.head.repo?.full_name !== repository.repoFullName
+      : pr.head.repo?.id !== repository.repositoryId
+  ) {
+    return null;
+  }
   return {
     ...params.result,
     prUrl: pr.html_url ?? params.result.prUrl,
@@ -1857,8 +1878,10 @@ async function recoverPrByExpectedBranch(params: {
   if (!repository) return null;
   const [repoOwner] = repository.repoFullName.split('/');
   if (!repoOwner) return null;
+  // A finding with a repository ID also recovers a PR that was already closed or merged.
+  const state = repository.repositoryId === null ? 'open' : 'all';
   const response = await fetch(
-    `https://api.github.com/${repository.apiPath}/pulls?state=open&head=${encodeURIComponent(`${repoOwner}:${params.attempt.branch_name}`)}`,
+    `https://api.github.com/${repository.apiPath}/pulls?state=${state}&head=${encodeURIComponent(`${repoOwner}:${params.attempt.branch_name}`)}`,
     {
       headers: {
         Accept: 'application/vnd.github+json',
@@ -1874,12 +1897,14 @@ async function recoverPrByExpectedBranch(params: {
     html_url?: string;
     draft?: boolean;
     base?: { ref?: string };
-    head?: { ref?: string; repo?: { full_name?: string } };
+    head?: { ref?: string; repo?: { id?: number; full_name?: string } };
   }>;
   const matches = prs.filter(
     pr =>
       pr.head?.ref === params.attempt.branch_name &&
-      pr.head.repo?.full_name === repository.repoFullName
+      (repository.repositoryId === null
+        ? pr.head.repo?.full_name === repository.repoFullName
+        : pr.head.repo?.id === repository.repositoryId)
   );
   const pr = matches.length === 1 ? matches[0] : null;
   if (!pr?.html_url || !pr.number) return null;

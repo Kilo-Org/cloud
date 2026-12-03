@@ -377,6 +377,14 @@ export async function startSecurityAnalysis(
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
       createdOnPlatform: 'security-agent',
       callbackTarget,
+      // A finding with a repository ID binds the sandbox credentials to that ID for the whole
+      // session, so a later rename or reused name cannot redirect them.
+      ...(finding.provider_repository_id && finding.platform_integration_id
+        ? {
+            githubIntegrationId: finding.platform_integration_id,
+            githubRepositoryId: Number(finding.provider_repository_id),
+          }
+        : {}),
     };
 
     const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(

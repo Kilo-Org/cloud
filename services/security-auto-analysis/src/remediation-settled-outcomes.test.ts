@@ -485,7 +485,10 @@ describe('security remediation callback settle wiring', () => {
     expect(settleOperation).toHaveBeenCalledWith(expect.anything(), settleCallMatcher('completed'));
   });
 
-  it('verifies the PR in the repository named by the finding ID, not the stored name', async () => {
+  it.each([
+    ['an open PR under the current name', 'kilo/new-name', 'open'],
+    ['a merged PR whose URL has the old name', 'kilo/old-name', 'closed'],
+  ])('verifies %s by the finding repository ID', async (_label, urlRepo, prState) => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding as never);
     vi.mocked(getAnalysisActorById).mockResolvedValue({ id: 'user-1' } as never);
     vi.mocked(settleOperation).mockResolvedValue({
@@ -503,9 +506,14 @@ describe('security remediation callback settle wiring', () => {
         return Response.json({
           number: 123,
           html_url: 'https://github.com/kilo/new-name/pull/123',
+          state: prState,
+          merged: prState === 'closed',
           draft: false,
           base: { ref: 'main' },
-          head: { ref: 'security-remediation/test-1', repo: { full_name: 'kilo/new-name' } },
+          head: {
+            ref: 'security-remediation/test-1',
+            repo: { id: 4242, full_name: 'kilo/new-name' },
+          },
         });
       }
       return new Response('Not Found', { status: 404 });
@@ -533,7 +541,7 @@ describe('security remediation callback settle wiring', () => {
           'SECURITY_REMEDIATION_RESULT',
           JSON.stringify({
             status: 'pr_opened',
-            prUrl: 'https://github.com/kilo/new-name/pull/123',
+            prUrl: `https://github.com/${urlRepo}/pull/123`,
             prNumber: 123,
             draft: false,
             headBranch: 'security-remediation/test-1',

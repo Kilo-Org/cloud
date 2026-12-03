@@ -1707,6 +1707,67 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     }
   );
 
+  it('issues and redeems a repository-ID capability by that ID, even after a rename', async () => {
+    serviceMocks.findInstallationForRepositoryId.mockResolvedValue({
+      success: true,
+      installationId: '123',
+      accountLogin: 'acme',
+      githubAppType: 'standard',
+    });
+    serviceMocks.getTokenForRepositoryIds.mockResolvedValue('repository-id-token');
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      expectedIntegrationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      repositoryId: 4242,
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+
+    // The repository is renamed: a lookup by its old name no longer finds it.
+    serviceMocks.findManagedInstallationForRepo.mockResolvedValue({
+      success: false,
+      reason: 'no_installation_found',
+    });
+    const result = await service.redeemGitHubSessionCapability({
+      capability: issued.capability,
+      outboundContainerId,
+      requestMethod: 'GET',
+      requestUrl: 'https://api.github.com/repos/acme/repo',
+    });
+
+    expect(result).toMatchObject({ success: true, source: 'installation' });
+    expect(serviceMocks.findInstallationForRepositoryId).toHaveBeenLastCalledWith(
+      expect.objectContaining({ repositoryId: 4242 })
+    );
+    expect(serviceMocks.getTokenForRepositoryIds).toHaveBeenLastCalledWith(
+      '123',
+      [4242],
+      'standard'
+    );
+    expect(serviceMocks.findManagedInstallationForRepo).not.toHaveBeenCalled();
+    expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
+  });
+
+  it('refuses a repository ID together with user authorization or a task scope', async () => {
+    const service = createService();
+    const base = {
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      expectedIntegrationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      repositoryId: 4242,
+    };
+    await expect(
+      service.issueGitHubSessionCapability({ ...base, allowUserAuthorization: true })
+    ).resolves.toEqual({ success: false, reason: 'capability_configuration_error' });
+    await expect(service.issueGitHubSessionCapability({ ...base, taskScope })).resolves.toEqual({
+      success: false,
+      reason: 'capability_configuration_error',
+    });
+  });
+
   it('rejects provided credentials for task issuance and preserves legacy issuance', async () => {
     serviceMocks.selectUserAuthorization.mockResolvedValue({
       selected: true,

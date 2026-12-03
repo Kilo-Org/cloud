@@ -782,10 +782,12 @@ function findingOwnerPredicate(owner: SecurityReviewOwner) {
   return eq(security_findings.owned_by_user_id, owner.userId);
 }
 
-function findingOwnerConflictTarget(owner: SecurityReviewOwner) {
-  return isOrgOwner(owner)
-    ? sql`(${sql.identifier(security_findings.owned_by_organization_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_organization_id.name)} IS NOT NULL`
-    : sql`(${sql.identifier(security_findings.owned_by_user_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_user_id.name)} IS NOT NULL`;
+/** The alert's fixed fields differ from the older ID-less row that holds its name and number. */
+class LegacyFindingMismatchError extends Error {
+  constructor() {
+    super('Older finding without a repository ID does not match this alert');
+    this.name = 'LegacyFindingMismatchError';
+  }
 }
 
 function findingRepositoryConflictTarget(owner: SecurityReviewOwner) {
@@ -1259,16 +1261,42 @@ async function upsertSecurityFinding(
   const sameAlert = sql`${security_findings.source} = ${finding.source}
         AND ${security_findings.source_id} = ${finding.source_id}
         AND ${findingOwnerPredicate(owner)}`;
-  // An older row without an ID keeps receiving source updates as before, but never gains the
-  // ID, so it stays ineligible for automation. Otherwise the immutable ID is the row key.
-  const legacyCheck = await db.execute<Record<string, unknown>>(sql`
+  // An older row without an ID is adopted by the first ID observation only when the alert's fixed
+  // fields match what that row recorded, and only once (WHERE the ID is still NULL), so two syncs
+  // cannot race. On any mismatch (a replacement repository reusing the name) the older row is
+  // left untouched and this alert is skipped. Every write below is keyed by the immutable ID.
+  const observed = sql`${JSON.stringify(finding.raw_data)}::jsonb`;
+  const stored = sql`${security_findings.raw_data}`;
+  const adoption = await db.execute<Record<string, unknown>>(sql`
+    WITH adopted AS (
+      UPDATE ${security_findings}
+      SET ${sql.identifier(security_findings.provider_repository_id.name)} = ${providerRepositoryId}
+      WHERE ${legacy}
+        AND ${sameAlert}
+        AND EXISTS (${eligibleInput})
+        AND NOT EXISTS (SELECT 1 FROM ${security_findings} AS proven_row
+          WHERE proven_row.provider_repository_id = ${providerRepositoryId}
+            AND proven_row.source = ${finding.source}
+            AND proven_row.source_id = ${finding.source_id}
+            AND ${isOrgOwner(owner) ? sql`proven_row.owned_by_organization_id = ${owner.organizationId}` : sql`proven_row.owned_by_user_id = ${owner.userId}`})
+        AND (${stored}->>'number') = (${observed}->>'number')
+        AND (${stored}->>'created_at') = (${observed}->>'created_at')
+        AND (${stored}->'security_advisory'->>'ghsa_id') IS NOT DISTINCT FROM (${observed}->'security_advisory'->>'ghsa_id')
+        AND (${stored}->'dependency'->'package'->>'name') IS NOT DISTINCT FROM (${observed}->'dependency'->'package'->>'name')
+        AND (${stored}->'dependency'->>'manifest_path') IS NOT DISTINCT FROM (${observed}->'dependency'->>'manifest_path')
+      RETURNING ${security_findings.id}
+    )
     SELECT
+      EXISTS (SELECT 1 FROM adopted) AS "adopted",
       EXISTS (SELECT 1 FROM ${security_findings} WHERE ${legacy} AND ${sameAlert})
       AND NOT EXISTS (SELECT 1 FROM ${security_findings} WHERE ${proven} AND ${sameAlert})
-      AS "legacy"
+      AS "legacyPresent"
   `);
-  const useLegacyRow = z.object({ legacy: z.boolean() }).parse(legacyCheck.rows[0]).legacy;
-  const rowKey = useLegacyRow ? legacy : proven;
+  const { adopted, legacyPresent } = z
+    .object({ adopted: z.boolean(), legacyPresent: z.boolean() })
+    .parse(adoption.rows[0]);
+  if (legacyPresent && !adopted) throw new LegacyFindingMismatchError();
+  const rowKey = proven;
 
   // A concurrent first insert of the same ID-keyed row makes this statement's ON CONFLICT
   // update skip (its existing_match snapshot is empty). Rerun once so the newer observation
@@ -1347,7 +1375,7 @@ async function upsertSecurityFinding(
         ${finding.dependency_scope}
       FROM eligible_input
       LEFT JOIN existing_match ON true
-      ON CONFLICT ${useLegacyRow ? findingOwnerConflictTarget(owner) : findingRepositoryConflictTarget(owner)} DO UPDATE
+      ON CONFLICT ${findingRepositoryConflictTarget(owner)} DO UPDATE
       SET
         -- Follow a rename unless an older row already holds the new name for this alert.
         ${sql.identifier(security_findings.repo_full_name.name)} = CASE
@@ -2966,6 +2994,15 @@ async function syncRepo(params: {
       });
       result.synced++;
     } catch (error) {
+      if (error instanceof LegacyFindingMismatchError) {
+        // Fail closed: the older row keeps its history and this alert is not stored.
+        result.skipped++;
+        console.warn(`Skipped an alert that does not match the older finding for ${repoFullName}`, {
+          alertNumber: finding.source_id,
+          reason: 'legacy_finding_mismatch',
+        });
+        continue;
+      }
       result.errors++;
       console.error(`Error upserting finding for ${repoFullName}`, {
         alertNumber: finding.source_id,

@@ -1136,6 +1136,10 @@ describe('remediation launch claim contention', () => {
     const [prepareRequest] = cloudFetch.mock.calls[0] ?? [];
     expect(prepareRequest).toBeInstanceOf(Request);
     const prepareBody: unknown = await (prepareRequest as Request).json();
-    expect(prepareBody).toMatchObject({ githubRepo: 'example/new-name' });
+    expect(prepareBody).toMatchObject({
+      githubRepo: 'example/new-name',
+      githubRepositoryId: 4242,
+      githubIntegrationId: 'integration-1',
+    });
   });
 });

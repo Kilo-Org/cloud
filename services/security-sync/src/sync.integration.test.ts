@@ -1376,32 +1376,86 @@ describe('security sync owner lease in PostgreSQL', () => {
       }
     });
 
-    it('leaves an older finding without an ID unbound after a re-sync', async () => {
-      const repo = `acme/provenance-legacy-${randomUUID()}`;
+    async function seedLegacyFinding(repo: string, repositoryId: number) {
       const integrationId = await insertSyncIntegration(repo);
-      try {
-        const installationId = await installationOf(integrationId);
-        await setInstallationRepos(integrationId, [{ id: 1101, full_name: repo }]);
-        stubProvider({ grants: { [installationId]: [1101] }, alertsById: { 1101: [relinkAlert] } });
-        await syncOwner({ ...syncDeps(), runId: 'provenance-legacy-1' });
-        await client.db
-          .update(security_findings)
-          .set({ provider_repository_id: null })
-          .where(eq(security_findings.repo_full_name, repo));
+      const installationId = await installationOf(integrationId);
+      await setInstallationRepos(integrationId, [{ id: repositoryId, full_name: repo }]);
+      stubProvider({
+        grants: { [installationId]: [repositoryId] },
+        alertsById: { [repositoryId]: [relinkAlert] },
+      });
+      await syncOwner({ ...syncDeps(), runId: `legacy-seed-${repositoryId}` });
+      // Rows written before this change carry no repository ID.
+      await client.db
+        .update(security_findings)
+        .set({ provider_repository_id: null })
+        .where(eq(security_findings.repo_full_name, repo));
+      return { integrationId, installationId };
+    }
 
+    it('adopts an older finding once when the alert matches, then updates it by ID', async () => {
+      const repo = `acme/provenance-legacy-${randomUUID()}`;
+      const { integrationId, installationId } = await seedLegacyFinding(repo, 1101);
+      try {
+        const before = await readRelinkFinding(repo);
         stubProvider({
           grants: { [installationId]: [1101] },
           alertsById: {
             1101: [{ ...relinkAlert, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' }],
           },
         });
-        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-legacy-2' });
+        const adopted = await syncOwner({ ...syncDeps(), runId: 'provenance-legacy-2' });
 
-        expect(result.errors).toBe(0);
+        expect(adopted).toMatchObject({ errors: 0, synced: 1 });
         expect(await readRelinkFinding(repo)).toMatchObject({
-          provider_repository_id: null,
+          id: before.id,
+          provider_repository_id: '1101',
           status: 'fixed',
         });
+
+        stubProvider({
+          grants: { [installationId]: [1101] },
+          alertsById: {
+            1101: [{ ...relinkAlert, state: 'open', updated_at: '2026-03-01T00:00:00Z' }],
+          },
+        });
+        const second = await syncOwner({ ...syncDeps(), runId: 'provenance-legacy-3' });
+
+        expect(second).toMatchObject({ errors: 0, synced: 1 });
+        expect(await findingsFor(repo)).toHaveLength(1);
+        expect(await readRelinkFinding(repo)).toMatchObject({
+          id: before.id,
+          provider_repository_id: '1101',
+          status: 'open',
+        });
+      } finally {
+        await cleanupRelink(repo, [integrationId]);
+      }
+    });
+
+    it('skips an alert from a replacement repository and leaves the older finding untouched', async () => {
+      const repo = `acme/provenance-replaced-${randomUUID()}`;
+      const { integrationId, installationId } = await seedLegacyFinding(repo, 1201);
+      try {
+        const before = await readRelinkFinding(repo);
+        await setInstallationRepos(integrationId, [{ id: 1202, full_name: repo }]);
+        stubProvider({
+          grants: { [installationId]: [1202] },
+          alertsById: {
+            1202: [
+              {
+                ...relinkAlert,
+                state: 'fixed',
+                created_at: '2026-06-01T00:00:00Z',
+                fixed_at: '2026-06-02T00:00:00Z',
+              },
+            ],
+          },
+        });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-replaced-2' });
+
+        expect(result).toMatchObject({ errors: 0, synced: 0, skipped: 1 });
+        expect(await findingsFor(repo)).toEqual([before]);
       } finally {
         await cleanupRelink(repo, [integrationId]);
       }

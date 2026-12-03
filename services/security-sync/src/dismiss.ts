@@ -303,7 +303,22 @@ export async function processSecurityFindingDismissal(params: {
           id: platform_integrations.id,
           installationId: platform_integrations.platform_installation_id,
           githubAppType: platform_integrations.github_app_type,
-          hasRepositoryAccess: sql<boolean>`(
+          // A finding with an immutable repository ID matches the installation by that ID, so an
+          // ordinary rename keeps it dismissible; older rows without an ID match by name.
+          hasRepositoryAccess: finding.provider_repository_id
+            ? sql<boolean>`(
+            COALESCE(${github_app_installations.repository_access}, ${platform_integrations.repository_access}) = 'all'
+            OR (
+              COALESCE(${github_app_installations.repository_access}, ${platform_integrations.repository_access}) = 'selected'
+              AND EXISTS (
+                SELECT 1
+                FROM jsonb_array_elements(COALESCE(${github_app_installations.repositories}, ${platform_integrations.repositories}, '[]'::jsonb)) AS repository
+                WHERE jsonb_typeof(repository -> 'id') = 'number'
+                  AND repository ->> 'id' = ${finding.provider_repository_id}
+              )
+            )
+          )`
+            : sql<boolean>`(
             (
               COALESCE(${github_app_installations.repository_access}, ${platform_integrations.repository_access}) = 'all'
               AND lower(COALESCE(${github_app_installations.account_login}, ${platform_integrations.platform_account_login})) = lower(${target.repoOwner})

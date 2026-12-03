@@ -546,7 +546,7 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     mutableDb.execute = async () => {
       executeCount++;
-      if (executeCount === 1) return { rows: [{ legacy: false }] };
+      if (executeCount === 1) return { rows: [{ adopted: false, legacyPresent: false }] };
       if (executeCount === 2) {
         return {
           rows: [
@@ -642,7 +642,7 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     mutableDb.execute = async () => {
       executeCount++;
-      if (executeCount === 1) return { rows: [{ legacy: false }] };
+      if (executeCount === 1) return { rows: [{ adopted: false, legacyPresent: false }] };
       if (executeCount === 2) {
         return {
           rows: [

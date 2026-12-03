@@ -90,6 +90,9 @@ function repositoryMetadataFromRegistrationInput(
         ...(repository.githubIntegrationId
           ? { githubIntegrationId: repository.githubIntegrationId }
           : {}),
+        ...(repository.githubRepositoryId !== undefined
+          ? { githubRepositoryId: repository.githubRepositoryId }
+          : {}),
         ...(repository.pullRequestNumber !== undefined
           ? { pullRequestNumber: repository.pullRequestNumber }
           : {}),

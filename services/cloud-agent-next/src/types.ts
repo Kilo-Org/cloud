@@ -446,6 +446,7 @@ export type GitTokenService = {
     params: ManagedGitHubAuthParams & {
       outboundContainerId: string;
       permissionScope?: 'repository';
+      repositoryId?: number;
     }
   ): Promise<IssueGitHubSessionCapabilityResult>;
   redeemGitHubSessionCapability(params: {

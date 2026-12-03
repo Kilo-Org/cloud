@@ -155,6 +155,9 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       repo: input.githubRepo,
       githubAccessPurpose: input.githubAccessPurpose ?? 'workflow',
       ...(input.githubIntegrationId ? { githubIntegrationId: input.githubIntegrationId } : {}),
+      ...(input.githubRepositoryId !== undefined
+        ? { githubRepositoryId: input.githubRepositoryId }
+        : {}),
       ...(input.allowUserAuthorization === undefined
         ? {}
         : { allowUserAuthorization: input.allowUserAuthorization }),

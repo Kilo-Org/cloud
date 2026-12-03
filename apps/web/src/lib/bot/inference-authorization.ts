@@ -1,5 +1,6 @@
 import 'server-only';
 import { decodeJwt } from 'jose';
+import { z } from 'zod';
 import {
   KILO_GATEWAY_AUDIENCE,
   OAuthErrorSchema,
@@ -30,6 +31,14 @@ const inference = {
   },
 } as const;
 const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
+/**
+ * The Gateway's refusal body. `access_denied` is the refusal a bot grant gets once its link is no
+ * longer live, the only refusal of that class on this route.
+ */
+const GatewayRefusalSchema = z.strictObject({
+  success: z.literal(false),
+  error: z.string().optional(),
+});
 const gatewayPath = '/api/openrouter';
 const refreshMarginSeconds = 15;
 
@@ -175,7 +184,26 @@ export async function botInferenceAuthorization(input: {
         await untilAborted(renewal, request.signal);
       }
       request.headers.set('authorization', `Bearer ${held.value}`);
-      return await fetch(request, { redirect: 'error', cache: 'no-store' });
+      const response = await fetch(request, { redirect: 'error', cache: 'no-store' });
+      // A grant retired between the exchange and this request, or during a later step that reuses
+      // the cached credential, is refused here rather than at UTS. Reconnect; never sign legacy.
+      if (response.status === 403) {
+        const refusal = GatewayRefusalSchema.safeParse(
+          await readTextWithinBudget(
+            response,
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+            4_096,
+            request.signal
+          )
+            .then(body => JSON.parse(body) as unknown)
+            .catch(() => undefined)
+        );
+        if (refusal.success && refusal.data.error === 'access_denied') {
+          throw new BotInferenceReconnectRequired();
+        }
+      }
+      return response;
     },
   };
 }

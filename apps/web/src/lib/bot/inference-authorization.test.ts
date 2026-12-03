@@ -185,6 +185,52 @@ it('treats an issuer-confirmed revoked grant as reconnect, not as permission to 
   expect(net).toHaveBeenCalledTimes(1);
 });
 
+it('turns a Gateway bot-link refusal into reconnect and never signs a legacy token', async () => {
+  const { privateKey } = await generateKeyPair('EdDSA');
+  const sent: string[] = [];
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    sent.push(req.url);
+    if (req.url === `${issuer}/token`) {
+      const second = Math.floor(Date.now() / 1000);
+      const token = await new SignJWT({
+        iss: issuer,
+        aud: 'kilo-gateway',
+        sub: binding.subject,
+        org: binding.organizationId ?? undefined,
+        env: 'development',
+        client_id: 'kilo-web',
+        req: 'web',
+        act: { sub: 'web' },
+        sid: grant,
+        target: `installation:${installation}`,
+        workflow_grant: true,
+        iat: second,
+        exp: second + 300,
+        jti: crypto.randomUUID(),
+        scope: 'kilo-gateway:slack.inference',
+      })
+        .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
+        .sign(privateKey);
+      return Response.json({
+        access_token: token,
+        issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+        token_type: 'Bearer',
+        expires_in: 300,
+        scope: 'kilo-gateway:slack.inference',
+      });
+    }
+    // The link retired after the exchange: the Gateway refuses the signed grant, not the form.
+    return Response.json({ success: false, error: 'access_denied' }, { status: 403 });
+  });
+  const sender = await botInferenceAuthorization(binding);
+  if (!sender) throw new Error('Expected the inference switch to be armed');
+  await expect(
+    sender.fetch(`${sender.baseURL}/chat/completions`, { method: 'POST', body: '{}' })
+  ).rejects.toBeInstanceOf(BotInferenceReconnectRequired);
+  expect(sent).toEqual([`${issuer}/token`, `${gateway}/api/openrouter/chat/completions`]);
+});
+
 it('leaves the existing sender untouched with the selector unset', async () => {
   delete process.env.SLACK_BOT_INFERENCE_TOKEN_ISSUER;
   const net = jest

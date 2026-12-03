@@ -1,13 +1,28 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { once } from 'node:events';
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import type { AddressInfo } from 'node:net';
 import type { PlatformIntegration, User } from '@kilocode/db';
 import type { Message, Thread } from 'chat';
 import { z } from 'zod';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { lookupBotGrant } from '@/lib/bot-grants';
-import { runBotAgent } from './agent-runner';
+import type * as AgentRunner from './agent-runner';
+
+/**
+ * The app origin the sender reads. It is filled with the fixture's ephemeral loopback port before
+ * the runner is imported, so the suite never competes for a fixed port.
+ */
+let mockAppUrl = '';
+/** Imported once the origin is known: `APP_URL` is read at module load. */
+let runBotAgent: typeof AgentRunner.runBotAgent;
+
+jest.mock('@kilocode/web-shared/lib/constants', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/constants'),
+  get APP_URL() {
+    return mockAppUrl;
+  },
+}));
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),
@@ -112,11 +127,11 @@ beforeAll(async () => {
       })
     );
   });
-  const app = new URL(APP_URL);
-  // The real sender targets the configured app origin; the fixture serves it only on loopback.
-  expect(['localhost', '127.0.0.1']).toContain(app.hostname);
-  server.listen(Number(app.port), app.hostname);
+  // The fixture takes an ephemeral loopback port, and only then does the sender learn its origin.
+  server.listen(0, '127.0.0.1');
   await once(server, 'listening');
+  mockAppUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  ({ runBotAgent } = await import('./agent-runner'));
 });
 
 afterAll(() => server.close());
@@ -193,7 +208,7 @@ it.each([
     expect(stsServiceToken).not.toHaveBeenCalled();
     expect(stsServiceTokenFrom).not.toHaveBeenCalled();
     expect(sent.mock.calls.map(([input]) => new Request(input).url)).toEqual([
-      `${APP_URL}/api/openrouter/chat/completions`,
+      `${mockAppUrl}/api/openrouter/chat/completions`,
     ]);
   }
 );

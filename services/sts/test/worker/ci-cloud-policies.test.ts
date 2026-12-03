@@ -189,6 +189,21 @@ const EXPECTED: Expected[] = [
     secrets: ['DOC_WEBHOOK_URL', 'DOC_WEBHOOK_SECRET'],
     carveOut: false,
   },
+  {
+    workload: 'ci-deploy-pages-dev',
+    stsEnvironment: 'production',
+    environment: 'deploy-pages-dev',
+    workflow: 'sync-pages-secrets.yml',
+    events: ['workflow_dispatch'],
+    secrets: [
+      'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
+      'PAGES_KILO_EXCHANGE_SECRET',
+      'PAGES_SLACK_BOT_TOKEN',
+      'PAGES_SLACK_SIGNING_SECRET',
+      'PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN',
+    ],
+    carveOut: false,
+  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */
@@ -206,6 +221,7 @@ const GITHUB_ENVIRONMENTS = [
   'kilo-mcp-release',
   'cloud-agent-e2e',
   'cloud-agent-runtime-publication',
+  'deploy-pages-dev',
   'copilot',
   'scheduled-deploy-production',
   undefined,

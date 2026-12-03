@@ -451,7 +451,12 @@ describe('a late bootstrap success', () => {
         installs++;
       },
     };
-    const feed: RevocationFeed = { read: unused, cold: () => true, install: () => true };
+    const feed: RevocationFeed = {
+      read: unused,
+      held: unused,
+      cold: () => true,
+      install: () => true,
+    };
     const bootstrap = createBootstrap(source.source, keySet, feed);
 
     // Attempt 1 hangs past its timeout; attempt 2, after the retry wait, fails at once.

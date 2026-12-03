@@ -118,6 +118,8 @@ const WEB_PRODUCTION_SECRETS = [
   'GITHUB_LITE_APP_PRIVATE_KEY',
   'GITHUB_LITE_APP_WEBHOOK_SECRET',
   'GITLAB_CLIENT_SECRET',
+  'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
+  'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
   'GOOGLE_CLIENT_SECRET',
   'GOOGLE_WEB_RISK_API_KEY',
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
@@ -204,6 +206,7 @@ const WEB_PRODUCTION_SCOPES = [
   'user-data-export:internal.dispatch',
   'user-data-export:internal.download',
   'session-ingest:session-access.invalidate',
+  'session-ingest:account-erasure.delete-leaf',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
   'security-auto-analysis:internal.call',
@@ -1527,6 +1530,12 @@ describe('database URL grants of the shipped policies (decision D67)', () => {
   );
 });
 
+const WORKFLOW_EXCHANGE_WORKERS = [
+  'cloudflare-webhook-agent-ingest',
+  'kilo-code-review-worker',
+  'security-auto-analysis',
+];
+
 describe('phase 2 C1 grants of the shipped policies', () => {
   /**
    * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
@@ -1537,6 +1546,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:user-data-exports.ready': ['user-data-export'],
     'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
+    'session-ingest:security-analysis.result.read': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:models-health.read': ['models-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
@@ -1575,6 +1585,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'user-data-export:internal.dispatch': ['web'],
     'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
+    'session-ingest:account-erasure.delete-leaf': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
     'security-auto-analysis:internal.call': ['web'],
@@ -1599,7 +1610,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],
   };
-  /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
+  /** The Workers that send C1 tokens over a production-only worker binding. */
   const ACTIVATED = [
     'container-usage-meter',
     'cloudflare-scim-sync',
@@ -1729,6 +1740,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
+      if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
   });
@@ -1793,6 +1805,22 @@ describe('the shipped kilo-mcp policy', () => {
     });
     expect(policyFor('staging', 'kilo-mcp')).toBeNull();
   });
+
+  it.each(STS_ENVIRONMENTS)(
+    'limits STS exchange enrollment to the exact Workers in %s; UTS admission is separate',
+    environment => {
+      const exchangeCallers = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts:token-exchange'));
+      expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
+        environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'kilo-mcp'].sort() : []
+      );
+      for (const policy of exchangeCallers) {
+        expect(policy.identity).toEqual({ kind: 'worker-binding' });
+        expect(policy.audiences).toContain('uts');
+      }
+    }
+  );
 });
 
 describe('UTS account grants of the shipped web policy (D151)', () => {

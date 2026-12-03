@@ -269,14 +269,16 @@ describe('security analysis durable database invariants', () => {
     });
 
     const commandId = randomUUID();
-    const claimToken = `manual-restart:${commandId}`;
-    await expect(
-      prepareActiveAnalysisRestart(client.db as never, {
-        findingId,
-        owner: { type: 'user', id: testUserId },
-        commandId,
-      })
-    ).resolves.toEqual({
+    const result = await prepareActiveAnalysisRestart(client.db as never, {
+      findingId,
+      owner: { type: 'user', id: testUserId },
+      commandId,
+    });
+    if (result.status !== 'ready') throw new Error('Expected restart to be ready');
+    const { claimToken } = result;
+    expect(claimToken).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+    expect(claimToken).not.toBe(commandId);
+    expect(result).toEqual({
       status: 'ready',
       claimToken,
       oldCloudAgentSessionId: 'agent-old-session',
@@ -299,7 +301,7 @@ describe('security analysis durable database invariants', () => {
       {
         status: 'pending',
         claimToken,
-        claimedByJobId: claimToken,
+        claimedByJobId: `manual-restart:${commandId}`,
         attemptCount: 0,
         reopenRequeueCount: 0,
         nextRetryAt: null,
@@ -413,8 +415,7 @@ describe('security analysis durable database invariants', () => {
   });
 
   describe('redelivery of a restart whose claim stored a random token', () => {
-    // A later release stores a random restart token; this release must still recognise that
-    // claim by its job id so a rollback keeps redelivery.
+    // A retry or rollback must recognise the claim by its job ID and preserve the stored proof.
     async function insertRandomClaim(
       suffix: string,
       queueStatus: 'pending' | 'running',
@@ -509,22 +510,6 @@ describe('security analysis durable database invariants', () => {
         status: 'pending',
         claimToken: randomToken,
         claimedByJobId: `manual-restart:${commandId}`,
-      });
-    });
-
-    it('keeps writing the command-derived token for a fresh restart', async () => {
-      const { findingId } = await insertRandomClaim('random-restart-fresh', 'running', 'running');
-      const commandId = randomUUID();
-      await expect(
-        prepareActiveAnalysisRestart(client.db as never, {
-          findingId,
-          owner: { type: 'user', id: testUserId },
-          commandId,
-        })
-      ).resolves.toEqual({
-        status: 'ready',
-        claimToken: `manual-restart:${commandId}`,
-        oldCloudAgentSessionId: null,
       });
     });
   });

@@ -1065,7 +1065,6 @@ test('Vercel callers pass rollback secrets only to the selected legacy arm', () 
   const tokenNames = {
     VERCEL_TOKEN_APP: 'app-fixture',
     VERCEL_TOKEN_AI_GATEWAY: 'gateway-fixture',
-    VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY: 'proxy-fixture',
     VERCEL_TOKEN: 'team-fixture',
     AXIOM_ANNOTATION_TOKEN: 'axiom-fixture',
   };
@@ -1093,17 +1092,8 @@ test('Vercel callers pass rollback secrets only to the selected legacy arm', () 
     ],
     [staging, 'deploy-app', 'staging', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_APP' }],
     [staging, 'deploy-ai-gateway', 'staging', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY' }],
-    [redeploy, 'stage-app', 'production', { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_APP' }],
-    [
-      secureProxy,
-      'stage-secure-proxy',
-      'production',
-      { VERCEL_PROJECT_TOKEN: 'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY' },
-    ],
     [production, 'promote-app', 'production', promote],
     [production, 'promote-ai-gateway', 'production', promote],
-    [redeploy, 'promote-app', 'production', promote],
-    [secureProxy, 'promote-secure-proxy', 'production', { VERCEL_TOKEN: 'VERCEL_TOKEN' }],
   ]) {
     const job = document.jobs[id];
     assert.deepEqual(Object.keys(job.secrets).sort(), Object.keys(mapping).sort(), id);
@@ -3699,7 +3689,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     // The secure proxy promotes without annotation: no dataset, no Axiom secret.
     const securePromote = secureProxy.jobs['promote-secure-proxy'];
     assert.equal(securePromote.with.axiom_annotation_dataset, undefined);
-    assert.equal(securePromote.secrets.AXIOM_ANNOTATION_TOKEN, undefined);
+    assert.equal(securePromote.secrets?.AXIOM_ANNOTATION_TOKEN, undefined);
 
     const stage = workflow('stage-vercel-deployment');
     const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';

@@ -1,0 +1,148 @@
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
+import { z } from 'zod';
+import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
+import { authDir } from './paths';
+
+export const nodeWorkloads = ['web', 'ai-gateway', 'dev-stack'] as const;
+
+export function privateFile(name: string, create: () => string): string {
+  mkdirSync(authDir, { recursive: true, mode: 0o700 });
+  const path = join(authDir, name);
+  if (!existsSync(path)) {
+    const temporary = join(authDir, `.${randomBytes(16).toString('hex')}`);
+    try {
+      writeFileSync(temporary, create(), { flag: 'wx', mode: 0o600 });
+      linkSync(temporary, path);
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  }
+  const stat = lstatSync(path);
+  if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()) {
+    throw new Error(`Local auth file is not private: ${name}`);
+  }
+  return path;
+}
+
+export function localIdentityFiles() {
+  return Object.fromEntries(
+    nodeWorkloads.map(workload => [
+      workload,
+      privateFile(`${workload}.identity`, () => randomBytes(32).toString('base64url')),
+    ])
+  );
+}
+
+const webJwkSchema = z.strictObject({
+  crv: z.literal('Ed25519'),
+  kty: z.literal('OKP'),
+  x: z.string(),
+  d: z.string(),
+  kid: z.string(),
+});
+
+export function localWebJwk() {
+  const file = privateFile('web.UTS_KILO_WEB_CLIENT_KEY', () => {
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const { crv, kty, x, d } = privateKey.export({ format: 'jwk' });
+    const hash = createHash('sha256').update(JSON.stringify({ crv, kty, x })).digest('base64url');
+    return JSON.stringify(webJwkSchema.parse({ crv, kty, x, d, kid: `kilo-web-${hash}` }));
+  });
+  return {
+    ...webJwkSchema.parse(JSON.parse(readFileSync(file, 'utf8'))),
+    alg: 'EdDSA',
+    use: 'sig',
+  };
+}
+
+export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const spec of LOCAL_ENVELOPE_KEY_SPECS) {
+    vars[spec.keyIdEnv] = spec.keyId;
+    if (!includePublicKey) continue;
+    const path = privateFile(
+      `git-token-service-dev.${spec.privateKeyEnv}`,
+      () => generateEnvelopeKeypair().privateKey
+    );
+    const privateKey = Buffer.from(readFileSync(path, 'utf8'), 'base64').toString('utf8');
+    const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
+    vars[spec.publicKeyEnv] = Buffer.from(publicKey).toString('base64');
+  }
+  return vars;
+}
+
+function syntheticValue(name: string): string {
+  if (LOCAL_ENVELOPE_KEY_SPECS.some(spec => spec.privateKeyEnv === name))
+    return generateEnvelopeKeypair().privateKey;
+  if (name === 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY') return randomBytes(32).toString('base64');
+  if (name.endsWith('_PRIVATE_KEY')) {
+    return generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+      format: 'pem',
+      type: 'pkcs8',
+    });
+  }
+  if (name === 'BITBUCKET_CLIENT_ID') return 'local-bitbucket-client';
+  return randomBytes(32).toString('base64url');
+}
+
+export function localRoutingDecisionSecretFile(): string {
+  return privateFile('auto-routing.AUTO_ROUTING_DECISION_SECRET', () =>
+    syntheticValue('AUTO_ROUTING_DECISION_SECRET')
+  );
+}
+
+function localAppSecrets(): Record<string, string | undefined> {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const vars: Record<string, string> = {};
+  for (const name of ['.env.local', '.env.development.local']) {
+    const appFile = join(root, 'apps/web', name);
+    const file = existsSync(appFile) ? appFile : join(root, name);
+    if (existsSync(file)) Object.assign(vars, parseEnv(readFileSync(file, 'utf8')));
+  }
+  const openRouterKey = process.env.OPENROUTER_API_KEY ?? vars.OPENROUTER_API_KEY;
+  return {
+    INTERNAL_API_SECRET: process.env.INTERNAL_API_SECRET ?? vars.INTERNAL_API_SECRET,
+    BOT_TOKEN_MINT_SECRET: process.env.BOT_TOKEN_MINT_SECRET ?? vars.BOT_TOKEN_MINT_SECRET,
+    OPENROUTER_API_KEY:
+      openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
+  };
+}
+
+export function localFixtureValues(
+  workloads: Record<string, { secrets: string[] }>
+): Record<string, Record<string, string>> {
+  const shared = localAppSecrets();
+  return Object.fromEntries(
+    Object.entries(workloads).map(([workload, { secrets }]) => [
+      workload,
+      Object.fromEntries(
+        secrets
+          .filter(name => name !== 'OPENROUTER_API_KEY' || shared[name])
+          .map(name => [
+            name,
+            name === 'UTS_KILO_WEB_CLIENT_KEY'
+              ? JSON.stringify(localWebJwk())
+              : (shared[name] ??
+                readFileSync(
+                  privateFile(`${workload}.${name}`, () => syntheticValue(name)),
+                  'utf8'
+                )),
+          ])
+      ),
+    ])
+  );
+}

@@ -95,7 +95,7 @@ export const KILO_API_UTS_SCOPES = {
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
   hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
-  /** The mobile app's Cloud Agent history reads: session lists, transcripts and the stream ticket. */
+  /** The mobile app's personal Cloud Agent history reads: session lists and transcripts. */
   cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
 } as const;
 export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];

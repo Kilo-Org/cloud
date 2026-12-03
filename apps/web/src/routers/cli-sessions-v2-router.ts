@@ -569,7 +569,7 @@ function sessionNotFound() {
 /** Verify the user owns the session and still has access to its organization. */
 async function findSessionWithAccessCheck(
   sessionId: string,
-  ctx: Parameters<typeof ensureOrganizationAccess>[0]
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' }
 ) {
   const [session] = await db
     .select()
@@ -578,6 +578,13 @@ async function findSessionWithAccessCheck(
       and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, ctx.user.id))
     )
     .limit(1);
+
+  // A UTS bearer reads only the caller's personal sessions. An owned row that
+  // belongs to an organization is refused here, before any organization access
+  // check or upstream read, because the mobile history grant is personal.
+  if (session?.organization_id && ctx.userBearerFamily === 'uts') {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
 
   if (session?.organization_id) {
     await ensureOrganizationAccess(ctx, session.organization_id);
@@ -588,7 +595,7 @@ async function findSessionWithAccessCheck(
 
 async function getSessionWithAccessCheck(
   sessionId: string,
-  ctx: Parameters<typeof ensureOrganizationAccess>[0]
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' }
 ) {
   const session = await findSessionWithAccessCheck(sessionId, ctx);
   if (!session) throw sessionNotFound();
@@ -815,9 +822,20 @@ function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] |
 
 async function addOrganizationCondition(
   whereConditions: SQL[],
-  ctx: Parameters<typeof ensureOrganizationAccess>[0],
+  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' },
   organizationId: string | null | undefined
 ): Promise<void> {
+  // A UTS bearer lists and searches only personal rows. The mobile history
+  // grant is personal, so an explicit organization is refused and an omitted
+  // one never widens to the organizations the user belongs to.
+  if (ctx.userBearerFamily === 'uts') {
+    if (organizationId !== undefined && organizationId !== null) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    }
+    whereConditions.push(isNull(cli_sessions_v2.organization_id));
+    return;
+  }
+
   if (organizationId === undefined) {
     // Staff included: a session in an organization the caller does not belong
     // to is listed only through an explicit `organizationId`, which the

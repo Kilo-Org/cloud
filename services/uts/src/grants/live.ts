@@ -26,8 +26,19 @@ const LiveRowSchema = z.object({ account_id: z.string(), grant_id: z.string() })
 
 const LIVE_STATEMENT = 'SELECT account_id, grant_id FROM uts.live_mobile_grants($1, $2)';
 
-/** Seconds a caller waits after a retryable store failure. */
+/** Seconds a caller waits after a retryable store failure or a read past its deadline. */
 const RETRY_AFTER_SECONDS = 2;
+
+/**
+ * A read that has not answered after this long answers 503, connecting included, inside the web
+ * app's 3 s and the notifications Worker's 5 s wait. `pg`'s own `connectionTimeoutMillis` cannot
+ * end a hung connect on a Workers socket (see `pat/lookup.ts`), so the deadline races the whole
+ * read; the connect timeout only frees the socket sooner.
+ */
+export const GRANTS_LIVE_DEADLINE_MS = 2_000;
+const GRANTS_LIVE_CONNECT_TIMEOUT_MS = 1_000;
+
+const TIMED_OUT = Symbol('timed out');
 
 /** Each call opens one primary connection for its statement and closes it in the background. */
 export function identityStoreGrantsLive(
@@ -35,16 +46,21 @@ export function identityStoreGrantsLive(
   context: WaitUntil
 ): GrantsLiveRead {
   return pairs =>
-    withIdentityStore(connectionString, context, async store => {
-      const rows = await store.rows(
-        {
-          text: LIVE_STATEMENT,
-          values: [pairs.map(pair => pair.user_id), pairs.map(pair => pair.sid)],
-        },
-        LiveRowSchema
-      );
-      return rows.map(row => ({ user_id: row.account_id, sid: row.grant_id }));
-    });
+    withIdentityStore(
+      connectionString,
+      context,
+      async store => {
+        const rows = await store.rows(
+          {
+            text: LIVE_STATEMENT,
+            values: [pairs.map(pair => pair.user_id), pairs.map(pair => pair.sid)],
+          },
+          LiveRowSchema
+        );
+        return rows.map(row => ({ user_id: row.account_id, sid: row.grant_id }));
+      },
+      { connectionTimeoutMillis: GRANTS_LIVE_CONNECT_TIMEOUT_MS }
+    );
 }
 
 export type GrantsLiveDeps = {
@@ -104,7 +120,15 @@ export async function handleGrantsLiveRequest(
   if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
   let live: GrantPair[];
   try {
-    live = await deps.read(parsed.data.pairs);
+    const deadline = scheduler
+      .wait(GRANTS_LIVE_DEADLINE_MS)
+      .then((): typeof TIMED_OUT => TIMED_OUT);
+    const answer = await Promise.race([deps.read(parsed.data.pairs), deadline]);
+    if (answer === TIMED_OUT) {
+      console.error(JSON.stringify({ event: 'uts.grants_live.timed_out' }));
+      return unavailable(RETRY_AFTER_SECONDS);
+    }
+    live = answer;
   } catch (error) {
     if (!(error instanceof IdentityStoreError)) throw error;
     // The log names the failure kind and the SQLSTATE, never an id.

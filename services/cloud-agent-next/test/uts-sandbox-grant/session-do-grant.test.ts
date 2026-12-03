@@ -50,6 +50,7 @@ const fence = (allocationId: string) =>
     allocationId,
     providerInstanceId: 'provider_1',
     connectionId: 'connection_1',
+    connectionOrdinal: 1,
     wrapperInstanceId: 'wrapper_1',
   }) as const;
 
@@ -501,6 +502,12 @@ describe('C5 sandbox grant through the Session DO', () => {
     const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
     expect(served && 'token' in served ? decodeJwt(served.token).sid : null).toBe(current?.grantId);
 
+    // The Sandbox DO's ready-route refresh reissues through the same call; it names the same key.
+    const refreshed = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    expect(typeof refreshed === 'string' ? decodeJwt(refreshed).sandboxSessionKey : null).toBe(
+      decodeJwt(handle).sandboxSessionKey
+    );
+
     // Once the stop retires the key, a reissue for it is refused and never retried.
     await runInDurableObject(stub, instance =>
       Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
@@ -511,5 +518,49 @@ describe('C5 sandbox grant through the Session DO', () => {
     await expect(
       stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway')
     ).resolves.toBeNull();
+  });
+
+  it('keeps an end the issuer refuses queued, and retires the key once UTS answers 204', async () => {
+    const { stub, state } = await launch();
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    const grantId = (await state())?.current?.grantId;
+    expect(grantId).toEqual(expect.any(String));
+    if (!grantId) return;
+
+    // A caller UTS refuses (another workload) gets 403 insufficient_scope on the end.
+    const refused = {
+      mintTokens: async (request: MintRequest): Promise<MintResult> => {
+        const minted = await sts.mintTokens(request);
+        return minted.status !== 'ok'
+          ? minted
+          : {
+              ...minted,
+              tokens: minted.tokens.map(token =>
+                token.status === 'issued'
+                  ? { ...token, token: token.token.replace('cloud-agent-next', 'web') }
+                  : token
+              ),
+            };
+      },
+    };
+    await runInDurableObject(stub, instance => {
+      Object.assign(instance.env, { STS: refused });
+    });
+    await runInDurableObject(stub, instance =>
+      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+      ])
+    );
+    const pending = await state();
+    expect(pending?.retiring).toHaveLength(1);
+    expect(await utsMints(grantId)).toBe(200);
+
+    await runInDurableObject(stub, async (instance, storage) => {
+      Object.assign(instance.env, { STS: { mintTokens: sts.mintTokens } });
+      await storage.storage.put(UTS_SANDBOX_GRANT_KEY, { ...pending, retryAt: Date.now() });
+    });
+    await runDurableObjectAlarm(stub);
+    expect((await state())?.retiring).toEqual([]);
+    expect(await utsMints(grantId)).toBe(403);
   });
 });

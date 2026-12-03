@@ -86,7 +86,7 @@ export function createCloudAgentNextCaller(env: Env): CloudAgentNextCaller {
     }
     return {
       client: createCloudAgentNextFetchClient(env.CLOUD_AGENT_NEXT_URL, fetcher),
-      async credential(kind, ctx): Promise<Record<string, string>> {
+      async credential(_kind, ctx): Promise<Record<string, string>> {
         if (mode === 'binding') return {};
         return {
           'x-internal-api-key': await readCodeReviewInfraSecret(

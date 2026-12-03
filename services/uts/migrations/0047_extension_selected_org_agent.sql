@@ -99,7 +99,7 @@ BEGIN
   IF p_client_id = 'kilo-extension' THEN
     SELECT code.* INTO source FROM uts.authorization_codes AS code
     WHERE code.code_hash = p_code_hash AND code.client_id = p_client_id AND code.org_id IS NOT NULL
-    FOR UPDATE;
+    FOR UPDATE NOWAIT;
     IF FOUND AND NOT uts.selected_org_sso_is_current(
       source.account_id, source.org_id, source.selected_sso_connection,
       source.selected_sso_organization, source.selected_sso_activation
@@ -157,7 +157,7 @@ BEGIN
     SELECT stored.* INTO source FROM uts.refresh_grants AS stored
     WHERE stored.token_hash = p_token_hash AND stored.id = p_grant_id
       AND stored.client_id = p_client_id AND stored.org_id IS NOT NULL
-    FOR NO KEY UPDATE;
+    FOR NO KEY UPDATE NOWAIT;
     IF FOUND AND NOT uts.selected_org_sso_is_current(
       source.account_id, source.org_id, source.selected_sso_connection,
       source.selected_sso_organization, source.selected_sso_activation

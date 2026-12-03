@@ -293,13 +293,6 @@ export class EnvironmentBuild extends DurableObject<Env> {
   async runnerStartupFailure(auth: RunnerAuth, code: StartupFailureCode) {
     return (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
   }
-  async getAwsBuildEgressPolicy(
-    environmentId: string,
-    buildId: string,
-    proof: AwsEgressProof
-  ): Promise<Response> {
-    return (await this.endpointsFor(environmentId)).policy(buildId, proof);
-  }
   async recordAwsBuildEgressAudit(
     environmentId: string,
     buildId: string,

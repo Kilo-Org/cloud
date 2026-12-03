@@ -1,6 +1,12 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { agent_configs, security_agent_commands, type User } from '@kilocode/db/schema';
+import {
+  agent_configs,
+  security_agent_commands,
+  work_grant_root_retirements,
+  type User,
+} from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { SECURITY_CONFIG_CONFLICT_CODE } from '@kilocode/app-shared/security-agent';
@@ -17,7 +23,18 @@ jest.mock('./security-analysis', () => ({
   enqueueBacklogFindings: mockEnqueueBacklogFindings,
 }));
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: () => ({ environment: 'staging', issuer: 'http://127.0.0.1:9417' }),
+}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceToken: () => Promise.resolve('fixture-service-token'),
+  stsServiceTokenFrom: () => Promise.resolve('fixture-service-token'),
+}));
+
 import type * as securityConfigModule from './security-config';
+import type * as workGrantModule from '@/lib/agent-config/db/unattended-work-grants';
+
+let drainPendingWorkGrantRevocations: typeof workGrantModule.drainPendingWorkGrantRevocations;
 
 let saveSecurityAgentConfigWithRevision: typeof securityConfigModule.saveSecurityAgentConfigWithRevision;
 let setSecurityAgentEnabled: typeof securityConfigModule.setSecurityAgentEnabled;
@@ -25,6 +42,8 @@ let setSecurityAgentEnabled: typeof securityConfigModule.setSecurityAgentEnabled
 beforeAll(async () => {
   ({ saveSecurityAgentConfigWithRevision, setSecurityAgentEnabled } =
     await import('./security-config'));
+  ({ drainPendingWorkGrantRevocations } =
+    await import('@/lib/agent-config/db/unattended-work-grants'));
 });
 
 let user: User;
@@ -34,6 +53,7 @@ beforeEach(async () => {
   user = await insertTestUser();
   await db.delete(agent_configs).where(sql`true`);
   await db.delete(security_agent_commands).where(sql`true`);
+  await db.delete(work_grant_root_retirements).where(sql`true`);
 });
 
 function owner() {
@@ -68,6 +88,191 @@ async function insertStoredConfig(params: { isEnabled: boolean }) {
     config_revision: 1,
   });
 }
+
+it('rolls back enablement when the issuer refuses enrollment', async () => {
+  const enrollWorkGrant = async () => {
+    throw new Error('Issuer refused work enrollment');
+  };
+  await expect(
+    saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      config: { auto_analysis_enabled: true },
+      isEnabled: true,
+      createdBy: user.id,
+      expectedRevision: null,
+      workGrant: { enroll: enrollWorkGrant, integration: async () => randomUUID() },
+    })
+  ).rejects.toThrow('Issuer refused work enrollment');
+  expect(await readEnabled()).toBeNull();
+});
+
+it('retires old authority before sending revoke, retries failure, and enrolls a fresh root', async () => {
+  const read = async () => {
+    const [row] = await db
+      .select()
+      .from(agent_configs)
+      .where(eq(agent_configs.owned_by_user_id, user.id));
+    if (!row) throw new Error('Missing fixture configuration');
+    return row;
+  };
+  const firstGrant = randomUUID();
+  const retirementQuery = db
+    .select()
+    .from(work_grant_root_retirements)
+    .where(eq(work_grant_root_retirements.grant_id, firstGrant));
+  const secondGrant = randomUUID();
+  const integrationId = randomUUID();
+  const integration = async () => integrationId;
+  const first = await saveSecurityAgentConfigWithRevision({
+    owner: owner(),
+    config: { auto_analysis_enabled: true },
+    isEnabled: true,
+    createdBy: user.id,
+    expectedRevision: null,
+    workGrant: { enroll: async () => ({ id: firstGrant, authorizer: user.id }), integration },
+  });
+  const row = await read();
+  const target = `security-config:${row.id}`;
+  expect(row.runtime_state?.uts_work_grants).toEqual({ [target]: firstGrant });
+
+  const unrelated = `review-installation:${randomUUID()}:42`;
+  const unrelatedGrant = randomUUID();
+  await db
+    .update(agent_configs)
+    .set({
+      runtime_state: sql`${agent_configs.runtime_state} || ${JSON.stringify({
+        previous_state: 'preserved',
+        uts_work_grants: { [target]: firstGrant, [unrelated]: unrelatedGrant },
+      })}::jsonb`,
+    })
+    .where(eq(agent_configs.id, row.id));
+
+  const requests: unknown[] = [];
+  let published = false;
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    expect(url).toBe('http://127.0.0.1:9417/internal/work-grants/revoke');
+    expect(init?.headers).toHaveProperty(
+      'Authorization',
+      ['Bearer', 'fixture-service-token'].join(' ')
+    );
+    if (typeof init?.body !== 'string') throw new Error('Expected a JSON body');
+    requests.push(JSON.parse(init.body));
+    const live = await read();
+    expect(live.is_enabled).toBe(false);
+    expect(live.runtime_state?.uts_work_grants).toEqual({ [unrelated]: unrelatedGrant });
+    expect(await retirementQuery).toEqual([
+      expect.objectContaining({ grant_id: firstGrant, target }),
+    ]);
+    return new Response(null, { status: published ? 204 : 503 });
+  });
+  try {
+    await expect(setSecurityAgentEnabled(owner(), false)).resolves.toBeUndefined();
+    expect(await readEnabled()).toBe(false);
+    expect(await retirementQuery).toEqual([
+      expect.objectContaining({ grant_id: firstGrant, target }),
+    ]);
+    published = true;
+    await db
+      .update(work_grant_root_retirements)
+      .set({ due_at: sql`now()` })
+      .where(eq(work_grant_root_retirements.grant_id, firstGrant));
+    await expect(drainPendingWorkGrantRevocations()).resolves.toEqual({
+      pendingGrants: 1,
+      failedGrants: 0,
+    });
+    expect(await retirementQuery).toEqual([]);
+    expect(requests).toEqual([
+      { grant_id: firstGrant, target },
+      { grant_id: firstGrant, target },
+    ]);
+
+    await saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      config: {},
+      isEnabled: true,
+      createdBy: user.id,
+      expectedRevision: first.newRevision,
+      workGrant: {
+        integration,
+        enroll: async id => {
+          expect(id).toBe(target);
+          return { id: secondGrant, authorizer: user.id };
+        },
+      },
+    });
+    expect((await read()).runtime_state).toEqual({
+      previous_state: 'preserved',
+      uts_work_grants: { [target]: secondGrant, [unrelated]: unrelatedGrant },
+      uts_work_grant_integrations: { [target]: integrationId },
+      uts_work_grant_authorizers: { [target]: user.id },
+      uts_work_grant_removed_repository_ids: {},
+    });
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+it('does not recreate missing automatic analysis consent on a settings edit, but rotates a stale root on enable', async () => {
+  await insertStoredConfig({ isEnabled: true });
+  const config = eq(agent_configs.owned_by_user_id, user.id);
+  await db
+    .update(agent_configs)
+    .set({ config: { auto_analysis_enabled: true } })
+    .where(config);
+  const renewed = randomUUID();
+  const old = randomUUID();
+  const integrationId = randomUUID();
+  const read = () => db.query.agent_configs.findFirst({ where: config });
+  const auth = {
+    enroll: async () => ({ id: renewed, authorizer: user.id }),
+    integration: async () => integrationId,
+  };
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 404 }));
+  try {
+    await saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      createdBy: user.id,
+      expectedRevision: 1,
+      config: { sla_notifications_enabled: true },
+      workGrant: auth,
+    });
+    const row = await read();
+    expect(row?.config).toMatchObject({
+      sla_notifications_enabled: true,
+      auto_analysis_enabled: true,
+    });
+    expect(row?.runtime_state?.uts_work_grants).toBeUndefined();
+    const target = `security-config:${row?.id}`;
+    await db
+      .update(agent_configs)
+      .set({
+        runtime_state: {
+          uts_work_grants: { [target]: old },
+          uts_work_grant_integrations: { [target]: integrationId },
+        },
+      })
+      .where(config);
+
+    await saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      createdBy: user.id,
+      expectedRevision: 2,
+      isEnabled: true,
+      config: {},
+      workGrant: auth,
+    });
+    expect((await read())?.runtime_state?.uts_work_grants).toEqual({ [target]: renewed });
+    expect(
+      await db.query.work_grant_root_retirements.findFirst({
+        where: eq(work_grant_root_retirements.grant_id, old),
+      })
+    ).toMatchObject({ grant_id: old, target });
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 describe('saveSecurityAgentConfigWithRevision', () => {
   it('writes config_revision 1 on the first insert', async () => {

@@ -4,38 +4,34 @@ import type { Duplex } from 'node:stream';
 import { createServer as createTlsServer } from 'node:tls';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { incomingRequest, sendHttpResponse } from './http-message.js';
-import type { ControlPlaneClient } from './control-plane.js';
-import type { AwsEgressPolicy } from '@kilocode/worker-utils/aws-egress';
-import { permitted, intercepted, type PolicyLease } from './policies.js';
+import { intercepted, permitted, type EgressLease, type EgressPolicy } from './egress-lease.js';
 import type { HostTlsMaterial } from './host-certificates.js';
 
 type AuthorizedTls = {
   client: Socket;
   head: Buffer;
   hostname: string;
-  token: string;
-  lease: PolicyLease;
+  lease: EgressLease;
   signal: AbortSignal;
-  control: ControlPlaneClient;
   tls: HostTlsMaterial;
 };
 
 export function acceptScmTls(input: AuthorizedTls) {
   acceptAuthorizedTls(input, {
     authorized: policy => intercepted(policy, input.hostname),
-    forward: request => input.control.forwardScm(input.token, request, input.signal),
+    forward: request => input.lease.forwardScm(request, input.signal),
   });
 }
 
 export function acceptAuthorizedTls(
   input: AuthorizedTls,
   transport: {
-    authorized(policy: AwsEgressPolicy): boolean;
+    authorized(policy: EgressPolicy): boolean;
     forward(request: Request): Promise<Response>;
     upgrade?(this: void, request: IncomingMessage, target: URL, socket: Duplex, head: Buffer): void;
   }
 ) {
-  const { client, head, hostname, token, lease, signal } = input;
+  const { client, head, hostname, lease, signal } = input;
   client.setTimeout(120_000);
   let busy = false;
   async function admit(request: IncomingMessage) {
@@ -63,8 +59,7 @@ export function acceptAuthorizedTls(
     const target = new URL(request.url, `https://${hostname}`);
     if (target.hostname !== hostname) return null;
     if (policy.audit && !intercepted(policy, hostname)) {
-      await input.control.recordAudit(
-        token,
+      await lease.audit(
         buildEgressAuditRequest({
           requestId: crypto.randomUUID(),
           allocationRef: policy.allocationRef,

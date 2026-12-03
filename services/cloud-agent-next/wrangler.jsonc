@@ -160,6 +160,12 @@
       "props": { "caller": "cloud-agent-next" },
     },
     {
+      "binding": "WEBHOOK_RUNTIME_ADMISSION",
+      "service": "cloudflare-webhook-agent-ingest",
+      "entrypoint": "WebhookRuntimeAdmission",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
@@ -308,6 +314,10 @@
         "class_name": "PreviewTunnel",
         "name": "PREVIEW_TUNNEL",
       },
+      {
+        "class_name": "AwsStackProxy",
+        "name": "AWS_STACK_PROXY",
+      },
     ],
   },
   "migrations": [
@@ -389,6 +399,10 @@
     {
       "new_sqlite_classes": ["PreviewTunnel"],
       "tag": "v17",
+    },
+    {
+      "new_sqlite_classes": ["AwsStackProxy"],
+      "tag": "v18",
     },
   ],
   /**
@@ -589,6 +603,10 @@
           {
             "class_name": "PreviewTunnel",
             "name": "PREVIEW_TUNNEL",
+          },
+          {
+            "class_name": "AwsStackProxy",
+            "name": "AWS_STACK_PROXY",
           },
         ],
       },

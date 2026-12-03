@@ -9,10 +9,7 @@
  * subset of `input_tokens` — the same relationship `prodCacheReadShare` uses —
  * so uncached input is the difference.
  *
- * Auth: shared internal secret over `Authorization: Bearer <secret>`, the
- * header services/auto-routing-benchmark sends, or under
- * `AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH` its STS
- * `web:auto-routing.production-profile.read` token in the same header.
+ * Production requires the benchmark worker's `web:auto-routing.production-profile.read` token.
  *
  * URL: GET /api/internal/auto-routing-benchmark/production-profile
  */

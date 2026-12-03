@@ -27,6 +27,8 @@ jest.mock('./util/auth', () => ({
     return next();
   },
   identityMiddleware: (c: unknown, next: () => Promise<void>) => identityChecks(c, next),
+  // The case selects no UTS contract: these cases decide the track body, not the bearer.
+  selectUtsUserRoute: () => async (_c: unknown, next: () => Promise<void>) => next(),
 }));
 jest.mock('./util/admin-auth', () => ({
   adminAuthMiddleware: async (_c: unknown, next: () => Promise<void>) => next(),

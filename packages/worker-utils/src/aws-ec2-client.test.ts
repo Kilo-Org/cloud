@@ -12,7 +12,6 @@ const config = awsEc2ByocConfigurationSchema.parse({
   subnetId: 'subnet-0123456789abcdef0',
   securityGroupId: 'sg-0123456789abcdef0',
   imageId: 'ami-0123456789abcdef0',
-  instanceProfileArn: 'arn:aws:iam::123456789012:instance-profile/host',
   launchTemplateId: 'lt-0123456789abcdef0',
   launchTemplateVersion: 4,
   installation: '52ba9247-26af-434a-8dd7-ae70cc4cac47',
@@ -20,6 +19,7 @@ const config = awsEc2ByocConfigurationSchema.parse({
 const instanceId = 'i-0123456789abcdef0';
 const volumeId = 'vol-0123456789abcdef0';
 const snapshotId = 'snap-0123456789abcdef0';
+const imageId = 'ami-0fedcba9876543210';
 const generation = '1f9c29e6-4414-45b7-ae8f-2955a3557567';
 const captureId = '76801a51-bcf3-43e7-95c6-2a96132bdad0';
 
@@ -38,14 +38,16 @@ const vm = `<item><instanceId>${instanceId}</instanceId><imageId>${config.imageI
 <instanceState><name>running</name></instanceState><instanceType>m7i.large</instanceType>
 <subnetId>${config.subnetId}</subnetId><groupSet><item><groupId>${config.securityGroupId}</groupId></item></groupSet>
 <networkInterfaceSet><item><networkInterfaceId>eni-0123456789abcdef0</networkInterfaceId></item></networkInterfaceSet>
-<iamInstanceProfile><arn>${config.instanceProfileArn}</arn></iamInstanceProfile>
-<metadataOptions><httpTokens>required</httpTokens><httpPutResponseHopLimit>1</httpPutResponseHopLimit><instanceMetadataTags>enabled</instanceMetadataTags></metadataOptions>
-<blockDeviceMapping><item><deviceName>/dev/sdf</deviceName><ebs><volumeId>${volumeId}</volumeId><deleteOnTermination>true</deleteOnTermination></ebs></item></blockDeviceMapping>
+<privateIpAddress>10.84.1.20</privateIpAddress><rootDeviceName>/dev/xvda</rootDeviceName>
+<metadataOptions><httpEndpoint>disabled</httpEndpoint><httpTokens>required</httpTokens><httpPutResponseHopLimit>1</httpPutResponseHopLimit><instanceMetadataTags>disabled</instanceMetadataTags></metadataOptions>
+<blockDeviceMapping><item><deviceName>/dev/xvda</deviceName><ebs><volumeId>${volumeId}</volumeId><deleteOnTermination>true</deleteOnTermination></ebs></item></blockDeviceMapping>
 ${tags(ownership)}</item>`;
 const reservation = (rows: string) =>
   `<ownerId>123456789012</ownerId><instancesSet>${rows}</instancesSet>`;
-const observedSnapshot = `<snapshotId>${snapshotId}</snapshotId><ownerId>123456789012</ownerId>
-<volumeId>${volumeId}</volumeId><status>pending</status>${tags({ ...ownership, [AWS_EC2_TAGS.capture]: captureId })}`;
+const observedImage = `<imageId>${imageId}</imageId><imageOwnerId>123456789012</imageOwnerId>
+<imageState>available</imageState><rootDeviceName>/dev/xvda</rootDeviceName>
+<blockDeviceMapping><item><deviceName>/dev/xvda</deviceName><ebs><snapshotId>${snapshotId}</snapshotId><encrypted>true</encrypted></ebs></item></blockDeviceMapping>
+${tags({ ...ownership, [AWS_EC2_TAGS.capture]: captureId })}`;
 
 function fixture(response: (action: string) => string) {
   const requests: URLSearchParams[] = [];
@@ -67,28 +69,38 @@ function fixture(response: (action: string) => string) {
 }
 
 describe('EC2 sandbox query client', () => {
-  it('pins the launch template and generation and seeds only the encrypted data disk', async () => {
-    const { client, requests } = fixture(() => reservation(vm));
-    const observed = await client.runInstance(config, generation, snapshotId);
-    expect(observed.id).toBe(instanceId);
+  it('pins the launch template and generation, and starts an environment image when given one', async () => {
+    const restored = vm.replace(config.imageId, imageId);
+    const { client, requests } = fixture(() => reservation(restored));
+    const observed = await client.runInstance(config, generation, imageId);
+    expect(observed).toMatchObject({ id: instanceId, imageId, privateIp: '10.84.1.20' });
     expect(observed.volumes).toEqual([
-      { device: '/dev/sdf', id: volumeId, deleteOnTermination: true },
+      { device: '/dev/xvda', id: volumeId, deleteOnTermination: true },
     ]);
     expect(Object.fromEntries(requests[0])).toMatchObject({
       Action: 'RunInstances',
       ClientToken: generation,
       MinCount: '1',
       MaxCount: '1',
+      ImageId: imageId,
       'LaunchTemplate.Version': '4',
       'LaunchTemplate.LaunchTemplateId': config.launchTemplateId,
-      'BlockDeviceMapping.1.DeviceName': '/dev/sdf',
-      'BlockDeviceMapping.1.Ebs.SnapshotId': snapshotId,
-      'BlockDeviceMapping.1.Ebs.Encrypted': 'true',
       'TagSpecification.1.ResourceType': 'instance',
       'TagSpecification.2.ResourceType': 'volume',
       'TagSpecification.2.Tag.2.Value': generation,
     });
     expect(requests[0].has('UserData')).toBe(false);
+    expect([...requests[0].keys()].some(key => key.startsWith('BlockDeviceMapping'))).toBe(false);
+  });
+
+  it('rejects a VM that can reach the metadata service', async () => {
+    const exposed = vm.replace(
+      '<httpEndpoint>disabled</httpEndpoint>',
+      '<httpEndpoint>enabled</httpEndpoint>'
+    );
+    await expect(
+      fixture(() => reservation(exposed)).client.runInstance(config, generation)
+    ).rejects.toMatchObject({ code: 'Ec2ConfigurationMismatch' });
   });
 
   it('rejects a returned instance with a public address or modified ownership', async () => {
@@ -130,19 +142,27 @@ describe('EC2 sandbox query client', () => {
     });
   });
 
-  it('accepts stop submission as stopping and identifies an accepted snapshot by its durable capture tag', async () => {
+  it('accepts stop submission as stopping and finds a captured image by its durable capture tag', async () => {
     const { client, requests } = fixture(action => {
       if (action === 'StopInstances') {
         return `<instancesSet><item><instanceId>${instanceId}</instanceId><currentState><name>stopping</name></currentState></item></instancesSet>`;
       }
-      return action === 'CreateSnapshot'
-        ? observedSnapshot
-        : `<snapshotSet><item>${observedSnapshot}</item></snapshotSet>`;
+      return action === 'CreateImage'
+        ? `<imageId>${imageId}</imageId>`
+        : `<imagesSet><item>${observedImage}</item></imagesSet>`;
     });
     expect(await client.stop(instanceId)).toBe('stopping');
-    const captured = await client.createSnapshot(config, volumeId, generation, captureId);
-    expect(captured).toMatchObject({ id: snapshotId, volumeId, state: 'pending' });
-    expect(await client.findSnapshot(config, { captureId })).toEqual(captured);
+    expect(await client.createImage(config, instanceId, generation, captureId)).toBe(imageId);
+    expect(Object.fromEntries(requests[1])).toMatchObject({
+      InstanceId: instanceId,
+      'TagSpecification.1.ResourceType': 'image',
+      'TagSpecification.2.ResourceType': 'snapshot',
+    });
+    expect(await client.findImage(config, { captureId })).toMatchObject({
+      id: imageId,
+      state: 'available',
+      snapshots: [{ id: snapshotId, encrypted: true }],
+    });
     expect(Object.fromEntries(requests[2])).toMatchObject({
       'Owner.1': 'self',
       'Filter.1.Value.1': config.installation,
@@ -150,16 +170,16 @@ describe('EC2 sandbox query client', () => {
     });
   });
 
-  it('treats a missing snapshot as deleted after a lost successful response', async () => {
+  it('treats a missing image as deregistered after a lost successful response', async () => {
     const client = createAwsEc2Client({
       region: config.region,
       credentials: { accessKeyId: 'ASIATEST000000000000', secretAccessKey: 'synthetic-secret' },
       fetch: async () =>
         new Response(
-          '<Response><Errors><Error><Code>InvalidSnapshot.NotFound</Code><Message>private text</Message></Error></Errors></Response>',
+          '<Response><Errors><Error><Code>InvalidAMIID.NotFound</Code><Message>private text</Message></Error></Errors></Response>',
           { status: 400 }
         ),
     });
-    await expect(client.deleteSnapshot(snapshotId)).resolves.toBeUndefined();
+    await expect(client.deregisterImage(imageId)).resolves.toBeUndefined();
   });
 });

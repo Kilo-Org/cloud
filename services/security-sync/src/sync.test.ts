@@ -53,7 +53,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
           {
             id: 'agent-config',
             config: {},
-            is_enabled: true,
+            revision: 1,
             runtime_state: options.runtimeState ?? {},
           },
         ];
@@ -75,12 +75,14 @@ function createFakeDb(options: FakeDbOptions = {}) {
       return [];
     },
     orderBy: () => selection,
+    for: async () => [],
   };
 
   const updateReturning = (
     values: Record<string, unknown>,
     isClaim: boolean
   ): Array<Record<string, unknown>> => {
+    if (values.auth_invalid_reason === 'github_dependabot_401') return [{ id: 'integration-1' }];
     if (isClaim) {
       if (options.claimAcquired === false) {
         conflictReadArmed = true;

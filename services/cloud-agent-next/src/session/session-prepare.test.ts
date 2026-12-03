@@ -2432,7 +2432,7 @@ describe('explicit sandbox session creation', () => {
         )
       ).rejects.toMatchObject({
         code: 'BAD_REQUEST',
-        message: 'Network secrets require a Cloudflare sandbox',
+        message: 'Network secrets require a Cloudflare or AWS EC2 sandbox',
       });
       expect(settleOptions(0)?.outboxEvent).toMatchObject({ properties: { outcome: 'failed' } });
       expect(createCliSessionMock).not.toHaveBeenCalled();

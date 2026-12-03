@@ -53,6 +53,15 @@
       "entrypoint": "SecretsBroker",
       "props": { "caller": "kilo-ai-attribution" },
     },
+    // The revocation feed of the user routes' UTS arm (src/util/auth.ts). The feed admits this
+    // deployed name in production (services/uts-feed/src/reader.ts). The binding stays unused
+    // while USER_BEARER_ACCEPT is unset, which is `legacy-only`.
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "kilo-ai-attribution" },
+    },
   ],
   "routes": [
     {
@@ -129,6 +138,17 @@
           "binding": "HYPERDRIVE",
           "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
+        },
+      ],
+      // Local development binds the local feed deployment only, under this block's own deployed
+      // name (`<name>-dev`, the name Wrangler deploys an environment block as). The STS broker
+      // above stays out of it, because `SECRETS_SOURCE` selects where its reads go.
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "kilo-ai-attribution-dev" },
         },
       ],
       "ratelimits": [

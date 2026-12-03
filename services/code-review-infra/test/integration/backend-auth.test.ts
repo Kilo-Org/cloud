@@ -55,6 +55,8 @@ function makeEnv(vars: Record<string, string | undefined>) {
   let reads = 0;
   const testEnv = {
     ...env,
+    STS_ENVIRONMENT: undefined,
+    STS_ISSUER: undefined,
     BACKEND_AUTH_TOKEN: {
       async get() {
         reads += 1;

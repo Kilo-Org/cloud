@@ -431,6 +431,23 @@ describe('C5 sandbox grant through the Session DO', () => {
     );
     expect(stopped?.current).toBeNull();
     expect(await utsMints(grantId)).toBe(403);
+
+    // That newer work is admitted after the stop, so a genuinely newer allocation gets a grant.
+    const newer = await session.issueRuntimeCredentialProxyGrant({
+      plane: 'control',
+      allocationId: 'alloc_newer',
+      providerInstanceId: 'provider_newer',
+      connectionId: 'connection_newer',
+      connectionOrdinal: 2,
+      wrapperInstanceId: 'wr_newer',
+    });
+    expect(typeof newer).toBe('string');
+    const admitted = await runInDurableObject(session, (_instance, state) =>
+      state.storage.get<GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(admitted?.current).toMatchObject({ allocationId: 'alloc_newer' });
+    const newerGrant = admitted?.current?.grantId;
+    expect(newerGrant ? await utsMints(newerGrant) : null).toBe(200);
   });
 
   it('ends a grant whose issue was in flight when the stop came', async () => {
@@ -589,5 +606,24 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(after?.generation ?? 0).toBe(0);
     expect(after?.current ?? null).toBeNull();
     expect(after?.retiring ?? []).toEqual([]);
+  });
+
+  it('reserves nothing for a stale frame of the stopped allocation that arrives after the stop', async () => {
+    const { stub, state } = await launch();
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'));
+    await runInDurableObject(stub, instance =>
+      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+      ])
+    );
+    const stopped = await runInDurableObject(stub, (_instance, storage) =>
+      storage.storage.get<{ generation: number }>(UTS_SANDBOX_GRANT_KEY)
+    );
+    await expect(stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'))).resolves.toBeNull();
+    const after = await runInDurableObject(stub, (_instance, storage) =>
+      storage.storage.get<{ generation: number }>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(after?.generation).toBe(stopped?.generation);
+    expect((await state())?.current).toBeNull();
   });
 });

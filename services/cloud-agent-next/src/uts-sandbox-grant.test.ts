@@ -258,6 +258,27 @@ describe('admitSandboxGrant before an answer', () => {
 
 });
 
+describe('admitSandboxGrant when no new grant may open', () => {
+  it('replays the recorded grant but reserves no new key', async () => {
+    const storage = memory();
+    request.mockResolvedValueOnce({ status: 'ok', body: { grant_id: GRANT, expires_at: EXPIRES } });
+    await admit(storage, 'alloc-1');
+    const closed = (allocationId: string) =>
+      admitSandboxGrant({
+        env,
+        storage,
+        sessionId: 'session-1',
+        authorization: authorization(),
+        allocationId,
+        mayReserve: () => false,
+        now: NOW,
+      });
+    expect(await closed('alloc-1')).toEqual({ sessionKey: 'session-1:0' });
+    expect(await closed('alloc-2')).toBe('unavailable');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('a lost issue answer', () => {
   it('retires the reserved key without issuing again', async () => {
     const storage = memory();

@@ -1643,6 +1643,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           sessionId: metadata.identity.sessionId,
           authorization: authorization.data,
           allocationId: fence.allocationId,
+          // After a settled stop, only work admitted after it (an open message newer than the
+          // stop) opens a new grant, so a stale frame for the stopped allocation reserves nothing.
+          mayReserve: () =>
+            this.workspaceStop.epoch === 0 ||
+            openMessages(this.messages).some(m => m.createdAt > this.workspaceStop.at),
         });
         // A superseded allocation's grant ends now, or from the alarm, whatever this admission found.
         await this.retireSandboxGrantsNow(false);

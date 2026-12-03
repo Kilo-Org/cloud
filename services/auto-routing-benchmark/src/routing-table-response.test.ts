@@ -9,6 +9,7 @@ import {
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { getLatestRoutingTable, saveRoutingTable } from './db';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 import {
   routingTableResponseKvKey,
   routingTableVersionKvKey,
@@ -43,7 +44,9 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
   let kvFailure: Error | null;
   let env: Env;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.stubGlobal('fetch', stsOnlyFetch);
+    await warmStsVerifier();
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
     db = sqliteD1(sqlite);
@@ -53,6 +56,7 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
     onPut = async () => {};
     kvFailure = null;
     env = {
+      ...STS_ENV,
       BENCH_DB: sqliteD1(sqlite, () => {
         d1Reads++;
       }),
@@ -99,6 +103,7 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
 
   afterEach(() => {
     sqlite.close();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -112,10 +117,10 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
     return stored;
   }
 
-  function get() {
+  async function get() {
     return app.request(
       'https://bench.example.com/admin/routing-table',
-      { headers: { authorization: 'Bearer bench-token' } },
+      { headers: { authorization: `Bearer ${await stsBearer('GET', '/admin/routing-table')}` } },
       env
     );
   }

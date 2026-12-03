@@ -20,6 +20,7 @@ import {
   type CaseInferencePayer,
 } from './case-inference';
 import { reconcilePaidPayerReceipts } from './paid-benchmark';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 
 const SECRET = 'synthetic-case-inference-secret';
 const GATEWAY = 'https://gateway.test';
@@ -46,19 +47,21 @@ let sqlite: ReturnType<typeof openPaidDatabase>['sqlite'];
 let db: D1Database;
 let bindings: Bindings;
 
-function handleCaseAdmit(env: Bindings, authorization: string, body: unknown): Promise<Response> {
+async function handleCaseAdmit(
+  env: Bindings,
+  authorization: string,
+  body: unknown
+): Promise<Response> {
   const app = new Hono<HonoEnv>();
   registerCaseInferenceRoutes(app);
-  return Promise.resolve(
-    app.request(
-      `https://benchmark.test${BENCHMARK_CASE_ADMIT_PATH}`,
-      {
-        method: 'POST',
-        headers: { authorization, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      },
-      env as Env
-    )
+  const headers = { authorization, 'content-type': 'application/json' };
+  if (authorization === `Bearer ${SECRET}`) {
+    headers.authorization = `Bearer ${await stsBearer('POST', BENCHMARK_CASE_ADMIT_PATH)}`;
+  }
+  return await app.request(
+    `https://benchmark.test${BENCHMARK_CASE_ADMIT_PATH}`,
+    { method: 'POST', headers, body: JSON.stringify(body) },
+    env as Env
   );
 }
 
@@ -205,11 +208,14 @@ async function caseRequest(modelRequestId: string): Promise<Request> {
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+  await warmStsVerifier();
   const opened = openPaidDatabase();
   sqlite = opened.sqlite;
   db = opened.db;
   bindings = {
+    ...STS_ENV,
     BENCH_DB: db,
     KILO_WEB_API_BASE_URL: GATEWAY,
     INTERNAL_API_SECRET_PROD: {

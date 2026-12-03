@@ -1,3 +1,4 @@
+import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-access';
 /**
  * Prepare Code Review Payload
  *
@@ -44,10 +45,7 @@ import {
   fetchGitLabRootTextFileAtRef,
   fetchGitLabRepositorySize,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import {
-  getOrCreateProjectAccessToken,
-  type GitLabIntegrationMetadata,
-} from '@/lib/integrations/gitlab-service';
+import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { isGitLabReconnectRequiredError } from '@/lib/integrations/platforms/gitlab/credential-errors';
 import type {
   ExistingReviewState,
@@ -545,12 +543,10 @@ export async function prepareReviewPayload(
         // PrAT is required for cloning private repos and for the glab CLI.
         // Unlike GitHub, we cannot fall back to no-token for GitLab private repos,
         // so auth errors here are hard failures that must propagate.
-        const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-        gitlabInstanceUrl = (metadata?.gitlab_instance_url || 'https://gitlab.com').replace(
-          /\/+$/,
-          ''
-        );
-        const instanceUrl = gitlabInstanceUrl;
+        const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+        if (!instanceUrl)
+          throw new Error('GitLab review instance is unknown or no longer connected');
+        gitlabInstanceUrl = instanceUrl;
 
         logExceptInTest('[prepareReviewPayload] GitLab integration found', {
           integrationId: integration.id,
@@ -726,6 +722,12 @@ export async function prepareReviewPayload(
                 platform,
                 repoFullName: review.repo_full_name,
                 prNumber: review.pr_number,
+                ...(platform === PLATFORM.GITLAB
+                  ? {
+                      providerRepositoryId: review.provider_repository_id,
+                      gitLabInstanceUrl: gitlabInstanceUrl,
+                    }
+                  : {}),
                 platformIntegrationId: requireProviderIntegrationId(
                   review.platform_integration_id,
                   reviewId

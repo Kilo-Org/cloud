@@ -13,6 +13,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 import { dispatchScheduler } from './run';
 import { getSchedulerOverrides, resolveSchedulerConfig, scheduleRunChunks } from './scheduler';
 
@@ -70,6 +71,7 @@ describe('scheduler settings (admin API, dispatch, real SQLite)', () => {
 
   const env = () =>
     ({
+      ...STS_ENV,
       INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
       STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
       BENCH_DB: db,
@@ -77,8 +79,20 @@ describe('scheduler settings (admin API, dispatch, real SQLite)', () => {
       BENCHMARK_SCHEDULER_CONFIG: envConfig,
     }) as unknown as Env;
 
-  const request = (init: RequestInit = {}) =>
-    app.request('https://bench.example.com/admin/scheduler-config', init, env());
+  const request = async (init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    if (headers.get('authorization') === 'Bearer bench-token') {
+      headers.set(
+        'authorization',
+        `Bearer ${await stsBearer(init.method ?? 'GET', '/admin/scheduler-config')}`
+      );
+    }
+    return app.request(
+      'https://bench.example.com/admin/scheduler-config',
+      { ...init, headers },
+      env()
+    );
+  };
 
   const put = (body: unknown) =>
     request({
@@ -125,7 +139,9 @@ describe('scheduler settings (admin API, dispatch, real SQLite)', () => {
     });
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.stubGlobal('fetch', stsOnlyFetch);
+    await warmStsVerifier();
     directory = mkdtempSync(join(tmpdir(), 'benchmark-scheduler-settings-'));
     sqlite = new DatabaseSync(join(directory, 'scheduler.sqlite'));
     applyBenchmarkMigrations(sqlite);
@@ -136,6 +152,7 @@ describe('scheduler settings (admin API, dispatch, real SQLite)', () => {
 
   afterEach(() => {
     sqlite.close();
+    vi.unstubAllGlobals();
     rmSync(directory, { recursive: true, force: true });
   });
 

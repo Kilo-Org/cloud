@@ -38,12 +38,24 @@ const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
   'POST /trpc/deleteWorktree': 'delete',
 };
 
+const scopes = {
+  read: 'cloud-agent-next:sessions.read',
+  write: 'cloud-agent-next:sessions.write',
+  delete: 'cloud-agent-next:sessions.delete',
+} as const;
+
+// A request that names no organization needs a personal token. One that names an organization
+// needs a token bound to it: the mint checked the membership, and the gate compares the claim
+// with the request, so the derived credential only ever carries a verified organization.
 const gate = createUtsUserGate({
   audience: CLOUD_AGENT_NEXT_AUDIENCE,
   routes: {
-    read: { scope: 'cloud-agent-next:sessions.read', requiresSession: true, org: 'forbidden' },
-    write: { scope: 'cloud-agent-next:sessions.write', requiresSession: true, org: 'forbidden' },
-    delete: { scope: 'cloud-agent-next:sessions.delete', requiresSession: true, org: 'forbidden' },
+    read: { scope: scopes.read, requiresSession: true, org: 'forbidden' },
+    write: { scope: scopes.write, requiresSession: true, org: 'forbidden' },
+    delete: { scope: scopes.delete, requiresSession: true, org: 'forbidden' },
+    'read.org': { scope: scopes.read, requiresSession: true, org: 'required' },
+    'write.org': { scope: scopes.write, requiresSession: true, org: 'required' },
+    'delete.org': { scope: scopes.delete, requiresSession: true, org: 'required' },
   } satisfies Record<string, UtsUserRoute>,
 });
 
@@ -94,23 +106,27 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
 
   const route = operation(c.req.method, url);
   if (!route) return refusal(403, 'Credential does not permit this hosted operation');
+  const rawOrg = c.req.header('x-kilocode-organizationid');
+  const requestOrg =
+    rawOrg === undefined ? undefined : organization.safeParse(rawOrg.toLowerCase()).data;
+  if (rawOrg !== undefined && requestOrg === undefined) {
+    return refusal(400, 'Invalid organization id');
+  }
   const ctx = requestContext(c);
   try {
     const feedEnv = { mode, environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED };
     const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
-    const decision = await gate.decide(token, feedEnv, route, waitUntil);
+    const decision =
+      requestOrg === undefined
+        ? await gate.decide(token, feedEnv, route, waitUntil)
+        : await gate.decide(token, feedEnv, `${route}.org`, waitUntil, requestOrg);
     if (decision.kind === 'refused') return decision.response;
     if (decision.kind !== 'uts' || decision.caller.clientId !== CLI_CLIENT) {
       return refusal(403, 'Credential does not permit this hosted operation');
     }
-    const { userId } = decision.caller;
+    const { userId, org } = decision.caller;
     const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
     if (!account || account.blocked) return refusal(401, 'Invalid or expired token');
-
-    const rawOrg = c.req.header('x-kilocode-organizationid');
-    const org =
-      rawOrg === undefined ? undefined : organization.safeParse(rawOrg.toLowerCase()).data;
-    if (rawOrg !== undefined && org === undefined) return refusal(400, 'Invalid organization id');
 
     // This compatibility credential stays behind the Worker boundary. Its audience is also the
     // audience of the Web balance receiver used by the existing session/runtime handlers.
@@ -131,7 +147,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       expiresInSeconds,
       now,
       extra: {
-        organizationId: org,
+        organizationId: org ?? undefined,
         tokenSource: 'cloud-agent',
         runtimeAdmission: {
           source: 'user',

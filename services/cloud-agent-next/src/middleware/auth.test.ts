@@ -382,6 +382,48 @@ describe('UTS session-reader admission', () => {
     expect(await retried.response.json()).toEqual({ userId: claims.sub, hasToken: true });
   });
 
+  it('carries only a token-bound organization into hosted operations', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const other = '22222222-2222-4222-8222-222222222222';
+    const personal = await mint({ client_id: 'kilo-cli' });
+    const bound = await mint({ client_id: 'kilo-cli', org: organization });
+    const path = '/trpc/listHostedWorkspaces';
+    for (const [token, header, status] of [
+      [personal, organization, 403],
+      [bound, undefined, 403],
+      [bound, other, 403],
+      [bound, 'not-an-organization', 400],
+    ] as const) {
+      const headers: Record<string, string> =
+        header === undefined ? {} : { 'x-kilocode-organizationid': header };
+      const { response, internalToken } = await request(token, { path, headers });
+      expect(response.status, `${header}`).toBe(status);
+      expect(internalToken).toBeUndefined();
+    }
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+
+    const admitted = await request(bound, {
+      path,
+      headers: { 'x-kilocode-organizationid': organization.toUpperCase() },
+    });
+    expect(admitted.response.status).toBe(200);
+    const verified = await verifyKiloTokenForPolicy(
+      z.string().min(1).parse(admitted.internalToken),
+      'synthetic-legacy-secret',
+      { audience: 'cloud-agent-next', mode: 'required' }
+    );
+    expect(verified.claims).toMatchObject({ kiloUserId: claims.sub, organizationId: organization });
+
+    const unbound = await request(personal, { path });
+    expect(unbound.response.status).toBe(200);
+    const personalClaims = await verifyKiloTokenForPolicy(
+      z.string().min(1).parse(unbound.internalToken),
+      'synthetic-legacy-secret',
+      { audience: 'cloud-agent-next', mode: 'required' }
+    );
+    expect(personalClaims.claims).not.toHaveProperty('organizationId');
+  });
+
   it('uses only legacy admission for flag-off and for legacy-shaped bearers in dual', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,

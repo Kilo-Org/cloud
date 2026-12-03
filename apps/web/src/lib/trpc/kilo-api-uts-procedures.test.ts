@@ -100,11 +100,17 @@ describe('hosted CLI GitHub inventory authorization', () => {
       allowedClients: ['kilo-cli'],
     });
     expect(hostedRepositoryUtsPolicy('POST', info)).toBeUndefined();
-    expect(hostedRepositoryUtsPolicy('GET', { ...info, calls: [...info.calls, { path }] })).toBeUndefined();
+    expect(
+      hostedRepositoryUtsPolicy('GET', { ...info, calls: [...info.calls, { path }] })
+    ).toBeUndefined();
     url.searchParams.set('batch', '1');
     expect(hostedRepositoryUtsPolicy('GET', info)).toBeUndefined();
-    expect(hostedRepositoryUtsPolicy('GET', { ...calls('query', 'cloudAgentNext.listGitLabRepositories'), url }))
-      .toBeUndefined();
+    expect(
+      hostedRepositoryUtsPolicy('GET', {
+        ...calls('query', 'cloudAgentNext.listGitLabRepositories'),
+        url,
+      })
+    ).toBeUndefined();
   });
 });
 

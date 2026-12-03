@@ -269,7 +269,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
     try {
       const hosted = await hostedCliAuth(c, url);
-      if (hosted instanceof Response) return sessionReaderRefusal(hosted, procedureName ?? undefined);
+      if (hosted instanceof Response)
+        return sessionReaderRefusal(hosted, procedureName ?? undefined);
       if (hosted) {
         c.set('userId', hosted.userId);
         c.set('authToken', hosted.token);

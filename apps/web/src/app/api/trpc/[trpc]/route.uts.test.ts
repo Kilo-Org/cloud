@@ -5,9 +5,14 @@ const mockBrowserSessionSetup = jest.fn();
 const mockReadBrowserSession = jest.fn();
 const mockSsoDecision = jest.fn();
 const mockSetTag = jest.fn();
+const mockOrgPendingRead = jest.fn();
 /** Account ids whose read runs a real query that fails in the database. */
 const mockFailingAccountReads = new Set<string>();
 let mockReplicaSelect: typeof db.select | undefined;
+
+jest.mock('@/lib/cloud-agent-next/org-pending-interactions', () => ({
+  queryOrgPendingInteractions: (...args: unknown[]) => mockOrgPendingRead(...args),
+}));
 
 // The direct route calls below, and the UTS browser-session cookie read, use `headers()`; tRPC and
 // the REST wrapper otherwise pass their request.
@@ -89,7 +94,9 @@ import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
 import {
   KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
 } from '@kilocode/uts-contracts';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
@@ -150,6 +157,8 @@ beforeAll(async () => {
     ...Object.values(KILO_API_UTS_SCOPES),
     KILO_API_MCP_READ_SCOPE,
     KILO_API_MCP_CALL_SCOPE,
+    KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   ];
   fixture = await createUtsFixture(scopes);
   policyFixture = await createUtsFixture(scopes, registeredPolicy);
@@ -256,6 +265,56 @@ type BatchItem = {
     };
   };
 };
+
+describe('organization pending interactions with a scoped bearer', () => {
+  const path = 'organizations.cloudAgentNext.getPendingInteractions';
+  const responseData = { questions: [{ id: 'question' }], permissions: [] };
+  const mobile = {
+    scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+    client_id: 'kilo-mobile',
+  };
+  const mcp = {
+    scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    client_id: 'https://mcp-client.example.com/client.json',
+    act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
+    req: UTS_TOKEN_EXCHANGE_ACTOR,
+  };
+
+  test.each([
+    ['mobile user', mobile, 'true', 200],
+    ['MCP delegate', mcp, 'true', 200],
+    ['unrelated delegate', { ...mcp, act: { sub: 'other-workload' } }, 'true', 403],
+    ['disabled organization read', mobile, undefined, 401],
+  ] as const)('admits only the exact organization pending read for %s', async (_label, claims, enabled, status) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_ORG_PENDING_INTERACTIONS_READ_ACCEPT: enabled,
+    });
+    mockOrgPendingRead.mockReset().mockResolvedValue(responseData);
+    try {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization(`pending-${crypto.randomUUID()}`, user.id, 0);
+      const input = {
+        organizationId: organization.id,
+        cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+      };
+      const now = Math.floor(Date.now() / 1000);
+      const bearer = await fixture.token({ ...claims, sub: user.id, org: organization.id, sid: crypto.randomUUID(), iat: now, exp: now + 240 });
+      const params = new URLSearchParams({ input: JSON.stringify(input) });
+      const response = await trpcGet(new Request(`http://localhost:3000/api/trpc/${path}?${params.toString()}`, {
+        headers: { authorization: `Bearer ${bearer}` },
+      }));
+      expect(response.status).toBe(status);
+      if (status === 200) {
+        await expect(response.json()).resolves.toEqual({ result: { data: responseData } });
+      } else {
+        expect(mockOrgPendingRead).not.toHaveBeenCalled();
+      }
+    } finally {
+      env.restore();
+    }
+  });
+});
 
 describe('/api/trpc with a UTS token', () => {
   test('an approved procedure answers for the token subject', async () => {

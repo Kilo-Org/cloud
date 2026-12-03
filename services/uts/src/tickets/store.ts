@@ -30,7 +30,7 @@ export type IssueTicketResult =
   | { outcome: 'invalid_grant' | 'invalid_target' | 'dpop_mismatch' | 'dpop_replay' };
 
 /**
- * A ticket for an audience a ticket scope mapping names (migration `0048_grant_scope_tickets.sql`):
+ * A ticket for an audience a ticket scope mapping names (migration `0050_grant_scope_tickets.sql`):
  * the grant must hold `scope`, and `orgId` (null: personal, or the grant's own organization) must
  * meet the membership, SSO and role rule.
  */

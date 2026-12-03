@@ -756,7 +756,11 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
   /** A wrapper restart replaced the ready attempt; makes the new attempt current first. */
-  onRestartedAttempt(input: { lostAttemptId: string; view: ControlPlaneRouteView }): Promise<void>;
+  onRestartedAttempt(input: {
+    lostAttemptId: string;
+    view: ControlPlaneRouteView;
+    stopEpoch: number;
+  }): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
   onOutcome(outcome: ControlPlaneOutcome): Promise<void>;
   /** False when the session no longer reads the worktree, so it is not notified again. */
@@ -3699,9 +3703,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
           : this.applyCandidateGrantPolicy(candidate),
       publishGrant: route => this.publishRouteGrant(route),
       announceRestart: (route, lostAttemptId) => {
-        const announcement = this.announceRestartedAttempt(route, lostAttemptId, state).finally(
-          () => this.attemptAnnouncements.delete(route.attemptId)
-        );
+        // The stop epoch as of publishing the attempt: the read starts before any later Stop.
+        const stopEpoch = this.readWorkspaceStop().then(stop => stop.epoch);
+        const announcement = this.announceRestartedAttempt(
+          route,
+          lostAttemptId,
+          state,
+          stopEpoch
+        ).finally(() => this.attemptAnnouncements.delete(route.attemptId));
         this.attemptAnnouncements.set(route.attemptId, announcement);
         this.ctx.waitUntil(announcement);
       },
@@ -5953,7 +5962,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async announceRestartedAttempt(
     route: RouteRecord,
     lostAttemptId: string,
-    state: AllocationState
+    state: AllocationState,
+    stopEpoch: Promise<number>
   ): Promise<void> {
     try {
       const ownerId = await this.requireOwner();
@@ -5962,6 +5972,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       await withTimeout(
         peer.onRestartedAttempt({
           lostAttemptId,
+          stopEpoch: await stopEpoch,
           view: await this.withContainer(
             routeView(route, true, sandboxPreparationProgress(state)),
             state

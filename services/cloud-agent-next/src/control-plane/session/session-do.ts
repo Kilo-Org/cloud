@@ -2412,6 +2412,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async onRestartedAttempt(input: {
     lostAttemptId: string;
     view: ControlPlaneRouteView;
+    /** This session's stop epoch as the Sandbox DO saw it when it published the attempt. */
+    stopEpoch: number;
   }): Promise<void> {
     await this.initialized;
     if (this.registration === null) return;
@@ -2419,6 +2421,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (view.state === 'unknown') return;
     await this.enqueue(async () => {
       if (this.registration === null) return;
+      // Any Stop settled since the Sandbox DO published the attempt refuses it.
+      if (this.workspaceStop.epoch !== input.stopEpoch) return;
       const current = this.currentAttemptId();
       if (current !== null && current !== input.lostAttemptId) return;
       await this.persistRoute(view);

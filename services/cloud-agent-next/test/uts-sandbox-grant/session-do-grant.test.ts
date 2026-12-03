@@ -1045,4 +1045,91 @@ describe('C5 sandbox grant through the Session DO', () => {
     expect(frame.credentials.proxy?.handle).toEqual(expect.any(String));
     expect(mints.filter(attempt => attempt !== attemptA).length).toBeGreaterThan(0);
   });
+
+  it('refuses a held announcement once a stop for its attempt settled', async () => {
+    const { session, sandbox, sessionId, sandboxId, allocationId, credential } =
+      await launchThroughSandbox();
+    const first = await FakeWrapper.connect({ sandboxId, credential });
+    await first.hello({ wrapperId: 'wr_c5', allocationId });
+    if ((await first.next())?.type !== 'session.prepare') throw new Error('expected prepare');
+    first.send({ type: 'session.ready', sessionId });
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId })).view.state).toBe('ready')
+    );
+    const viewA = (await sandbox.status({ sessionId })).view;
+    const attemptA = viewA.state === 'unknown' ? undefined : viewA.attemptId;
+
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    let announced = 0;
+    const announce = SandboxSessionV2.prototype.onRestartedAttempt;
+    vi.spyOn(SandboxSessionV2.prototype, 'onRestartedAttempt').mockImplementation(
+      async function (this: SandboxSessionV2, input) {
+        await held;
+        try {
+          return await announce.call(this, input);
+        } finally {
+          announced += 1;
+        }
+      }
+    );
+    first.close();
+    const restarted = await FakeWrapper.connect({ sandboxId, credential });
+    await restarted.hello({ wrapperId: 'wr_c5_restarted', allocationId });
+    let attemptB: string | undefined;
+    await waitFor(async () => {
+      const view = (await sandbox.status({ sessionId })).view;
+      attemptB = view.state === 'unknown' ? undefined : view.attemptId;
+      expect(attemptB).not.toBe(attemptA);
+    });
+    if (attemptB === undefined) throw new Error('expected attempt B');
+
+    // A Stop naming B settles while B's announcement is held.
+    await session.onWorkspaceStopped({ stopEpoch: 1, requestedAt: Date.now(), attemptId: attemptB });
+    const posts: string[] = [];
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/internal/sandbox-grants') && (init?.method ?? 'GET') === 'POST')
+        posts.push(url);
+      return realFetch(input, init);
+    });
+    release();
+    await waitFor(() => expect(announced).toBe(1));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(posts).toEqual([]);
+    const after = await runInDurableObject(session, (_instance, state) =>
+      state.storage.get<{ attempt: string | null } & GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(after?.attempt).not.toBe(attemptB);
+  });
+
+  it('ends every stored grant on an unnamed stop, whatever attempt it belongs to', async () => {
+    const { stub, state } = await launch();
+    await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
+    const grantA = (await state())?.current?.grantId;
+    if (!grantA) throw new Error('expected grant A');
+    // Attempt B becomes current but has not minted: A's grant is still the stored one.
+    await becomeCurrent(stub, 'attempt_b');
+    await utsReachable(stub, false);
+    await runInDurableObject(stub, instance =>
+      Reflect.apply(Reflect.get(instance, 'enqueue'), instance, [
+        () => Reflect.apply(Reflect.get(instance, 'settleWorkspaceStop'), instance, [1, Date.now()]),
+      ])
+    );
+    const after = await runInDurableObject(stub, (_instance, storage) =>
+      storage.storage.get<{ attempt: string | null } & GrantState>(UTS_SANDBOX_GRANT_KEY)
+    );
+    expect(after?.attempt).toBeNull();
+    expect(after?.current).toBeNull();
+    expect(after?.retiring.map(entry => entry.grantId)).toEqual([grantA]);
+    expect(await utsMints(grantA)).toBe(200);
+
+    await utsReachable(stub, true);
+    await runInDurableObject(stub, async (_instance, storage) => {
+      await storage.storage.put(UTS_SANDBOX_GRANT_KEY, { ...after, retryAt: Date.now() });
+    });
+    await runDurableObjectAlarm(stub);
+    expect((await state())?.retiring).toEqual([]);
+    expect(await utsMints(grantA)).toBe(403);
+  });
 });

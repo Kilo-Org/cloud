@@ -244,7 +244,10 @@ describe('C5 sandbox grant through the Session DO', () => {
     if (!grantId) return;
 
     await utsReachable(stub, false);
-    await expect(stub.deleteSession()).rejects.toThrow();
+    // Inside the DO, so the refused delete's rejection is handled where it is raised.
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.deleteSession()).rejects.toThrow('Sandbox grant end unavailable');
+    });
     expect(await utsMints(grantId)).toBe(200);
 
     await utsReachable(stub, true);

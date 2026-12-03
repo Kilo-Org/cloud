@@ -2,6 +2,7 @@ import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type { z } from 'zod';
+import { sessionReadUnavailableError } from '@/lib/session-trpc-errors';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   baseGetMessageResultNextOutputSchema,
@@ -70,7 +71,7 @@ async function createScopedBrowserQuery<Target extends ReadTarget>(
           });
         }
       }
-      throw error;
+      throw sessionReadUnavailableError(error) ?? error;
     }
   };
 }

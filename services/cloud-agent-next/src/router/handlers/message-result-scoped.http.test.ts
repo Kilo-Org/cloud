@@ -163,6 +163,25 @@ beforeEach(() => {
 });
 
 describe('scoped personal message result over the real Worker HTTP route', () => {
+  it('returns a safe 503 when a confirmed transient failure persists', async () => {
+    const failure = new Error('internal error; reference = example');
+    getMessageResultStub.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    const res = await (
+      await app()
+    ).fetch(
+      request(await mintScoped(), { cloudAgentSessionId: sessionId, messageId }),
+      await env()
+    );
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({
+      error: {
+        message: 'Message result is temporarily unavailable',
+        data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+      },
+    });
+    expect(getMessageResultStub).toHaveBeenCalledTimes(2);
+  });
+
   it('reads the owning personal session with a scoped-only context', async () => {
     const res = await (
       await app()

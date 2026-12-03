@@ -2,6 +2,15 @@ import 'server-only';
 
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
+import { sessionReadUnavailableMessage } from '@kilocode/app-shared/cloud-agent-error';
+
+export function sessionReadUnavailableError(error: unknown): TRPCError | undefined {
+  if (!(error instanceof TRPCClientError)) return undefined;
+  const message = sessionReadUnavailableMessage(error);
+  return message === undefined
+    ? undefined
+    : new TRPCError({ code: 'SERVICE_UNAVAILABLE', message });
+}
 
 /**
  * The fields a cloud-agent worker puts in a tRPC client error: the worker's
@@ -90,6 +99,8 @@ export function sessionReadTrpcError(
   error: unknown,
   messages: SessionReadErrorMessages
 ): TRPCError | undefined {
+  const unavailable = sessionReadUnavailableError(error);
+  if (unavailable) return unavailable;
   if (isSessionNotFoundError(error)) {
     return new TRPCError({ code: 'NOT_FOUND', message: messages.notFound, cause: error });
   }

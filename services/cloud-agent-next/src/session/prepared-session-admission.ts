@@ -19,6 +19,7 @@ import {
   pendingQueueFullAdmissionFailure,
   projectAdmissionToPublicAck,
   throwAdmissionError,
+  type QueueMessageContext,
 } from './queue-message.js';
 
 export type PreparedInitialAdmissionInput = {
@@ -27,10 +28,10 @@ export type PreparedInitialAdmissionInput = {
 
 export async function replayPreparedInitialMessageIfAlreadyAdmitted(
   input: PreparedInitialAdmissionInput,
-  ctx: { env: Env; userId: string; botId?: string; executionCtx?: SecretsExecutionContext }
+  ctx: Pick<QueueMessageContext, 'env' | 'userId' | 'replayBudget'>
 ): Promise<QueueAckResponse | undefined> {
   const sessionId = input.cloudAgentSessionId as SessionId;
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
+  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
   const messageId = metadata?.initialMessage?.id;
   if (!messageId) return undefined;
   const result = await withDORetry<DurableObjectStub<SandboxSessionV2>, MessageResultRPCResponse>(

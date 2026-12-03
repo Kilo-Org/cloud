@@ -36,6 +36,7 @@ import type {
 } from '../../execution/types.js';
 import type { QueueAckResponse } from '../schemas.js';
 import { preflightPreparedInitialPromptModel } from '../../session/model-preflight.js';
+import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import {
   authorizeBotSession,
@@ -97,7 +98,7 @@ export function createSessionExecutionV2Handlers() {
     initiateFromKilocodeSessionV2: protectedProcedure
       .input(InitiateFromPreparedSessionInput)
       .output(LegacyExecutionResponse)
-      .mutation(async ({ input, ctx }) => {
+      .mutation(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'initiateFromKilocodeSessionV2' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
           if (ctx.botWorkGrant && ctx.botWorkGrant.launch?.sessionId !== sessionId) {
@@ -129,6 +130,7 @@ export function createSessionExecutionV2Handlers() {
             userId: ctx.userId,
             botId: ctx.botId,
             authToken: ctx.authToken,
+            replayBudget: createDOReplayBudget(signal),
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           };
           let discordRunStreamReference: string | undefined;
@@ -156,6 +158,7 @@ export function createSessionExecutionV2Handlers() {
               userId: ctx.userId,
               cloudAgentSessionId: input.cloudAgentSessionId,
               procedure: 'initiateFromKilocodeSessionV2',
+              replayBudget: admissionContext.replayBudget,
             });
           }
 
@@ -167,7 +170,7 @@ export function createSessionExecutionV2Handlers() {
     sendMessageV2: cloudAgentManagedProcedure
       .input(SendMessageV2Input)
       .output(LegacyExecutionResponse)
-      .mutation(async ({ input, ctx }) => {
+      .mutation(async ({ input, ctx, signal }) => {
         return withLogTags({ source: 'sendMessageV2' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
           logger.setTags({ userId: ctx.userId, sessionId });
@@ -243,6 +246,7 @@ export function createSessionExecutionV2Handlers() {
             botId: ctx.botId,
             authToken: ctx.authToken,
             botModelAuthorized: ctx.botWorkGrant !== undefined,
+            replayBudget: createDOReplayBudget(signal),
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           };
           const ack = await preflightAndQueuePromptMessage(

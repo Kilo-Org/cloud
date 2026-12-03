@@ -807,6 +807,15 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const afterRelease = await creator.resolveRuntimeCredentialProxyGrant(sharedHandle, origin);
     expect(afterRelease).not.toBeNull();
     expect(afterRelease).toMatchObject({ runtimeAuthorization: { resourceId: siblingId } });
+    const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
+    const { allocationId } = launchIdentity(provider);
+    await expect(
+      sync.authorizePresenceRunner({ handle: sharedHandle, originProof: origin })
+    ).resolves.toMatchObject({
+      userID: USER_ID,
+      organizationID: ORG_ID,
+      instanceID: `hosted-${allocationId}`,
+    });
     expect(await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle, origin)).not.toBeNull();
     expect((await sandbox.getAllocationState()).kind).toBe('connected');
     expect(provider.launchEnvs).toHaveLength(1);
@@ -1417,6 +1426,13 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
 
       const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
       const upload = { handle, sessionID: frame.spec.kiloSessionId };
+      const runner = { handle, originProof: origin };
+      expect(await sync.authorizePresenceRunner(runner)).toMatchObject({
+        userID: USER_ID,
+        organizationID: ORG_ID,
+        instanceID: `hosted-${allocationId}`,
+      });
+      expect(await sync.authorizePresenceRunner({ handle })).toBeNull();
       expect(await sync.authorizeUpload(upload)).toBeNull();
       expect(await sync.authorizeUpload({ ...upload, originProof: otherOrigin })).toBeNull();
       // A joined duplicate header is not one proof, so it counts as absent and fails closed.
@@ -1439,6 +1455,10 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
           await enforceFor(ids);
           expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).not.toBeNull();
           expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
+          expect(await sync.authorizePresenceRunner(runner)).toMatchObject({ userID: USER_ID });
+          expect(
+            await sync.authorizePresenceRunner({ ...runner, originProof: otherOrigin })
+          ).toBeNull();
         }
         for (const ids of [`user_other,${USER_ID}`, ORG_ID]) {
           await enforceFor(ids);
@@ -1456,6 +1476,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       });
       expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).not.toBeNull();
       expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
+      expect(await sync.authorizePresenceRunner(runner)).toBeNull();
     }
   );
 
@@ -1491,6 +1512,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       runtimeAuthorization: { userId: USER_ID, resourceId: sessionId },
     });
     const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
+    const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+    expect(await sync.authorizePresenceRunner({ handle, originProof: origin })).toBeNull();
     await expect(
       sync.authorizeUpload({ handle, sessionID: frame.spec.kiloSessionId })
     ).resolves.toMatchObject({

@@ -46,7 +46,7 @@ function isLocalFacade(workerUrl: string | undefined): boolean {
   return url.protocol === 'http:' && isLocalFacadeUrl(url);
 }
 
-export async function runtimeProxyOriginAdmitted(input: {
+type RuntimeProxyOriginInput = {
   storage: OriginStorage;
   env: CloudAgentNextSecretsEnv & {
     WORKER_URL?: string;
@@ -58,15 +58,31 @@ export async function runtimeProxyOriginAdmitted(input: {
   allocationId: string;
   outboundId: string | null;
   presented: string | undefined;
-}): Promise<boolean> {
-  if (!PROVIDER_DESCRIPTORS[input.provider].addsRuntimeProxyOriginProof) return true;
+};
+
+export async function runtimeProxyOriginStatus(input: RuntimeProxyOriginInput) {
+  if (!PROVIDER_DESCRIPTORS[input.provider].addsRuntimeProxyOriginProof)
+    return 'unsupported_provider';
+  if (input.outboundId === null) return 'outbound_unavailable';
+  if (input.storage.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY) !== input.allocationId)
+    return 'allocation_unmarked';
+  if (!input.presented) return 'proof_missing';
+  const expected = await runtimeProxyOriginProof(input.env, input.outboundId, input.ctx);
+  if (expected === null) return 'proof_unavailable';
+  return constantTimeEqual(expected, input.presented) ? 'verified' : 'proof_mismatch';
+}
+
+export async function runtimeProxyOriginAdmitted(input: RuntimeProxyOriginInput): Promise<boolean> {
   const enforceIds = input.env.RUNTIME_PROXY_ORIGIN_ENFORCE_IDS;
   const enforced =
     isOrgInList(enforceIds, input.owner.userId) || isOrgInList(enforceIds, input.owner.orgId);
   if (!enforced) return true;
-  if (input.outboundId === null || isLocalFacade(input.env.WORKER_URL)) return true;
-  if (input.storage.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY) !== input.allocationId) return true;
-  if (typeof input.presented !== 'string' || input.presented.length === 0) return false;
-  const expected = await runtimeProxyOriginProof(input.env, input.outboundId, input.ctx);
-  return expected !== null && constantTimeEqual(expected, input.presented);
+  if (isLocalFacade(input.env.WORKER_URL)) return true;
+  const status = await runtimeProxyOriginStatus(input);
+  return (
+    status === 'verified' ||
+    status === 'unsupported_provider' ||
+    status === 'outbound_unavailable' ||
+    status === 'allocation_unmarked'
+  );
 }

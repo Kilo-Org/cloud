@@ -47,14 +47,17 @@ const {
 }));
 
 vi.mock('./logger.js', () => {
+  const withTags = vi.fn();
   const logger = {
     setTags: vi.fn(),
     info: loggerInfoMock,
     warn: loggerWarnMock,
     error: loggerErrorMock,
     withFields: loggerWithFieldsMock,
+    withTags,
   };
   loggerWithFieldsMock.mockReturnValue(logger);
+  withTags.mockReturnValue(logger);
 
   return {
     logger,
@@ -3317,6 +3320,63 @@ describe('server control log routes', () => {
     ).toBe(503);
     expect(put).toHaveBeenCalledOnce();
     expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
+  it('projects only valid terminal failure fields after first storage', async () => {
+    const put = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('unavailable'));
+    const env = Object.assign(createEnv(), { R2_BUCKET: { put } });
+    const identity = {
+      sandboxId: 'sandbox_test',
+      allocationId: 'allocation_test',
+      wrapperInstanceId: crypto.randomUUID(),
+    };
+    const batchId = crypto.randomUUID();
+    const authorization = `Bearer ${mintSandboxTransferGrant(identity, ['logs'], secret).grant}`;
+    const fields = { terminalFailureCode: 'snapshot_failed', statusCode: 503 };
+    async function upload(terminalFields: Record<string, unknown>, auth = authorization) {
+      return fetchWorker(
+        new Request(
+          `http://worker.test/sandbox-transfer/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/logs/${batchId}`,
+          {
+            method: 'PUT',
+            headers: { Authorization: auth, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              version: 1,
+              sequence: 0,
+              droppedRecords: 0,
+              records: [
+                { timestamp: 100, event: 'wrapper.lifecycle', fields: { phase: 'starting' } },
+                { timestamp: 101, event: 'control.terminal', fields: terminalFields },
+              ],
+            }),
+          }
+        ),
+        env
+      );
+    }
+
+    expect((await upload(fields, 'Bearer invalid')).status).toBe(401);
+    expect((await upload({ ...fields, sessionId: 'session-1' })).status).toBe(400);
+    expect((await upload({ ...fields, terminalFailureCode: 'unknown' })).status).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWarnMock).not.toHaveBeenCalledWith('cloud_agent_terminal_wrapper_failure');
+    expect((await upload(fields)).status).toBe(204);
+    expect((await upload(fields)).status).toBe(204);
+    expect((await upload(fields)).status).toBe(503);
+    expect(
+      loggerWarnMock.mock.calls.filter(
+        ([event]) => event === 'cloud_agent_terminal_wrapper_failure'
+      )
+    ).toHaveLength(1);
+    expect(loggerWithFieldsMock).toHaveBeenCalledExactlyOnceWith({
+      code: 'snapshot_failed',
+      statusCode: 503,
+    });
+    expect(put).toHaveBeenCalledTimes(3);
   });
 
   it('accepts a log-only grant without touching sandbox liveness', async () => {

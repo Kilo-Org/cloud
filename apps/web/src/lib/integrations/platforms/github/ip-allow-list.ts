@@ -3,6 +3,7 @@ export function isGitHubIpAllowListDenial(error: unknown): boolean {
     error instanceof Error &&
     'status' in error &&
     error.status === 403 &&
-    error.message.toLowerCase().includes('organization has an ip allow list enabled')
+    (('ipAllowListDenied' in error && error.ipAllowListDenied === true) ||
+      error.message.toLowerCase().includes('organization has an ip allow list enabled'))
   );
 }

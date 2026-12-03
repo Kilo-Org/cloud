@@ -12,6 +12,7 @@ import {
   getGitHubAppWebhookSecret,
 } from './app-selector';
 import { isGitHubOwnerName, isGitHubRepositoryName } from './repository-coordinates';
+import { isGitHubIpAllowListDenial } from './ip-allow-list';
 import { lastLinkedPage } from './link-header';
 import {
   checkGitHubPaginationBounds,
@@ -2035,6 +2036,7 @@ export async function fetchBatchedReviewDecisions(args: {
     if (isHttpError(error)) {
       throw Object.assign(new GitHubGraphQlError(`${message} (${error.status})`), {
         status: error.status,
+        ...(isGitHubIpAllowListDenial(error) && { ipAllowListDenied: true }),
       });
     }
     throw new GitHubGraphQlError(message);

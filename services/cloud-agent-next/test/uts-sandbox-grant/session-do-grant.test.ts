@@ -1294,11 +1294,15 @@ describe('C5 sandbox grant through the Session DO', () => {
       expect(await verifyRuntimeCredentialProxyHandle(verifierEnv, handle)).toMatchObject({
         userId: GRANT_OWNER,
       });
-      expect(await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)).toBeGreaterThan(
-        Date.now()
-      );
+      expect(
+        await verifyRuntimeCredentialProxyHandleExpiresAt(verifierEnv, handle)
+      ).toBeGreaterThan(Date.now());
       peer.runtimeCredentialProxyFence = fence('alloc_bot');
-      const served = await stub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway');
+      const served = await stub.resolveRuntimeCredentialProxyGrant(
+        handle,
+        undefined,
+        'kilo-gateway'
+      );
       expect(served && 'token' in served ? served.token : null).toBe(kiloToken);
       // A replay at the same fence reuses the handle.
       expect(await stub.issueRuntimeCredentialProxyGrant(fence('alloc_bot'), ATTEMPT)).toBe(handle);
@@ -1307,14 +1311,20 @@ describe('C5 sandbox grant through the Session DO', () => {
     it('refuses a user runtime a handle without its sandbox grant', async () => {
       const { stub } = await launch();
       await runInDurableObject(stub, instance => {
-        Object.assign(instance.env, { RUNTIME_HANDLE_ISSUER: 'uts', SANDBOX_GRANT_ISSUER: 'legacy' });
+        Object.assign(instance.env, {
+          RUNTIME_HANDLE_ISSUER: 'uts',
+          SANDBOX_GRANT_ISSUER: 'legacy',
+        });
       });
       try {
         const handle = await stub.issueRuntimeCredentialProxyGrant(fence('alloc_1'), ATTEMPT);
         expect(typeof handle).not.toBe('string');
       } finally {
         await runInDurableObject(stub, instance => {
-          Object.assign(instance.env, { SANDBOX_GRANT_ISSUER: 'uts', RUNTIME_HANDLE_ISSUER: 'legacy' });
+          Object.assign(instance.env, {
+            SANDBOX_GRANT_ISSUER: 'uts',
+            RUNTIME_HANDLE_ISSUER: 'legacy',
+          });
         });
       }
     });

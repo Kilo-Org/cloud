@@ -115,13 +115,15 @@ export async function createUtsFixture(
   };
   const revokedSessions = new Set([FIXTURE_REVOKED_SESSION]);
   async function signedList() {
-    const list = encoder.encode(JSON.stringify({
-      revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000 },
-      revoked_sids: [...revokedSessions],
-      revoked_kids: [],
-      revoked_pat_ids: [],
-      blocked_accounts: [FIXTURE_BLOCKED_SUBJECT],
-    }));
+    const list = encoder.encode(
+      JSON.stringify({
+        revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000 },
+        revoked_sids: [...revokedSessions],
+        revoked_kids: [],
+        revoked_pat_ids: [],
+        blocked_accounts: [FIXTURE_BLOCKED_SUBJECT],
+      })
+    );
     return { list, hash: base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', list))) };
   }
   let revoked = await signedList();
@@ -146,7 +148,9 @@ export async function createUtsFixture(
     async list(hash: string) {
       calls.list++;
       if (!available) return unavailable;
-      return hash === revoked.hash ? { status: 'ok', list: revoked.list.slice() } : { status: 'not_found' };
+      return hash === revoked.hash
+        ? { status: 'ok', list: revoked.list.slice() }
+        : { status: 'not_found' };
     },
     async bootstrap() {
       calls.bootstrap++;

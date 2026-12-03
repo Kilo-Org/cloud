@@ -87,7 +87,11 @@ import {
   type UtsFixtureFeed,
   type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
-import { KILO_CLI_CLIENT_ID, KILO_EXTENSION_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_CLI_CLIENT_ID,
+  KILO_EXTENSION_CLIENT_ID,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   browserSessionCookieNames,
@@ -234,6 +238,7 @@ test('hosted organization inventory distinguishes a nonmember from an invalid si
   const token = await policyFixture.token({
     sub: nonmember.id,
     client_id: KILO_CLI_CLIENT_ID,
+    sid: crypto.randomUUID(),
     scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
   });
   const url = new URL(

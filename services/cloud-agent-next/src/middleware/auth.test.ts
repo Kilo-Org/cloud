@@ -287,29 +287,49 @@ describe('UTS session-reader admission', () => {
       SESSION_INGEST: {
         listCloudAgentRootSessions: async () => ({ items: [], nextCursor: null }),
         listCloudAgentWorkspaces: async () => ({ items: [], nextCursor: null }),
-      } as Env['SESSION_INGEST'],
-    } as Env;
+      } satisfies Pick<
+        Env['SESSION_INGEST'],
+        'listCloudAgentRootSessions' | 'listCloudAgentWorkspaces'
+      >,
+    } as unknown as Env;
     const app = new Hono<HonoContext>();
     let internalToken: string | undefined;
     app.use('/trpc/*', authMiddleware);
-    app.use('/trpc/*', trpcServer({
-      endpoint: '/trpc',
-      router: router({ listHostedWorkspaces }),
-      createContext: (_, c) => {
-        internalToken = c.get('authToken');
-        return { env: c.env, request: c.req.raw, userId: c.get('userId'), authToken: internalToken };
-      },
-    }));
+    app.use(
+      '/trpc/*',
+      trpcServer({
+        endpoint: '/trpc',
+        router: router({ listHostedWorkspaces }),
+        createContext: (_, c) => {
+          internalToken = c.get('authToken');
+          return {
+            env: c.env,
+            request: c.req.raw,
+            userId: c.get('userId'),
+            authToken: internalToken,
+          };
+        },
+      })
+    );
     app.get('/kilo/session', async c => {
       const hosted = await hostedCliAuth(c, new URL(c.req.url));
       if (!hosted) return c.notFound();
       if (hosted instanceof Response) return hosted;
       internalToken = hosted.token;
-      return handleKiloFacadeRequest({ request: c.req.raw, env: c.env, userId: hosted.userId, authToken: hosted.token });
+      return handleKiloFacadeRequest({
+        request: c.req.raw,
+        env: c.env,
+        userId: hosted.userId,
+        authToken: hosted.token,
+      });
     });
     for (const path of ['/trpc/listHostedWorkspaces?input=%7B%7D', '/kilo/session']) {
       internalToken = undefined;
-      const response = await app.request(path, { headers: { authorization: `Bearer ${bearer}` } }, env);
+      const response = await app.request(
+        path,
+        { headers: { authorization: `Bearer ${bearer}` } },
+        env
+      );
       expect(response.status, path).toBe(200);
       const derived = z.string().min(1).parse(internalToken);
       expect(derived).not.toBe(bearer);
@@ -876,10 +896,16 @@ it('closes an admitted hosted event stream when its session is revoked', async (
   vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   const fixture = await utsFixture;
   const sid = 'hosted-stream-fixture';
-  const token = await fixture.mint({ aud: 'cloud-agent-next', scope: 'cloud-agent-next:sessions.read', sid });
+  const token = await fixture.mint({
+    aud: 'cloud-agent-next',
+    scope: 'cloud-agent-next:sessions.read',
+    sid,
+  });
   const cancelled = vi.fn();
   const upstream = new ReadableStream<Uint8Array>({
-    start(controller) { controller.enqueue(new TextEncoder().encode('data: connected\n\n')); },
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: connected\n\n'));
+    },
     cancel: cancelled,
   });
   const app = new Hono<HonoContext>();
@@ -887,15 +913,21 @@ it('closes an admitted hosted event stream when its session is revoked', async (
     const hosted = await hostedCliAuth(c, new URL(c.req.url));
     if (hosted instanceof Response) return hosted;
     if (!hosted?.bindStream) return c.notFound();
-    return hosted.bindStream(new Response(upstream, { headers: { 'Content-Type': 'text/event-stream' } }));
+    return hosted.bindStream(
+      new Response(upstream, { headers: { 'Content-Type': 'text/event-stream' } })
+    );
   });
-  const response = await app.request('/kilo/event', { headers: { Authorization: `Bearer ${token}` } }, {
-    NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
-    HYPERDRIVE: { connectionString: 'postgres://fixture' },
-    USER_BEARER_ACCEPT: 'uts-only',
-    ENVIRONMENT: 'development',
-    UTS_FEED: fixture.feed,
-  } as Env);
+  const response = await app.request(
+    '/kilo/event',
+    { headers: { Authorization: `Bearer ${token}` } },
+    {
+      NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'uts-only',
+      ENVIRONMENT: 'development',
+      UTS_FEED: fixture.feed,
+    } as Env
+  );
   expect(response.status).toBe(200);
   if (!response.body) throw new Error('Expected a stream');
   const reader = response.body.getReader();

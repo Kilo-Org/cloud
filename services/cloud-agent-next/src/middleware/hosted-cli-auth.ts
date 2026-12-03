@@ -55,16 +55,18 @@ function operation(method: string, url: URL) {
   }
   if (
     method === 'GET' &&
-    (/^\/kilo\/(?:session(?:\/[\w-]+(?:\/(?:message|todo|diff))?)?|question|permission|event|cloud-agent\/event)$/.test(
+    /^\/kilo\/(?:session(?:\/[\w-]+(?:\/(?:message|todo|diff))?)?|question|permission|event|cloud-agent\/event)$/.test(
       pathname
-    ))
-  ) return 'read';
+    )
+  )
+    return 'read';
   if (
     method === 'POST' &&
     /^\/kilo\/(?:session\/[\w-]+\/(?:prompt_async|abort|command)|question\/[\w-]+\/(?:reply|reject)|permission\/[\w-]+\/reply)$/.test(
       pathname
     )
-  ) return 'write';
+  )
+    return 'write';
 }
 
 const headers = { 'Cache-Control': 'no-store' };
@@ -111,7 +113,8 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     if (!account || account.blocked) return refusal(401, 'Invalid or expired token');
 
     const rawOrg = c.req.header('x-kilocode-organizationid');
-    const org = rawOrg === undefined ? undefined : organization.safeParse(rawOrg.toLowerCase()).data;
+    const org =
+      rawOrg === undefined ? undefined : organization.safeParse(rawOrg.toLowerCase()).data;
     if (rawOrg !== undefined && org === undefined) return refusal(400, 'Invalid organization id');
 
     // This compatibility credential stays behind the Worker boundary. Its audience is also the
@@ -120,7 +123,8 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     const expiresInSeconds = decision.claims.exp - Math.floor(now.getTime() / 1000);
     if (expiresInSeconds <= 0) return refusal(401, 'Invalid or expired token');
     const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', ctx);
-    if (!secret) return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
+    if (!secret)
+      return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
     const control = await signModernKiloToken({
       userId,
       pepper: account.pepper,
@@ -147,7 +151,11 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       token: control.token,
       bindStream: stream
         ? (response: Response) =>
-            bindStream(response, decision.claims.exp * 1000, async () => (await verify()).kind === 'uts')
+            bindStream(
+              response,
+              decision.claims.exp * 1000,
+              async () => (await verify()).kind === 'uts'
+            )
         : undefined,
     };
   } catch {
@@ -155,9 +163,13 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   }
 }
 
-function bindStream(response: Response, expiresAt: number, active: () => Promise<boolean>): Response {
+function bindStream(
+  response: Response,
+  expiresAt: number,
+  active: () => Promise<boolean>
+): Response {
   if (!response.ok || !response.body) return response;
-  const reader: ReadableStreamDefaultReader<Uint8Array> = response.body.getReader();
+  const reader: ReadableStreamDefaultReader<unknown> = response.body.getReader();
   let stopped = false;
   let expiry: ReturnType<typeof setTimeout>;
   let recheck: ReturnType<typeof setTimeout>;
@@ -190,6 +202,7 @@ function bindStream(response: Response, expiresAt: number, active: () => Promise
             if (result.done || Date.now() >= expiresAt || !(await active())) {
               if (stop()) controller.close();
             } else if (!stopped) {
+              if (!(result.value instanceof Uint8Array)) throw new TypeError('Expected event bytes');
               controller.enqueue(result.value);
             }
           } catch (error) {

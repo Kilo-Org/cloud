@@ -1236,11 +1236,12 @@ describe('one-time tickets', () => {
     expect(await errorOf(denied)).toBe('access_denied');
 
     const none = fakeTickets();
-    for (const fields of [
+    const refused: Record<string, string>[] = [
       { ...stream, purpose: 'terminal' },
       { ...stream, org: 'not-an-org' },
       { org: orgId },
-    ]) {
+    ];
+    for (const fields of refused) {
       expect(await errorOf(await handleTicketIssue(await issueRequest(fields), none.deps))).toBe(
         'invalid_request'
       );

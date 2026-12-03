@@ -104,6 +104,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
       SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
       SESSION_INGEST_UTS_TITLE: 'legacy-and-uts',
+      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
     },
   },
   'session-sync': {

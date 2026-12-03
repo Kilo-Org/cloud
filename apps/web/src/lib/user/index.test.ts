@@ -5,6 +5,7 @@ import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/accoun
 import {
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   payment_methods,
@@ -14,6 +15,7 @@ import {
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
+  platform_bot_grants,
   uts_web_authority_outbox,
   uts_web_authority_versions,
   uts_guided_subject_reservations,
@@ -2860,7 +2862,7 @@ describe('User', () => {
       });
       const user = await insertTestUser();
       try {
-        await db.transaction(tx =>
+        await withWebAuthorityWriter(tx =>
           enqueueUserAuthority(
             tx,
             user.id,
@@ -3474,6 +3476,34 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('anonymizes bot consent while retaining its revocation record', async () => {
+      const user = await insertTestUser();
+      const grantId = randomUUID();
+      await db.insert(platform_bot_grants).values({
+        grant_id: grantId,
+        environment: 'development',
+        platform: 'slack',
+        platform_integration_id: randomUUID(),
+        provider_installation_id: 'test-workspace',
+        provider_account_id: 'test-actor',
+        kilo_user_id: user.id,
+      });
+      try {
+        await softDeleteUser(user.id);
+        const [link] = await db
+          .select()
+          .from(platform_bot_grants)
+          .where(eq(platform_bot_grants.grant_id, grantId));
+        expect(link).toMatchObject({
+          kilo_user_id: null,
+          provider_account_id: null,
+          revoked_at: expect.any(String),
+        });
+      } finally {
+        await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
+      }
+    });
+
     it('anonymizes the deleted account reservation while preserving its ownership fence', async () => {
       const user = await insertTestUser({ id: `oauth/github:guided-${randomUUID()}` });
       const other = await insertTestUser();

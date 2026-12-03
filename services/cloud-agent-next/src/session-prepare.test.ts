@@ -1070,7 +1070,7 @@ describe('prepareSession endpoint', () => {
     ).not.toHaveProperty('token');
   });
 
-  it('persists only generic Bitbucket repository identity after access preflight', async () => {
+  it('persists the trusted Bitbucket review target after repository access preflight', async () => {
     const doStub = createMockDOStub();
     const getBitbucketToken = vi
       .fn()
@@ -1130,6 +1130,10 @@ describe('prepareSession endpoint', () => {
             workspaceUuid: '123e4567-e89b-12d3-a456-426614174020',
             repositoryUuid: '123e4567-e89b-12d3-a456-426614174021',
             bitbucketIntegrationId: integrationId,
+            reviewTarget: {
+              pullRequestId: 42,
+              expectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
+            },
             upstreamBranch: 'feature/bitbucket',
           }),
         }),

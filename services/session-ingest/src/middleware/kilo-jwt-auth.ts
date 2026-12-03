@@ -16,6 +16,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
+import { RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
@@ -60,6 +61,7 @@ export type KiloJwtAuthVariables = {
   deletionAudience?: boolean;
   utsRoute?: SessionIngestUtsRoute;
   userBearer?: 'uts';
+  webSubscriptionOnly?: true;
   /** The verified browser grant behind a relay or scoped command ticket (UTC seconds). */
   utsSession?: { sid: string; issuedAt: number; expiresAt: number };
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
@@ -241,6 +243,10 @@ const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
 const SESSION_RENAME_NOTIFY_PATH = /^\/api\/session\/[^/]+\/rename-notify$/;
 const CLI_WEBSOCKET_PATH = '/api/user/cli';
 const WEB_WEBSOCKET_PATH = '/api/user/web';
+const RELAY_TICKET_MINT_PATHS: readonly string[] = [
+  '/api/user/web-ticket',
+  '/api/user/web-subscription-ticket',
+];
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
@@ -340,6 +346,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     const consumed = resolved ? await resolved.stub.consume(resolved.secret) : null;
     const acceptance = userBearerAcceptance(c.env.USER_BEARER_ACCEPT);
     if (
+      !resolved ||
       !consumed ||
       !acceptance?.[consumed.session ? 'uts' : 'legacy'] ||
       (consumed.session &&
@@ -383,6 +390,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     }
 
     c.set('user_id', consumed.userId);
+    if (resolved.subscriptionOnly) c.set('webSubscriptionOnly', true);
     return next();
   }
 
@@ -647,6 +655,22 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     }
   }
 
+  // Web's signed internal mint credential may name the verified UTS grant of its caller. Only the
+  // relay ticket mints read it, so the ticket records the grant and its redemption and socket
+  // recheck revocation exactly as for a `live.connect` ticket.
+  if (
+    !deletionAudience &&
+    RELAY_TICKET_MINT_PATHS.includes(c.req.path) &&
+    c.req.method === 'POST'
+  ) {
+    const claims = decodeJwt(token);
+    const relayGrant = RelayGrantClaimSchema.safeParse(claims.relayGrant);
+    if (claims.tokenPurpose === 'internal-service' && relayGrant.success) {
+      c.set('utsSession', relayGrant.data);
+    } else if (claims.relayGrant !== undefined) {
+      return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+    }
+  }
   c.set('user_id', auth.userId);
   c.set('deletionAudience', deletionAudience);
   // The token is verified here, so its purpose claim is authentic. Only a server-minted

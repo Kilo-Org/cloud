@@ -3,6 +3,7 @@ import { kilocode_users, user_deletion_requests, type User } from '@kilocode/db/
 import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { accountDeletedAuthorityEvent } from './deletion-access';
@@ -62,7 +63,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     resolvedTicketEmail = resolved.email;
   }
 
-  const result = await db.transaction<PreflightResult | { kind: 'hold'; subject: string }>(
+  const result = await withWebAuthorityWriter<PreflightResult | { kind: 'hold'; subject: string }>(
     async tx => {
       const [request] = await tx
         .select()

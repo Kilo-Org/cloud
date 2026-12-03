@@ -109,6 +109,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `agentBriefing`
 - `agentProfiles`
 - `appReportedMessages`
+- `awsCompute`
 - `byok`
 - `claudeBilling`
 - `cliSessions`
@@ -127,6 +128,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `debug`
 - `discord`
 - `dolthub`
+- `factory`
 - `feedback`
 - `githubApps`
 - `githubPrReview`

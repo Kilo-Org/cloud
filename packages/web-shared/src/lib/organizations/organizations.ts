@@ -9,6 +9,7 @@ import {
   enqueueUserAuthorities,
   membershipAuthorityEvent,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -385,7 +386,7 @@ export async function createOrganization(
   };
 
   if (!userId || !addUserAsOwner || !(await requiresWebAuthorityHold(userId))) {
-    return db.transaction(create);
+    return userId && addUserAsOwner ? withWebAuthorityWriter(create) : db.transaction(create);
   }
   const id = randomUUID();
   const effect = membershipAuthorityEvent(userId, id, 'owner', `user:${userId}`);
@@ -478,7 +479,9 @@ export async function addUserToOrganization(
 ): Promise<boolean> {
   if (txn) return insertOrganizationMembership(txn, { organizationId, userId, role });
   if (!(await requiresWebAuthorityHold(userId))) {
-    return db.transaction(tx => insertOrganizationMembership(tx, { organizationId, userId, role }));
+    return withWebAuthorityWriter(tx =>
+      insertOrganizationMembership(tx, { organizationId, userId, role })
+    );
   }
   const effect = membershipAuthorityEvent(userId, organizationId, role, 'system:membership-added');
   return (
@@ -526,8 +529,19 @@ export async function addSsoUserToOrganization(
   userId: User['id'],
   options?: { isNewUser?: boolean; invitationToken?: string }
 ): Promise<boolean> {
-  return db.transaction(async tx => {
+  const canJoin = async (tx: DrizzleTransaction) => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
+    const [existing] = await tx
+      .select({ userId: organization_memberships.kilo_user_id })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, userId)
+        )
+      )
+      .limit(1);
+    if (existing) return false;
     const [removal] = await tx
       .select({ id: organization_membership_removals.id })
       .from(organization_membership_removals)
@@ -585,6 +599,11 @@ export async function addSsoUserToOrganization(
       );
       return false;
     }
+    return true;
+  };
+
+  const join = async (tx: DrizzleTransaction) => {
+    if (!(await canJoin(tx))) return false;
 
     const added = await addUserToOrganization(organizationId, userId, 'member', tx);
 
@@ -600,7 +619,13 @@ export async function addSsoUserToOrganization(
     }
 
     return added;
-  });
+  };
+
+  if (!webAuthorityEnabled()) return db.transaction(join);
+  // Avoid waiting on the authority fence for no-op sign-ins. Recheck under the
+  // membership lock after admission because membership or eligibility can change.
+  if (!(await db.transaction(canJoin))) return false;
+  return withWebAuthorityWriter(join);
 }
 
 export async function updateUserRoleInOrganization(
@@ -750,7 +775,7 @@ export async function updateUserRoleInOrganization(
   };
 
   if (options?.tx) return run(options.tx);
-  if (!(await requiresWebAuthorityHold(userId))) return db.transaction(run);
+  if (!(await requiresWebAuthorityHold(userId))) return withWebAuthorityWriter(run);
   const result = await runHeldWebAuthorityMutation({
     subject: userId,
     async plan(tx) {
@@ -764,7 +789,7 @@ export async function updateUserRoleInOrganization(
       return { value, effects: value.updated === 'membership' ? [effect] : [] };
     },
   });
-  return result ?? db.transaction(run);
+  return result ?? withWebAuthorityWriter(run);
 }
 
 /**
@@ -1207,7 +1232,7 @@ export async function acceptOrganizationInvite(
 ): Promise<AcceptInviteResult> {
   try {
     let joinedDistinctId: string | null = null;
-    const result = await db.transaction(async tx => {
+    const result = await withWebAuthorityWriter(async tx => {
       const [candidate] = await tx
         .select({ organizationId: organization_invitations.organization_id })
         .from(organization_invitations)
@@ -1571,5 +1596,5 @@ export async function markOrganizationAsDeleted(
     return members.map(member => member.id);
   };
   if (txn) return execute(txn);
-  return db.transaction(execute);
+  return withWebAuthorityWriter(execute);
 }

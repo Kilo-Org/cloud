@@ -7,6 +7,7 @@ import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers } from '@/lib/user/block';
 import {
   enqueueUserAuthorities,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export type BulkBlockResponse = CustomResult<
@@ -121,7 +122,7 @@ export async function unblockBulkBlockedUsers(
       )
       .returning({ id: kilocode_users.id });
   const rows = webAuthorityEnabled()
-    ? await db.transaction(async tx => {
+    ? await withWebAuthorityWriter(async tx => {
         const updated = await update(tx);
         await enqueueUserAuthorities(
           tx,

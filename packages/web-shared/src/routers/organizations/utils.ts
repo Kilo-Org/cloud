@@ -4,10 +4,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import {
-  requireSupportWriteUseStepUp,
-  supportStepUpCredential,
-} from '@kilocode/web-shared/lib/admin/support-step-up';
+import { requireSupportWriteUseStepUp } from '@kilocode/web-shared/lib/admin/support-step-up';
 import {
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
@@ -65,7 +62,7 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
 export const OrganizationIdInputSchema = z.object({
-  organizationId: z.uuid(),
+  organizationId: z.uuid().toLowerCase(),
 });
 
 /** The allowed-roles default: an absent or empty filter means the full priority order. */
@@ -597,7 +594,7 @@ async function resolveAccess(
         upstreamStepUpDecision: staff.decision ?? undefined,
         claimStore: ctx.stepUpClaims,
         claimKey: `${organizationId}:${surface}:${key ?? ''}`,
-        credential: supportStepUpCredential(ctx.credential),
+        credential: ctx.credential,
         webSessionId: ctx.webSessionId ?? null,
         route: ctx.trpcPath ?? null,
         method: ctx.trpcType ?? null,
@@ -889,9 +886,28 @@ async function loadReplicaMembershipRows(
 }
 
 // Custom procedure that ensures user has access to the organization (any role)
+/**
+ * A signed UTS credential names the organization its target-bound procedure may act in. The input
+ * target must equal it before membership or trial middleware runs, so an organization-bound token
+ * never acts in another organization.
+ */
+function assertSignedOrganizationTarget(
+  ctx: { utsSignedOrganizationId?: string },
+  organizationId: string
+): void {
+  const signed = ctx.utsSignedOrganizationId;
+  if (signed !== undefined && signed !== organizationId) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+}
+
 export const organizationMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       membershipRows: await loadReplicaMembershipRows(ctx, input.organizationId),
     });
@@ -902,6 +918,7 @@ export const organizationMemberProcedure = baseProcedure
 export const organizationMemberMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId);
     await requireActiveSubscriptionOrTrial(input.organizationId);
     return next({ ctx: { organizationAccess } });
@@ -955,6 +972,7 @@ export const organizationBillingMutationProcedure = baseProcedure
 export const organizationMemberOnlyMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
     await requireActiveSubscriptionOrTrial(input.organizationId);
     return next();

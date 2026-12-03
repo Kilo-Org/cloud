@@ -24,6 +24,7 @@ import {
   recoverStaleRemediationLaunchAttempts,
 } from './remediation.js';
 import { DEFAULT_SECURITY_AGENT_CONFIG } from './types.js';
+import { FIXTURE_PREPARE_TOKEN, mintPrepareToken } from './sts-token.test-fixture.js';
 
 vi.mock('@kilocode/db/operation-ledger', () => ({
   admitOperation: vi.fn(),
@@ -365,6 +366,7 @@ function processEnv(cloudFetch: ReturnType<typeof vi.fn>) {
     KILOCODE_BACKEND_BASE_URL: 'https://app.example',
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
     INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+    STS: { mintTokens: vi.fn(mintPrepareToken) },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
     SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',
     SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.example',
@@ -685,6 +687,39 @@ describe('remediation prelaunch claim recovery', () => {
     expect(state.remediation()).toMatchObject({ status: 'queued' });
   });
 
+  it('does not prepare or record an unconfirmed registration when the broker refuses', async () => {
+    const state = createRecordingDb({
+      attempts: [launchAttemptRow()],
+      remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+    const cloudFetch = cloudAgentFetch();
+
+    await expect(
+      processRemediationAttempt({
+        env: {
+          ...processEnv(cloudFetch),
+          STS: {
+            getBundle: vi.fn(),
+            mintTokens: async () => ({ status: 'identity_rejected' }),
+          },
+        },
+        attemptId: ATTEMPT_ID,
+        dispatchId: 'dispatch-1',
+      })
+    ).resolves.toBe('failed');
+
+    expect(cloudFetch).not.toHaveBeenCalled();
+    expect(state.attempt()).toMatchObject({
+      status: 'queued',
+      failure_code: 'LAUNCH_UPSTREAM_5XX',
+    });
+    expect(
+      state.updates.some(update => update.values.failure_code === 'LAUNCH_REGISTRATION_UNCONFIRMED')
+    ).toBe(false);
+  });
+
   it.each([undefined, 'binding'])(
     'keeps retry handoff with prior launch markers under %j',
     async mode => {
@@ -703,23 +738,38 @@ describe('remediation prelaunch claim recovery', () => {
       vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
       vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
       const cloudFetch = cloudAgentFetch();
+      const env = processEnv(cloudFetch);
 
       await expect(
         processRemediationAttempt({
           env:
             mode === 'binding'
               ? ({
-                  ...processEnv(cloudFetch),
+                  ...env,
                   SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
                   SECURITY_CALLBACK_TARGET_AUTH: mode,
                 } as CloudflareEnv)
-              : processEnv(cloudFetch),
+              : env,
           attemptId: ATTEMPT_ID,
           dispatchId: 'dispatch-1',
         })
       ).resolves.toBe('launched');
 
       expect(cloudFetch).toHaveBeenCalledTimes(2);
+      expect(env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith({
+        tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
+      });
+      const prepare = cloudFetch.mock.calls[0]?.[0];
+      const initiate = cloudFetch.mock.calls[1]?.[0];
+      expect(prepare?.headers.get('authorization')).toMatch(/^Bearer \S+$/);
+      expect(prepare?.headers.get('authorization')).toBe(initiate?.headers.get('authorization'));
+      expect(prepare?.headers.get('x-kilo-service-authorization')).toBe(
+        `Bearer ${FIXTURE_PREPARE_TOKEN}`
+      );
+      expect(prepare?.headers.has('x-internal-api-key')).toBe(false);
+      expect(prepare?.headers.has('x-skip-balance-check')).toBe(false);
+      expect(prepare?.redirect).toBe('manual');
+      expect(initiate?.headers.has('x-kilo-service-authorization')).toBe(false);
       expect(String(cloudFetch.mock.calls[1]?.[0]?.url)).toContain(
         '/initiateFromKilocodeSessionV2'
       );

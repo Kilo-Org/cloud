@@ -22,6 +22,7 @@ import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
 import { securityBindingTarget } from './callback-credential.js';
+import { cloudAgentPrepareHeaders } from './cloud-agent-prepare-auth.js';
 import {
   SESSION_CLEANUP_TIMEOUT_MS,
   interruptAnalysisCloudAgentSession,
@@ -123,7 +124,6 @@ type StartSecurityAnalysisParams = {
   analysisModel: string;
   analysisMode: AnalysisMode;
   nextAuthSecret: string;
-  internalApiSecret: string;
   callbackTokenSecret: string;
   forceSandbox?: boolean;
   retrySandboxOnly?: boolean;
@@ -396,6 +396,7 @@ export async function startSecurityAnalysis(
         : {}),
     };
 
+    const prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, controlToken);
     if (
       params.lifecycleClaim.source === 'scheduled' &&
       !(await markScheduledAnalysisRegistrationUnconfirmed(params.db, params.lifecycleClaim))
@@ -405,11 +406,8 @@ export async function startSecurityAnalysis(
     const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(
       new Request('https://cloud-agent-next/trpc/prepareSession', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${controlToken}`,
-          'x-internal-api-key': params.internalApiSecret,
-        },
+        headers: prepareHeaders,
+        redirect: 'manual',
         body: JSON.stringify(prepareInput),
       })
     );

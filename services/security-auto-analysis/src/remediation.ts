@@ -75,6 +75,7 @@ import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
+import { cloudAgentPrepareHeaders } from './cloud-agent-prepare-auth.js';
 import { type QueueOwner, type SecurityAgentConfig } from './types.js';
 
 const REMEDIATION_LAUNCH_MAX_ATTEMPTS = 3;
@@ -1388,9 +1389,8 @@ async function launchAttempt(params: {
     }
     repoFullName = resolved.fullName;
   }
-  const [nextAuthSecret, internalApiSecret, callbackTokenSecret] = await Promise.all([
+  const [nextAuthSecret, callbackTokenSecret] = await Promise.all([
     readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-    readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
     readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
   ]);
   const authToken = await generateControlToken(
@@ -1419,6 +1419,8 @@ async function launchAttempt(params: {
     findingUrl: buildFindingUrl(params.env, params.finding.id),
   });
 
+  const prepareHeaders = await cloudAgentPrepareHeaders(params.env.STS, authToken);
+
   const fenced = await params.db
     .update(security_remediation_attempts)
     .set({ failure_code: REMEDIATION_REGISTRATION_UNCONFIRMED_CODE, updated_at: sql`now()` })
@@ -1429,11 +1431,8 @@ async function launchAttempt(params: {
   const prepare = params.env.CLOUD_AGENT_NEXT.fetch(
     new Request('https://cloud-agent-next/trpc/prepareSession', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-        'x-internal-api-key': internalApiSecret,
-      },
+      headers: prepareHeaders,
+      redirect: 'manual',
       signal: AbortSignal.timeout(REMEDIATION_PREPARE_SESSION_TIMEOUT_MS),
       body: JSON.stringify(
         buildRemediationPrepareSessionBody({

@@ -307,18 +307,15 @@ export async function processManualAnalysisStart(params: {
   let repository: ManualAnalysisRepository | null;
   let config: Awaited<ReturnType<typeof getSecurityAgentConfigForOwner>>;
   let nextAuthSecret: string;
-  let internalApiSecret: string;
   let callbackTokenSecret: string;
 
   if (isActiveRestart) {
-    [repository, config, nextAuthSecret, internalApiSecret, callbackTokenSecret] =
-      await Promise.all([
-        resolveManualAnalysisRepository(params.env, finding, actor.id, owner),
-        getSecurityAgentConfigForOwner(params.db, owner),
-        readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-        readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
-        readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
-      ]);
+    [repository, config, nextAuthSecret, callbackTokenSecret] = await Promise.all([
+      resolveManualAnalysisRepository(params.env, finding, actor.id, owner),
+      getSecurityAgentConfigForOwner(params.db, owner),
+      readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
+      readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
+    ]);
     if (!repository) return { status: 'token-missing' };
 
     const authToken = await generateControlToken(
@@ -369,9 +366,8 @@ export async function processManualAnalysisStart(params: {
     }
 
     config = await getSecurityAgentConfigForOwner(params.db, owner);
-    [nextAuthSecret, internalApiSecret, callbackTokenSecret] = await Promise.all([
+    [nextAuthSecret, callbackTokenSecret] = await Promise.all([
       readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
       readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
     ]);
   }
@@ -398,7 +394,6 @@ export async function processManualAnalysisStart(params: {
       analysisModel,
       analysisMode: config.analysis_mode,
       nextAuthSecret,
-      internalApiSecret,
       callbackTokenSecret,
       forceSandbox: isActiveRestart ? true : params.command.forceSandbox,
       retrySandboxOnly: isActiveRestart ? true : params.command.retrySandboxOnly,

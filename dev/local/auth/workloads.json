@@ -43,7 +43,10 @@
   "kilo-chat-local": { "secrets": [], "scopes": [] },
   "kilo-mcp": { "secrets": [], "scopes": ["uts:token-exchange"] },
   "kiloclaw-billing": { "secrets": [], "scopes": [] },
-  "security-auto-analysis": { "secrets": [], "scopes": ["web:security-notifications.lifecycle"] },
+  "security-auto-analysis": {
+    "secrets": [],
+    "scopes": ["web:security-notifications.lifecycle", "cloud-agent-next:session.prepare"]
+  },
   "cloudflare-security-sync": { "secrets": [], "scopes": ["web:security-notifications.dispatch"] },
   "session-ingest": { "secrets": ["SESSION_SHARE_JWT_SECRET"], "scopes": [] },
   "session-sync": { "secrets": ["SESSION_SYNC_SECRET"], "scopes": [] },

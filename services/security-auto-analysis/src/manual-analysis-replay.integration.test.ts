@@ -21,6 +21,7 @@ import {
 } from './db/queries.js';
 import { consumeManualAnalysisBatch, type ManualAnalysisStartCommand } from './manual-analysis.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
+import { mintPrepareToken } from './sts-token.test-fixture.js';
 
 const connectionString =
   process.env.POSTGRES_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres';
@@ -212,7 +213,7 @@ function analysisEnv(): CloudflareEnv {
       }),
     },
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
-    INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+    STS: { mintTokens: mintPrepareToken },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
     CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
     KILOCODE_BACKEND_BASE_URL: backendUrl,

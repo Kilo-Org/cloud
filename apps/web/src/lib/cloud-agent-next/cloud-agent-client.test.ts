@@ -26,7 +26,9 @@ const mockHttpLink =
   jest.fn<
     (options: {
       url: string;
-      headers: (input: { op: { path: string } }) => Promise<Record<string, string>>;
+      headers: (input: {
+        op: { path: string; context?: { organizationId: string } };
+      }) => Promise<Record<string, string>>;
       fetch: typeof fetch;
     }) => undefined
   >();
@@ -119,6 +121,27 @@ const realCloudAgentClientModule =
   jest.requireActual<typeof CloudAgentClientModule>('./cloud-agent-client');
 const { CloudAgentNextClient, createSkippedBalanceCheckCloudAgentNextClient } =
   realCloudAgentClientModule;
+
+describe('CloudAgentNextClient interruptSession', () => {
+  it.each([
+    ['CONFLICT', 'Could not stop workspace preparation. Try Stop again.', 0],
+    ['CONFLICT', 'Unexpected conflict', 1],
+    ['INTERNAL_SERVER_ERROR', 'Stop failed', 1],
+  ] as const)('captures %s (%s) in Sentry %i times', async (code, message, captures) => {
+    const error = Object.assign(new TRPCClientError(message), { data: { code } });
+    const mutate = jest.fn<() => Promise<never>>().mockRejectedValueOnce(error);
+    mockCreateTRPCClient.mockReturnValueOnce({ interruptSession: { mutate } });
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const client = new CloudAgentNextClient('control-token');
+      await expect(client.interruptSession('workspace-test')).rejects.toBe(error);
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledTimes(captures);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+});
 
 describe('CloudAgentNextClient DO session history', () => {
   const input = {
@@ -754,7 +777,7 @@ describe('createSkippedBalanceCheckCloudAgentNextClient', () => {
       cloudAgentSessionId: 'workspace_12345678-1234-4234-9234-123456789abc',
     }));
     const getSession = jest.fn<
-      (input: { cloudAgentSessionId: string }) => Promise<Record<string, never>>
+      (input: { cloudAgentSessionId: string }, options?: unknown) => Promise<Record<string, never>>
     >(async () => ({}));
     const interruptSession = jest.fn<
       (input: {
@@ -801,10 +824,40 @@ describe('createSkippedBalanceCheckCloudAgentNextClient', () => {
       'x-internal-api-key': 'test-secret',
     });
     expect(prepareSession).toHaveBeenCalledTimes(1);
-    expect(getSession).toHaveBeenCalledWith({ cloudAgentSessionId });
+    expect(getSession).toHaveBeenCalledWith({ cloudAgentSessionId }, undefined);
     expect(interruptSession).toHaveBeenCalledWith({ sessionId: cloudAgentSessionId });
     expect(initiateFromKilocodeSessionV2).toHaveBeenCalledWith({ cloudAgentSessionId });
     expect(sendMessageV2).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('places the validated organization on the Worker session-read request', async () => {
+  const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const cloudAgentSessionId = `workspace_${organizationId}`;
+  const getSession = jest.fn<
+    (
+      input: { cloudAgentSessionId: string; organizationId: string },
+      options?: unknown
+    ) => Promise<Record<string, never>>
+  >(async () => ({}));
+  mockCreateTRPCClient.mockReturnValueOnce({ getSession: { query: getSession } });
+  const { CloudAgentNextClient } =
+    jest.requireActual<typeof CloudAgentClientModule>('./cloud-agent-client');
+  const client = new CloudAgentNextClient('synthetic-token');
+
+  await client.getSession(cloudAgentSessionId, organizationId);
+
+  expect(getSession).toHaveBeenCalledWith(
+    { cloudAgentSessionId, organizationId },
+    { context: { organizationId } }
+  );
+  await expect(
+    mockHttpLink.mock.lastCall?.[0].headers({
+      op: { path: 'getSession', context: { organizationId } },
+    })
+  ).resolves.toMatchObject({
+    Authorization: 'Bearer synthetic-token',
+    'x-kilocode-organizationid': organizationId,
   });
 });
 
@@ -971,6 +1024,27 @@ describe('CloudAgentNextClient sandbox selection', () => {
     mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
     await new CloudAgentNextClient('auth-token').prepareSession(input);
     expect(mutate).toHaveBeenCalledWith(input);
+  });
+
+  it('relays unconfirmed split registration as unavailable without resubmitting prepare', async () => {
+    const message = 'Session registration could not be confirmed.';
+    const error = new TRPCClientError(message, {
+      result: {
+        error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+      },
+    });
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+    const client = new CloudAgentNextClient('auth-token');
+
+    await expect(
+      client
+        .prepareSession({ prompt: 'Initial prompt', mode: 'code', model: 'test/model' })
+        .catch(realCloudAgentClientModule.rethrowCloudAgentError)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1170,6 +1244,7 @@ describe('CloudAgentNextClient.deleteSession visible failures', () => {
     'UNAUTHORIZED',
     'PRECONDITION_FAILED',
     'BAD_REQUEST',
+    'SERVICE_UNAVAILABLE',
   ])('rethrows the worker %s code so the caller can report it', async code => {
     const error = failure({ code });
     await expect(new CloudAgentNextClient('auth-token').deleteSession(sessionId)).rejects.toBe(
@@ -1186,7 +1261,7 @@ describe('CloudAgentNextClient.deleteSession visible failures', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it.each(['PAYMENT_REQUIRED', 'SERVICE_UNAVAILABLE', 'TOO_MANY_REQUESTS'])(
+  it.each(['PAYMENT_REQUIRED', 'TOO_MANY_REQUESTS'])(
     'swallows the worker %s code into an unsuccessful result',
     async code => {
       failure({ code });

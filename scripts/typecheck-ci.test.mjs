@@ -289,6 +289,9 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // The pin job runs Wrangler with an STS token. Fetch its lockfile-pinned tools
   // without trusting dependency caches another workflow can write.
   'deploy-workers.yml:deploy-pinned-version',
+  // The UTS migration launcher runs these trees with the identity store's admin
+  // login, so no shared cache another workflow can write feeds them.
+  'uts-production-migrations.yml:build',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
@@ -355,7 +358,6 @@ test('every Chromium install skips apt and restores the browser cache first', ()
   assert.deepEqual(
     installs,
     [
-      'chromatic.yml:playwright',
       'ci.yml:mobile-diagram-host',
       'extension-ci.yml:e2e-chrome-shard',
       'setup-smoke.yml:setup-smoke',
@@ -760,6 +762,22 @@ test('the required mobile test check passes skips and rejects failures', t => {
       results[index] = bad;
       assert.equal(aggregate(results), 1, `needed job ${index} returned ${bad}`);
     }
+  }
+});
+
+test('the required test result denies a missing ACL check or invalid dependency results', () => {
+  const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
+  const aggregate = (acl, results) =>
+    spawnSync('bash', ['-c', step.run], {
+      env: { ...process.env, BROWSER_ACL_RESULT: acl, RESULTS: results },
+    }).status;
+
+  assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  for (const acl of ['skipped', 'failure', 'cancelled', '']) {
+    assert.notEqual(aggregate(acl, '["success","skipped"]'), 0, `ACL result ${acl}`);
+  }
+  for (const results of ['["failure"]', '["cancelled"]', '["unknown"]', '{}', '[]', 'bad JSON']) {
+    assert.notEqual(aggregate('success', results), 0, `dependency results ${results}`);
   }
 });
 
@@ -1691,15 +1709,7 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.ok(step, `changes: the ${id} step is missing`);
     return load(step.with.filters);
   };
-  const matches = (patterns, path) =>
-    patterns.some(pattern => {
-      // Node's matcher cannot parse a slash inside the paths-filter extglob.
-      // Interpret its exact exclusion before using the normal glob matcher.
-      const exclude = 'packages/db/!(src/browser-acl-inventory.tsv)';
-      return pattern === exclude
-        ? path.startsWith('packages/db/') && path !== 'packages/db/src/browser-acl-inventory.tsv'
-        : posix.matchesGlob(path, pattern);
-    });
+  const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
 
   const scripts = filtersOf('filter_test_scripts').test_scripts;
   assert.deepEqual(
@@ -1734,9 +1744,6 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.equal(matches(scripts, path), false, `no script suite reads ${path}`);
     assert.equal(matches(data, path), false, `no data regression reads ${path}`);
   }
-  const inventory = 'packages/db/src/browser-acl-inventory.tsv';
-  assert.equal(matches(scripts, inventory), false);
-  assert.equal(matches(data, inventory), false);
   assert.equal(
     matches(scripts, 'services/session-ingest/src/index.ts'),
     false,
@@ -1825,7 +1832,6 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
   ).scripts;
   for (const suite of [
     'test:web-rewrites',
-    'test:web-env',
     'test:dev-local',
     'test:oxlint-plugins',
     'test:mobile-artifacts',
@@ -2415,7 +2421,7 @@ test('a changes-only run checks the packages the detector selects, readers inclu
   ]);
 });
 
-// apps/web and scripts/web-env are root programs, and step 1 builds trpc: a
+// apps/web is a root program, and step 1 builds trpc: a
 // selection that names only those adds no workspace run.
 test('a changes-only run skips the workspace check when the root programs cover it', t => {
   const result = runTypecheck(t, {
@@ -2539,7 +2545,6 @@ test('the web group checks its programs when the selection names them', t => {
   assert.equal(result.status, 0);
   assert.deepEqual(result.commands, [
     'tsgo --noEmit -p apps/web/tsconfig.json --incremental false',
-    'tsgo --noEmit -p scripts/web-env/tsconfig.json',
     'tsgo --noEmit -p dev/tsconfig.json',
     'pnpm --filter @kilocode/storybook run typecheck',
   ]);

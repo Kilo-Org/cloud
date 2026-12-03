@@ -71,17 +71,20 @@ import {
   type SignerKeysEntry,
 } from './signer-keys';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
+import { BotTokenRequestSchema } from './bot-token';
 import {
   HomeWidgetGrantResponseSchema,
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
   UTS_REFRESH_TOKEN_TYPE_URN,
 } from './home-widget';
 import { audienceOfResource, resourceOriginOf } from './oauth';
+import { isKiloWebLoopbackRedirect } from './clients';
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
   utsScopeEntry,
 } from './scopes';
 
@@ -90,6 +93,42 @@ const THUMBPRINT = 'A'.repeat(43);
 function jwk(signer: number, x = THUMBPRINT): UtsPublicJwk {
   return { kty: 'OKP', crv: 'Ed25519', x, kid: tokenKid(signer, x), alg: 'EdDSA', use: 'sig' };
 }
+
+describe('the development web loopback redirect', () => {
+  it.each([
+    'http://localhost:3000/api/auth/uts/callback',
+    'http://127.0.0.1:3000/api/auth/uts/callback',
+    'http://localhost/api/auth/uts/callback',
+    'http://127.0.0.1:4100/api/auth/uts/callback',
+  ])('accepts %s', redirect => {
+    expect(isKiloWebLoopbackRedirect(redirect)).toBe(true);
+  });
+
+  it.each([
+    ['another scheme', 'https://localhost:3000/api/auth/uts/callback'],
+    ['a non-HTTP scheme', 'ftp://localhost/api/auth/uts/callback'],
+    ['another host', 'http://evil.example:3000/api/auth/uts/callback'],
+    ['the wildcard bind address', 'http://0.0.0.0:3000/api/auth/uts/callback'],
+    ['the IPv6 loopback', 'http://[::1]:3000/api/auth/uts/callback'],
+    ['another path', 'http://localhost:3000/api/auth/uts/other'],
+    ['a trailing slash', 'http://localhost:3000/api/auth/uts/callback/'],
+    ['a query', 'http://localhost:3000/api/auth/uts/callback?x=1'],
+    ['a fragment', 'http://localhost:3000/api/auth/uts/callback#x'],
+    ['a non-canonical host', 'http://LOCALHOST:3000/api/auth/uts/callback'],
+    ['a dot segment', 'http://localhost:3000/api/auth/uts/../uts/callback'],
+    ['a relative path', '/api/auth/uts/callback'],
+  ])('rejects %s', (_name, redirect) => {
+    expect(isKiloWebLoopbackRedirect(redirect)).toBe(false);
+  });
+
+  it('rejects synthetic user information in a loopback redirect', () => {
+    const redirect = new URL('http://localhost:3000/api/auth/uts/callback');
+    redirect.username = 'fixture-user';
+    expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
+    redirect.password = 'fixture-only';
+    expect(isKiloWebLoopbackRedirect(redirect.href)).toBe(false);
+  });
+});
 
 describe('UTS endpoints', () => {
   it('fixes the issuer and key set URL of each environment', () => {
@@ -137,6 +176,25 @@ describe('the AI gateway resource', () => {
       }
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
+  });
+});
+
+describe('the account-wide instance roster scope', () => {
+  it('is one explicit, session-bound read of the account roster on Session Ingest', () => {
+    const entry = utsScopeEntry(SESSION_INGEST_INSTANCES_READ_SCOPE);
+    expect(entry).toMatchObject({
+      audience: 'session-ingest',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      requiresOrgClaim: false,
+      accountOnly: true,
+      patEligible: false,
+      delegable: false,
+      thirdPartySafe: false,
+      issuance: 'grant',
+      consentText: null,
+    });
+    expect(resourceOriginOf('production', 'session-ingest')).toBe('https://ingest.kilosessions.ai');
   });
 });
 
@@ -684,6 +742,9 @@ describe('subject operation contracts', () => {
     expect(reasonAllowed('unblock', 'access_unblock')).toBe(true);
     expect(reasonAllowed('unblock', 'access_block')).toBe(false);
     expect(reasonAllowed('end-browser-sessions', 'apple_consent_revoked')).toBe(true);
+    expect(reasonAllowed('end-browser-sessions', 'sign_out')).toBe(true);
+    expect(reasonAllowed('end-browser-sessions', 'user_signout')).toBe(false);
+    expect(reasonAllowed('end-device-sessions', 'sign_out')).toBe(false);
     expect(reasonAllowed('end-device-sessions', 'staff_signout')).toBe(false);
     expect(reasonAllowed('revoke-api-credentials', 'staff_api_reset')).toBe(true);
     expect(UTS_SUBJECT_OPERATIONS.unblock.scope).toBe(UTS_SUBJECT_OPERATIONS.revoke.scope);
@@ -915,6 +976,35 @@ describe('the home-widget exchange', () => {
     ];
     for (const body of refused) {
       expect(HomeWidgetGrantResponseSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the bot-token mint request', () => {
+  it('requires one account, one audience and one scope', () => {
+    expect(
+      BotTokenRequestSchema.parse({
+        account: 'bot-internal-benchmark',
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      })
+    ).toEqual({
+      account: 'bot-internal-benchmark',
+      audience: KILO_GATEWAY_AUDIENCE,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    });
+    for (const body of [
+      { account: 'bot-internal-benchmark', audience: KILO_API_AUDIENCE },
+      { account: 'bot-internal-benchmark', scope: 'kilo-api:auto-routing.read' },
+      { account: 'bot-internal-benchmark', audience: KILO_API_AUDIENCE, scope: '' },
+      {
+        account: 'bot-internal-benchmark',
+        audience: KILO_API_AUDIENCE,
+        scope: 'kilo-api:auto-routing.read',
+        extra: true,
+      },
+    ]) {
+      expect(BotTokenRequestSchema.safeParse(body).success).toBe(false);
     }
   });
 });

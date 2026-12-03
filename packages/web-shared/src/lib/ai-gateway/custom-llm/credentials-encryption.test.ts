@@ -3,6 +3,7 @@ import type { CustomLlmCredentials } from '@kilocode/db/schema-types';
 import {
   decryptCustomLlmCredentials,
   encryptCustomLlmCredentials,
+  readCustomLlmCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
@@ -47,6 +48,13 @@ describe('custom LLM credentials encryption', () => {
     expect(first.key_id).not.toBe(second.key_id);
   });
 
+  test('throws when the KMS service refuses the decrypt', async () => {
+    const envelope = await encryptCustomLlmCredentials({ credentials, actorUserId });
+    kms.fail('/decrypt');
+
+    await expect(decryptCustomLlmCredentials(envelope)).rejects.toThrow('/decrypt');
+  });
+
   test('returns null when the decrypted payload is not JSON', async () => {
     await expect(
       decryptCustomLlmCredentials(testCustomLlmCredentialsEnvelope('not json'))
@@ -60,5 +68,37 @@ describe('custom LLM credentials encryption', () => {
     await expect(
       decryptCustomLlmCredentials(testCustomLlmCredentialsEnvelope('{"type":"unknown"}'))
     ).resolves.toBeNull();
+  });
+});
+
+describe('readCustomLlmCredentials', () => {
+  test('reads stored credentials', async () => {
+    const envelope = await encryptCustomLlmCredentials({ credentials, actorUserId });
+
+    await expect(readCustomLlmCredentials(envelope)).resolves.toEqual({
+      kind: 'credentials',
+      credentials,
+    });
+  });
+
+  test('reports a row without an envelope as invalid', async () => {
+    await expect(readCustomLlmCredentials(null)).resolves.toEqual({ kind: 'invalid' });
+    expect(kms.requests).toEqual([]);
+  });
+
+  test('reports a payload that is not valid credentials as invalid', async () => {
+    await expect(
+      readCustomLlmCredentials(testCustomLlmCredentialsEnvelope('{"type":"api_key"}'))
+    ).resolves.toEqual({ kind: 'invalid' });
+  });
+
+  test('reports a KMS failure as unreadable instead of throwing', async () => {
+    const envelope = await encryptCustomLlmCredentials({ credentials, actorUserId });
+    kms.fail('/decrypt');
+
+    const read = await readCustomLlmCredentials(envelope);
+
+    expect(read.kind).toBe('unreadable');
+    expect(JSON.stringify(read)).not.toContain('sk-upstream-secret');
   });
 });

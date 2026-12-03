@@ -133,11 +133,10 @@ export const GithubRunSchema = z.strictObject({
 });
 export type GithubRun = z.infer<typeof GithubRunSchema>;
 
-/** Runs once `job_workflow_ref` equals a listed entry, which the policy schema bounds. */
-function githubRun(payload: JWTPayload): GithubRun | null {
-  const jobWorkflowRef = claim(payload, 'job_workflow_ref');
+/** Runs once the matched workflow ref equals a listed entry, which the policy schema bounds. */
+function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | null {
   const runId = claim(payload, 'run_id');
-  if (jobWorkflowRef === null || runId === null || !RUN_NUMBER.test(runId)) return null;
+  if (runId === null || !RUN_NUMBER.test(runId)) return null;
   const run = { jobWorkflowRef, runId };
   const runAttempt = claim(payload, 'run_attempt');
   return runAttempt !== null && RUN_NUMBER.test(runAttempt) ? { ...run, runAttempt } : run;
@@ -302,6 +301,13 @@ function meetsGithubBindings(
   const events = identity.jobWorkflowEvents?.[jobWorkflowRef] ?? identity.events;
   if (!events.some(listed => listed === event)) return false;
   const subject = claim(payload, 'sub');
+  if (identity.repoContextRef !== undefined) {
+    return (
+      identity.environment !== undefined &&
+      claim(payload, 'repository') === identity.repository &&
+      subject === `${githubSubject(identity, ref)}:ref:${ref}`
+    );
+  }
   if (subject === githubSubject(identity, ref)) return true;
   // Kilo-Org/kilocode only (the loader refuses the flag elsewhere): its default subject, with the
   // repository and owner id claims already matched above. Why and how to upgrade:
@@ -506,22 +512,29 @@ export class IdentityVerifier {
     if (provider === 'vercel' && payload.aud !== this.options.audience) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    const verified = (workload: WorkloadName, vercelTarget?: string): VerifyOutcome => ({
+    const verified = (
+      workload: WorkloadName,
+      vercelTarget?: string
+    ): Extract<VerifyOutcome, { status: 'verified' }> => ({
       status: 'verified',
       workload,
       provider,
       ...(vercelTarget === undefined ? {} : { vercelTarget }),
       attestationExp: exp,
       attestationIat: iat,
-      run: provider === 'github' ? githubRun(payload) : null,
+      run: null,
       github:
         provider === 'github' && this.options.githubClaims ? attestedGithubRun(payload) : null,
     });
-    const rejected = (workload: string | null, reason: DeniedReason): VerifyOutcome => ({
-      status: 'denied',
-      reason,
-      subject: verifiedSubject(provider, payload, workload),
-    });
+    const rejected = (
+      workload: string | null,
+      reason: DeniedReason,
+      callerWorkflow?: 'missing' | 'mismatch'
+    ): VerifyOutcome => {
+      const subject = verifiedSubject(provider, payload, workload);
+      if (callerWorkflow !== undefined) subject.claims.caller_workflow = callerWorkflow;
+      return { status: 'denied', reason, subject };
+    };
     if (provider === 'vercel') {
       // A person's `vercel env pull` or `vercel dev` token carries `user_id`; a deployment's
       // function token does not. Refused in every environment, naming the person.
@@ -552,7 +565,12 @@ export class IdentityVerifier {
           if (claim(payload, 'repository_owner_id') !== identity.repositoryOwnerId) continue;
           // The loader admits one policy per repository, GitHub environment and workflow file, so
           // at most one policy gets past these two checks.
-          const jobWorkflowRef = claim(payload, 'job_workflow_ref');
+          const callerWorkflowRef = claim(payload, 'workflow_ref');
+          const jobWorkflowRef =
+            (identity.directWorkflow === true || identity.callerWorkflowRefs !== undefined) &&
+            payload.job_workflow_ref === undefined
+              ? callerWorkflowRef
+              : claim(payload, 'job_workflow_ref');
           if (
             claim(payload, 'environment') !== (identity.environment ?? null) ||
             jobWorkflowRef === null ||
@@ -563,6 +581,33 @@ export class IdentityVerifier {
           }
           // From here the token names this policy's workflow: a failed binding is a rejection,
           // not an unknown workload.
+          if (
+            identity.directWorkflow === true &&
+            claim(payload, 'workflow_ref') !== jobWorkflowRef
+          ) {
+            return rejected(policy.workload, 'identity_rejected');
+          }
+          if (
+            identity.callerWorkflowRefs !== undefined &&
+            (callerWorkflowRef === null ||
+              !identity.callerWorkflowRefs.includes(callerWorkflowRef) ||
+              !callerWorkflowRef.endsWith(`@${claim(payload, 'ref')}`))
+          ) {
+            return rejected(
+              policy.workload,
+              'identity_rejected',
+              callerWorkflowRef === null ? 'missing' : 'mismatch'
+            );
+          }
+          if (identity.repoContextRef !== undefined) {
+            if (callerWorkflowRef !== identity.repoContextRef.callerWorkflowRef) {
+              return rejected(
+                policy.workload,
+                'identity_rejected',
+                callerWorkflowRef === null ? 'missing' : 'mismatch'
+              );
+            }
+          }
           if (!meetsGithubBindings(payload, identity, jobWorkflowRef)) {
             return rejected(policy.workload, 'identity_rejected');
           }
@@ -570,7 +615,7 @@ export class IdentityVerifier {
             mismatchedWorkload = policy.workload;
             continue;
           }
-          return verified(policy.workload);
+          return { ...verified(policy.workload), run: githubRun(payload, jobWorkflowRef) };
         }
         case 'vercel-oidc': {
           if (claim(payload, 'owner_id') !== identity.teamId) continue;

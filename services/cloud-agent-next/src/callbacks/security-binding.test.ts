@@ -87,12 +87,30 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
       const request = bindingFetch.mock.calls[0]![0];
       expect(request.url).toBe(`https://security-auto-analysis${SECURITY_CALLBACK_BINDING_PATH}`);
       expect(request.redirect).toBe('manual');
+      expect(request.headers.has('x-callback-token')).toBe(false);
+      expect(request.headers.has('authorization')).toBe(false);
       expect(JSON.stringify([...request.headers])).not.toContain(PROOF);
       await expect(request.json()).resolves.toEqual({ target: target.securityCallback, payload });
       expect(fetch).not.toHaveBeenCalled();
       expect(JSON.stringify([log.mock.calls, result])).not.toContain(PROOF);
     }
   );
+
+  it('does not send an HTTP request with legacy credentials after an STS denial', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const mintTokens = vi.fn(async () => ({ status: 'identity_rejected' as const }));
+    await expect(
+      deliverCallbackJob(legacy, payload, 1, {
+        env: {
+          CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'sts',
+          STS: { mintTokens },
+        },
+      })
+    ).resolves.toEqual({ type: 'retry', delaySeconds: 60 });
+    expect(mintTokens).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it('does not send a typed target while the sender is dormant', async () => {
     const fetch = vi.fn();
@@ -117,4 +135,27 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     });
     expect(fetch).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  `https://other.test/internal/security-analysis-callback/${ID}`,
+  'https://security-auto-analysis.kilosessions.ai/other-callback',
+])('uses the original HTTP credentials for an unlisted target (%s)', async url => {
+  const headers = { 'X-Callback-Token': 'legacy-fixture' };
+  const fetch = vi.fn(async () => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetch);
+  const bindingFetch = vi.fn();
+  await expect(
+    deliverCallbackJob({ url, headers }, payload, 1, {
+      env: {
+        CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'binding',
+        SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
+      },
+    })
+  ).resolves.toEqual({ type: 'success' });
+  expect(fetch).toHaveBeenCalledWith(
+    url,
+    expect.objectContaining({ headers: { 'Content-Type': 'application/json', ...headers } })
+  );
+  expect(bindingFetch).not.toHaveBeenCalled();
 });

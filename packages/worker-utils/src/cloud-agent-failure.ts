@@ -3,6 +3,8 @@ import type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
 export type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
+export { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent';
+
 export const CLOUD_AGENT_FAILURE_STAGES = [
   'pre_dispatch',
   'post_dispatch_no_activity',
@@ -46,6 +48,7 @@ export type CloudAgentFailureCode = z.infer<typeof CloudAgentFailureCodeSchema>;
 export const WORKSPACE_FAILURE_SUBTYPES = [
   'git_clone_timeout',
   'git_checkout_timeout',
+  'commit_read_timeout',
   'git_authentication_failed',
   'git_rate_limited',
   'git_network_failed',
@@ -99,6 +102,7 @@ const USER_FAILURE_MESSAGES = {
 const WORKSPACE_FAILURE_MESSAGES = {
   git_clone_timeout: 'Repository clone timed out',
   git_checkout_timeout: 'Repository checkout timed out',
+  commit_read_timeout: 'Reading the repository commit timed out',
   git_authentication_failed: 'Repository authentication failed',
   git_rate_limited: 'Repository request was rate limited',
   git_network_failed: 'Repository network request failed',
@@ -375,6 +379,8 @@ function classifyWorkspaceFailure(
       return classified('platform', 'source_control_clone_timeout');
     case 'git_checkout_timeout':
       return classified('platform', 'source_control_checkout_timeout');
+    case 'commit_read_timeout':
+      return classified('platform', 'workspace_unknown');
     case 'git_network_failed':
       return classified('platform', 'source_control_network');
     case 'git_pack_corrupt':

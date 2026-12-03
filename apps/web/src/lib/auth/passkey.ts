@@ -36,7 +36,12 @@ import {
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
   webAuthorityEnabled,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  runHeldWebAuthorityMutation,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { deleteExpiredPasskeyManagementAuthorizations } from './passkey-management';
 import {
   checkPasskeyEnrollmentCode,
@@ -403,7 +408,7 @@ async function verifyRegistrationWithAuthorization(
 
   const { credential, credentialDeviceType, credentialBackedUp, aaguid } = registrationInfo;
 
-  return db.transaction(async tx => {
+  return withWebAuthorityWriter(async tx => {
     const [owner] = await tx
       .select({ web_session_pepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)
@@ -559,7 +564,8 @@ async function verifyAuthenticationAssertion(
   challengeId: string,
   response: AuthenticationResponseJSON,
   onCredentialOwner?: (kiloUserId: string) => void,
-  webOrigin?: string
+  webOrigin?: string,
+  requireUserVerification = false
 ) {
   // The route hands the assertion over straight from an untrusted body, and the
   // credential id below is used as a query parameter before the WebAuthn
@@ -602,7 +608,7 @@ async function verifyAuthenticationAssertion(
         transports: credential.transports ?? undefined,
       },
       // Match the `userVerification: 'preferred'` request options.
-      requireUserVerification: false,
+      requireUserVerification,
     })
   );
 
@@ -669,6 +675,50 @@ export async function verifyAuthenticationOwner(
   );
   await commitAuthenticationCounter(credential, newCounter, db);
   return credential.kilo_user_id;
+}
+
+export async function createGuidedPasskeyOptions(): Promise<AuthenticationOptionsResult> {
+  const options = await generateAuthenticationOptions({
+    rpID: nextAuthRelyingParty().rpId,
+    allowCredentials: [],
+    userVerification: 'required',
+  });
+  const challengeId = await storeChallenge(options.challenge, 'authentication', null);
+  return { challengeId, options };
+}
+
+export async function verifyGuidedPasskey(
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  appOrigin: string,
+  userId: string
+): Promise<string | null> {
+  const { credential, newCounter } = await verifyAuthenticationAssertion(
+    challengeId,
+    response,
+    undefined,
+    appOrigin,
+    true
+  );
+  if (credential.kilo_user_id !== userId) return null;
+  await commitAuthenticationCounter(credential, newCounter, db);
+  return credential.credential_id;
+}
+
+export async function verifyPreviousGuidedPasskey(
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  appOrigin: string
+) {
+  const { credential, newCounter } = await verifyAuthenticationAssertion(
+    challengeId,
+    response,
+    undefined,
+    appOrigin,
+    true
+  );
+  await commitAuthenticationCounter(credential, newCounter, db);
+  return { userId: credential.kilo_user_id, credentialId: credential.credential_id };
 }
 
 /**
@@ -817,15 +867,7 @@ export async function deletePasskey(
   fromDb: DrizzleConnection = db
 ): Promise<{ id: string; name: string | null } | null> {
   async function remove(executor: DrizzleConnection) {
-    const [deleted] = await executor
-      .delete(passkey_credentials)
-      .where(
-        and(
-          eq(passkey_credentials.kilo_user_id, kiloUserId),
-          eq(passkey_credentials.credential_id, credentialId)
-        )
-      )
-      .returning({ id: passkey_credentials.id, name: passkey_credentials.name });
+    const deleted = await deletePasskeyRow(executor, kiloUserId, credentialId);
     if (deleted && 'rollback' in executor) {
       await enqueueUserAuthority(
         executor,
@@ -839,8 +881,59 @@ export async function deletePasskey(
     return deleted ?? null;
   }
   return webAuthorityEnabled() && !('rollback' in fromDb)
-    ? fromDb.transaction(remove)
+    ? withWebAuthorityWriter(remove, { database: fromDb })
     : remove(fromDb);
+}
+
+async function deletePasskeyRow(tx: DrizzleConnection, userId: string, credentialId: string) {
+  const [row] = await tx
+    .delete(passkey_credentials)
+    .where(
+      and(
+        eq(passkey_credentials.kilo_user_id, userId),
+        eq(passkey_credentials.credential_id, credentialId)
+      )
+    )
+    .returning({ id: passkey_credentials.id, name: passkey_credentials.name });
+  return row ?? null;
+}
+
+export async function removeHeldPasskey(params: {
+  userId: string;
+  credentialId: string;
+  authorize: (tx: DrizzleTransaction, consume: boolean) => Promise<boolean>;
+}) {
+  const { userId, credentialId } = params;
+  const effects = [
+    credentialRemovalAuthorityEvent(
+      { kind: 'passkey', credential_id: credentialId },
+      `user:${userId}`
+    ),
+  ];
+  return runHeldWebAuthorityMutation({
+    subject: userId,
+    async plan(tx) {
+      if (!(await params.authorize(tx, false))) throw new WebAuthorityHoldUnavailable();
+      const [row] = await tx
+        .select({ id: passkey_credentials.id, createdAt: passkey_credentials.created_at })
+        .from(passkey_credentials)
+        .where(
+          and(
+            eq(passkey_credentials.kilo_user_id, userId),
+            eq(passkey_credentials.credential_id, credentialId)
+          )
+        )
+        .for('update');
+      return row
+        ? { mutation: ['passkey-remove', row.id, row.createdAt, credentialId], effects }
+        : null;
+    },
+    async apply(tx) {
+      if (!(await params.authorize(tx, true))) throw new WebAuthorityHoldUnavailable();
+      const row = await deletePasskeyRow(tx, userId, credentialId);
+      return { value: row, effects: row ? effects : [] };
+    },
+  });
 }
 
 /**

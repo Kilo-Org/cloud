@@ -14,7 +14,11 @@ import {
   utsPatAcceptEnabled,
   utsPatConfig,
 } from '@kilocode/web-shared/lib/user/uts-pat-verification';
-import { decideGatewayUtsAccess } from './gateway-uts-access';
+import {
+  decideGatewayUtsAccess,
+  gatewayUtsRequest,
+  type GatewayChatContext,
+} from './gateway-uts-access';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 
@@ -44,16 +48,7 @@ function configureVerifier(): Verifier<true> | null {
 
 let state: Verifier<true> | null | undefined;
 
-/**
- * The gateway's one inference credential, as a reviewed gateway JWT, a CI gateway token or a PAT of
- * the same scope. `clientAddress` is the address the platform observed: a PAT needs it for its
- * per-address lookup limit, and a request without one refuses any PAT with 400 before a lookup.
- */
-export async function verifyGatewayUtsBearer(
-  authorization: string,
-  clientAddress: string | null,
-  ci?: { requestedOrganizationId: string | null }
-) {
+export async function verifyGatewayUtsBearer(authorization: string, chat?: GatewayChatContext) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
     return {
@@ -66,10 +61,12 @@ export async function verifyGatewayUtsBearer(
   }
   // Only the transport's bootstrap/head/list reads need the STS credential. A verifier cache hit
   // must not touch the token client, even when its held feed credential is due for renewal.
+  const { scope, inspection } = gatewayUtsRequest(authorization, chat);
   const result = await state.verify(
     authorization,
-    { issuer: 'uts', scope: SCOPE },
-    { waitUntil, clientAddress }
+    { issuer: 'uts', scope },
+    { waitUntil, clientAddress: chat?.clientAddress ?? null },
+    inspection ?? undefined
   );
   // A PAT is a long-lived credential the user manages: it carries no actor, no session and no
   // lifetime claim, so the client allow-list, lifetime bound and CI payer rule describe only a
@@ -97,6 +94,10 @@ export async function verifyGatewayUtsBearer(
   // Every other credential is the access policy's: one verifier call, one decision.
   return decideGatewayUtsAccess(
     result,
-    ci && { ...ci, payer: process.env.KILO_GATEWAY_CI_INFERENCE }
+    scope,
+    chat && {
+      ...chat,
+      payer: chat.allowCi ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
+    }
   );
 }

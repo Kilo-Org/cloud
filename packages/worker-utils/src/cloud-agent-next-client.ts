@@ -14,6 +14,8 @@ import {
 } from '@kilocode/db/schema-types';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { z } from 'zod';
 import type { EgressMode } from './egress-allowlist.js';
 import type { SandboxAllocationInput } from './sandbox-allocation.js';
 import {
@@ -21,6 +23,38 @@ import {
   type GetEgressAuditInput,
   type GetEgressAuditResponse,
 } from './egress-audit';
+
+export { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
+
+const UnconfirmedSessionRegistrationResponseSchema = z.object({
+  error: z.object({
+    message: z.literal(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE),
+    data: z.object({ code: z.literal('SERVICE_UNAVAILABLE') }),
+  }),
+});
+
+export class UnconfirmedSessionRegistrationError extends Error {
+  constructor() {
+    super(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE);
+    this.name = 'UnconfirmedSessionRegistrationError';
+  }
+}
+
+export function readUnconfirmedSessionRegistration(
+  status: number,
+  body: string
+): UnconfirmedSessionRegistrationError | undefined {
+  if (status !== 503) return undefined;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  return UnconfirmedSessionRegistrationResponseSchema.safeParse(payload).success
+    ? new UnconfirmedSessionRegistrationError()
+    : undefined;
+}
 
 // ---------------------------------------------------------------------------
 // Types — aligned with cloud-agent-next tRPC router contracts
@@ -67,6 +101,7 @@ export type CloudAgentPrepareSessionInput = {
   bitbucketPullRequestId?: number;
   bitbucketExpectedHeadSha?: string;
   githubPullRequestNumber?: number;
+  gitlabMergeRequestIid?: number;
   kilocodeOrganizationId?: string;
   envVars?: Record<string, string>;
   mcpServers?: Record<string, unknown>;

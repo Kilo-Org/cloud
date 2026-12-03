@@ -20,7 +20,8 @@ import {
   SEED_CURSOR_KEY,
 } from '../../src/util/constants';
 import { logger } from '../../src/util/logger';
-import { readScimSyncSecret } from '../../src/secrets';
+import { testBundle } from '../../../sts/test/worker-bundle-fixture';
+import { scimTestSecrets } from './secrets';
 import {
   activationWithNonListDomains,
   activationWithRejectedBody,
@@ -110,6 +111,41 @@ describe('cursor', () => {
     expect(io.cursors).toEqual([null]);
     expect(result.cursor).toBeNull();
     expect(result.cursorSource).toBe('none');
+  });
+
+  it('uses the rotated WorkOS key on the next poll after the STS bundle expires', async () => {
+    const target = stub('rotated-workos-key');
+    harness({ pages: [[], []] });
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const clock = steppingClock(0);
+    const configured = env as Env;
+    const originalSts = configured.STS;
+    let apiKey = 'first-workos-key';
+    configured.STS = {
+      async getBundle() {
+        return {
+          ...testBundle('cloudflare-scim-sync', { ...scimTestSecrets, WORKOS_API_KEY: apiKey }),
+          etag: `"${apiKey}"`,
+        };
+      },
+      async mintTokens() {
+        throw new Error('WorkOS polling does not mint service tokens');
+      },
+    };
+    try {
+      await runInDurableObject(target, async instance => {
+        await instance.poll();
+        apiKey = 'rotated-workos-key';
+        clock.advanceBy(60 * 60_000);
+        await instance.poll();
+      });
+
+      expect(
+        fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))
+      ).toEqual(['Bearer first-workos-key', 'Bearer rotated-workos-key']);
+    } finally {
+      configured.STS = originalSts;
+    }
   });
 });
 
@@ -202,13 +238,7 @@ describe('event mapping', () => {
       directoryGroupId: 'dir_grp_01',
       externalId: 'dir_usr_01',
     });
-    // Every call carries the internal secret; the endpoints refuse without it.
-    // Compared against the configured secret rather than a literal: `.dev.vars`
-    // overrides `wrangler.test.jsonc`'s vars, so a developer who has run
-    // `pnpm dev:env` supplies their real secret here and a hardcoded expectation
-    // would fail for them and pass in CI.
-    const configured = await readScimSyncSecret(env, 'INTERNAL_API_SECRET');
-    expect(io.calls.every(c => c.apiKey === configured)).toBe(true);
+    expect(io.calls.every(c => c.apiKey === scimTestSecrets.INTERNAL_API_SECRET)).toBe(true);
   });
 
   it('revokes every membership for a deletion and for an inactive update', async () => {
@@ -326,8 +356,13 @@ describe('response classes', () => {
     expect((await readState(target)).parked).toEqual([]);
   });
 
-  it('parks a terminal conflict code immediately and moves the cursor past it', async () => {
-    const target = stub('terminal-409');
+  it.each([
+    'sub_organization_cannot_nest',
+    'held_organization_rebind_unsupported',
+    'held_membership_removal_limit_exceeded',
+    'held_mailbox_requires_captured_domain',
+  ])('parks %s immediately and moves the cursor past it', async code => {
+    const target = stub(`terminal-409-${code}`);
     harness({
       pages: [[groupEvent('evt_1'), groupEvent('evt_2')]],
       routes: [
@@ -335,7 +370,7 @@ describe('response classes', () => {
           method: 'PUT',
           path: '/sub-organizations/dir_grp_01',
           replies: [
-            { status: 409, code: 'sub_organization_cannot_nest' },
+            { status: 409, code },
             { status: 200, body: { id: 'org_2', created: true } },
           ],
         },
@@ -579,12 +614,15 @@ describe('response classes', () => {
 
   describe('WEB_INTERNAL_AUTH=sts', () => {
     // No config sets `sts`, so the generated `Env` types the flag as `legacy` alone.
-    type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH'> & {
+    type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH' | 'STS'> & {
       WEB_INTERNAL_AUTH?: string;
-      STS?: { mintTokens(request: unknown): Promise<unknown> };
+      STS?: Pick<NonNullable<Env['STS']>, 'getBundle'> & {
+        mintTokens?(request: unknown): Promise<unknown>;
+      };
     };
     const minted: unknown[] = [];
     const fakeSts = {
+      getBundle: async () => testBundle('cloudflare-scim-sync', scimTestSecrets),
       async mintTokens(request: unknown) {
         minted.push(request);
         return {
@@ -607,6 +645,7 @@ describe('response classes', () => {
       const target = stub('sts-credential');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
       const configured = env as StsEnv;
+      const originalSts = configured.STS;
       configured.WEB_INTERNAL_AUTH = 'sts';
       configured.STS = fakeSts;
       try {
@@ -620,14 +659,16 @@ describe('response classes', () => {
         expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:scim.sync' }] }]);
       } finally {
         configured.WEB_INTERNAL_AUTH = 'legacy';
-        delete configured.STS;
+        configured.STS = originalSts;
       }
     });
 
-    it('holds the cursor without calling the app when the STS binding is missing', async () => {
+    it('holds the cursor without calling the app when STS cannot mint', async () => {
       const target = stub('sts-no-binding');
       const io = harness({ pages: [[directoryEvent('evt_1')]] });
       const configured = env as StsEnv;
+      const originalSts = configured.STS;
+      configured.STS = { getBundle: fakeSts.getBundle };
       configured.WEB_INTERNAL_AUTH = 'sts';
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
@@ -639,6 +680,7 @@ describe('response classes', () => {
         expect(result.eventsApplied).toBe(0);
       } finally {
         configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.STS = originalSts;
       }
     });
   });

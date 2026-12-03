@@ -1,4 +1,4 @@
-import type { ErrorEvent, StackFrame } from '@sentry/core';
+import type { DebugImage, ErrorEvent, EventHint, StackFrame } from '@sentry/core';
 
 export type CloudAgentSentryIdentity = {
   userId?: string;
@@ -79,9 +79,12 @@ function safeFrameFilename(filename: string | undefined): string | undefined {
   if (!filename || filename.startsWith('//') || !/^[a-zA-Z0-9_./@:-]{1,256}$/.test(filename)) {
     return undefined;
   }
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(filename)) return filename;
+  // The runtime's stack parser prefixes an absolute path or a credential URL with
+  // one slash, so the URL checks below run on the unprefixed form.
+  const candidate = filename.startsWith('/') ? filename.slice(1) : filename;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) return filename;
   try {
-    const url = new URL(filename);
+    const url = new URL(candidate);
     if (url.username || url.password) return undefined;
     // Opaque schemes (for example `webpack:user:pass@host/app.js`) keep userinfo in pathname.
     if (!url.host && /^(?:\/+)?[^/]*@/.test(url.pathname)) return undefined;
@@ -91,29 +94,337 @@ function safeFrameFilename(filename: string | undefined): string | undefined {
   }
 }
 
+const DEBUG_ID_PATTERN = /^[a-fA-F0-9-]{32,36}$/;
+
 function sanitizeFrame(frame: StackFrame): StackFrame {
   const filename = safeFrameFilename(frame.filename);
+  // `abs_path` is the only field the server-side source-map lookup matches against
+  // an image `code_file`; dropping it leaves symbolication with no candidate.
+  const absPath = safeFrameFilename(frame.abs_path);
   return {
     ...(filename ? { filename } : {}),
+    ...(absPath ? { abs_path: absPath } : {}),
     ...(typeof frame.lineno === 'number' ? { lineno: frame.lineno } : {}),
     ...(typeof frame.colno === 'number' ? { colno: frame.colno } : {}),
     ...(typeof frame.in_app === 'boolean' ? { in_app: frame.in_app } : {}),
     ...(frame.function && /^[a-zA-Z0-9_.$<> /-]{1,128}$/.test(frame.function)
       ? { function: frame.function }
       : {}),
-    ...(frame.debug_id && /^[a-fA-F0-9-]{32,36}$/.test(frame.debug_id)
+    ...(frame.debug_id && DEBUG_ID_PATTERN.test(frame.debug_id)
       ? { debug_id: frame.debug_id }
       : {}),
   };
+}
+
+function sanitizeDebugImages(images: DebugImage[] | undefined): DebugImage[] {
+  const sanitized: DebugImage[] = [];
+  for (const image of images ?? []) {
+    if (image.type !== 'sourcemap') continue;
+    const codeFile = safeFrameFilename(image.code_file);
+    if (!codeFile || !DEBUG_ID_PATTERN.test(image.debug_id)) continue;
+    sanitized.push({ type: 'sourcemap', code_file: codeFile, debug_id: image.debug_id });
+  }
+  return sanitized;
 }
 
 function safeIdentifier(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9_.:/-]{1,256}$/.test(value);
 }
 
+/**
+ * The original exception and the capture site, when the caller has them. A
+ * Durable Object RPC capture adds `rpcMethod` and `rpcOp` to the capture hint.
+ */
+export type SentryErrorFacts = {
+  exception?: unknown;
+  rpcMethod?: unknown;
+  rpcOp?: unknown;
+};
+
+const ERROR_CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+const OPERATION = /^[A-Za-z0-9_-]{1,64}$/;
+const CAUSE_DEPTH = 3;
+
+// Mirrors tRPC's `TRPC_ERROR_CODES_BY_KEY`. A literal set keeps @trpc/server out
+// of the Bun wrapper bundle, which shares this module.
+const TRPC_ERROR_CODES: ReadonlySet<string> = new Set([
+  'PARSE_ERROR',
+  'BAD_REQUEST',
+  'INTERNAL_SERVER_ERROR',
+  'NOT_IMPLEMENTED',
+  'BAD_GATEWAY',
+  'SERVICE_UNAVAILABLE',
+  'GATEWAY_TIMEOUT',
+  'UNAUTHORIZED',
+  'PAYMENT_REQUIRED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'METHOD_NOT_SUPPORTED',
+  'TIMEOUT',
+  'CONFLICT',
+  'PRECONDITION_FAILED',
+  'PAYLOAD_TOO_LARGE',
+  'UNSUPPORTED_MEDIA_TYPE',
+  'UNPROCESSABLE_CONTENT',
+  'PRECONDITION_REQUIRED',
+  'TOO_MANY_REQUESTS',
+  'CLIENT_CLOSED_REQUEST',
+]);
+
+type CloudflareErrorKind =
+  | 'cpu_limit_reset'
+  | 'memory_limit_reset'
+  | 'concurrency_timeout_reset'
+  | 'storage_timeout_reset'
+  | 'storage_internal_reset'
+  | 'overloaded'
+  | 'account_overload'
+  | 'code_updated_reset'
+  | 'network_lost'
+  | 'rpc_method_missing'
+  | 'internal_error';
+
+const CLOUDFLARE_INTERNAL_ERROR_PREFIX = 'internal error; reference = ';
+const CLOUDFLARE_CODE_UPDATED_PREFIX = 'Durable Object reset because its code was updated';
+
+// Platform text, never application text. The internal-error entry keeps the
+// reference prefix so ordinary application text cannot select it.
+const CLOUDFLARE_ERROR_PREFIXES: readonly (readonly [string, CloudflareErrorKind])[] = [
+  ['Durable Object exceeded its CPU time limit and was reset.', 'cpu_limit_reset'],
+  ["Durable Object's isolate exceeded its memory limit and was reset.", 'memory_limit_reset'],
+  [
+    "Durable Object's isolate exceeded its memory limit due to overflowing the storage cache. " +
+      'This could be due to writing too many values to storage without stopping to wait for writes to complete, ' +
+      'or due to reading too many values in a single operation (e.g. a large list()). ' +
+      'All objects in the isolate were reset.',
+    'memory_limit_reset',
+  ],
+  [
+    'Durable Object storage operation exceeded timeout which caused object to be reset.',
+    'storage_timeout_reset',
+  ],
+  ['Internal error while starting up Durable Object storage', 'storage_internal_reset'],
+  ['Internal error in Durable Object storage caused object to be reset', 'storage_internal_reset'],
+  [
+    'Internal error in Durable Object storage write caused object to be reset; reference = ',
+    'storage_internal_reset',
+  ],
+  [
+    'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = ',
+    'storage_internal_reset',
+  ],
+  ['Durable Object is overloaded', 'overloaded'],
+  [
+    'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+    'account_overload',
+  ],
+  [CLOUDFLARE_CODE_UPDATED_PREFIX, 'code_updated_reset'],
+  ['The RPC receiver does not implement the method ', 'rpc_method_missing'],
+  [CLOUDFLARE_INTERNAL_ERROR_PREFIX, 'internal_error'],
+];
+
+const CLOUDFLARE_ERROR_EXACT: readonly (readonly [string, CloudflareErrorKind])[] = [
+  [
+    'A call to blockConcurrencyWhile() in a Durable Object waited for too long. ' +
+      'The call was canceled and the Durable Object was reset.',
+    'concurrency_timeout_reset',
+  ],
+  ['Network connection lost.', 'network_lost'],
+  ['internal error', 'internal_error'],
+];
+
+const CLOUDFLARE_FLAGS = ['retryable', 'overloaded', 'durableObjectReset', 'remote'] as const;
+
+type CloudAgentErrorStrings = Partial<
+  Record<'errorClass' | 'causeClasses' | 'trpcCode' | 'sqlState' | 'cfKind' | 'rpcMethod', string>
+>;
+type CloudAgentErrorFlags = Partial<Record<(typeof CLOUDFLARE_FLAGS)[number], boolean>>;
+
+type DerivedErrorFacts = {
+  strings: CloudAgentErrorStrings;
+  flags: CloudAgentErrorFlags;
+  fingerprint: string[];
+};
+
+// Every read below is guarded: an unreadable getter or proxy must not drop the
+// sanitized event that already exists.
+function readProperty(value: object, key: string): unknown {
+  try {
+    return Reflect.get(value, key);
+  } catch {
+    return undefined;
+  }
+}
+
+function hasOwnProperty(value: object, key: string): boolean {
+  try {
+    return Object.hasOwn(value, key);
+  } catch {
+    return false;
+  }
+}
+
+function asObject(value: unknown): object | undefined {
+  return typeof value === 'object' && value !== null ? value : undefined;
+}
+
+function boundedName(value: unknown): string | undefined {
+  return typeof value === 'string' && ERROR_CLASS_NAME.test(value) ? value : undefined;
+}
+
+function ownName(value: object): string | undefined {
+  return hasOwnProperty(value, 'name') ? boundedName(readProperty(value, 'name')) : undefined;
+}
+
+function constructorName(value: object): string | undefined {
+  const constructor = readProperty(value, 'constructor');
+  if (typeof constructor !== 'function') return undefined;
+  return boundedName(readProperty(constructor, 'name'));
+}
+
+/**
+ * An own `name` survives minification as a literal; `constructor.name` covers
+ * the standard and unminified classes.
+ */
+function errorClassName(value: object): string | undefined {
+  const name = ownName(value);
+  const constructor = constructorName(value);
+  // `pg-protocol` sets `name` to the wire message type, so Pg's error carries the
+  // lowercase label `error` and not a class name. Read the constructor only when
+  // that Pg provenance is present; every other own name stays authoritative.
+  if (name === 'error' && constructor === 'DatabaseError') return constructor;
+  return name ?? constructor;
+}
+
+function isPgDatabaseError(value: object): boolean {
+  return constructorName(value) === 'DatabaseError' || ownName(value) === 'DatabaseError';
+}
+
+function causeChain(exception: unknown): object[] {
+  const chain: object[] = [];
+  const seen = new Set<object>();
+  let current: unknown = exception;
+  while (chain.length <= CAUSE_DEPTH) {
+    const value = asObject(current);
+    if (!value || seen.has(value)) break;
+    seen.add(value);
+    chain.push(value);
+    current = readProperty(value, 'cause');
+  }
+  return chain;
+}
+
+function cloudflareKind(message: string): CloudflareErrorKind | undefined {
+  for (const [exact, kind] of CLOUDFLARE_ERROR_EXACT) {
+    if (message === exact) return kind;
+  }
+  for (const [prefix, kind] of CLOUDFLARE_ERROR_PREFIXES) {
+    if (message.startsWith(prefix)) return kind;
+  }
+  return undefined;
+}
+
+export function confirmedTransientCloudflareErrorKind(error: unknown) {
+  if (
+    !(error instanceof Error) ||
+    readProperty(error, 'overloaded') === true ||
+    readProperty(error, 'remote') === true
+  ) {
+    return undefined;
+  }
+  const message = readProperty(error, 'message');
+  if (typeof message !== 'string') return undefined;
+  const kind = cloudflareKind(message);
+  if (kind === 'internal_error') {
+    const reference = message.slice(CLOUDFLARE_INTERNAL_ERROR_PREFIX.length);
+    return reference.length > 0 && !/\s/.test(reference) ? kind : undefined;
+  }
+  if (
+    kind === 'code_updated_reset' &&
+    (message === CLOUDFLARE_CODE_UPDATED_PREFIX || message === `${CLOUDFLARE_CODE_UPDATED_PREFIX}.`)
+  ) {
+    return kind;
+  }
+  return undefined;
+}
+
+function deriveErrorFacts(
+  { exception, rpcMethod, rpcOp }: SentryErrorFacts,
+  contextOperation: string | undefined
+): DerivedErrorFacts | undefined {
+  const acceptedRpcMethod = rpcOp === 'rpc' ? boundedName(rpcMethod) : undefined;
+  if (exception === undefined && acceptedRpcMethod === undefined) return undefined;
+  const chain = causeChain(exception);
+  const top = chain[0];
+  const errorClass = (top ? errorClassName(top) : undefined) ?? 'Error';
+  const causeClasses = chain
+    .slice(1)
+    .map(errorClassName)
+    .filter((name): name is string => name !== undefined);
+
+  let sqlState: string | undefined;
+  let trpcCode: string | undefined;
+  for (const entry of chain) {
+    if (constructorName(entry) === 'TRPCError' || ownName(entry) === 'TRPCError') {
+      const code = readProperty(entry, 'code');
+      if (trpcCode === undefined && typeof code === 'string' && TRPC_ERROR_CODES.has(code)) {
+        trpcCode = code;
+      }
+    }
+    if (!isPgDatabaseError(entry) || !hasOwnProperty(entry, 'code')) continue;
+    const code = readProperty(entry, 'code');
+    if (sqlState === undefined && typeof code === 'string' && SQLSTATE.test(code)) {
+      sqlState = code;
+    }
+  }
+
+  // The deepest platform message answers the cause the caller actually saw.
+  let cfKind: CloudflareErrorKind | undefined;
+  let cfEntry: object | undefined;
+  for (const entry of chain) {
+    const message = readProperty(entry, 'message');
+    if (typeof message !== 'string') continue;
+    const kind = cloudflareKind(message);
+    if (kind) {
+      cfKind = kind;
+      cfEntry = entry;
+    }
+  }
+  const flags: CloudAgentErrorFlags = {};
+  for (const key of CLOUDFLARE_FLAGS) {
+    const value = cfEntry ? readProperty(cfEntry, key) : undefined;
+    if (typeof value === 'boolean') flags[key] = value;
+  }
+
+  const strings: CloudAgentErrorStrings = { errorClass };
+  if (causeClasses.length) strings.causeClasses = causeClasses.join(',');
+  if (trpcCode) strings.trpcCode = trpcCode;
+  if (sqlState) strings.sqlState = sqlState;
+  if (cfKind) strings.cfKind = cfKind;
+  if (acceptedRpcMethod) strings.rpcMethod = acceptedRpcMethod;
+
+  const operation = contextOperation ?? acceptedRpcMethod ?? 'unknown';
+  const fingerprint = sqlState
+    ? ['pg', sqlState, operation]
+    : cfKind
+      ? ['cf', cfKind, operation]
+      : [
+          '{{ default }}',
+          errorClass,
+          ...causeClasses.map(name => `cause:${name}`),
+          ...(trpcCode ? [`trpc:${trpcCode}`] : []),
+          ...(acceptedRpcMethod ? [`rpc:${acceptedRpcMethod}`] : []),
+          ...(contextOperation ? [`operation:${contextOperation}`] : []),
+        ];
+
+  return { strings, flags, fingerprint };
+}
+
 export function sanitizeSentryEvent(
   event: ErrorEvent,
-  { userId, orgId }: Pick<CloudAgentSentryIdentity, 'userId' | 'orgId'> = {}
+  { userId, orgId }: Pick<CloudAgentSentryIdentity, 'userId' | 'orgId'> = {},
+  facts: SentryErrorFacts = {}
 ): ErrorEvent | null {
   if (!event.exception?.values?.length) return null;
   const context: Partial<Record<(typeof CONTEXT_KEYS)[number], string>> & { exitCode?: number } =
@@ -126,6 +437,10 @@ export function sanitizeSentryEvent(
   if (typeof cloudAgent?.exitCode === 'number' && Number.isInteger(cloudAgent.exitCode)) {
     context.exitCode = cloudAgent.exitCode;
   }
+  const operation =
+    context.operation && OPERATION.test(context.operation) ? context.operation : undefined;
+  const derived = deriveErrorFacts(facts, operation);
+  const images = event.debug_meta ? sanitizeDebugImages(event.debug_meta.images) : [];
   // Exception messages can contain prompts, provider bodies, or user credentials.
   return {
     type: undefined,
@@ -136,9 +451,15 @@ export function sanitizeSentryEvent(
     release: event.release,
     environment: event.environment,
     sdk: event.sdk,
-    debug_meta: event.debug_meta,
+    ...(images.length ? { debug_meta: { images } } : {}),
     ...(safeIdentifier(userId) ? { user: { id: userId } } : {}),
-    contexts: { cloud_agent: context },
+    contexts: {
+      cloud_agent: {
+        ...context,
+        ...derived?.strings,
+        ...derived?.flags,
+      },
+    },
     tags: {
       ...(context.component ? { component: context.component } : {}),
       ...(context.operation ? { operation: context.operation } : {}),
@@ -151,7 +472,9 @@ export function sanitizeSentryEvent(
       ...(context.sandboxId && context.sandboxId.length <= 200
         ? { sandboxId: context.sandboxId }
         : {}),
+      ...derived?.strings,
     },
+    ...(derived ? { fingerprint: derived.fingerprint } : {}),
     exception: {
       values: event.exception.values.map(exception => ({
         type: exception.type && ERROR_TYPES.has(exception.type) ? exception.type : 'Error',
@@ -184,9 +507,9 @@ export const SENTRY_ERROR_OPTIONS = {
   beforeSendTransaction: () => null,
   maxBreadcrumbs: 0,
   // Never throws: a throw makes core send an internal event that skips this hook.
-  beforeSend: (event: ErrorEvent) => {
+  beforeSend: (event: ErrorEvent, hint?: EventHint) => {
     try {
-      return sanitizeSentryEvent(event);
+      return sanitizeSentryEvent(event, {}, { exception: hint?.originalException });
     } catch {
       return null;
     }

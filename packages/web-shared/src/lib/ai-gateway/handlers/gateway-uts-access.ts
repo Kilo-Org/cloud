@@ -1,14 +1,49 @@
-import type { Verifier, VerifyContext, VerifyResult } from '@kilocode/verify';
 import {
+  inspectBearerScope,
+  type BearerInspection,
+  type Verifier,
+  type VerifyContext,
+  type VerifyResult,
+} from '@kilocode/verify';
+import {
+  BOUNCER_WATCH_BOT,
   GATEWAY_CI_INFERENCE,
+  gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
+  isGatewayCiBotWorkload,
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_WEB_CLIENT_ID,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+  RELEASE_SMOKE_WORKLOAD,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
 import { z } from 'zod';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
+const GATEWAY_INFERENCE_ACTORS: readonly string[] = [UTS_RUNTIME_DELEGATION_ACTOR];
+const SLACK_SCOPE = 'kilo-gateway:slack.inference';
+const GITHUB_SCOPE = 'kilo-gateway:github-bot.inference';
+const BOT_ROUTE = { actorWorkloads: ['web'] } as const;
+const installationTarget = z.templateLiteral(['installation:', z.uuid()]);
+const botPurposePair = z.union([
+  z
+    .strictObject({ purpose: z.undefined(), provider: z.undefined() })
+    .transform((): undefined => undefined),
+  z
+    .strictObject({ purpose: z.literal('slack-bot'), provider: z.literal('slack') })
+    .transform(pair => pair.purpose),
+  z
+    .strictObject({ purpose: z.literal('github-bot'), provider: z.literal('github') })
+    .transform(pair => pair.purpose),
+  z
+    .strictObject({ purpose: z.literal('discord-bot'), provider: z.literal('discord') })
+    .transform(pair => pair.purpose),
+]);
+export type GatewayBotPurpose = Exclude<z.infer<typeof botPurposePair>, undefined>;
 const ciPayer = z
   .strictObject({
     organizationId: z.uuid(),
@@ -37,26 +72,55 @@ function canonicalUuid(value: string): string | null {
   return parsed.success ? parsed.data.toLowerCase() : null;
 }
 
-function insufficientScope(reason: string) {
+function insufficientScope(reason: string, scope: string = SCOPE) {
   return {
     kind: 'refused',
     status: 403,
     error: 'insufficient_scope',
     reason,
-    scope: SCOPE,
+    scope,
   } as const;
+}
+
+export type GatewayChatContext = {
+  requestedOrganizationId: string | null;
+  allowBot?: boolean;
+  allowBotRuntime?: boolean;
+  allowCi?: boolean;
+  allowReleaseSmokeMessages?: boolean;
+  watch?: boolean;
+  /** The address the platform's edge set; a PAT's lookup limit is keyed by it. */
+  clientAddress?: string | null;
+};
+
+/**
+ * The scope a request selects: the bot hints when the route admits them, else the inference scope.
+ * A PAT carries no hint, so it always reaches the inference scope.
+ */
+export function gatewayUtsRequest(
+  authorization: string,
+  chat?: GatewayChatContext
+): { scope: string; inspection: BearerInspection | null } {
+  const inspection = chat?.allowBot ? inspectBearerScope(authorization) : null;
+  const hint = inspection?.scopeHint;
+  const scope = hint === SLACK_SCOPE || hint === GITHUB_SCOPE ? hint : SCOPE;
+  return { scope, inspection };
 }
 
 export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  ci?: { payer: string | undefined; requestedOrganizationId: string | null }
+  ci?: GatewayChatContext & { payer: string | undefined }
 ) {
-  return decideGatewayUtsAccess(
-    await verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, context),
-    ci
+  const { scope, inspection } = gatewayUtsRequest(authorization, ci);
+  const result = await verifier.verify(
+    authorization,
+    { issuer: 'uts', scope },
+    context,
+    inspection ?? undefined
   );
+  return decideGatewayUtsAccess(result, scope, ci);
 }
 
 /**
@@ -65,7 +129,8 @@ export async function verifyGatewayUtsAccess(
  */
 export function decideGatewayUtsAccess(
   result: VerifyResult,
-  ci?: { payer: string | undefined; requestedOrganizationId: string | null }
+  scope: string,
+  ci?: GatewayChatContext & { payer: string | undefined }
 ) {
   if (!result.ok) {
     return {
@@ -82,13 +147,172 @@ export function decideGatewayUtsAccess(
   }
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
-  if (actor !== null || claims.req !== undefined || 'bot_user' in claims) {
+  if ('bot_user' in claims && claims.bot_user === true && isGatewayCiBotWorkload(clientId)) {
+    const organizationId = org === null ? null : canonicalUuid(org);
+    if (
+      !ci ||
+      (!ci.allowCi && !(ci.allowReleaseSmokeMessages && clientId === RELEASE_SMOKE_WORKLOAD)) ||
+      organizationId === null ||
+      subject !== gatewayCiBotAccountId(organizationId) ||
+      claims.req !== clientId ||
+      actor !== null ||
+      claims.scope !== SCOPE ||
+      claims.sid !== undefined ||
+      claims.auth_time !== undefined ||
+      claims.amr !== undefined ||
+      claims.exp - claims.iat > gatewayCiBotMaxLifetimeSeconds(clientId)
+    ) {
+      return insufficientScope('ci_bot_grant');
+    }
+    if (claims.exp * 1000 <= Date.now()) {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+    }
+    const requested = ci.requestedOrganizationId;
+    if (requested !== null && canonicalUuid(requested) !== organizationId) {
+      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'ci_payer' } as const;
+    }
+    return { kind: 'uts-ci-bot', subject, organizationId } as const;
+  }
+  if (scope !== SCOPE) {
+    const target = installationTarget.safeParse(claims.target);
+    if (
+      !ci?.allowBot ||
+      clientId !== KILO_WEB_CLIENT_ID ||
+      !actor ||
+      !BOT_ROUTE.actorWorkloads.some(workload => workload === actor.sub) ||
+      actor.act !== undefined ||
+      claims.req !== actor.sub ||
+      claims.workflow_grant !== true ||
+      claims.workflow_root !== undefined ||
+      claims.sandbox_grant !== undefined ||
+      !claims.sid ||
+      !target.success
+    ) {
+      return insufficientScope('bot_grant_shape', scope);
+    }
+    const entry = utsScopeEntry(scope);
+    if (!entry || claims.exp - claims.iat > entry.maxLifetimeSeconds) {
+      return insufficientScope('lifetime', scope);
+    }
+    if (claims.exp * 1000 <= Date.now()) {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+    }
+    if (ci.requestedOrganizationId?.toLowerCase() !== (org ?? undefined)) {
+      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'bot_payer' } as const;
+    }
+    return {
+      kind: 'uts-bot',
+      subject,
+      organizationId: org,
+      target: target.data,
+      grantId: claims.sid,
+      purpose: scope === SLACK_SCOPE ? 'slack-bot' : 'github-bot',
+    } as const;
+  }
+  // The bot runtime lease UTS mints for a Cloud Agent session: the linked user stays the
+  // subject, the runtime workload is both actor and requester, the installation grant is
+  // the workflow root, and the target names the exact workspace (session) the lease runs
+  // in. It serves the inference endpoints the runtime proxy forwards (selector on), and
+  // the request must bill the lease's signed tenant: its organization, or the personal
+  // account when it carries none. UTS revalidates the installation link at every renewal.
+  if (claims.req === UTS_RUNTIME_DELEGATION_ACTOR && claims.workflow_root !== undefined) {
+    if (
+      !ci?.allowBotRuntime ||
+      clientId !== KILO_WEB_CLIENT_ID ||
+      !actor ||
+      actor.sub !== UTS_RUNTIME_DELEGATION_ACTOR ||
+      actor.act !== undefined ||
+      claims.workflow_grant !== true ||
+      claims.sandbox_grant !== undefined ||
+      'bot_user' in claims ||
+      !claims.sid ||
+      !z.uuid().safeParse(claims.workflow_root).success ||
+      claims.workflow_root === claims.sid ||
+      claims.target !== `workspace_${claims.sid}`
+    ) {
+      return insufficientScope('bot_runtime_shape');
+    }
+    // The issuer signs the bot purpose/provider pair from the validated link. Both
+    // absent if a lease predates the pair; a partial or mismatched pair is not a
+    // lease this branch serves.
+    const purpose = botPurposePair.safeParse({
+      purpose: claims.bot_purpose,
+      provider: claims.bot_provider,
+    });
+    if (!purpose.success) return insufficientScope('bot_runtime_shape');
+    if (!scopeEntry || claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) {
+      return insufficientScope('lifetime');
+    }
+    if (claims.exp * 1000 <= Date.now()) {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+    }
+    if (ci.requestedOrganizationId?.toLowerCase() !== (org ?? undefined)) {
+      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'bot_payer' } as const;
+    }
+    return {
+      kind: 'uts-bot-runtime',
+      subject,
+      organizationId: org,
+      leaseId: claims.sid,
+      target: `workspace_${claims.sid}`,
+      ...(purpose.data === undefined ? {} : { purpose: purpose.data }),
+    } as const;
+  }
+  if (
+    (actor !== null && !GATEWAY_INFERENCE_ACTORS.includes(actor.sub)) ||
+    claims.req !== undefined ||
+    'bot_user' in claims
+  ) {
+    if (
+      ci?.watch &&
+      claims.bot_user === true &&
+      subject === BOUNCER_WATCH_BOT.userId &&
+      org === BOUNCER_WATCH_BOT.organizationId &&
+      clientId === BOUNCER_WATCH_BOT.workload &&
+      claims.req === clientId &&
+      actor === null &&
+      claims.sid === undefined &&
+      claims.auth_time === undefined &&
+      claims.amr === undefined &&
+      claims.exp - claims.iat <= UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS
+    ) {
+      if (claims.exp * 1000 <= Date.now()) {
+        return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+      }
+      const requested = ci.requestedOrganizationId;
+      if (requested !== null && canonicalUuid(requested) !== org) {
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'watch_org',
+        } as const;
+      }
+      return { kind: 'uts-watch', subject, organizationId: org } as const;
+    }
+    if (ci && isBenchmarkBotGrant(claims)) {
+      const requested = ci.requestedOrganizationId;
+      if (requested !== null && canonicalUuid(requested) !== claims.org) {
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'benchmark_org',
+        } as const;
+      }
+      return { kind: 'uts-benchmark', subject, organizationId: claims.org } as const;
+    }
     return insufficientScope('non_user_grant');
   }
-  if (isGatewayCiClientId(clientId)) {
+  if (actor === null && isGatewayCiClientId(clientId)) {
     const payer = parseCiPayer(ci?.payer);
     const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
-    if (!ci || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
+    if (
+      !ci?.allowCi ||
+      !payer ||
+      payerOrganizationId === null ||
+      payer.subjects[clientId] !== subject
+    ) {
       return insufficientScope('ci_not_allowed');
     }
     if (claims.sid !== undefined || claims.auth_time !== undefined || claims.amr !== undefined) {
@@ -106,11 +330,12 @@ export function decideGatewayUtsAccess(
     }
     return { kind: 'uts-ci', subject, organizationId: payerOrganizationId } as const;
   }
-  if (!scopeEntry?.allowedClients.includes(clientId))
+  if (!scopeEntry || (actor === null && !scopeEntry.allowedClients.includes(clientId))) {
     return insufficientScope('client_not_allowed');
+  }
   if (claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) return insufficientScope('lifetime');
-  if (org !== null) {
+  if (actor === null && org !== null) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
   }
-  return { kind: 'uts', subject } as const;
+  return { kind: 'uts', subject, ...(org === null ? {} : { boundOrganizationId: org }) } as const;
 }

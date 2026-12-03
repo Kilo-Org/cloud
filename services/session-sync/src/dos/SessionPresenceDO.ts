@@ -20,7 +20,7 @@ import {
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { verifyTicket, type LiveTicket } from '../live/ticket';
+import { verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import {
   isBoundedJson,
   sessionIDSchema,
@@ -67,6 +67,7 @@ const ticketSchema = z.strictObject({
   tenant: tenantSchema,
   userID: userIDSchema,
   role: z.enum(['runner', 'viewer', 'controller']),
+  sid: z.uuid().optional(),
   exp: z.number().int(),
   iat: z.number().int(),
 });
@@ -230,7 +231,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
     const token = socketTicket(request);
     const ticket = token
-      ? await verifyTicket(token, this.env, 'session-presence', this.ctx)
+      ? await verifyTicket(token, this.env, 'session-presence', this.ctx, 'upgrade')
       : undefined;
     if (
       !ticket ||
@@ -362,13 +363,15 @@ export class SessionPresenceDO extends DurableObject<Env> {
     }
     const frame = parsed.data;
     if (frame.type === 'reauth') {
-      const ticket = await verifyTicket(frame.ticket, this.env, 'session-presence', this.ctx);
+      const expected = state.ticket;
+      const renewed = await verifyLiveTicket(frame.ticket, this.env, expected, this.ctx);
       state = this.attachment(ws);
-      if (!state || state.closed) return;
+      if (!state || state.closed || state.ticket !== expected) return;
+      const fresh = ticketSchema.safeParse(renewed);
       if (
-        !ticket ||
-        !sameTicket(state.ticket, ticket) ||
-        ticket.exp * 1000 <= Date.now() ||
+        !fresh.success ||
+        !sameTicket(state.ticket, fresh.data) ||
+        fresh.data.exp * 1000 <= Date.now() ||
         state.ticket.exp * 1000 <= Date.now()
       ) {
         this.closeAndBroadcast(
@@ -380,18 +383,8 @@ export class SessionPresenceDO extends DurableObject<Env> {
         );
         return;
       }
-      const fresh = ticketSchema.safeParse(ticket);
-      if (!fresh.success) {
-        this.closeAndBroadcast(
-          ws,
-          state,
-          4001,
-          'Invalid reauthorization',
-          'reauthorization_failed'
-        );
-        return;
-      }
-      state.ticket = fresh.data;
+      const ticket = fresh.data;
+      state.ticket = ticket;
       this.emit(ws, state, 'reauthorized', {
         expiresAt: new Date(ticket.exp * 1000).toISOString(),
         reauthAt: new Date(
@@ -510,7 +503,13 @@ export class SessionPresenceDO extends DurableObject<Env> {
   }
 
   async command(input: { ticket: string; command: unknown }): Promise<Response> {
-    const ticket = await verifyTicket(input.ticket, this.env, 'session-presence', this.ctx);
+    const ticket = await verifyTicket(
+      input.ticket,
+      this.env,
+      'session-presence',
+      this.ctx,
+      'command'
+    );
     if (
       !ticket ||
       ticket.role !== 'controller' ||

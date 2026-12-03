@@ -8,8 +8,8 @@ import {
 } from '@kilocode/web-shared/lib/config.server';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
-  O11Y_STS_ORIGINS,
   o11yStsEnvironmentOf,
+  o11yStsOriginOf,
   type O11yStsEnvironment,
   type VercelRuntime,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics-sender';
@@ -34,8 +34,7 @@ export class O11yRequestError extends Error {
  *   process outside Vercel (local development) sends only to o11y's local origin, minting from the
  *   issuer its own `STS_URL` names: staging STS, or the loopback issuer `sts-local` serves.
  * Any other value, `sts` on staging or a preview (o11y has none), or an `O11Y_SERVICE_URL` that is
- * not o11y's origin under `sts` refuses every request with an error the admin page shows. o11y must
- * accept STS before this moves to `sts`; rollback is this switch back to `legacy`.
+ * not o11y's origin under `sts` refuses every request with an error the admin page shows.
  */
 const O11yAlertingSenderAuthSchema = z.preprocess(
   value => (value === '' ? undefined : value),
@@ -60,7 +59,7 @@ export function resolveO11yAlertingSender(config: {
   const environment = o11yStsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
   const origin = URL.canParse(config.serviceUrl) ? new URL(config.serviceUrl).origin : null;
-  if (origin !== O11Y_STS_ORIGINS[environment]) {
+  if (origin === null || origin !== o11yStsOriginOf(environment, config.runtime)) {
     return { kind: 'refused', reason: 'origin_mismatch' };
   }
   return { kind: 'sts', environment };

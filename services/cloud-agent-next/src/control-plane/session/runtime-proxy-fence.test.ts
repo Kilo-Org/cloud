@@ -6,6 +6,7 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import { shouldCaptureCloudAgentException } from '../../sentry.js';
 import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
+import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';
 import {
   classifyRuntimeProxyFenceError,
   isRuntimeProxyScopeViewDenialError,
@@ -183,6 +184,10 @@ describe('classifyRuntimeProxyFenceError', () => {
     expect(classifyRuntimeProxyFenceError(plain)).toBe('retry');
   });
 
+  it('denies a refused runtime Session Ingest parent, never a retry or a scope fallback', () => {
+    expect(classifyRuntimeProxyFenceError(new SessionIngestRuntimeDeniedError())).toBe('deny');
+  });
+
   it('retries a fence transport failure', () => {
     expect(
       classifyRuntimeProxyFenceError(new RuntimeProxyFenceTransportError(new Error('x')))
@@ -190,8 +195,14 @@ describe('classifyRuntimeProxyFenceError', () => {
   });
 
   it('falls back only for a revoked or expired local runtime authorization', () => {
-    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationRevokedError())).toBe('fallback');
-    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationExpiredError())).toBe('fallback');
+    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationRevokedError())).toEqual({
+      type: 'denied',
+      reason: 'revoked',
+    });
+    expect(classifyRuntimeProxyFenceError(new RuntimeAuthorizationExpiredError())).toEqual({
+      type: 'denied',
+      reason: 'expired',
+    });
   });
 
   it('retries an unrecognized failure', () => {

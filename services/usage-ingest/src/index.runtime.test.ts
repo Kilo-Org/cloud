@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { stsStandIn } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
-it('starts the production Worker in workerd with dual publish admission', async () => {
+it('starts the production Worker in workerd with strict STS publish admission', async () => {
   const server = createTestHarness({
     workers: [
       {
@@ -23,6 +23,12 @@ it('starts the production Worker in workerd with dual publish admission', async 
     expect(response.status).toBe(405);
     expect(response.headers.get('Allow')).toBe('POST');
     expect((await fetch(new URL('/usage', url), { method: 'POST' })).status).toBe(401);
+    // The configured legacy secret is not admitted in production: only an STS token is.
+    const legacySecret = await fetch(new URL('/usage', url), {
+      method: 'POST',
+      headers: { Authorization: 'Bearer synthetic-local-secret' },
+    });
+    expect(legacySecret.status).toBe(401);
     const metadata = await fetch(new URL('/.well-known/oauth-protected-resource', url));
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toEqual({
@@ -57,6 +63,7 @@ it.each(['url', 'secret'])(
           compatibility_flags: service.compatibility_flags,
           vars: {
             ...service.vars,
+            USAGE_WRITER_AUTH: 'legacy',
             USAGE_WRITER_URL:
               missing === 'url' ? undefined : 'http://127.0.0.1:1/api/internal/usage/record',
             USAGE_WRITER_SECRET: missing === 'secret' ? undefined : 'synthetic-writer-secret',

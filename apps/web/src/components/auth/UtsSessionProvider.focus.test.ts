@@ -61,7 +61,12 @@ function viewerAnswer(email = 'person@example.com'): Response {
 
 function signedInAnswer(): Response {
   return new Response(
-    JSON.stringify({ status: 'signed_in', family: 'uts', expires: '2026-12-27T00:00:00.000Z' }),
+    JSON.stringify({
+      status: 'signed_in',
+      family: 'uts',
+      expires: '2026-12-27T00:00:00.000Z',
+      isNewUser: false,
+    }),
     { status: 200 }
   );
 }

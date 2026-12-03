@@ -1,12 +1,5 @@
 import type { User } from '@kilocode/db/schema';
-import {
-  getBrowserSignInOrRedirect,
-  getUserFromAuthOrRedirect,
-  readNextAuthSession,
-} from '@kilocode/web-shared/lib/user/server';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { hasScopedBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { headers } from 'next/headers';
+import { getBrowserSignInOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { redirect } from 'next/navigation';
 import {
   acceptOrganizationInvite,
@@ -21,31 +14,17 @@ type AcceptInvitePageProps = {
 };
 
 /**
- * The account accepting the invitation and how its browser session signed in. Where UTS browser
- * sessions are on, one read of the browser session answers both, so a bearer credential, another
- * cookie of the browser or a later read never speaks for the account; a session that read could
- * not check is the retry page, never an acceptance without provenance.
+ * The account accepting the invitation and how its browser session signed in, from one read, so
+ * a bearer credential, another cookie of the browser or a later read never speaks for the
+ * account; a session that read could not check is the retry page, never an acceptance without
+ * provenance.
  */
 async function invitationSignIn(
   signInUrl: string
 ): Promise<{ user: User; authentication: InvitationAuthenticationContext }> {
-  if (
-    utsBrowserSessionEnvironment() !== null ||
-    hasScopedBrowserAuthority((await headers()).get('cookie'))
-  ) {
-    const { user, authProvider, ssoSourceOrganizationId } =
-      await getBrowserSignInOrRedirect(signInUrl);
-    return { user, authentication: { provider: authProvider, ssoSourceOrganizationId } };
-  }
-  const user = await getUserFromAuthOrRedirect(signInUrl);
-  const session = await readNextAuthSession();
-  return {
-    user,
-    authentication: {
-      provider: session?.authProvider,
-      ssoSourceOrganizationId: session?.ssoSourceOrganizationId,
-    },
-  };
+  const { user, authProvider, ssoSourceOrganizationId } =
+    await getBrowserSignInOrRedirect(signInUrl);
+  return { user, authentication: { provider: authProvider, ssoSourceOrganizationId } };
 }
 
 export default async function AcceptInvitePage({ params }: AcceptInvitePageProps) {

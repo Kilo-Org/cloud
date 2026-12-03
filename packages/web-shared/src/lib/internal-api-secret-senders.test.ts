@@ -28,8 +28,7 @@ import { installServerSecretRead } from './server-secret';
 import { dispatchSpendAlertPush } from './notifications-worker-client';
 
 // Each shared sender keeps its own header and failure contract: an app (web or AI gateway)
-// installs its read; a process with nothing installed keeps its configured value whatever
-// SECRETS_SOURCE says.
+// installs its read; a process with nothing installed keeps its configured value.
 
 const originalEnv = process.env;
 
@@ -65,7 +64,6 @@ const usageRecord = {} as UsageRecordRequest;
 beforeEach(() => {
   jest.clearAllMocks();
   process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
-  delete process.env.SECRETS_SOURCE;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
   global.fetch = fetchMock as unknown as typeof fetch;
@@ -78,12 +76,11 @@ afterEach(() => {
 });
 
 describe.each([
-  ['a process with nothing installed and an unrelated SECRETS_SOURCE', false, 'env-only-secret'],
+  ['a process with nothing installed', false, 'env-only-secret'],
   ['an app with the installed read', true, DELIVERED],
 ])('in %s', (_name, installed, expected) => {
   beforeEach(() => {
     if (installed) installServerSecretRead(installedRead);
-    else process.env.SECRETS_SOURCE = 'sts';
   });
 
   it('bouncer sends x-internal-api-key', async () => {

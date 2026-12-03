@@ -93,7 +93,7 @@ const PROFILE_READ = KILO_API_UTS_SCOPES.profileRead;
 /** Registered for `kilo-api`, but no opted-in route accepts it. */
 const OTHER_READ = 'kilo-api:other.read';
 const CREDITS_REDEEM = KILO_API_UTS_SCOPES.creditsRedeem;
-/** Registered for delegation to Kilo MCP, which no `kilo-api` route accepts yet. */
+/** The delegated scope is not accepted on the first-party route under test. */
 const MCP_READ = 'kilo-api:mcp.read';
 const ROUTE: RequiredPermissions = { adminOnly: false, uts: { scope: PROFILE_READ } };
 const RESOURCE_METADATA = `resource_metadata="${APP_ORIGIN}/.well-known/oauth-protected-resource"`;
@@ -115,6 +115,7 @@ beforeAll(async () => {
   // `kilo-api:credits.redeem` needs a session and `kilo-api:mcp.read` is delegated only.
   fixture = await createUtsFixture(
     [PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ],
+    undefined,
     [CREDITS_REDEEM, MCP_READ]
   );
 });
@@ -184,7 +185,12 @@ function setMode(mode: string | undefined): void {
   else process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
 }
 
+const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
+
 beforeEach(() => {
+  // The NextAuth session cases here run where `UTS_BROWSER_SESSIONS` does not select UTS; a case
+  // that selects UTS sets the switch itself.
+  delete process.env.UTS_BROWSER_SESSIONS;
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   feed = { list: emptyRevocationList(), available: true };
@@ -201,6 +207,8 @@ beforeEach(() => {
 
 afterEach(() => {
   setMode(originalMode);
+  if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
 });
 
 describe('kilo-api bearer acceptance: legacy-only (default)', () => {

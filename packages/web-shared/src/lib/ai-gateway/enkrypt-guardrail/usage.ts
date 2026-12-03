@@ -2,7 +2,7 @@ import 'server-only';
 
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { after } from 'next/server';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   api_kind,
   enkrypt_usage,
@@ -188,6 +188,76 @@ async function detectorIds(
 }
 
 /**
+ * The ids of the API kind, decision and guardrail dictionaries for one write. A warm write
+ * resolves all three in one parameterized statement; a missing value keeps the original ordered
+ * insert-if-absent and fresh read after a lost concurrent insert, as `lookupId` documents.
+ */
+async function usageDictionaryIds(
+  tx: DrizzleTransaction,
+  usageWrite: EnkryptUsageWrite
+): Promise<{ apiKindId: number; decisionId: number; guardrailId: number }> {
+  const [warm] = await tx
+    .select({
+      apiKindId: sql<
+        number | null
+      >`(select ${api_kind.api_kind_id} from ${api_kind} where ${api_kind.api_kind} = ${usageWrite.apiKind})`,
+      decisionId: sql<
+        number | null
+      >`(select ${enkrypt_usage_decision.decision_id} from ${enkrypt_usage_decision} where ${enkrypt_usage_decision.decision} = ${usageWrite.decision})`,
+      guardrailId: sql<
+        number | null
+      >`(select ${enkrypt_usage_guardrail.guardrail_id} from ${enkrypt_usage_guardrail} where ${enkrypt_usage_guardrail.guardrail} = ${usageWrite.guardrail})`,
+    })
+    .from(sql`(select 1) as usage_dictionary`);
+  const apiKindId =
+    warm?.apiKindId ??
+    (await lookupId(
+      () =>
+        tx
+          .select({ id: api_kind.api_kind_id })
+          .from(api_kind)
+          .where(eq(api_kind.api_kind, usageWrite.apiKind)),
+      () =>
+        tx
+          .insert(api_kind)
+          .values({ api_kind: usageWrite.apiKind })
+          .onConflictDoNothing({ target: api_kind.api_kind })
+          .returning({ id: api_kind.api_kind_id })
+    ));
+  const decisionId =
+    warm?.decisionId ??
+    (await lookupId(
+      () =>
+        tx
+          .select({ id: enkrypt_usage_decision.decision_id })
+          .from(enkrypt_usage_decision)
+          .where(eq(enkrypt_usage_decision.decision, usageWrite.decision)),
+      () =>
+        tx
+          .insert(enkrypt_usage_decision)
+          .values({ decision: usageWrite.decision })
+          .onConflictDoNothing({ target: enkrypt_usage_decision.decision })
+          .returning({ id: enkrypt_usage_decision.decision_id })
+    ));
+  const guardrailId =
+    warm?.guardrailId ??
+    (await lookupId(
+      () =>
+        tx
+          .select({ id: enkrypt_usage_guardrail.guardrail_id })
+          .from(enkrypt_usage_guardrail)
+          .where(eq(enkrypt_usage_guardrail.guardrail, usageWrite.guardrail)),
+      () =>
+        tx
+          .insert(enkrypt_usage_guardrail)
+          .values({ guardrail: usageWrite.guardrail })
+          .onConflictDoNothing({ target: enkrypt_usage_guardrail.guardrail })
+          .returning({ id: enkrypt_usage_guardrail.guardrail_id })
+    ));
+  return { apiKindId, decisionId, guardrailId };
+}
+
+/**
  * Writes the ledger row and debits the organization in one transaction, apart from inference
  * usage accounting. The debit is an atomic increment, so concurrent debits cannot lose updates,
  * and the ledger row's id is the consumption source id that makes a Kilo Pass debit idempotent.
@@ -208,45 +278,7 @@ export async function recordEnkryptUsageLocally(
     : enkryptCreditsToMicrodollars(usageWrite.creditsCost);
 
   const outcome = await fromDb.transaction(async tx => {
-    const apiKindId = await lookupId(
-      () =>
-        tx
-          .select({ id: api_kind.api_kind_id })
-          .from(api_kind)
-          .where(eq(api_kind.api_kind, usageWrite.apiKind)),
-      () =>
-        tx
-          .insert(api_kind)
-          .values({ api_kind: usageWrite.apiKind })
-          .onConflictDoNothing({ target: api_kind.api_kind })
-          .returning({ id: api_kind.api_kind_id })
-    );
-    const decisionId = await lookupId(
-      () =>
-        tx
-          .select({ id: enkrypt_usage_decision.decision_id })
-          .from(enkrypt_usage_decision)
-          .where(eq(enkrypt_usage_decision.decision, usageWrite.decision)),
-      () =>
-        tx
-          .insert(enkrypt_usage_decision)
-          .values({ decision: usageWrite.decision })
-          .onConflictDoNothing({ target: enkrypt_usage_decision.decision })
-          .returning({ id: enkrypt_usage_decision.decision_id })
-    );
-    const guardrailId = await lookupId(
-      () =>
-        tx
-          .select({ id: enkrypt_usage_guardrail.guardrail_id })
-          .from(enkrypt_usage_guardrail)
-          .where(eq(enkrypt_usage_guardrail.guardrail, usageWrite.guardrail)),
-      () =>
-        tx
-          .insert(enkrypt_usage_guardrail)
-          .values({ guardrail: usageWrite.guardrail })
-          .onConflictDoNothing({ target: enkrypt_usage_guardrail.guardrail })
-          .returning({ id: enkrypt_usage_guardrail.guardrail_id })
-    );
+    const { apiKindId, decisionId, guardrailId } = await usageDictionaryIds(tx, usageWrite);
     const firedDetectorIds = usageWrite.detectorsFired?.length
       ? await detectorIds(tx, usageWrite.detectorsFired)
       : null;

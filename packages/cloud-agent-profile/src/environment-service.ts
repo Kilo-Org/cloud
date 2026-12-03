@@ -64,6 +64,7 @@ import {
 } from './environment-repositories';
 import {
   ENVIRONMENT_SETUP_LIMITS,
+  effectiveEgressAllowlist,
   isOpenSetupRunStatus,
   OPEN_SETUP_RUN_STATUSES,
 } from './environment-setup-contracts';
@@ -1120,6 +1121,11 @@ export async function loadEnvironmentBuildInput(
         networkSecrets,
         sandboxAllocation: environment.sandbox_allocation,
         egressMode: environment.egress_mode,
+        egressAllowlist: effectiveEgressAllowlist(
+          environment.egress_mode,
+          environment.egress_allowlist,
+          environment.egress_required_hosts
+        ),
       };
       return reference.repositories
         ? { ...common, repositories: reference.repositories }

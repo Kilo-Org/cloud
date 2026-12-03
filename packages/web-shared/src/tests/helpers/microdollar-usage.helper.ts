@@ -67,6 +67,7 @@ function defineDefaultContextInfo(): UsageContextInfo {
     reasoning_setting: null,
     inference_region: null,
     ttfb_ms: null,
+    routing: { parent_session_id: null },
   };
 }
 

@@ -85,8 +85,15 @@ export type UtsFixture = {
   foreignToken(claims?: Record<string, unknown>): Promise<string>;
 };
 
+/** The registry answer for one scope; a test supplies the entry fields the verifier enforces. */
+export type UtsFixtureScopePolicy = (
+  audience: string,
+  scope: string
+) => { requiresSession: boolean; patEligible: boolean } | null;
+
 export async function createUtsFixture(
   registeredScopes: readonly string[],
+  scopePolicy?: UtsFixtureScopePolicy,
   /**
    * The registered scopes the fixture marks ineligible for a PAT, as the owner registry marks the
    * session-bound and credential scopes. Every other registered scope is PAT-eligible.
@@ -155,9 +162,11 @@ export async function createUtsFixture(
           return { jwks: jwks(), head: await head(), list: listBytes(), keyAges };
         },
         scopeRegistry: (audience, scope) =>
-          audience === 'kilo-api' && registeredScopes.includes(scope)
-            ? { requiresSession: false, patEligible: patEligibleScopes.includes(scope) }
-            : null,
+          scopePolicy !== undefined
+            ? scopePolicy(audience, scope)
+            : audience === 'kilo-api' && registeredScopes.includes(scope)
+              ? { requiresSession: false, patEligible: patEligibleScopes.includes(scope) }
+              : null,
         patLookup: feed.patLookup ?? null,
         // The fixture's feed needs no workload token.
         prewarmFeedToken: () => {},

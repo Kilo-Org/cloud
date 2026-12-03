@@ -1,12 +1,18 @@
 import { join } from 'node:path';
+import type { BundleResult } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readGitTokenServiceSecret } from '../../../git-token-service/src/secrets';
 import { readKiloChatSecret } from '../../../kilo-chat/src/secrets';
-import { readSessionIngestSecret } from '../../../session-ingest/src/secrets';
+import {
+  BINDINGS as sessionIngestBindings,
+  readSessionIngestSecret,
+} from '../../../session-ingest/src/secrets';
+import { testSts as sessionIngestSts } from '../../../session-ingest/src/sts-test-fixture';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
 import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig } from './worker-configs';
+import { testBundle } from '../worker-bundle-fixture';
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
 const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
@@ -29,7 +35,12 @@ type WorkerUnderTest<N extends string> = {
   configPath: string;
   /** The reader's own name union; a name outside it is a type error here, not a runtime failure. */
   names: readonly N[];
-  read: (env: Record<string, string>, name: N) => Promise<string>;
+  reader:
+    | { source: 'legacy'; read: (env: Record<string, string>, name: N) => Promise<string> }
+    | {
+        source: 'sts';
+        read: (env: { STS: { getBundle(): Promise<BundleResult> } }, name: N) => Promise<string>;
+      };
   /**
    * Production Secrets Store bindings that hold an identifier rather than a credential (a key id,
    * a public key). They are config-like reads left on `env` by design, so the reader never maps
@@ -80,21 +91,34 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
 
   const rows: CopierRow[] = [];
   for (const name of worker.names) {
-    // Reader ↔ manifest, behaviourally: a read answers only when the env carries the one binding
-    // this name maps to, so exactly one candidate returns its own sentinel and every other read
-    // fails closed.
-    const sentinelFor = (binding: string) => `sentinel:${binding}`;
-    const serving: string[] = [];
-    for (const candidate of candidates) {
-      const value = await worker.read({ [candidate]: sentinelFor(candidate) }, name).then(
-        read => read,
-        () => undefined
-      );
-      if (value === sentinelFor(candidate)) serving.push(candidate);
+    let binding: string;
+    if (worker.reader.source === 'sts') {
+      // The retired binding remains in the manifest under the same name as the bundle key.
+      binding = name;
+      expect(
+        storeEntries.map(entry => entry.binding),
+        `${worker.workload}: ${name}`
+      ).toContain(binding);
+      const bundle = testBundle(worker.workload, { [name]: `sentinel:${name}` });
+      await expect(
+        worker.reader.read({ STS: { getBundle: async () => bundle } }, name)
+      ).resolves.toBe(`sentinel:${name}`);
+    } else {
+      const sentinelFor = (candidate: string) => `sentinel:${candidate}`;
+      const serving: string[] = [];
+      for (const candidate of candidates) {
+        const value = await worker.reader.read({ [candidate]: sentinelFor(candidate) }, name).then(
+          read => read,
+          () => undefined
+        );
+        if (value === sentinelFor(candidate)) serving.push(candidate);
+      }
+      expect(serving, `${worker.workload}: ${name}`).toHaveLength(1);
+      const [legacyBinding] = serving;
+      if (legacyBinding === undefined)
+        throw new Error(`no binding serves ${worker.workload}: ${name}`);
+      binding = legacyBinding;
     }
-    expect(serving, `${worker.workload}: ${name}`).toHaveLength(1);
-    const binding = serving.at(0);
-    if (binding === undefined) throw new Error(`no binding serves ${worker.workload}: ${name}`);
 
     // A credential is never a var: a var is plaintext in the manifest and no reader maps it.
     expect(vars, `${worker.workload}: ${name}`).not.toContain(binding);
@@ -139,7 +163,14 @@ describe('the secrets copier table for batch D', () => {
       workload: 'session-ingest',
       configPath: 'services/session-ingest/wrangler.jsonc',
       names: ['NEXTAUTH_SECRET', 'INTERNAL_API_SECRET', 'SESSION_SHARE_JWT_SECRET'],
-      read: readSessionIngestSecret,
+      reader: {
+        source: 'legacy',
+        read: async (env, name) => {
+          const value = env[sessionIngestBindings[name]];
+          if (value === undefined) throw new Error('No matching manifest binding');
+          return readSessionIngestSecret({ STS: sessionIngestSts({ [name]: value }) }, name);
+        },
+      },
     });
     const kiloChat = await proveWorker({
       workload: 'kilo-chat',
@@ -151,7 +182,7 @@ describe('the secrets copier table for batch D', () => {
         'R2_SECRET_ACCESS_KEY',
         'INTERNAL_API_SECRET',
       ],
-      read: readKiloChatSecret,
+      reader: { source: 'sts', read: readKiloChatSecret },
     });
     const gitTokenService = await proveWorker({
       workload: 'git-token-service',
@@ -168,7 +199,14 @@ describe('the secrets copier table for batch D', () => {
         'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
         'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
       ],
-      read: readGitTokenServiceSecret,
+      reader: {
+        source: 'legacy',
+        read: (env, name) =>
+          readGitTokenServiceSecret(
+            { ...env, WORKER_ENV: 'development', GIT_TOKEN_DEV_SECRET_BINDINGS: 'true' },
+            name
+          ),
+      },
       // A key id names a credential, it is not one; services/sts/policy/git-token-service.yaml
       // lists it with the other public identifiers that stay on `env`.
       identifierStoreBindings: ['BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID'],

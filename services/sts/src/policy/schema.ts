@@ -129,11 +129,16 @@ export const GithubIdentitySchema = z.strictObject({
   environment: GithubEnvironmentSchema.optional(),
   refs: z.array(RefSchema).min(1).max(32).default([GITHUB_PRODUCTION_REF]),
   jobWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32),
+  /** Exact top-level workflows permitted to run the job, directly or as a reusable workflow. */
+  callerWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32).optional(),
   events: GithubEventListSchema,
+  /** Require the listed workflow to run directly, not as or through a reusable workflow. */
+  directWorkflow: z.literal(true).optional(),
   /** Replaces `events` for the named entries in `jobWorkflowRefs`. */
   jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
   /** Accept GitHub's default (name-only) subject too; see `GITHUB_LEGACY_SUBJECT_REPOSITORY`. */
   legacySubject: z.literal(true).optional(),
+  repoContextRef: z.strictObject({ callerWorkflowRef: JobWorkflowRefSchema }).optional(),
 });
 
 export type GithubIdentity = z.infer<typeof GithubIdentitySchema>;
@@ -158,6 +163,13 @@ export type GithubIdentity = z.infer<typeof GithubIdentitySchema>;
 export const GITHUB_LEGACY_SUBJECT_REPOSITORY = {
   repository: 'Kilo-Org/kilocode',
   repositoryId: '946087422',
+  repositoryOwnerId: '201822503',
+} as const;
+
+// Desktop's existing immutable [repo, context, ref] template is also used by AWS federation.
+const GITHUB_REPO_CONTEXT_REF_REPOSITORY = {
+  repository: 'Kilo-Org/kilo-desktop',
+  repositoryId: '1428884203',
   repositoryOwnerId: '201822503',
 } as const;
 
@@ -466,7 +478,10 @@ export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
   permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
   permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
-  zones: z.array(CloudflareIdSchema).max(4).default([]),
+  zones: z
+    .array(CloudflareIdSchema)
+    .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
+    .default([]),
   intendedScripts: z
     .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/))
     .max(64)
@@ -497,12 +512,18 @@ export type CloudflareDeployGrant = z.infer<typeof CloudflareDeployGrantSchema>;
  */
 const MigrationRunGrantSchema = z.strictObject({ grant: z.literal(MIGRATION_RUN_GRANT) });
 
+export const KILO_BENCH_READ_GRANT = 'kilo-bench-read';
+const KiloBenchReadGrantSchema = z.strictObject({ grant: z.literal(KILO_BENCH_READ_GRANT) });
+const RELEASE_SMOKE_JOB = `${GITHUB_LEGACY_SUBJECT_REPOSITORY.repository}/.github/workflows/smoke-test.yml@${GITHUB_PRODUCTION_REF}`;
+const RELEASE_SMOKE_PUBLISH = `${GITHUB_LEGACY_SUBJECT_REPOSITORY.repository}/.github/workflows/publish.yml@${GITHUB_PRODUCTION_REF}`;
+
 export type MigrationRunGrant = z.infer<typeof MigrationRunGrantSchema>;
 
 const DynamicGrantSchema = z.discriminatedUnion('grant', [
   LeaseDynamicGrantSchema,
   CloudflareDeployGrantSchema,
   MigrationRunGrantSchema,
+  KiloBenchReadGrantSchema,
 ]);
 
 export type DynamicGrant = z.infer<typeof DynamicGrantSchema>;
@@ -665,6 +686,7 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
   if (hasDuplicates(policy.dynamic.map(entry => entry.grant))) {
     problems.push('dynamic lists a grant twice');
   }
+  const { identity } = policy;
   for (const entry of policy.dynamic) {
     if (entry.grant === CLOUDFLARE_DEPLOY_GRANT) {
       problems.push(...cloudflareDeployProblems(policy, entry, pins));
@@ -672,6 +694,29 @@ function dynamicProblems(policy: Policy, pins: CloudflareDeployPins): string[] {
     }
     if (entry.grant === MIGRATION_RUN_GRANT) {
       problems.push(...migrationRunProblems(policy));
+      continue;
+    }
+    if (entry.grant === KILO_BENCH_READ_GRANT) {
+      if (
+        policy.workload !== 'ci-kilocode-release-smoke' ||
+        !sameList(policy.environments, ['production']) ||
+        identity.kind !== 'github-oidc' ||
+        identity.repository !== GITHUB_LEGACY_SUBJECT_REPOSITORY.repository ||
+        identity.repositoryId !== GITHUB_LEGACY_SUBJECT_REPOSITORY.repositoryId ||
+        identity.repositoryOwnerId !== GITHUB_LEGACY_SUBJECT_REPOSITORY.repositoryOwnerId ||
+        identity.environment !== 'release' ||
+        !sameList(identity.refs, [GITHUB_PRODUCTION_REF]) ||
+        !sameList(identity.jobWorkflowRefs, [RELEASE_SMOKE_JOB]) ||
+        !identity.callerWorkflowRefs ||
+        !sameList(identity.callerWorkflowRefs, [RELEASE_SMOKE_JOB, RELEASE_SMOKE_PUBLISH]) ||
+        !sameList(identity.events, ['workflow_dispatch']) ||
+        identity.jobWorkflowEvents !== undefined ||
+        identity.directWorkflow !== undefined
+      ) {
+        problems.push(
+          `${KILO_BENCH_READ_GRANT} requires the exact production release smoke identity`
+        );
+      }
       continue;
     }
     const ceiling = LEASE_GRANT_MAX_TTL_SECONDS[entry.grant];
@@ -973,6 +1018,50 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('a github-oidc policy that accepts workflow_run cannot grant production');
   }
   const workflowPrefix = `${identity.repository}/.github/workflows/`;
+  if (identity.callerWorkflowRefs !== undefined) {
+    if (identity.directWorkflow === true || identity.repoContextRef !== undefined) {
+      problems.push(
+        'identity.callerWorkflowRefs cannot be combined with directWorkflow or repoContextRef'
+      );
+    }
+    if (hasDuplicates(identity.callerWorkflowRefs)) {
+      problems.push('identity.callerWorkflowRefs contains a duplicate');
+    }
+    for (const entry of identity.callerWorkflowRefs) {
+      const ref = entry.slice(entry.indexOf('@') + 1);
+      if (!entry.startsWith(workflowPrefix) || !identity.refs.includes(ref)) {
+        problems.push(
+          'identity.callerWorkflowRefs must name workflows of the repository on listed refs'
+        );
+      }
+    }
+  }
+  if (identity.repoContextRef !== undefined) {
+    if (identity.directWorkflow === true) {
+      problems.push('identity.repoContextRef cannot be combined with directWorkflow');
+    }
+    const desktop = GITHUB_REPO_CONTEXT_REF_REPOSITORY;
+    if (
+      identity.repository !== desktop.repository ||
+      identity.repositoryId !== desktop.repositoryId ||
+      identity.repositoryOwnerId !== desktop.repositoryOwnerId
+    ) {
+      problems.push(
+        `identity.repoContextRef is allowed only for ${desktop.repository} and its ids`
+      );
+    }
+    if (identity.environment === undefined || identity.legacySubject === true) {
+      problems.push('identity.repoContextRef requires an environment and forbids legacySubject');
+    }
+    const { callerWorkflowRef } = identity.repoContextRef;
+    if (
+      !callerWorkflowRef.startsWith(workflowPrefix) ||
+      identity.refs.length !== 1 ||
+      !callerWorkflowRef.endsWith(`@${identity.refs[0]}`)
+    ) {
+      problems.push('identity.repoContextRef must pin the caller workflow to the only listed ref');
+    }
+  }
   for (const entry of identity.jobWorkflowRefs) {
     if (!entry.startsWith(workflowPrefix)) {
       problems.push(`job workflow ${entry} is not a workflow file of ${identity.repository}`);
@@ -1087,9 +1176,6 @@ function appliedPolicyProblems(
   }
   for (const name of policy.localOnlySecrets ?? []) {
     if (!policy.secrets.includes(name)) problems.push(`local-only secret ${name} is not granted`);
-    if (policy.aliases?.[name] !== undefined) {
-      problems.push(`local-only secret ${name} cannot have a shared alias`);
-    }
   }
   for (const [name, target] of Object.entries(policy.aliases ?? {})) {
     if (!policy.secrets.includes(name)) problems.push(`alias ${name} is not granted in secrets`);

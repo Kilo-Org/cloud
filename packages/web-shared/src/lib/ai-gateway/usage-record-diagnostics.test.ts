@@ -166,7 +166,7 @@ describe('shared usage completion observations', () => {
     }
   );
 
-  test.each(['queue', 'queue_vercel'] as const)(
+  test.each(['queue', 'region_handoff'] as const)(
     'retains finite %s caller context without changing the write result',
     async writerCaller => {
       expect(

@@ -11,6 +11,7 @@ import {
   dataCollectionPolicyRejection,
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
+  gatewayValidatedBotRateLimitRejection,
   gatewayUsageContextBase,
   gatewaySettingsRejection,
   organizationProviderPreferences,
@@ -433,6 +434,7 @@ describe('gatewayUsageContextBase', () => {
         'x-kilocode-machineid': 'machine-1',
         'x-kilocode-mode': 'code',
         'x-kilocode-taskid': 'task-1',
+        'x-kilocode-parent-taskid': 'task-parent',
         'x-kilo-session': 'session-1',
       }),
       { kind: 'signed-in', user, organizationId: 'org-1', cloudAgentRuntimeProxied: false },
@@ -448,6 +450,7 @@ describe('gatewayUsageContextBase', () => {
       machine_id: 'machine-1',
       mode: 'code',
       session_id: 'task-1',
+      parent_session_id: 'task-parent',
       posthog_distinct_id: 'user@example.com',
       prior_microdollar_usage: 5,
       requestStartedAt: 42,
@@ -461,6 +464,19 @@ describe('gatewayUsageContextBase', () => {
     });
   });
 
+  it.each([
+    ['at the header bound', 's'.repeat(500), 's'.repeat(500)],
+    ['over the header bound, rather than a truncated id', 's'.repeat(501), null],
+    ['blank', '   ', null],
+  ])('records a parent session id %s', (_, header, expected) => {
+    const { context } = gatewayUsageContextBase(
+      request({ 'x-kilocode-parent-taskid': header }),
+      { kind: 'signed-in', user, organizationId: 'org-1', cloudAgentRuntimeProxied: false },
+      { requestStartedAt: 0 }
+    );
+    expect(context.parent_session_id).toBe(expected);
+  });
+
   it('falls back to the session header and leaves anonymous callers unattributed', () => {
     const anonymous = createAnonymousContext('192.0.2.1');
 
@@ -472,6 +488,7 @@ describe('gatewayUsageContextBase', () => {
 
     expect(context).toMatchObject({
       kiloUserId: anonymous.id,
+      parent_session_id: null,
       organizationId: undefined,
       posthog_distinct_id: undefined,
       prior_microdollar_usage: 0,
@@ -579,6 +596,34 @@ describe('gatewayAccountRateLimitRejection', () => {
       error_type: ProxyErrorType.rate_limit_exceeded,
       message: 'Too many requests. Please try again later.',
     });
+  });
+
+  it('caps a bot bearer by source address before validation and by account only after it', async () => {
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
+    const bot = {
+      kind: 'uts-bot',
+      subject: 'linked-user',
+      purpose: 'github-bot',
+      target: `installation:${crypto.randomUUID()}`,
+      organizationId: null,
+      grantId: crypto.randomUUID(),
+    } as const;
+
+    await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1', bot)).resolves.toBeNull();
+    expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'anon:192.0.2.1');
+    expect(isGatewayAccountRateLimited).not.toHaveBeenCalledWith(request, 'linked-user');
+    expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+
+    jest.mocked(isGatewayAccountRateLimited).mockClear().mockResolvedValue(true);
+    const response = await gatewayValidatedBotRateLimitRejection(request, bot);
+    expect(response?.status).toBe(429);
+    expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'linked-user');
+
+    jest.mocked(isGatewayAccountRateLimited).mockClear();
+    await expect(
+      gatewayValidatedBotRateLimitRejection(request, { kind: 'uts', subject: 'linked-user' })
+    ).resolves.toBeNull();
+    expect(isGatewayAccountRateLimited).not.toHaveBeenCalled();
   });
 });
 

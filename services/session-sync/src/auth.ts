@@ -5,6 +5,7 @@ import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
+  RUNTIME_PROXY_ORIGIN_HEADER,
   SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
   SESSION_TRANSCRIPT_TOKEN_ISSUER,
   SESSION_TRANSCRIPT_TOKEN_SCHEME,
@@ -425,7 +426,12 @@ export async function exchange(
   if (!token) return missingCredential(bearerEnv, gate, waitUntil);
   const body = await readExchangeBody(request);
   if (body instanceof Response) return body;
-  const hosted = await exchangeCloudAgentUpload(token, body.organizationID, env);
+  const hosted = await exchangeCloudAgentUpload(
+    token,
+    body.organizationID,
+    env,
+    request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER) ?? undefined
+  );
   if (hosted) return hosted;
 
   try {

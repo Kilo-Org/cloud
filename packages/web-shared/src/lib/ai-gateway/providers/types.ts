@@ -127,7 +127,7 @@ export type Provider = {
   /**
    * Sends the request through apps/ai-gateway-secure-proxy. `apiUrl` and
    * `disableUrlSuffix` then describe the upstream behind the proxy, and
-   * `apiKey` is the proxy's shared secret.
+   * `apiKey` is unused: the proxy is authenticated with an STS service token.
    */
   secureProxy?: SecureProxyRoute;
   /** Signs each request with AWS SigV4 for Amazon Bedrock; `apiKey` is then unused. */

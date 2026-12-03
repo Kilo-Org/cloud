@@ -1187,10 +1187,13 @@ export const user_deletion_provider_credentials = pgTable(
   {
     provider_scope: text().$type<UserDeletionProviderScope>().primaryKey().notNull(),
     encrypted_material: text().notNull(),
+    /** Bumped by any write, including an automatic session-cookie refresh. */
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()
       .notNull()
       .$onUpdateFn(() => sql`now()`),
+    /** Set only when a user replaces the credential; automatic refreshes leave it unchanged. */
+    saved_at: timestamp({ withTimezone: true, mode: 'string' }),
     updated_by_kilo_user_id: text().references(() => kilocode_users.id, { onDelete: 'set null' }),
   },
   table => [
@@ -4944,6 +4947,29 @@ export const source_embeddings = pgTable(
 );
 
 export type SourceEmbedding = typeof source_embeddings.$inferSelect;
+
+export const platform_bot_grants = pgTable(
+  'platform_bot_grants',
+  {
+    grant_id: uuid().primaryKey(),
+    environment: text().notNull(),
+    platform_integration_id: uuid().notNull(),
+    platform: text().notNull(),
+    provider_installation_id: text().notNull(),
+    provider_account_id: text(),
+    kilo_user_id: text().references(() => kilocode_users.id, { onDelete: 'set null' }),
+    organization_id: uuid(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  t => [
+    uniqueIndex('platform_bot_grants_active_actor_idx')
+      .on(t.environment, t.platform_integration_id, t.provider_account_id)
+      .where(sql`${t.revoked_at} IS NULL`),
+    index('platform_bot_grants_integration_idx').on(t.platform_integration_id),
+    index('platform_bot_grants_user_idx').on(t.kilo_user_id),
+  ]
+);
 
 export const platform_integrations = pgTable(
   'platform_integrations',
@@ -11824,6 +11850,23 @@ export const user_activity_tokens = pgTable(
     // `android_session_ongoing` notification; null for every other kind.
     // Server-only lookup key; never sent in an aggregate payload.
     session_id: text(),
+    // The UTS grant (session id) that registered this row, for widget rows that
+    // hold a scoped grant. Null on rows registered through the legacy widget
+    // credential. A registration by a newer grant replaces the installation's
+    // rows bound to any other grant.
+    grant_id: text(),
+    // The verified grant's `grant_exp` and `grant_rev` claims. `grant_revision` is the
+    // installation's ownership order (the grant's immutable creation time);
+    // `grant_expires_at` bounds delivery. Both are null for legacy rows.
+    grant_revision: bigint({ mode: 'number' }),
+    grant_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Set when a registration was removed. The row is a tombstone that keeps the ownership order
+    // and the sequence of the operation that retired it, so a delayed older operation cannot
+    // re-enable the binding.
+    retired_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // The client's per-installation operation counter: it orders a re-add after a retirement and
+    // keeps a delayed enable from undoing one.
+    operation_sequence: bigint({ mode: 'number' }).notNull().default(0),
     // The `sid` (UTS refresh grant id) of the verified `kilo-mobile` delivery grant that wrote
     // this row; not the followed session above. Null for legacy-bearer and WidgetKit rows, which
     // deliver as before. A stamped row is sent to only while UTS answers its (user_id, uts_sid)

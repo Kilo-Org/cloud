@@ -64,6 +64,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: {
       BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
       CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
+      CODE_REVIEW_STATUS_CALLBACK_AUTH: 'legacy',
     },
   },
   'event-service': { feed: true },
@@ -76,7 +77,10 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     caller: 'kilo-chat-local',
     profile: 'local',
     feed: true,
-    vars: { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: {
+      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only',
+      KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false',
+    },
   },
   'kilo-mcp': {
     caller: 'kilo-mcp',

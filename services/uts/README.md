@@ -623,6 +623,10 @@ organization, if present, and carries `act.sub = cloud-agent-next`. Direct infer
 the Kilo MCP exchange do not change. The session read scope does not delegate: reads never mint
 inference, and only the write scope carries `delegatesTo`.
 
+UTS stores the earliest of `session_deadline`, 24 hours after the exchange, and the expiry of the
+subject's refresh grant. It refuses a past `session_deadline`, a refresh grant that is revoked,
+expired, idle or ends before the first token, and a revoked device session.
+
 Call `POST /internal/delegations/renew` with JSON `{ "delegation_id": "<uuid>" }` and a
 Cloud Agent Next STS token for `uts` with scope `uts:delegation-renew`. Renewal returns the token
 exchange response without a new delegation ID and never extends past the session deadline. A
@@ -1128,13 +1132,16 @@ provider, SSO or email sign-in ends in a browser session (`__Host-uts_session`, 
 returns to the page that offered it, so an authorization request then issues its code
 (`src/signin/handoff.ts`).
 
-With `UTS_GUIDED_ACCOUNT_MIGRATION=on`, a verified sign-in with an unknown subject offers **Use
-previous sign-in** at the configured `UTS_GUIDED_WEB_ORIGIN`. It does not create an account or
-attach a method by email. Existing methods and the signed-in confirmation for adding a method
-keep working. Account creation remains an explicit choice on Web during the overlap. Leave the
-flag unset until Web is ready to guide returning users and is the only enrollment authority,
-including for addresses already present only in UTS. An absent or invalid Web origin does not
-restore automatic account creation.
+With `UTS_BROWSER_SESSIONS=on` (the switch Web reads under the same name), the `kilo-web`
+authorization is served, and a verified sign-in with an unknown subject offers **Use previous
+sign-in** at the configured `UTS_GUIDED_WEB_ORIGIN`. It does not create an account or attach a
+method by email. Existing methods and the signed-in confirmation for adding a method keep working.
+Account creation is an explicit choice on Web ("Create an account"). Without the switch the
+`kilo-web` authorization answers `503 temporarily_unavailable`, so Web never signs a browser in
+while this Worker could still create an account Web cannot admit. Leave the switch unset until Web
+is ready to guide returning users and is the only enrollment authority, including for addresses
+already present only in UTS. An absent or invalid Web origin does not restore automatic account
+creation.
 
 For reconnects, Web authenticates the account before it requests a guided attempt. Only the Web
 workload can start a reconnect, retrieve the observation, and authorize a return to a pending

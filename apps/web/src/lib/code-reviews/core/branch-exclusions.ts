@@ -1,9 +1,9 @@
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 
 /**
- * Target branches the owner excluded from automatic reviews.
+ * Source branches the owner excluded from automatic reviews.
  *
- * Matching is exact and case-sensitive against the live target branch and the
+ * Matching is exact and case-sensitive against the source branch and the
  * platform repository ID, mirrored from the webhook payload. The stored display
  * name is never used: a platform may report a renamed or re-cased repository,
  * and the typed ID is the stable identity.
@@ -26,7 +26,7 @@ export type BranchExclusionConfig = Pick<
 
 export type BranchExclusionTarget = {
   repositoryId: BranchExclusionRepositoryId;
-  baseBranch: string;
+  headBranch: string;
 };
 
 /**
@@ -41,11 +41,11 @@ export function automatedReviewBranchExclusion(
 ): BranchExclusionScope | null {
   const repositoryMatch = config.repository_excluded_base_branches?.some(
     entry =>
-      entry.repository_id === target.repositoryId && entry.branches.includes(target.baseBranch)
+      entry.repository_id === target.repositoryId && entry.branches.includes(target.headBranch)
   );
   if (repositoryMatch) return 'repository';
 
-  if (config.excluded_base_branches?.includes(target.baseBranch)) return 'global';
+  if (config.excluded_base_branches?.includes(target.headBranch)) return 'global';
 
   return null;
 }

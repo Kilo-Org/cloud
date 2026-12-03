@@ -1,4 +1,5 @@
 import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
@@ -10,6 +11,7 @@ import {
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_RUNTIME_HANDLE_PATH,
@@ -58,6 +60,7 @@ import { subjectDeps } from './subjects/deps';
 import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
+import { selectedOrganizationMobileCurrent } from './subjects/selected-organization';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
@@ -129,6 +132,18 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
   recordingMailer: null,
   metadataFetcher: (url, init) => fetch(url, init),
 };
+
+/**
+ * The personal Cloud Agent history hydrate scope is registered but issued only while
+ * `UTS_HISTORY_HYDRATE_ISSUANCE === 'true'`. The overlay hides exactly that one scope from the
+ * existing authorize and token checks; every other entry answers as the deployed registry does.
+ */
+const HISTORY_HYDRATE_SCOPE = 'kilo-api:cloud-agent.session-history.hydrate';
+
+export function deployedScopeRegistry(env: Env): ScopeRegistry {
+  if (env.UTS_HISTORY_HYDRATE_ISSUANCE === 'true') return utsScopeEntry;
+  return scope => (scope === HISTORY_HYDRATE_SCOPE ? null : utsScopeEntry(scope));
+}
 
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
@@ -360,6 +375,7 @@ export async function handleRequest(
   const { pathname } = new URL(request.url);
   const mint = options ?? {
     ...DEPLOYED,
+    scopes: deployedScopeRegistry(env),
     ...deployedStsCallers(
       config,
       ctx,
@@ -375,7 +391,20 @@ export async function handleRequest(
     return await managerKeySet(env, config);
   }
   const secrets = requestSecrets(env, config, ctx);
-  const oauth = oauthService(env, ctx, config, mint, secrets);
+  const mobileOrgPendingEnabled = env.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on';
+  const oauth = oauthService(
+    env,
+    ctx,
+    config,
+    {
+      ...mint,
+      scopes: scope =>
+        scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE && !mobileOrgPendingEnabled
+          ? null
+          : mint.scopes(scope),
+    },
+    secrets
+  );
   const delegationOperation =
     pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
       ? 'renew'
@@ -486,6 +515,10 @@ export async function handleRequest(
     organizationHold:
       pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
         ? organizationAuthorityHold(env, ctx, config)
+        : undefined,
+    selectedOrganizationMobileCurrent:
+      mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
+        ? selectedOrganizationMobileCurrent(env, ctx)
         : undefined,
     bulk:
       pathname === UTS_ACCOUNT_IMPORT_PATH ||

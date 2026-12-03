@@ -1,15 +1,8 @@
 const mockHeaders = jest.fn<Promise<Headers>, []>();
-const mockGetServerSession = jest.fn();
 
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),
-}));
-
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
 }));
 
 import { NextRequest } from 'next/server';
@@ -22,19 +15,18 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
 import { POST } from './route';
 
-// The real admission, proof claim and handler: only the session cookie and the
-// request headers are stand-ins.
+// The request uses an established browser session and a real operation proof.
 const route = '/admin/api/users/add-credit';
-const webSessionId = 'add-credit-web-session';
+const webSessionId = crypto.randomUUID();
 const pepper = 'add-credit-session-pepper';
 const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
 
 afterEach(() => {
   process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
   mockHeaders.mockReset();
-  mockGetServerSession.mockReset();
 });
 
 async function creditOperator() {
@@ -57,14 +49,9 @@ async function creditOperator() {
     new Headers({
       'x-pathname': route,
       'x-http-method': 'POST',
-      cookie: 'next-auth.session-token=test-session',
+      cookie: await scopedWebSessionCookie(operator, { webSessionId }),
     })
   );
-  mockGetServerSession.mockResolvedValue({
-    kiloUserId: operator.id,
-    webSessionPepper: pepper,
-    webSessionId,
-  });
   return { operator, credentialId: credential!.id };
 }
 

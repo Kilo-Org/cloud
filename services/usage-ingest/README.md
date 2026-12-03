@@ -118,21 +118,14 @@ at the outcome log, including writer wait in processing mode; it is omitted for
 invalid events. Clock skew is clamped to zero. No bodies, prompts, credentials,
 writer URLs, or exception details are included in these logs.
 
-Publisher and consumer delivery diagnostics (`usage_ingest_enqueue_start`,
+Publisher and consumer delivery diagnostics include `usage_ingest_enqueue_start`,
 `usage_ingest_enqueue`, `usage_ingest_handler_entry`, and the batch identity on
-`usage_ingest_processing`) are always emitted; see
-[queue delivery diagnostics](diagnostics.md). The best-effort completion observation
-(`usage_ingest_enqueue_observed`) is described next.
-
-`usage_ingest_enqueue_observed` is registered on `ExecutionContext.waitUntil` before the
-single send is awaited, so it is intended to report the completion of that same send even
-when the caller has already disconnected. It records only the validated usage ID, the
-outcome and the monotonic send duration; it adds no send, retry, response or authentication
-change. This extends only the post-response observation lifetime: the HTTP status still
-comes from the awaited send, and no log proves the consumer committed a database row. A
-stall longer than Cloudflare's `waitUntil` allowance after the response or disconnect (30 s)
-can still end before the send settles, and a hard kill can lose the observation entirely; a
-missing observation is therefore not evidence that the send failed.
+`usage_ingest_processing`. The LLM main-send observation registers with
+`ExecutionContext.waitUntil` before awaiting the send. On success it emits the
+enriched `usage_ingest_enqueue` result and can outlive a caller disconnect or a
+hedge-first response. If the observed send rejects, it still emits the
+`usage_ingest_enqueue_observed` warning. See [queue delivery diagnostics](diagnostics.md)
+for fields, lifetime limits and how to query across versions.
 
 Processing also logs `queue_wait_ms` from the queue message timestamp to the start
 of handling that message, independently of writer duration. Selected existing processing
@@ -338,9 +331,9 @@ attempt and log nothing new. If writing the line
 throws, the publisher reports a Sentry warning tagged `usage_publisher_attempt_log`
 and the publication continues with its existing outcome.
 
-To join a publication to ingress, select these lines by `usage_id` and the
-`usage_ingest_enqueue_start`, `usage_ingest_enqueue` and
-`usage_ingest_enqueue_observed` events with the same `usage_id`. Each attempt that
+To join a publication to ingress, select the `usage_ingest_enqueue_start` and
+`usage_ingest_enqueue` events with the same `usage_id`. For asynchronous send
+failures, check the `usage_ingest_enqueue_observed` warning. Each attempt that
 reached the Worker has its own ingress start. Order them by time but do not
 subtract timestamps across hosts as exact durations. Enkrypt attempts join the
 `/enkrypt-usage` start and enqueue events on both `usage_id` and `usage_kind`. An
@@ -981,8 +974,8 @@ holds or encrypted shared entries (design 4.4) come first.
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
 service tokens. The production publish receiver accepts only the STS token; the production
-queue writer defaults to `legacy`. The named staging writer already selects `sts`. The scopes
-come from `@kilocode/sts-contracts`; the canary scopes are not reused.
+queue writer selects `sts`. The scopes come from `@kilocode/sts-contracts`; the canary scopes are
+not reused.
 
 | Leg | Caller (STS workload) | Receiver | Scope (audience) |
 |---|---|---|---|
@@ -1053,15 +1046,15 @@ writer's admission and route provenance stay the same.
 
 1. Verify the production broker serves the existing publish and record grants. Take a 15-minute
    baseline and pin the current serving versions and legacy settings before each change.
-2. Deploy the Worker with `USAGE_INGEST_PUBLISH_AUTH=dual` and its writer still on `legacy`.
-   Separately deploy the Web app with `USAGE_RECORD_AUTH=dual`. Verify each receiver is dual on
-   all serving production versions before changing any sender. Both expose their protected-resource
-   metadata in dual mode; the setting readback distinguishes dual from STS-only.
+2. Deploy the Worker with `USAGE_INGEST_PUBLISH_AUTH=dual` and its writer on `legacy`, and the Web
+   app with `USAGE_RECORD_AUTH=dual`. The Web receiver must be dual on all serving production
+   versions before the writer changes. Both expose their protected-resource metadata in dual mode;
+   the setting readback distinguishes dual from STS-only.
 3. Set `USAGE_PUBLISHER_AUTH=sts` separately on the Gateway for LLM and Enkrypt and on Web for Exa.
-   The destination must match the production Usage Ingest endpoint exactly. Set
-   `USAGE_WRITER_AUTH=sts` separately on the Worker after the Web receiver is dual. Verify the
-   serving version and compare 15 minutes of publish and record failures and STS refusals against
-   the baseline after each sender change. Use organic traffic; do not send test usage to production.
+   The destination must match the production Usage Ingest endpoint exactly. This revision's deploy
+   selects `USAGE_WRITER_AUTH=sts` after the Web receiver is dual. Verify the serving version and
+   compare 15 minutes of publish and record failures and STS refusals against the baseline after
+   each sender change. Use organic traffic; do not send test usage to production.
 4. Retain the legacy credentials until the rollback window ends. Before rolling back a publish
    sender, restore `USAGE_INGEST_PUBLISH_AUTH=dual` through the normal Usage Ingest deployment
    and verify it is serving. Only then restore the sender's legacy setting or known-good version.
@@ -1477,11 +1470,10 @@ Production config sets `on`, delay 1000 and percent 100. Staging sets `on`, dela
   below `round(percent × 16 / 100)`: 50 selects last digits `0`–`7`, 100 selects all
   and 0 selects none. A last character that is not a hex digit is never eligible.
   Gateway usage IDs are random UUIDs, so the split is even.
-- `on` and eligible: the main send to `USAGE_INGEST_QUEUE` starts exactly as before,
-  including its `usage_ingest_enqueue_start`, `usage_ingest_enqueue` and
-  `usage_ingest_enqueue_observed` events, each logged once. If it settles within the
-  delay, the response is as before (202 on acceptance, 503 on failure) with no hedge.
-  A main send that fails before the delay is not hedged.
+- `on` and eligible: the main send to `USAGE_INGEST_QUEUE` logs its start and uses
+  the same settlement observation as the single-queue path. If it settles within
+  the delay, the publisher responds with 202 on acceptance or 503 on failure
+  without starting a hedge.
 - When the delay elapses first, exactly one `USAGE_INGEST_HEDGE_QUEUE.send` starts with
   the same message and options. The first acceptance from either queue returns 202. A
   failure on one side keeps waiting for the other; 503 only when both fail. The side

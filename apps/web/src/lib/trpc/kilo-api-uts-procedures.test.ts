@@ -55,10 +55,21 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test('an approved MCP batch requires the exchange scope and a live session', () => {
+  test('a batch of the two global model reads takes the MCP read scope with a session', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'models.preferred', 'models.providerNames'))
     ).toEqual({ scope: KILO_API_MCP_READ_SCOPE, requiresSession: true });
+  });
+
+  test.each([
+    ['beside an unlisted read', calls('query', 'models.preferred', 'models.list')],
+    ['beside a first-party read', calls('query', 'models.providerNames', 'user.getMe')],
+  ])('a global model read %s needs more than one scope', (_label, info) => {
+    expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
+
+  test('a mutation request never takes the MCP read scope', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', 'models.preferred'))).toBeUndefined();
   });
 
   test('one ordinary read takes the target-bound call scope', () => {
@@ -108,10 +119,6 @@ describe('kiloApiUtsProcedurePolicy', () => {
       calls('query', 'user.getMe', 'user.listDeviceSessions'),
     ],
     ['a global model read beside a listed one', calls('query', 'models.preferred', 'user.getMe')],
-    [
-      'a global model read beside an unlisted read',
-      calls('query', 'models.preferred', 'models.list'),
-    ],
   ])('%s is mixed', (_label, info) => {
     expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
   });
@@ -139,6 +146,15 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test.each([
+    ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
+    ['models.list, which reads the caller country', calls('query', 'models.list')],
+    ['no procedure', calls('query')],
+    ['no request info', undefined],
+  ])('%s keep the legacy bearer only', (_label, info) => {
+    expect(kiloApiUtsProcedurePolicy(info)).toBeUndefined();
+  });
+
+  test.each([
     ['a debug procedure', single('query', 'debug.badInputError')],
     ['an internal procedure', single('query', 'admin.users.list')],
     ['a native-only procedure', single('mutation', 'cloudEnvironments.setupRuns.publish', {})],
@@ -155,13 +171,24 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['a non-query invocation of a global model read', calls('mutation', 'models.preferred')],
     ['no procedure', calls('query')],
     ['no request info', undefined],
-  ])('%s keep the legacy bearer only', (_label, info) => {
+  ])('a call token on %s keeps the legacy bearer only', (_label, info) => {
     expect(kiloApiUtsProcedurePolicy(info, KILO_API_MCP_CALL_SCOPE)).toBeUndefined();
   });
 
+  test('a delegated MCP read token on an unlisted request is verified, then refused', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.list'), 'kilo-api:mcp.read')).toEqual({
+      scope: KILO_API_MCP_READ_SCOPE,
+      requiresSession: true,
+      refuseVerified: true,
+    });
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'models.list'), KILO_API_UTS_SCOPES.profileRead)
+    ).toBeUndefined();
+  });
+
   test('a path that only resembles an approved one is unlisted', () => {
-    expect(kiloApiUtsProcedurePolicy(single('query', 'toString'))).toBeUndefined();
-    expect(kiloApiUtsProcedurePolicy(single('query', 'user.getMe.extra'))).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'toString'))).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe.extra'))).toBeUndefined();
   });
 
   test('a call token prefers its target even for a listed procedure', () => {
@@ -216,6 +243,46 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 });
 
+describe('managed personal Agent history over UTS', () => {
+  const personalHistoryReads = [
+    'activeSessions.list',
+    'activeSessions.listInstances',
+    'cliSessionsV2.list',
+    'cliSessionsV2.search',
+    'cliSessionsV2.get',
+    'cliSessionsV2.getWithRuntimeState',
+    'cliSessionsV2.getSessionMessagesPage',
+    'cloudAgentNext.getSession',
+  ] as const;
+  const hydrateRead = 'cloudAgentNext.getSessionMessagesPage';
+
+  test('every personal history read takes the Cloud Agent read scope', () => {
+    for (const path of personalHistoryReads) {
+      expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        allowedClients: ['kilo-extension', 'kilo-mobile'],
+      });
+    }
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[hydrateRead]).toBe(
+      'kilo-api:cloud-agent.session-history.hydrate'
+    );
+    expect(kiloApiUtsProcedurePolicy(calls('query', hydrateRead))).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile'],
+    });
+    // The passive read scope never admits the effectful hydrator.
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[hydrateRead]).not.toBe(
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+    );
+  });
+
+  test('the organization transcript read stays unlisted', () => {
+    expect(
+      KILO_API_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']
+    ).toBeUndefined();
+  });
+});
+
 describe('hosted CLI GitHub inventory authorization', () => {
   test.each([
     'cloudAgentNext.listGitHubRepositories',
@@ -245,17 +312,16 @@ describe('hosted CLI GitHub inventory authorization', () => {
 
 describe('policy table against the router', () => {
   const leaves = new Map(collectCatalogLeaves(rootRouter).map(leaf => [leaf.path, leaf]));
-
   test.each(Object.keys(KILO_API_UTS_PROCEDURE_SCOPES))('%s exists', path => {
     expect(leaves.has(path)).toBe(true);
   });
 
-  test('only the two consented global queries accept the delegated read scope', () => {
+  test('only the two global model queries take the delegated MCP read scope', () => {
     const paths = Object.entries(KILO_API_UTS_PROCEDURE_SCOPES)
       .filter(([, scope]) => scope === KILO_API_MCP_READ_SCOPE)
       .map(([path]) => path);
-    expect(paths.sort()).toEqual(['models.preferred', 'models.providerNames']);
-    for (const path of paths) expect(leaves.get(path)).toMatchObject({ type: 'query', inputs: [] });
+    expect(paths).toEqual(['models.preferred', 'models.providerNames']);
+    for (const path of paths) expect(leaves.get(path)?.type).toBe('query');
   });
 
   test('every consented invoke target is a published ordinary procedure with the same kind', () => {

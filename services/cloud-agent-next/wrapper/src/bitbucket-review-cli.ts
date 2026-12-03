@@ -721,22 +721,30 @@ function validatedDiffstatRedirect(response: Response, target: PullRequestTarget
   return validatedPullRequestRedirect(response, target, 'diffstat');
 }
 
+function excludeBinaryDiff(url: string): string {
+  const parsed = new URL(url);
+  parsed.searchParams.set('binary', 'false');
+  return parsed.toString();
+}
+
 async function requestDiff(
   fetchFunction: FetchFunction,
   target: PullRequestTarget
 ): Promise<string> {
   let response = await fetchProvider(
     fetchFunction,
-    `${pullRequestUrl(target)}/diff`,
+    excludeBinaryDiff(`${pullRequestUrl(target)}/diff`),
     diffRequest(target)
   );
   if (response.status >= 300 && response.status < 400) {
     response = await fetchProvider(
       fetchFunction,
-      validatedDiffRedirect(response, target),
+      excludeBinaryDiff(validatedDiffRedirect(response, target)),
       diffRequest(target)
     );
   }
+  // Bitbucket returns 555 when the diff is too large to produce in one response.
+  if (response.status === 555) throw new CliError('provider_response_too_large');
   assertSuccessfulResponse(response);
   return (await readBoundedBody(response, MAX_DIFF_RESPONSE_BYTES)).text;
 }

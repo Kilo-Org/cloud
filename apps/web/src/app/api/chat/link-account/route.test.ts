@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
-import { getBot, getBotState, restoreBotThread, type PlatformBot } from '@/lib/bot';
+import { getBot, restoreBotThread, type PlatformBot } from '@/lib/bot';
+import { getBotState } from '@/lib/bot/state';
 import { consumeLinkAccountContext, verifyLinkToken, linkKiloUser } from '@/lib/bot-identity';
 import type { PlatformIdentity } from '@/lib/bot-identity';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -27,12 +28,14 @@ jest.mock('next/server', () => {
     after: (fn: () => Promise<void> | void) => mockedAfter(fn),
   };
 });
-jest.mock('@/lib/bot', () => {
+jest.mock('@/lib/bot/state', () => {
   const state = { kind: 'state', connect: jest.fn(async () => undefined) };
+  return { getBotState: jest.fn(() => state) };
+});
+jest.mock('@/lib/bot', () => {
   const bot = { initialize: jest.fn(async () => undefined) };
   return {
     getBot: jest.fn(async () => bot),
-    getBotState: jest.fn(() => state),
     restoreBotThread: jest.fn((_bot, thread: SerializedThread) => ({
       ...thread,
       adapter: { name: thread.adapterName },

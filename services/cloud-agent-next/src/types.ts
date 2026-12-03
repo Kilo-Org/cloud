@@ -555,6 +555,8 @@ export type Env = {
   STS?: BundleBinding & MintBinding;
   RUNTIME_HANDLE_ISSUER?: string;
   PREVIEW_SESSION_ISSUER?: string;
+  /** `uts` serves sandbox-scoped destinations from a UTS sandbox grant (contract C5). */
+  SANDBOX_GRANT_ISSUER?: string;
   /**
    * Sentry DSN, a client-side public key. Its consumers are synchronous (the Sentry SDK's
    * options callbacks and the egress envelope hostname check), so it stays on `secrets-store` and
@@ -669,10 +671,7 @@ export type Env = {
    * `disabled`, `legacy-only` (unset), `legacy-and-sts` or `sts-only`.
    */
   INTERNAL_CREDENTIAL_ACCEPT?: string;
-  /**
-   * The same closed set for the Hono `/internal/*` routes alone (internal-route-auth.ts); it does
-   * not follow `INTERNAL_CREDENTIAL_ACCEPT`.
-   */
+  /** Credential mode for the Hono `/internal/*` routes outside production. */
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
   /** The one STS environment (`env` claim and issuer) service tokens must carry. */
   STS_ENVIRONMENT?: string;
@@ -718,6 +717,12 @@ export type Env = {
   VERCEL_SANDBOX_EXTEND_DURATION_MS?: string;
   /** Comma-separated user or organization IDs allowed workspace snapshots; `*` includes everyone. */
   WORKSPACE_SNAPSHOT_IDS?: string;
+  /**
+   * Comma-separated user or paying organization IDs whose sandboxes require the runtime proxy
+   * origin proof. `*` includes all owners on providers whose egress adds the proof.
+   * Empty or unset enforces nothing.
+   */
+  RUNTIME_PROXY_ORIGIN_ENFORCE_IDS?: string;
   /** R2 endpoint for S3-compatible API access (presigned URL generation) */
   R2_ENDPOINT?: string;
   /** R2 read-only access key ID for downloading image attachments */

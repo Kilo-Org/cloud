@@ -252,7 +252,7 @@ export async function handleMergeRequestCodeReview(
       prUrl: buildGitLabMergeRequestUrl(instanceUrl, project.path_with_namespace, mr.iid),
     };
 
-    // Target-branch exclusions skip automatic admission. Computed before the merge-commit
+    // Branch exclusions skip automatic admission. Computed before the merge-commit
     // optimization so an excluded merge update cannot migrate a review to the new SHA or
     // publish a fresh pending status, which would keep alive a review the exclusion skips.
     // Manual reviews and direct user retries never reach this handler.
@@ -260,7 +260,7 @@ export async function handleMergeRequestCodeReview(
       agentConfig.branchExclusions ?? {},
       {
         repositoryId: project.id,
-        baseBranch: mr.target_branch,
+        headBranch: mr.source_branch,
       }
     );
 

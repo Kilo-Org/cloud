@@ -13,12 +13,14 @@ import {
 /**
  * The custom routers usable with the given personal or organization scope. A listing
  * failure answers no routers so the catalog still serves; the route that asked keeps its
- * own failure behaviour for the rest of its work.
+ * own failure behaviour for the rest of its work. Callers that must tell a lookup outage
+ * apart from a genuinely absent router pass `requireLookup` to rethrow instead.
  */
 export async function usableCustomRouters(params: {
   userId: string;
   organizationId: string | null;
   endpoint: string;
+  requireLookup?: boolean;
 }): Promise<CustomRouterDefinition[]> {
   try {
     return await listUsableCustomRouters({
@@ -34,6 +36,7 @@ export async function usableCustomRouters(params: {
         organizationId: params.organizationId,
       },
     });
+    if (params.requireLookup) throw error;
     return [];
   }
 }
@@ -48,12 +51,14 @@ export async function organizationMemberCatalog(params: {
   kiloUserId: string;
   countryCode: string | null;
   endpoint: string;
+  fromDb?: typeof readDb;
+  requireCustomRouterLookup?: boolean;
 }): Promise<OpenRouterModelsResponse> {
   const result = await getAvailableModelsForOrganization(
     params.organizationId,
     { type: 'member', kiloUserId: params.kiloUserId },
     'member',
-    { fromDb: readDb, countryCode: params.countryCode }
+    { fromDb: params.fromDb ?? readDb, countryCode: params.countryCode }
   );
   const [models, customRouters] = await Promise.all([
     addAutoRoutingModels(result.data),
@@ -61,6 +66,7 @@ export async function organizationMemberCatalog(params: {
       userId: params.kiloUserId,
       organizationId: params.organizationId,
       endpoint: params.endpoint,
+      ...(params.requireCustomRouterLookup && { requireLookup: true }),
     }),
   ]);
   return { ...result, data: addCustomRouterModels(models, customRouters) };

@@ -96,6 +96,10 @@ export const KILO_API_UTS_SCOPES = {
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
   hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
+  /** The mobile app's personal Cloud Agent history reads: session lists and transcripts. */
+  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
+  /** The mobile app's personal Cloud Agent history hydration (effectful first page). */
+  cloudAgentSessionHistoryHydrate: `${KILO_API_AUDIENCE}:cloud-agent.session-history.hydrate`,
 } as const;
 export type KiloApiUtsScope =
   | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
@@ -138,6 +142,11 @@ export type KiloApiUtsRoute = {
    * policy after verification, so a scope's registry clients do not bound every receiver.
    */
   allowedClients?: readonly string[];
+  /**
+   * The request names no procedure the presented token's scope covers: a token that verifies gets
+   * 403 and the request never runs, while an invalid, expired or revoked one keeps its 401.
+   */
+  refuseVerified?: true;
 };
 
 /**

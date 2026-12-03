@@ -5,6 +5,7 @@ import type {
   FeedReaderJwks,
   FeedReaderList,
 } from '@kilocode/uts-contracts';
+import { WidgetGrantRevocationsSchema } from '@kilocode/uts-contracts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { serveBootstrap } from './bootstrap';
@@ -87,6 +88,19 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     const read = await serveList(this.env.UTS_FEED_READS, readConfig(this.env), listHash, this.ctx);
     if (read.status === 'ok') return { status: 'ok', list: read.bytes };
     return read.status === 'not_found' ? { status: 'not_found' } : UNAVAILABLE;
+  }
+
+  async widgetRevocations(sids: unknown): Promise<unknown> {
+    if (!this.#admitted('widgetRevocations')) return { status: 'refused' };
+    const parsed = z.array(z.uuid()).min(1).max(200).safeParse(sids);
+    if (!parsed.success) return { status: 'refused' };
+    const binding = this.env.UTS_WIDGET_GRANTS;
+    if (binding === undefined) return UNAVAILABLE;
+    try {
+      return WidgetGrantRevocationsSchema.parse(await binding.status(parsed.data));
+    } catch {
+      return UNAVAILABLE;
+    }
   }
 
   async bootstrap(): Promise<FeedReaderBootstrap> {

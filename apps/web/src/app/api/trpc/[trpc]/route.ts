@@ -9,8 +9,14 @@ import {
   hostedRepositoryUtsPolicy,
   kiloApiUtsProcedurePolicy,
   kiloApiUtsResponseMeta,
-  presentedUtsScope,
 } from '@/lib/trpc/kilo-api-uts-procedures';
+import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+
+function presentedScope(req: Request): string | null {
+  const token = extractBearerToken(req.headers.get('authorization'));
+  return token === null ? null : presentedUtsScope(token);
+}
 
 export const maxDuration = 800;
 
@@ -95,7 +101,7 @@ const handler = async (req: Request): Promise<Response> => {
                 method: req.method,
                 methodOverride: req.headers.get('x-http-method-override'),
               },
-              presentedUtsScope(req.headers.get('authorization'))
+              presentedScope(req)
             ),
         });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {

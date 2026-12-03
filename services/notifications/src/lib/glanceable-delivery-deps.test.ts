@@ -8,7 +8,8 @@ import { sendWidgetApns } from './apns-widget';
 import type * as ApnsWidgetModule from './apns-widget';
 import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type * as ExpoPushModule from './expo-push';
-import { glanceableDeliveryDeps } from './glanceable-delivery-deps';
+import { glanceableDeliveryDeps, selectWidgetTargets } from './glanceable-delivery-deps';
+import { checkWidgetGrantRevocations } from '../auth';
 import type { AndroidSessionSend, SessionCardSend } from './session-card-delivery';
 
 // Registration reads find no row unless a test sets `fakeDb.rows`; only the
@@ -16,6 +17,7 @@ import type { AndroidSessionSend, SessionCardSend } from './session-card-deliver
 const fakeDb = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   deleteError: undefined as Error | undefined,
+  retired: [] as Record<string, unknown>[],
 }));
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
@@ -29,6 +31,13 @@ vi.mock('@kilocode/db/client', () => ({
       where: async () => {
         if (fakeDb.deleteError) throw fakeDb.deleteError;
       },
+    }),
+    update: () => ({
+      set: (values: Record<string, unknown>) => ({
+        where: async () => {
+          fakeDb.retired.push(values);
+        },
+      }),
     }),
   }),
 }));
@@ -44,6 +53,7 @@ vi.mock('./apns-widget', async importOriginal => ({
   ...(await importOriginal<typeof ApnsWidgetModule>()),
   sendWidgetApns: vi.fn(),
 }));
+vi.mock('../auth', () => ({ checkWidgetGrantRevocations: vi.fn() }));
 
 const APNS_TS = 1_800_000_000;
 const EXPO_TOKEN = 'expo-test-token';
@@ -212,5 +222,193 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
       fakeDb.rows = [];
       fakeDb.deleteError = undefined;
     }
+  });
+});
+
+describe('selectWidgetTargets', () => {
+  it('keeps only the newest grant-bound row of an installation', () => {
+    const rows = [
+      { token: 'widget-token', grant_id: 'old-grant', updated_at: '2026-11-28T00:00:01.000Z' },
+      { token: 'widget-token', grant_id: 'new-grant', updated_at: '2026-11-28T00:00:02.000Z' },
+    ];
+    expect(selectWidgetTargets(rows)).toEqual([rows[1]]);
+  });
+
+  it('keeps a legacy row that no grant bound', () => {
+    const rows = [
+      { token: 'legacy-token', grant_id: null, updated_at: '2026-11-28T00:00:01.000Z' },
+    ];
+    expect(selectWidgetTargets(rows)).toEqual(rows);
+  });
+
+  it('never delivers a legacy row beside a grant-bound row', () => {
+    const rows = [
+      { token: 'widget-token', grant_id: null, updated_at: '2026-11-28T00:00:02.000Z' },
+      { token: 'widget-token', grant_id: 'grant', updated_at: '2026-11-28T00:00:01.000Z' },
+    ];
+    expect(selectWidgetTargets(rows)).toEqual([rows[1]]);
+  });
+
+  it('keeps one row for each installation', () => {
+    const rows = [
+      { token: 'widget-token', grant_id: 'grant-1', updated_at: '2026-11-28T00:00:01.000Z' },
+      { token: 'other-token', grant_id: 'grant-2', updated_at: '2026-11-28T00:00:02.000Z' },
+    ];
+    expect(selectWidgetTargets(rows)).toEqual(rows);
+  });
+});
+
+describe('glanceableDeliveryDeps widget targets', () => {
+  const future = () => new Date(Date.now() + 3_600_000).toISOString();
+  const past = () => new Date(Date.now() - 1_000).toISOString();
+  const revision = 1_800_000_000_000;
+
+  function widgetRow(values: {
+    id: string;
+    token: string;
+    grant_id: string | null;
+    updated_at: string;
+    grant_revision?: number | null;
+    grant_expires_at?: string;
+  }) {
+    return {
+      grant_revision: revision,
+      grant_expires_at: future(),
+      ...values,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeDb.retired = [];
+    vi.mocked(sendWidgetApns).mockResolvedValue(undefined);
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({ status: 'ok', revoked: [] });
+  });
+
+  it('delivers once per installation and never to a replaced grant row', async () => {
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-old',
+        token: 'widget-token',
+        grant_id: 'old',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+      widgetRow({
+        id: 'row-new',
+        token: 'widget-token',
+        grant_id: 'new',
+        updated_at: '2026-11-28T00:00:02.000Z',
+      }),
+      widgetRow({
+        id: 'row-legacy',
+        token: 'legacy-token',
+        grant_id: null,
+        updated_at: '2026-11-28T00:00:00.000Z',
+      }),
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(sendWidgetApns).toHaveBeenCalledOnce();
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([
+      'widget-token',
+      'legacy-token',
+    ]);
+    expect(checkWidgetGrantRevocations).toHaveBeenCalledOnce();
+    expect(vi.mocked(checkWidgetGrantRevocations).mock.calls[0]?.[1]).toEqual(['new']);
+  });
+
+  it('never delivers a grant row past its expiry', async () => {
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-expired',
+        token: 'widget-token',
+        grant_id: 'new',
+        updated_at: '2026-11-28T00:00:01.000Z',
+        grant_expires_at: past(),
+      }),
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([]);
+    expect(checkWidgetGrantRevocations).not.toHaveBeenCalled();
+  });
+
+  it('never delivers a revoked grant row', async () => {
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-revoked',
+        token: 'widget-token',
+        grant_id: 'new',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+      widgetRow({
+        id: 'row-legacy',
+        token: 'legacy-token',
+        grant_id: null,
+        updated_at: '2026-11-28T00:00:00.000Z',
+      }),
+    ];
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({ status: 'ok', revoked: ['new'] });
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['legacy-token']);
+    expect(fakeDb.retired).toEqual([{ retired_at: expect.anything() }]);
+  });
+
+  it('drops grant rows when the revocation feed cannot answer', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-grant',
+        token: 'widget-token',
+        grant_id: 'new',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+      widgetRow({
+        id: 'row-legacy',
+        token: 'legacy-token',
+        grant_id: null,
+        updated_at: '2026-11-28T00:00:00.000Z',
+      }),
+    ];
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
+    });
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    let warned: unknown[] = [];
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+      warned = warn.mock.calls.map(call => call[0]);
+    } finally {
+      fakeDb.rows = [];
+      warn.mockRestore();
+    }
+
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['legacy-token']);
+    expect(warned).toEqual(['notifications_widget_grant_check_unavailable']);
   });
 });

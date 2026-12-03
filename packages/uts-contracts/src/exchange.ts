@@ -39,6 +39,8 @@ export const RuntimeDelegationDeadlineSchema = z
   .regex(/^[0-9]{1,12}$/)
   .transform(Number)
   .pipe(z.number().max(253402300799));
+/** A delegation never lasts past this many seconds from its exchange, whatever deadline is asked. */
+export const UTS_RUNTIME_DELEGATION_MAX_SECONDS = 24 * 60 * 60;
 
 /** A delegated token lives at most 5 minutes and never past the subject token's own `exp`. */
 export const UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS = 300;

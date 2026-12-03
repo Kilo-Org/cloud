@@ -119,6 +119,32 @@ describe('internalApiProtectedProcedure with STS', () => {
     ]);
   });
 
+  it('admits a webhook prepare token only for preparation with a user', async () => {
+    const workload = 'cloudflare-webhook-agent-ingest';
+    const headers = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare, workload }),
+    };
+    await expect(caller(headers, 'legacy-and-sts').prepareSession({})).resolves.toEqual({
+      userId: 'usr_1',
+      workload,
+    });
+    await expect(
+      caller(headers, 'legacy-and-sts', { userId: '', authToken: '' }).prepareSession({})
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(caller(headers, 'legacy-and-sts').updateSession({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    const bypass = {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
+        scope: 'cloud-agent-next:balance.bypass',
+        workload,
+      }),
+    };
+    await expect(caller(bypass, 'legacy-and-sts').prepareSession({})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
   it('still requires the user token', async () => {
     const web = { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({ scope: prepare }) };
     await expect(

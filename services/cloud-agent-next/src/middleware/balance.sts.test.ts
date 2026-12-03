@@ -24,6 +24,8 @@ vi.mock('../balance-validation.js', async importOriginal => ({
   validateBalanceOnly: vi.fn(),
 }));
 
+const INITIATE = 'initiateFromKilocodeSessionV2';
+const WEBHOOK = 'cloudflare-webhook-agent-ingest';
 const SECRET = 'internal-api-secret';
 const BYPASS = 'cloud-agent-next:balance.bypass';
 
@@ -88,12 +90,13 @@ const delegatedApp = buildApp(true, true);
 function start(
   headers: Record<string, string>,
   mode: string | undefined,
-  target: Hono<HonoContext> = app
+  target: Hono<HonoContext> = app,
+  procedure = 'start'
 ) {
   return target.fetch(
-    new Request('https://worker.test/trpc/start', {
+    new Request(`https://worker.test/trpc/${procedure}`, {
       method: 'POST',
-      body: '{}',
+      body: procedure.includes('?batch=1') ? '{"0":{},"1":{}}' : '{}',
       headers: { 'content-type': 'application/json', 'x-skip-balance-check': 'true', ...headers },
     }),
     {
@@ -200,6 +203,40 @@ describe('balanceMiddleware bypass under STS', () => {
     }
     expect(validateBalanceOnly).toHaveBeenCalledTimes(cases.length);
     expect(refusalReasons()).toEqual(cases.map(([, reason]) => reason));
+  });
+
+  it('admits webhook balance bypass only for a single authenticated initiate', async () => {
+    const headers = {
+      [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken({ workload: WEBHOOK }),
+    };
+    expect((await start(headers, 'legacy-and-sts', app, INITIATE)).status).toBe(200);
+    expect((await start(headers, 'legacy-and-sts', unauthenticatedApp, INITIATE)).status).toBe(401);
+    expect((await start(headers, 'legacy-and-sts')).status).toBe(402);
+    expect((await start(headers, 'legacy-and-sts', app, `start,${INITIATE}?batch=1`)).status).toBe(
+      402
+    );
+    expect(validateBalanceOnly).toHaveBeenCalledTimes(2);
+    expect(refusalReasons()).toEqual([
+      'missing_user_context',
+      'workload_not_allowed',
+      'workload_not_allowed',
+    ]);
+  });
+
+  it('refuses a webhook prepare token in the initiate bypass header', async () => {
+    const response = await start(
+      {
+        [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken({
+          workload: WEBHOOK,
+          scope: 'cloud-agent-next:session.prepare',
+        }),
+      },
+      'legacy-and-sts',
+      app,
+      INITIATE
+    );
+    expect(response.status).toBe(400);
+    expect(refusalReasons()).toEqual(['scope_mismatch']);
   });
 
   it('never downgrades a present action token to the user-only rule', async () => {

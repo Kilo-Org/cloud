@@ -38,6 +38,8 @@ type SignInFormProps = {
   accountMismatch?: SsoAccountMismatch; // SSO request for a different account than the session
   checkPasskeyBrowserSession?: boolean;
   guidedPreviousSignIn?: boolean;
+  guidedCallbackPath?: string;
+  passkeyAction?: React.ReactNode;
   storybookInitialState?: SignInFormInitialState;
   /**
    * True inside the app shell, which may not link to any page outside it: the
@@ -58,6 +60,8 @@ export function SignInForm({
   accountMismatch,
   checkPasskeyBrowserSession,
   guidedPreviousSignIn = false,
+  guidedCallbackPath,
+  passkeyAction,
   storybookInitialState,
   shell = false,
 }: SignInFormProps) {
@@ -68,6 +72,7 @@ export function SignInForm({
     error: initialError,
     ssoMode,
     isSignUp,
+    guidedCallbackPath,
     storybookInitialState,
   });
   const claudeConfigured = useClaudeSignInConfigured();
@@ -173,6 +178,9 @@ export function SignInForm({
 
   // A passkey sign-in lands where the other providers land.
   const passkeyCallbackUrl = getSignInCallbackUrl(searchParams);
+  const passkeyButton = passkeyAction ?? (
+    <PasskeySignInButton callbackUrl={passkeyCallbackUrl} checkBrowserSession={scopedPasskey} />
+  );
 
   return (
     <>
@@ -228,10 +236,7 @@ export function SignInForm({
                       <SignInButton onClick={() => flow.handleSSOContinue(orgId)}>
                         Sign in with Enterprise SSO
                       </SignInButton>
-                      <PasskeySignInButton
-                        callbackUrl={passkeyCallbackUrl}
-                        checkBrowserSession={scopedPasskey}
-                      />
+                      {passkeyButton}
                     </div>
                   );
                 }
@@ -251,10 +256,7 @@ export function SignInForm({
                 return (
                   <div className="mx-auto max-w-md space-y-4">
                     {/* A passkey sits beside the remembered provider, never replacing it */}
-                    <PasskeySignInButton
-                      callbackUrl={passkeyCallbackUrl}
-                      checkBrowserSession={scopedPasskey}
-                    />
+                    {passkeyButton}
 
                     {/* Preferred provider button only */}
                     <AuthProviderButtons
@@ -287,14 +289,7 @@ export function SignInForm({
                 autoFocus={true}
                 isLoading={flow.showTurnstile || flow.isVerifying}
               />
-              {guidedPreviousSignIn && !ssoMode && (
-                <div className="mt-4">
-                  <PasskeySignInButton
-                    callbackUrl={passkeyCallbackUrl}
-                    checkBrowserSession={scopedPasskey}
-                  />
-                </div>
-              )}
+              {guidedPreviousSignIn && !ssoMode && <div className="mt-4">{passkeyButton}</div>}
               <button
                 onClick={flow.handleBack}
                 className="text-muted-foreground mt-6 text-sm hover:underline pointer-coarse:min-h-11 pointer-coarse:content-center"
@@ -382,12 +377,7 @@ export function SignInForm({
                         <Separator className="flex-1" />
                       </div>
                       <div className="space-y-2">
-                        {guidedPreviousSignIn && (
-                          <PasskeySignInButton
-                            callbackUrl={passkeyCallbackUrl}
-                            checkBrowserSession={scopedPasskey}
-                          />
-                        )}
+                        {guidedPreviousSignIn && passkeyButton}
                         <AuthProviderButtons
                           providers={offeredOAuthProviderIds}
                           onProviderClick={flow.handleOAuthClick}
@@ -412,10 +402,7 @@ export function SignInForm({
                 <>
                   <div className="space-y-2">
                     {/* Passkey sign-in sits above the OAuth providers; none of them move */}
-                    <PasskeySignInButton
-                      callbackUrl={passkeyCallbackUrl}
-                      checkBrowserSession={scopedPasskey}
-                    />
+                    {passkeyButton}
                     {/* OAuth provider buttons - Google first */}
                     <AuthProviderButtons
                       providers={offeredOAuthProviderIds}

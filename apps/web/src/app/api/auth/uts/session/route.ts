@@ -33,7 +33,12 @@ export async function GET(request?: Request): Promise<Response> {
     case 'signed_in':
       return browserSessionResponse({
         status: 200,
-        json: { status: 'signed_in', family: state.family, expires: state.expires },
+        json: {
+          status: 'signed_in',
+          family: state.family,
+          expires: state.expires,
+          isNewUser: state.isNewUser,
+        },
       });
     case 'unavailable':
       return browserSessionResponse({

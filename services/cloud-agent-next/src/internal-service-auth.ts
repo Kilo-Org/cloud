@@ -66,7 +66,8 @@ export const BALANCE_BYPASS = {
  * Which credentials a guard accepts. Closed set: a value outside it refuses, never a default.
  * Unset or empty means `legacy-only`, the behaviour before phase 4, which reads neither service
  * header nor any STS setting. `INTERNAL_CREDENTIAL_ACCEPT` covers the tRPC guard and both
- * balance bypasses; `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` covers the Hono `/internal/*` routes.
+ * balance bypasses; `INTERNAL_ROUTES_CREDENTIAL_ACCEPT` covers the Hono `/internal/*` routes
+ * outside production.
  */
 const CREDENTIAL_ACCEPTANCE = {
   disabled: { legacy: false, sts: false },

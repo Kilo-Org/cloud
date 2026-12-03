@@ -111,23 +111,44 @@ afterAll(async () => {
   await db.drop();
 });
 
+// An organization-bound extension grant carries the selected-organization SSO it was approved under.
+async function selectedSso(accountId: string, orgId: string) {
+  const connection = `conn_${randomUUID()}`;
+  const organization = `org_${randomUUID()}`;
+  await owner.query(
+    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
+    [orgId, accountId]
+  );
+  const row = await owner.query<{ activation: string }>(
+    `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+     VALUES ($1, $2, $3) RETURNING selected_sso_activation AS activation`,
+    [orgId, connection, organization]
+  );
+  return [connection, organization, row.rows[0]?.activation ?? null];
+}
+
 async function exchange(
   scope: string,
   orgId?: string,
   subjectKid = kid,
   bundle = cachedBundle,
   enabled = true,
-  overrides: { sessionDeadline?: number; grantExpiresIn?: string } = {}
+  overrides: { sessionDeadline?: number; grantExpiresIn?: string; provenance?: false } = {}
 ) {
   const accountId = await insertAccount(owner);
   const sessionId = await insertDeviceSession(owner, accountId, 'desktop');
   const grantId = randomUUID();
+  const sso =
+    orgId !== undefined && overrides.provenance !== false
+      ? await selectedSso(accountId, orgId)
+      : [null, null, null];
   await owner.query(
     `INSERT INTO uts.refresh_grants (
        id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
-       allowed_scopes, org_id, idle_expires_at, expires_at
+       allowed_scopes, org_id, idle_expires_at, expires_at,
+       selected_sso_connection, selected_sso_organization, selected_sso_activation
      ) VALUES ($1, $2, $3, 'kilo-extension', 'desktop', $4, $5, $6, $7,
-       least(now() + interval '1 day', now() + $8::interval), now() + $8::interval)`,
+       least(now() + interval '1 day', now() + $8::interval), now() + $8::interval, $9, $10, $11)`,
     [
       grantId,
       accountId,
@@ -137,6 +158,7 @@ async function exchange(
       [scope],
       orgId ?? null,
       overrides.grantExpiresIn ?? '2 days',
+      ...sso,
     ]
   );
   const subject = await new SignJWT({
@@ -526,6 +548,19 @@ describe('Cloud Agent runtime delegation', () => {
     }
   );
 
+  it('refuses an organization-bound grant without selected-organization SSO', async () => {
+    const orgId = randomUUID();
+    const { response } = await exchange(subjectScope, orgId, kid, cachedBundle, true, {
+      provenance: false,
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' });
+    const row = await owner.query('SELECT 1 FROM uts.runtime_delegations WHERE org_id = $1', [
+      orgId,
+    ]);
+    expect(row.rowCount).toBe(0);
+  });
+
   it('refuses a read-scope subject and stores no delegation', async () => {
     const { grantId, response } = await exchange(readScope);
     expect(response.status).toBe(400);
@@ -620,6 +655,20 @@ describe('Cloud Agent runtime delegation', () => {
       [accountId]
     );
     expect(audit.rowCount).toBe(1);
+  });
+
+  it('ends a delegation whose selected-organization SSO changed on either isolate', async () => {
+    const orgId = randomUUID();
+    const { id } = await issue(orgId);
+    expect((await act(id, { bundle: rotatedBundle })).status).toBe(503);
+    for (const status of ['inactive', 'active']) {
+      await owner.query('UPDATE uts.sso_connections SET status = $2 WHERE org_id = $1', [
+        orgId,
+        status,
+      ]);
+    }
+    await invalidGrant(await act(id, { bundle: cachedBundle }));
+    await invalidGrant(await act(id, { bundle: rotatedBundle }));
   });
 
   it.each(['delegation', 'caller'] as const)(

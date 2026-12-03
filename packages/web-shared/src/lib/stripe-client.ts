@@ -31,7 +31,7 @@ function stripeClientFor(secretKey: string): Stripe {
 /**
  * The Stripe client, with `STRIPE_SECRET_KEY` read for this call. Call it in the request that talks
  * to Stripe, never at module load. An unset key throws here, at first use, rather than when the
- * module loads; under `SECRETS_SOURCE=sts` a failed read rejects.
+ * module loads; a failed read of the enrolled name rejects.
  */
 export async function getStripeClient(): Promise<Stripe> {
   const secretKey = await readServerSecret('STRIPE_SECRET_KEY');

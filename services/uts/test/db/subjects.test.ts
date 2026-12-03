@@ -1592,6 +1592,21 @@ describe('uts.apply_subject_operation', () => {
     ).rejects.toMatchObject({ sqlState: '22023' });
   });
 
+  it("ends a user's browser sessions for their own sign out everywhere, and no other reason", async () => {
+    const accountId = await insertAccount(owner);
+    await credentials(accountId);
+    const ended = await operation('end-browser-sessions', accountId, 'sign_out', 1);
+    if (ended.outcome !== 'applied') throw new Error(`sign-out end answered ${ended.outcome}`);
+    expect(new Set(kindsOf(ended.feedEntries))).toEqual(new Set(['session']));
+    expect(await statuses(accountId)).toMatchObject({ browser: 'revoked', 'kilo-cli': 'active' });
+    await expect(
+      operation('end-browser-sessions', accountId, 'user_signout', 2)
+    ).rejects.toMatchObject({ sqlState: '22023' });
+    await expect(operation('end-device-sessions', accountId, 'sign_out', 3)).rejects.toMatchObject({
+      sqlState: '22023',
+    });
+  });
+
   it('deletes: revokes, lists the subject for 24 hours, flags bot keys, removes the row for good', async () => {
     const accountId = await insertAccount(owner);
     const adminId = await insertAccount(owner);
@@ -1961,9 +1976,9 @@ describe('round-1 review fixes', () => {
   it('keeps a revoked CI trust policy and an ended sandbox grant final', async () => {
     const accountId = await insertAccount(owner);
     await owner.query(
-      `INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, allowed_scopes, expires_at, status, ended_at)
-       VALUES ($1, $2, '{uts:probe.read}', now() + interval '1 hour', 'ended', now())`,
-      [accountId, randomUUID()]
+      `INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, authorization_id, allocation_id, allowed_scopes, expires_at, status, ended_at)
+       VALUES ($1, $2, $3, $4, '{uts:probe.read}', now() + interval '1 hour', 'ended', now())`,
+      [accountId, randomUUID(), `auth-${randomUUID()}`, `alloc-${randomUUID()}`]
     );
     await owner.query(
       `INSERT INTO uts.ci_trust_policies (account_id, gate_pass_id, repository, repository_id,

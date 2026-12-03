@@ -24,6 +24,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
   deriveCredentialKind,
+  isBrowserSessionCredential,
   type AdminStepUpDecision,
   type AdminStepUpState,
   type PrivilegedActionClass,
@@ -142,6 +143,11 @@ export type TRPCContext = {
    * procedures, rate limits and business records still act for `user`.
    */
   userBearerFamily?: 'uts';
+  /**
+   * The verified UTS user bearer's signed `sid`: the UTS grant it was minted from. Set only with
+   * `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerSid?: string;
   /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
@@ -385,6 +391,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     scopedUtsBrowserSession,
     userBearerFamily,
+    userBearerSid,
     authFailedResponse,
     utsRefusal,
     utsBrowserRefusal,
@@ -440,6 +447,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
+    ...(userBearerSid !== undefined && { userBearerSid }),
     ip: clientIpFromHeaders(headersList),
     headersList,
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))
@@ -838,7 +846,7 @@ type AdminGuardFn = Parameters<typeof t.middleware>[0];
 const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
   async ({ ctx, meta, path, type, getRawInput, next }) => {
     const attribution = resolveAdminAttribution(ctx, path, type);
-    const isBearer = attribution.credential !== 'session';
+    const isBearer = !isBrowserSessionCredential(attribution.credential);
     const emitDenied = (ip: string | null = ctx.ip ?? null) =>
       emitPrivilegedAccessEvent({
         surface: 'trpc',

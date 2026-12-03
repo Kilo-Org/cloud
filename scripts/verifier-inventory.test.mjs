@@ -65,7 +65,7 @@ const SURFACES = [
   {
     entry: 'apps/ai-gateway-secure-proxy',
     dir: 'apps/ai-gateway-secure-proxy',
-    evidence: [['apps/ai-gateway-secure-proxy/src/lib/secure-proxy.ts', 'primitive']],
+    evidence: [['apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts', 'verify-library']],
   },
   {
     entry: 'services/ai-attribution',
@@ -140,6 +140,7 @@ const SURFACES = [
     dir: 'services/session-sync',
     evidence: [
       ['services/session-sync/src/auth.ts', 'helper-call'],
+      // The erase route admits only scoped STS tokens.
       ['services/session-sync/src/internal.ts', 'primitive'],
     ],
   },
@@ -198,11 +199,13 @@ const SURFACES = [
   {
     entry: 'services/model-eval-ingest',
     dir: 'services/model-eval-ingest',
+    // The sync route calls the strict STS receiver.
     evidence: [['services/model-eval-ingest/src/index.ts', 'primitive']],
   },
   {
     entry: 'services/security-sync',
     dir: 'services/security-sync',
+    // Both Web control routes use the strict STS receiver.
     evidence: [['services/security-sync/src/index.ts', 'primitive']],
   },
   {
@@ -299,17 +302,23 @@ const EXCEPTIONS = {
     pins: ['KILO_API_BENCHMARK_CATALOG_SCOPE', 'KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE'],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
-    reason: sharedWeb,
-    signals: { primitive: 1 },
+    reason: `${sharedWeb}: checks the legacy bearer or verifies the scoped benchmark workload`,
+    signals: { primitive: 1, 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts': {
     reason: sharedWeb,
     signals: { primitive: 1 },
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
-    reason: `${sharedWeb}: selects the Gateway bearer family and calls the legacy verifier`,
-    signals: { 'helper-call': 3, 'auth-library-import': 1, 'helper-import': 1 },
+    reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier`,
+    signals: { 'helper-call': 4, 'auth-library-import': 1, 'helper-import': 2 },
     pins: ["'jsonwebtoken'", "'@kilocode/web-shared/lib/user/server'"],
+  },
+  'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts': {
+    reason: `${sharedWeb}: inspects a bearer's scope hint and calls the injected Gateway UTS verifier`,
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts': {
     reason: `${sharedWeb}: constructs the scoped kilo-gateway UTS bearer verifier`,
@@ -384,6 +393,11 @@ const EXCEPTIONS = {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
   },
+  'packages/worker-utils/src/git-token-assertion.ts': {
+    reason: 'The shared proof format signs in Web and verifies only at the Git Token receiver.',
+    signals: { 'helper-call': 1, primitive: 1, 'auth-library-import': 1 },
+    pins: ['export async function verifyGitUserAssertion(', "algorithms: ['EdDSA']"],
+  },
   'packages/worker-utils/src/export-dispatch-target.ts': {
     reason:
       'Definition of the export dispatch target binding: the listed apps/web producer mints it and the listed user-data-export surface verifies it against the same secret; the receiver also matches the bearer jti, export and generation.',
@@ -456,14 +470,13 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
   },
-  'services/kilo-ops/src/secrets.ts': {
-    reason: 'post-admission parity diagnostic',
-    signals: { primitive: 1 },
+  'services/sts/src/dos/TokenKeySetDO.ts': {
+    reason:
+      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
-      'ctx.waitUntil(work)',
-      'readLegacySecret(env, name)',
-      'readBundleSecret(env.STS, name)',
-      "timingSafeEqual(left, right) ? 'match' : 'mismatch'",
+      'const proof = await new CompactSign(new TextEncoder().encode(version))',
+      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
     ],
   },
   'services/sts/src/dos/TokenKeySetDO.ts': {

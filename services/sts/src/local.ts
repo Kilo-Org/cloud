@@ -61,11 +61,12 @@ const identitiesSchema = z.strictObject({
   web: z.string().length(43),
   'ai-gateway': z.string().length(43),
   'dev-stack': z.string().length(43),
+  'cloud-agent-next': z.string().length(43),
 });
 
 function localCaller(request: Request, env: LocalEnv): string | null {
   const credentials = identitiesSchema.parse(JSON.parse(env.LOCAL_STS_IDENTITIES));
-  const match = /^Bearer (web|ai-gateway|dev-stack)\.([A-Za-z0-9_-]{43})$/.exec(
+  const match = /^Bearer (web|ai-gateway|dev-stack|cloud-agent-next)\.([A-Za-z0-9_-]{43})$/.exec(
     request.headers.get('authorization') ?? ''
   );
   if (!match) return null;

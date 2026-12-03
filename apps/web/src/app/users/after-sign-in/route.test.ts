@@ -52,6 +52,7 @@ import {
 } from '@/lib/impact/referral';
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { GET } from './route';
 
 const mockGetAffiliateAttribution = jest.mocked(getAffiliateAttribution);
@@ -290,5 +291,64 @@ describe('GET /users/after-sign-in', () => {
     expect(response.status).toBe(307);
     const location = new URL(response.headers.get('location') ?? '');
     expect(location.pathname).toBe('/users/sign_in');
+  });
+});
+
+describe('app shell hand-off start callback', () => {
+  const callbackPath = '/app-shell/handoff/start?page=connected-accounts';
+
+  /**
+   * What SignInForm's useSignInFlow builds when it starts a provider sign-in:
+   * the shell sign-in page's params go through `getSignInCallbackUrl`, and the
+   * provider returns the browser to `/users/after-sign-in`.
+   */
+  async function followSignIn(params: Record<string, string>) {
+    const afterSignIn = getSignInCallbackUrl(params);
+    expect(new URL(afterSignIn, 'http://localhost:3000').pathname).toBe('/users/after-sign-in');
+    return GET(new NextRequest(`http://localhost:3000${afterSignIn}`));
+  }
+
+  it('returns the shell start route with the same query after sign-in', async () => {
+    const response = await followSignIn({ callbackPath });
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe(`http://localhost:3000${callbackPath}`);
+  });
+
+  it('keeps the callback on the new-user verification hop', async () => {
+    mockGetUserFromAuth.mockResolvedValueOnce({
+      user: {
+        id: 'user-after-sign-in',
+        google_user_email: 'after-sign-in@example.com',
+        blocked_reason: null,
+        has_validation_stytch: null,
+      },
+    } as Awaited<ReturnType<typeof getUserFromAuth>>);
+
+    const response = await followSignIn({ callbackPath });
+
+    expect(response.headers.get('location')).toBe(
+      `http://localhost:3000/account-verification?callbackPath=${encodeURIComponent(callbackPath)}`
+    );
+  });
+
+  it.each([
+    '/app-shell/handoff/start?page=connected-accounts&page=github-app',
+    '/app-shell/handoff/start?page=unknown',
+    '/app-shell/other',
+  ])('drops %s and lands on the profile', async dropped => {
+    expect(getSignInCallbackUrl({ callbackPath: dropped })).toBe('/users/after-sign-in');
+
+    const response = await GET(
+      new NextRequest(
+        `http://localhost:3000/users/after-sign-in?${new URLSearchParams({ callbackPath: dropped })}`
+      )
+    );
+
+    // The dropped destinations fall back to the profile landing, which goes
+    // through the app-link interstitial.
+    expect(response.headers.get('location')).toBe(
+      'http://localhost:3000/users/continue?to=%2Fprofile'
+    );
   });
 });

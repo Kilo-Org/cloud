@@ -62,7 +62,10 @@ function unsupportedServiceBearer(): Response {
 }
 
 export function requireWebRouteCredential(route: keyof typeof routes, method: 'GET' | 'POST') {
-  return createMiddleware<{ Bindings: Env }>(async (c, next) => {
+  return createMiddleware<{ Bindings: Env; Variables: { utsRoute?: string } }>(async (c, next) => {
+    // A selected UTS user arm still needs the route's workload proof, and only the
+    // STS proof: a legacy shared secret never stands in for it on that arm.
+    const utsSelected = c.get('utsRoute') !== undefined;
     const hasServiceBearer = c.req.raw.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
     // Hono also dispatches HEAD to GET. The service scope is for the explicit method only.
     if (hasServiceBearer && c.req.raw.method !== method) return unsupportedServiceBearer();
@@ -72,11 +75,16 @@ export function requireWebRouteCredential(route: keyof typeof routes, method: 'G
       : undefined;
     const refusal = await serviceReceiver.admit(
       c.req.raw,
+      // The configured admission policy stays in force: `disabled`, an invalid value and a
+      // legacy-only receiver all decide here, and the scoped arm never substitutes a mode.
       receiverEnv(c.env),
       routes[route],
       // Always keep the downstream user check. A switched sender must not silently succeed
-      // with just its user assertion if the service receiver has not been switched yet.
+      // with just its user assertion if the service receiver has not been switched yet. On the
+      // selected scoped arm the legacy credential and its fallthrough are refused outright, so
+      // a legacy-only receiver fails closed instead of admitting a UTS-only request.
       async () => {
+        if (utsSelected) return unsupportedServiceBearer();
         if (!hasServiceBearer) return null;
         const response = unsupportedServiceBearer();
         return onRefusal?.(response, 'service_credential_not_supported') ?? response;

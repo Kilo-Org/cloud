@@ -4,6 +4,22 @@ export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';
 
 /**
+ * Launch-env gate that makes a session's HEAD-read timeout report the specific
+ * `commit_read_timeout` subtype on both wire sources. Absent or not exactly `1`
+ * keeps the legacy `workspace_setup_unknown` value, so a fleet that has not yet
+ * deployed the compatible readers never sees the new value. This is the one
+ * in-service owner of the name and the predicate, shared by the Worker launch
+ * env and the wrapper.
+ */
+export const CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV =
+  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE';
+
+/** The one commit-read gate read, shared by the launch env and the wrapper. */
+export function commitReadTimeoutSubtypeEnabled(env: Record<string, string | undefined>): boolean {
+  return env[CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV] === '1';
+}
+
+/**
  * Git configuration the platform pins for every sandbox: a read-only credential
  * helper that redeems Kilo capabilities at the outbound interceptor.
  *
@@ -67,6 +83,8 @@ export const CONTROL_RUNTIME_RESERVED_ENV_VARS = [
   'CONTROL_WRAPPER_INSTANCE_ID',
   'SANDBOX_TRANSFER_URL',
   'SANDBOX_TRANSFER_GRANT',
+  // Launch-owned reader gate; the platform sets it, never a profile.
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
 ] as const;
 
 /**

@@ -20,7 +20,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-app-changelog-history.yml` | `rewrite` | `ci-kilo-app-changelog-history` | `MCP_CATALOG_TOKEN_SECRET` |
-| `.github/workflows/auto-docs.yml` | `call-valtown` (disabled) | `ci-auto-docs` | `DOC_WEBHOOK_URL`, `DOC_WEBHOOK_SECRET` |
+| `.github/workflows/uts-production-migrations.yml` | `migrate` | `ci-uts-migrate` | `UTS_MIGRATION_DB_PASSWORD` |
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`
@@ -131,6 +131,11 @@ job therefore installs nothing: the `build` job installs with `--frozen-lockfile
 has no `id-token`, and hands the installed workspace over as an artifact. The `tests` job reads the
 bundle, downloads that workspace and runs the driver with the package's own `tsx`, without a
 package manager. The exposure left is the runtime code of packages pinned by the lockfile.
+
+`uts-production-migrations.yml` `migrate` follows the same split: the UTS migration launcher runs
+`pg` and `zod` from the workspace that the `build` job (no `id-token`) installs with
+`--frozen-lockfile --ignore-scripts`. The `migrate` job reads the bundle, then downloads that
+workspace and runs the launcher with a root-owned copy of the pinned Node release.
 
 **Exception, `decide-vercel-apps.yml` `verify` (M64).** The decision workflow is reusable because
 both deploy pipelines call it with their own guarded inputs, so its token carries its own

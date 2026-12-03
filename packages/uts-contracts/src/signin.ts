@@ -63,6 +63,75 @@ export const UTS_TICKET_PURPOSES = [
 export const UtsTicketPurposeSchema = z.enum(UTS_TICKET_PURPOSES);
 export type UtsTicketPurpose = z.infer<typeof UtsTicketPurposeSchema>;
 
+/**
+ * What one browser-session ticket scope mints: the ticket's purpose and audience, and `service`,
+ * the deployed service that must run in the environment. `grant`, when present, lets a
+ * first-party grant of one of `clients` mint the same ticket at `POST /tickets`, while the grant
+ * holds `scope`, an ordinary registered scope that already reads the object the ticket opens.
+ */
+export type UtsTicketScopeMapping = {
+  purpose: UtsTicketPurpose;
+  audience: string;
+  service: string;
+  grant?: { clients: readonly string[]; scope: string };
+};
+
+/**
+ * The browser-session ticket scopes (contract C3), the one authority for them. A ticket's audience
+ * is the service route that redeems it, which is not the service itself: a
+ * `cloud-agent-next:stream` scope mints a `cloud-agent-stream` ticket. These scopes are not in
+ * `UTS_SCOPE_REGISTRY`, so no bearer token ever carries them; a scope that is not listed here
+ * mints no ticket. The mobile app's grant mints a stream ticket while it holds the session read
+ * scope it reads that session with.
+ */
+export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMapping>> = {
+  'cloud-agent-next:stream': {
+    purpose: 'stream',
+    audience: 'cloud-agent-stream',
+    service: 'cloud-agent-next',
+    grant: { clients: ['kilo-mobile'], scope: 'kilo-api:cloud-agent.sessions.read' },
+  },
+  'cloud-agent-next:terminal': {
+    purpose: 'terminal',
+    audience: 'cloud-agent-terminal',
+    service: 'cloud-agent-next',
+  },
+  'cloud-agent-next:preview': {
+    purpose: 'preview',
+    audience: 'cloud-agent-preview',
+    service: 'cloud-agent-next',
+  },
+};
+
+/** What `scope` mints, or null when it mints no browser-session ticket. */
+export function ticketMappingOfScope(scope: string): UtsTicketScopeMapping | null {
+  return Object.hasOwn(UTS_TICKET_SCOPE_MAPPING, scope)
+    ? (UTS_TICKET_SCOPE_MAPPING[scope] ?? null)
+    : null;
+}
+
+/** The mapping whose tickets open `audience`, or null when no mapping names it. */
+export function ticketMappingOfAudience(audience: string): UtsTicketScopeMapping | null {
+  return (
+    Object.values(UTS_TICKET_SCOPE_MAPPING).find(mapping => mapping.audience === audience) ?? null
+  );
+}
+
+/**
+ * The exact Cloud Agent object an entry ticket opens: one session's event stream, or one
+ * server-issued PTY of one session. The Web app mints and the Worker redeems with the same value,
+ * so a ticket for another session or PTY redeems nothing.
+ */
+export function cloudAgentEntryTicketResource(
+  target:
+    | { purpose: 'stream'; cloudAgentSessionId: string }
+    | { purpose: 'terminal'; cloudAgentSessionId: string; ptyId: string }
+): string {
+  return target.purpose === 'stream'
+    ? `stream:${target.cloudAgentSessionId}`
+    : `terminal:${target.cloudAgentSessionId}:${target.ptyId}`;
+}
+
 /** The service object a ticket opens, such as a session id: visible ASCII, at most 256. */
 export const UtsTicketResourceSchema = z.string().regex(/^[\x21-\x7e]{1,256}$/);
 

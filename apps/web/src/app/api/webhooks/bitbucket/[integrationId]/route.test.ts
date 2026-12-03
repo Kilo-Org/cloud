@@ -906,7 +906,7 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
 
   it('completes an excluded delivery, cancels older work, and creates no review', async () => {
     const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], true, {
-      excluded_base_branches: ['main'],
+      excluded_base_branches: ['feature/ordered-admission'],
     });
     const olderReviewId = await createExistingReview(integration, 'f'.repeat(40), 'queued');
 
@@ -929,13 +929,13 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
-  it('cancels older work but leaves the current-head review on an excluded delivery', async () => {
+  it('cancels older work but leaves the current-head review when the source is excluded', async () => {
     const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], true, {
       repository_excluded_base_branches: [
         {
           repository_id: REPOSITORY_UUID,
           repo_full_name: REPOSITORY_FULL_NAME,
-          branches: ['main'],
+          branches: ['feature/ordered-admission'],
         },
       ],
     });
@@ -992,9 +992,9 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
-  it('creates a review for an unmatched delivery with no existing review', async () => {
+  it('creates a review when only the destination branch is listed', async () => {
     const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], true, {
-      excluded_base_branches: ['release'],
+      excluded_base_branches: ['main'],
     });
 
     const response = await callWebhook(integration, webhookRequest(integration));
@@ -1023,7 +1023,7 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
           model_slug: 'anthropic/claude-sonnet-4.6',
           repository_selection_mode: 'selected',
           selected_repository_ids: [REPOSITORY_UUID],
-          excluded_base_branches: ['main'],
+          excluded_base_branches: ['feature/ordered-admission'],
         },
       })
       .where(

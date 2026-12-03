@@ -1,7 +1,6 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
-import { SECURITY_AUTO_ANALYSIS_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
   type SecurityRemediationAdmissionRejectionReason,
@@ -129,13 +128,14 @@ function definitiveRejectionError(status: number): TRPCError {
  * precondition for a missing secret.
  */
 function requireWorkerUrl(): string {
-  if (!SECURITY_AUTO_ANALYSIS_WORKER_URL) {
+  const { url } = SECURITY_AUTO_ANALYSIS_WORKER_SENDER;
+  if (!url) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message: SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
     });
   }
-  return SECURITY_AUTO_ANALYSIS_WORKER_URL;
+  return url;
 }
 
 /**

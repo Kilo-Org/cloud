@@ -3,10 +3,18 @@ import {
   RUNTIME_CONTRACT_KEY,
   readRuntimeContract,
 } from '../../src/control-plane/sandbox/runtime-contract.js';
-import { createExecutionContext, runInDurableObject, env, reset } from 'cloudflare:test';
+import { runInDurableObject, env, reset } from 'cloudflare:test';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  RuntimeHandleClaimsSchema,
+  RuntimeHandleIssueSchema,
+  RuntimeHandleVerifySchema,
+  UTS_RUNTIME_HANDLE_AUDIENCE,
+  UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
+} from '@kilocode/uts-contracts';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { routes } from '../../src/control-plane/sandbox/sqlite-schema.js';
@@ -19,8 +27,6 @@ import {
   issueRuntimeCredentialProxyHandle,
 } from '../../src/runtime-credential-proxy.js';
 import { RUNTIME_AUTHORIZATION_KEY } from '../../src/session/runtime-authorization-persistence.js';
-import worker from '../../src/server.js';
-import { markHistoryHydrated } from '../../src/control-plane/session/history-hydration.js';
 import {
   ACCEPTED_HANDLES_MAX,
   addAcceptedHandleSync,
@@ -31,15 +37,54 @@ import {
 import { readScopeGrant, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
-import type { AgentSandboxProvider, Env } from '../../src/types.js';
+import type { AgentSandboxProvider } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
+import type * as LocalCredentialTransport from '../../src/uts-local-credentials.js';
 import {
   createFakeCredentialBroker,
   FAKE_SANDBOX_CONTAINERS_NAMESPACE,
+  fakeRuntimeProxyOrigin,
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
+
+const { issueFaults } = vi.hoisted(() => ({
+  issueFaults: new Map<string, { status: 'denied' | 'unavailable'; attempts: number }>(),
+}));
+
+vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
+  const real = await importOriginal<typeof LocalCredentialTransport>();
+  const requestUtsLocalCredential: typeof real.requestUtsLocalCredential = async (
+    _env,
+    path,
+    _scope,
+    body
+  ) => {
+    if (path === UTS_RUNTIME_HANDLE_PATH) {
+      const { binding } = RuntimeHandleIssueSchema.parse(body);
+      const fault = issueFaults.get(binding.sessionId);
+      if (fault && ++fault.attempts === 1) return { status: fault.status };
+      const claims = {
+        ...binding,
+        aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+        userId: USER_ID,
+        orgId: ORG_ID,
+      };
+      const header = Buffer.from(
+        JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+      ).toString('base64url');
+      const credential = `${header}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
+      return { status: 'ok', body: { credential } };
+    }
+    if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+      const { credential } = RuntimeHandleVerifySchema.parse(body);
+      return { status: 'ok', body: jwt.decode(credential) };
+    }
+    throw new Error('Unexpected fixture credential route');
+  };
+  return { ...real, requestUtsLocalCredential };
+});
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -259,6 +304,7 @@ async function createSharedScope(
   const sandboxId = await generateSandboxId(creatorId);
   const provider = createProvider();
   const sandbox = await installSandbox(sandboxId, provider);
+  const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
 
   const memberIds = [creatorId];
   for (let index = 1; index < memberCount; index += 1) memberIds.push(newSessionId());
@@ -331,7 +377,7 @@ async function createSharedScope(
   }
 
   const scopeGrantId = `${worktreeId}:runtime`;
-  return { sandbox, provider, wrapper, sandboxId, worktreeId, scopeGrantId, members };
+  return { sandbox, provider, wrapper, sandboxId, worktreeId, scopeGrantId, members, origin };
 }
 
 async function currentFence(
@@ -389,9 +435,10 @@ async function setAuthorizationState(
 
 function resolveHandle(
   sandbox: DurableObjectStub<SandboxControlV2>,
-  handle: string
+  handle: string,
+  originProof: string | undefined
 ): Promise<ScopeHandleResolution> {
-  return sandbox.resolveScopeHandle({ handle });
+  return sandbox.resolveScopeHandle({ handle, originProof });
 }
 
 afterEach(async () => {
@@ -521,9 +568,89 @@ describe('rolling runtime compatibility', () => {
   });
 });
 
+it.each([
+  { mode: 'shared', status: null },
+  { mode: 'per-session', status: 'unavailable' },
+  { mode: 'per-session', status: 'denied' },
+] as const)(
+  'reconciles ready $mode credentials on reconnect with issuer outcome $status',
+  async ({ mode, status }) => {
+    const { sandbox, provider, sandboxId, wrapper, members } = await createSharedScope(
+      1,
+      mode === 'shared' ? {} : { wrapper: 'legacy' }
+    );
+    const [member] = members;
+    if (!member) throw new Error('Expected a scope member');
+    const original = jwt.decode(member.handle);
+    const originalUts = RuntimeHandleClaimsSchema.safeParse(original);
+    const ordinal =
+      originalUts.success && originalUts.data.fence.plane === 'control'
+        ? originalUts.data.fence.connectionOrdinal
+        : 0;
+    await runInDurableObject(sandbox, instance => {
+      instance.env.RUNTIME_HANDLE_ISSUER = 'uts';
+    });
+    await runInDurableObject(member.stub, instance => {
+      const bindings: unknown = Reflect.get(instance, 'env');
+      if (typeof bindings !== 'object' || bindings === null) throw new Error('Expected bindings');
+      Object.assign(bindings, { RUNTIME_HANDLE_ISSUER: 'uts' });
+    });
+    let activeWrapper = wrapper;
+    let activeHandle = member.handle;
+    const { credential, allocationId } = launchIdentity(provider);
+    try {
+      for (let offset = 1; offset <= 2; offset += 1) {
+        const fault = status !== null && offset === 2 ? { status, attempts: 0 } : null;
+        if (fault) issueFaults.set(member.sessionId, fault);
+        activeWrapper.close();
+        activeWrapper = await FakeWrapper.connect({
+          sandboxId,
+          credential,
+          ...(mode === 'per-session' ? { runtimeContract: 'legacy' as const } : {}),
+        });
+        expect(await activeWrapper.hello({ wrapperId: 'wr_1', allocationId })).toMatchObject({
+          type: 'welcome',
+        });
+        if (fault?.status === 'denied') {
+          const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 2_500);
+          expect(fault.attempts).toBe(1);
+          expect(frame).toBeNull();
+          continue;
+        }
+        const frame = await activeWrapper.nextSkipping(['worktree.snapshot'], 5_000);
+        if (fault) expect(fault.attempts).toBe(2);
+        if (frame?.type !== 'session.credentials' || !frame.proxy?.handle) {
+          throw new Error(`Expected credentials, got ${frame?.type}`);
+        }
+        const current = await sandbox.getAllocationState();
+        const previousExpiry =
+          original !== null && typeof original === 'object' ? original.exp : undefined;
+        expect(frame.proxy.handle).not.toBe(activeHandle);
+        expect(jwt.decode(frame.proxy.handle)).toMatchObject({
+          fence: { connectionId: current.connectionId, connectionOrdinal: ordinal + offset },
+          exp: previousExpiry,
+        });
+        activeHandle = frame.proxy.handle;
+      }
+    } finally {
+      issueFaults.delete(member.sessionId);
+      activeWrapper.close();
+      await runInDurableObject(sandbox, instance => {
+        delete instance.env.RUNTIME_HANDLE_ISSUER;
+      });
+      await runInDurableObject(member.stub, instance => {
+        const bindings: unknown = Reflect.get(instance, 'env');
+        if (typeof bindings === 'object' && bindings !== null) {
+          Reflect.deleteProperty(bindings, 'RUNTIME_HANDLE_ISSUER');
+        }
+      });
+    }
+  }
+);
+
 describe('adopted-handle proxy scope view', () => {
   it('reads only member identities without parsing unrelated routes or credentials', async () => {
-    const { sandbox, worktreeId, members } = await createSharedScope(2);
+    const { sandbox, worktreeId, members, origin } = await createSharedScope(2);
     const [creator, sibling] = members;
     if (!creator || !sibling) throw new Error('Expected two scope members');
     await runInDurableObject(sandbox, (_instance, state) => {
@@ -549,6 +676,7 @@ describe('adopted-handle proxy scope view', () => {
       kiloSessionId: creator.kiloId,
       directory: creator.directory,
       handle: creator.handle,
+      originProof: origin,
     });
     expect(fence?.scopeView).toEqual({
       scopeId: worktreeId,
@@ -560,7 +688,7 @@ describe('adopted-handle proxy scope view', () => {
   it.each(['failed', 'missing', 'wrong-kilo', 'wrong-directory'])(
     'excludes a %s member from the current scope view',
     async condition => {
-      const { sandbox, members } = await createSharedScope(2);
+      const { sandbox, members, origin } = await createSharedScope(2);
       const [creator, sibling] = members;
       if (!creator || !sibling) throw new Error('Expected two scope members');
       const input = {
@@ -569,6 +697,7 @@ describe('adopted-handle proxy scope view', () => {
         kiloSessionId: creator.kiloId,
         directory: creator.directory,
         handle: creator.handle,
+        originProof: origin,
       };
       expect(
         (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRootKiloSessionIds
@@ -604,7 +733,7 @@ describe('adopted-handle proxy scope view', () => {
 
 describe('SandboxControlV2 scope-handle resolution', () => {
   it('denies a handle that is not in the accepted set', async () => {
-    const { sandbox, members } = await createSharedScope(2);
+    const { sandbox, members, origin } = await createSharedScope(2);
     const issuer = members[0]!;
     const fence = await currentFence(sandbox);
     const unattached = createRuntimeProxyGrant({
@@ -623,12 +752,12 @@ describe('SandboxControlV2 scope-handle resolution', () => {
       state: 'active',
     });
     const handle = await issueRuntimeCredentialProxyHandle(env, unattached);
-    const outcome = await resolveHandle(sandbox, handle);
+    const outcome = await resolveHandle(sandbox, handle, origin);
     expect(outcome).toEqual({ type: 'denied' });
   });
 
   it('denies a handle for a different user without returning a sibling token', async () => {
-    const { sandbox, members, scopeGrantId } = await createSharedScope(2);
+    const { sandbox, members, scopeGrantId, origin } = await createSharedScope(2);
     const [issuer] = members;
     const fence = await currentFence(sandbox);
     const grant = createRuntimeProxyGrant({
@@ -658,12 +787,12 @@ describe('SandboxControlV2 scope-handle resolution', () => {
       });
     });
 
-    const outcome = await resolveHandle(sandbox, foreignHandle);
+    const outcome = await resolveHandle(sandbox, foreignHandle, origin);
     expect(outcome).toEqual({ type: 'denied' });
   });
 
   it('serves through a sibling when the issuer is locally revoked', async () => {
-    const { sandbox, members, scopeGrantId } = await createSharedScope(2);
+    const { sandbox, members, scopeGrantId, origin } = await createSharedScope(2);
     const [creator, sibling] = members;
     await seedAccepted(
       sandbox,
@@ -674,18 +803,38 @@ describe('SandboxControlV2 scope-handle resolution', () => {
     );
     await setAuthorizationState(creator!.stub, 'revoked');
 
-    const outcome = await resolveHandle(sandbox, creator!.handle);
+    const outcome = await resolveHandle(sandbox, creator!.handle, origin);
     expect(outcome.type).toBe('served');
     if (outcome.type !== 'served') throw new Error('expected served');
     expect(outcome.token).toBe(sibling!.token);
     expect(outcome.runtimeAuthorization.resourceId).toBe(sibling!.sessionId);
     expect(outcome.organizationId).toBe(ORG_ID);
   });
+
+  it('serves a scope handle only with this sandbox origin proof', async () => {
+    const { sandbox, members, scopeGrantId, origin } = await createSharedScope(2);
+    const [creator] = members;
+    await seedAccepted(
+      sandbox,
+      scopeGrantId,
+      creator!.handle,
+      creator!,
+      await currentFence(sandbox)
+    );
+    await setAuthorizationState(creator!.stub, 'revoked');
+    const otherSandboxId = await generateSandboxId(newSessionId());
+    const otherOrigin = await fakeRuntimeProxyOrigin(otherSandboxId, 'vercel');
+
+    for (const proof of [undefined, otherOrigin]) {
+      expect(await resolveHandle(sandbox, creator!.handle, proof)).toEqual({ type: 'denied' });
+    }
+    expect((await resolveHandle(sandbox, creator!.handle, origin)).type).toBe('served');
+  });
 });
 
 describe('adopted-handle claim and accepted-set consistency', () => {
   it('records and serves the handle the member rows already hold', async () => {
-    const { sandbox, wrapper, scopeGrantId, members } = await createSharedScope(2);
+    const { sandbox, wrapper, scopeGrantId, members, origin } = await createSharedScope(2);
     const [creator, sibling] = members;
     if (!creator || !sibling) throw new Error('Expected two scope members');
     const fence = await currentFence(sandbox);
@@ -746,7 +895,9 @@ describe('adopted-handle claim and accepted-set consistency', () => {
     );
 
     // The facade resolves the served string for this fence.
-    await expect(resolveHandle(sandbox, served)).resolves.toMatchObject({ type: 'served' });
+    await expect(resolveHandle(sandbox, served, origin)).resolves.toMatchObject({
+      type: 'served',
+    });
 
     // And the accepted set carries it, so a later resolution still works.
     const servedDigest = await digestRuntimeProxyHandle(served);
@@ -983,7 +1134,7 @@ describe('adopted-handle claim and accepted-set consistency', () => {
   });
 
   it('returns fail for a candidate the member row already holds when the accepted set does not carry it', async () => {
-    const { sandbox, scopeGrantId, members } = await createSharedScope(1);
+    const { sandbox, scopeGrantId, members, origin } = await createSharedScope(1);
     const [member] = members;
     if (!member) throw new Error('Expected a scope member');
     const fence = await currentFence(sandbox);
@@ -1070,7 +1221,7 @@ describe('adopted-handle claim and accepted-set consistency', () => {
     expect(outcome.handle).toBeUndefined();
 
     // The facade denies the refused string for this fence.
-    await expect(resolveHandle(sandbox, opaque)).resolves.toEqual({ type: 'denied' });
+    await expect(resolveHandle(sandbox, opaque, origin)).resolves.toEqual({ type: 'denied' });
 
     // Nothing was accepted for the refused string, anywhere.
     const opaqueDigest = await digestRuntimeProxyHandle(opaque);

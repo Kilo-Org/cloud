@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -47,6 +47,17 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   }),
 }));
 
+const mockScopedOrganizationQuery =
+  jest.fn<
+    (
+      ctx: object,
+      target: object,
+      unavailable: () => TRPCError
+    ) => Promise<(procedure: string, input: object) => Promise<unknown>>
+  >();
+jest.mock('@/lib/cloud-agent-next/scoped-browser-read', () => ({
+  createScopedOrganizationQuery: mockScopedOrganizationQuery,
+}));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateCloudAgentWorkflowToken: jest.fn(async () => 'test-cloud-agent-token'),
   TOKEN_EXPIRY: { oneHour: 3600 },
@@ -1027,33 +1038,90 @@ describe('webhook trigger variant inputs', () => {
     }
   );
 
-  it('preserves authenticated bearer capabilities but never falls back for a refused browser', async () => {
-    const env = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
+  describe('with the scoped organization issuer selected', () => {
+    const organizationId = '00000000-0000-4000-8000-000000000003';
+    const scopedBrowser = { user, scopedUtsBrowserSession: true as const };
+    let restoreEnv: () => void;
+
+    beforeEach(() => {
+      restoreEnv = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
+      }).restore;
+      mockSelectWhere.mockResolvedValue([{ id: organizationId }]);
     });
-    try {
-      const organizationId = '00000000-0000-4000-8000-000000000003';
-      const ctx = { user, headersList: new Headers({ authorization: 'Bearer synthetic' }) };
-      mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
-      mockSelectWhere.mockResolvedValueOnce([{ id: organizationId }]);
-      await expect(createCaller(ctx).capabilities({ organizationId })).rejects.toMatchObject({
-        code: 'UNAUTHORIZED',
-      });
-      mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
-      mockSelectWhere.mockResolvedValueOnce([]);
-      await expect(createCaller({ user }).capabilities({ organizationId })).rejects.toMatchObject({
-        code: 'NOT_FOUND',
-      });
-      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+    afterEach(() => restoreEnv());
+
+    it.each([
+      ['a legacy browser session', { user, credential: 'session' as const, webSessionId: 's' }],
+      ['an unscoped UTS browser session', { user, browserSessionFamily: 'uts' as const }],
+      [
+        'an authenticated bearer',
+        {
+          user,
+          authViaToken: true,
+          headersList: new Headers({ authorization: 'Bearer synthetic' }),
+        },
+      ],
+    ])('keeps the previous capabilities read for %s', async (_, ctx) => {
       mockGetSandboxSelectionOptions.mockResolvedValueOnce({ enabled: true, options: [] });
+      await expect(createCaller(ctx).capabilities({ organizationId })).resolves.toEqual({
+        canSetSandboxAllocation: true,
+        sandboxSelection: { enabled: true, options: [] },
+      });
+      expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
+        kilocodeOrganizationId: organizationId,
+      });
+      expect(mockScopedOrganizationQuery).not.toHaveBeenCalled();
+    });
+
+    it('reads a scoped browser through the organization grant only', async () => {
+      const capabilities = { enabled: true, options: [] };
+      const query = jest.fn(async (_procedure: string, _input: object): Promise<unknown> => {
+        return capabilities;
+      });
+      mockScopedOrganizationQuery.mockResolvedValueOnce(query);
       await expect(
-        createCaller({ ...ctx, authViaToken: true }).capabilities({ organizationId })
-      ).resolves.toMatchObject({ canSetSandboxAllocation: true });
-      expect(mockGetSandboxSelectionOptions).toHaveBeenCalledTimes(1);
-    } finally {
-      env.restore();
-    }
+        createCaller(scopedBrowser).capabilities({ organizationId, githubRepo: 'owner/repo' })
+      ).resolves.toEqual({ canSetSandboxAllocation: true, sandboxSelection: capabilities });
+      expect(mockScopedOrganizationQuery).toHaveBeenCalledWith(
+        expect.objectContaining(scopedBrowser),
+        { scope: 'cloud-agent-next:allocation-offers.read', org: organizationId },
+        expect.any(Function)
+      );
+      expect(query.mock.calls).toEqual([
+        [
+          'getSandboxSelectionOptions',
+          {
+            kilocodeOrganizationId: organizationId,
+            repositoryType: 'github',
+            repositoryFullName: 'owner/repo',
+          },
+        ],
+      ]);
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+    });
+
+    it('never falls back after a scoped refusal, outage, or missing organization', async () => {
+      mockScopedOrganizationQuery.mockRejectedValueOnce(
+        new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' })
+      );
+      await expect(
+        createCaller(scopedBrowser).capabilities({ organizationId })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      mockScopedOrganizationQuery.mockResolvedValueOnce(async () => {
+        throw new Error('synthetic network failure');
+      });
+      await expect(
+        createCaller(scopedBrowser).capabilities({ organizationId })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      mockSelectWhere.mockResolvedValueOnce([]);
+      await expect(
+        createCaller(scopedBrowser).capabilities({ organizationId })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(mockScopedOrganizationQuery).toHaveBeenCalledTimes(2);
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+    });
   });
 
   it('passes repository context through to Worker capabilities', async () => {

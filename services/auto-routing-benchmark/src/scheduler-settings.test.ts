@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BENCHMARK_CONTAINER_BUDGET,
   BenchmarkSchedulerConfigResponseSchema,
@@ -72,6 +73,7 @@ describe('scheduler settings (admin API, dispatch, real SQLite)', () => {
     ({
       ...STS_ENV,
       INTERNAL_API_SECRET_PROD: { get: async () => 'bench-token' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token' }),
       BENCH_DB: db,
       BENCH_QUEUE: { send: queueSend },
       BENCHMARK_SCHEDULER_CONFIG: envConfig,

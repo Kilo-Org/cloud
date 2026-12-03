@@ -209,6 +209,36 @@ function getFetchCall(fetchMock: ReturnType<typeof vi.fn>, path: string) {
   return fetchCalls(fetchMock, path).at(0);
 }
 
+const STATUS_CALLBACK_REDIRECT_TARGET = 'https://elsewhere.test/status-callback';
+
+/**
+ * A status callback that answers 307 and emulates the runtime redirect modes, so a fetch that
+ * follows the redirect records the target request and a fetch that asks for `error` fails the way
+ * workerd does.
+ */
+function redirectingStatusCallbackFetch(records: Array<{ url: string; init?: RequestInit }>) {
+  return vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(request);
+    records.push({ url, init });
+    if (url.includes('/api/internal/code-review-status/')) {
+      if (init?.redirect === 'error') {
+        throw new TypeError('Invalid redirect value, must be one of "follow" or "manual"');
+      }
+      if (init?.redirect === undefined || init.redirect === 'follow') {
+        records.push({ url: STATUS_CALLBACK_REDIRECT_TARGET, init });
+        return Response.json({ success: true });
+      }
+      return new Response('redirect', {
+        status: 307,
+        headers: { Location: STATUS_CALLBACK_REDIRECT_TARGET },
+      });
+    }
+    if (url === STATUS_CALLBACK_REDIRECT_TARGET) return Response.json({ success: true });
+    if (url.includes('/trpc/interruptSession')) return trpcSuccess({ success: true });
+    return new Response('unexpected fetch', { status: 500 });
+  });
+}
+
 function lastStatusUpdateBody(fetchMock: ReturnType<typeof vi.fn>): Record<string, unknown> {
   const statusCalls = fetchCalls(fetchMock, '/api/internal/code-review-status/');
   const lastCall = statusCalls.at(-1);
@@ -433,7 +463,14 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(statusUpdateInit?.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody.callbackTarget).toMatchObject({
       url: expect.stringContaining(`attemptId=${attemptId}`),
-      headers: { 'X-Callback-Token': expectedCallbackToken },
+      headers: {
+        'X-Callback-Token': expectedCallbackToken,
+        'X-Code-Review-Attempt-Proof': await deriveCallbackToken({
+          secret: env.CALLBACK_TOKEN_SECRET,
+          scope: 'code-review-attempt-proof',
+          resourceParts: [reviewId, attemptId],
+        }),
+      },
     });
     expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody).not.toHaveProperty('repositorySize');
@@ -1808,6 +1845,65 @@ describe('CodeReviewOrchestrator recovery', () => {
     await expect(storedReview(stub)).resolves.toMatchObject({ status: 'running' });
   });
 
+  it.each(['legacy', 'sts'] as const)(
+    'refuses a redirected status callback in %s mode without requesting the redirect target',
+    async mode => {
+      const stub = getReviewStub();
+      const records: Array<{ url: string; init?: RequestInit }> = [];
+      globalThis.fetch = redirectingStatusCallbackFetch(records);
+
+      const error = await runInDurableObject(
+        stub,
+        async (instance: CodeReviewOrchestrator, state) => {
+          const doEnv: Record<string, unknown> = Reflect.get(instance, 'env');
+          doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH = mode;
+          if (mode === 'sts') {
+            doEnv.STS = {
+              mintTokens: vi.fn(
+                async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+                  status: 'ok',
+                  tokens: request.tokens.map(token => ({
+                    ...token,
+                    status: 'issued',
+                    token: 'fixture-service-token',
+                    jti: crypto.randomUUID(),
+                    expiresAt: Math.floor(Date.now() / 1000) + 300,
+                  })),
+                })
+              ),
+            };
+          }
+          try {
+            await state.storage.put(
+              'state',
+              codeReview({
+                status: 'running',
+                sessionId: 'agent-status-redirect',
+                attemptId: 'attempt-status-redirect',
+              })
+            );
+            await instance.cancel('redirect');
+          } catch (caught) {
+            return caught instanceof Error ? caught.message : String(caught);
+          } finally {
+            delete doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH;
+            delete doEnv.STS;
+          }
+          return null;
+        }
+      );
+
+      expect(error).toMatch(/Failed to update DB status: 307/);
+      const statusCall = records.find(record =>
+        record.url.includes('/api/internal/code-review-status/')
+      );
+      expect(statusCall?.init?.redirect).toBe('manual');
+      expect(records.filter(record => record.url === STATUS_CALLBACK_REDIRECT_TARGET)).toHaveLength(
+        0
+      );
+    }
+  );
+
   it('keeps the review cancellable when the status callback fails', async () => {
     const stub = getReviewStub();
     let statusCallbackHealthy = false;
@@ -1866,7 +1962,7 @@ describe('CodeReviewOrchestrator recovery', () => {
 
   it('leaves a queued review cancellable and does not start it when the status callback fails', async () => {
     const stub = getReviewStub();
-    let statusCallbackHealthy = false;
+    const statusCallbackHealthy = false;
     const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
       const url = String(request);
       if (url.includes('/api/internal/code-review-status/')) {

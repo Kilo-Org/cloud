@@ -6,6 +6,10 @@ import type * as workspacePullRequestModule from '../../session/workspace-pull-r
 import { WEB_HOSTED_WORKSPACE_PR_REFRESH } from '../../web-internal-auth.js';
 import { router } from '../auth.js';
 import { refreshHostedWorkspacePullRequest } from './hosted-workspace-pull-request-refresh.js';
+import {
+  workspacePullRequestKey,
+  type WorkspacePullRequestTarget,
+} from '../../session/workspace-pull-request.js';
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn(),
@@ -105,8 +109,13 @@ function fixture(
     ...(options.executionCtx === undefined ? {} : { executionCtx: options.executionCtx }),
   } satisfies TRPCContext;
 
-  mocks.read.mockResolvedValue(
-    options.summary === undefined ? new Map() : new Map([[workspaceId, options.summary]])
+  mocks.read.mockImplementation(
+    async (_env: unknown, params: { workspaces: WorkspacePullRequestTarget[] }) =>
+      new Map(
+        options.summary === undefined
+          ? []
+          : params.workspaces.map(target => [workspacePullRequestKey(target), options.summary])
+      )
   );
   return {
     caller: router({ refreshHostedWorkspacePullRequest }).createCaller(ctx),

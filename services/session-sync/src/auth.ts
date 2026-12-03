@@ -5,6 +5,7 @@ import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
+  RUNTIME_PROXY_ORIGIN_HEADER,
   SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
   SESSION_TRANSCRIPT_TOKEN_ISSUER,
   SESSION_TRANSCRIPT_TOKEN_SCHEME,
@@ -17,11 +18,13 @@ import {
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
-import { jwtVerify, SignJWT } from 'jose';
+import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import {
   createUtsUserGate,
   RESOURCE_METADATA_PATH,
+  userBearerAcceptance,
+  userBearerFamily,
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
@@ -38,6 +41,7 @@ import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
 import { readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
+import type { UtsTicketRedeemer } from './live/uts-ticket';
 
 export type { Principal };
 
@@ -52,8 +56,12 @@ export type AuthEnv = CloudAgentUploadEnv &
     EXCHANGE_ACCOUNT_LIMITER?: RateLimit;
     /** Bearer families the exchange accepts (`@kilocode/worker-uts-auth`); unset: legacy-only. */
     USER_BEARER_ACCEPT?: string;
+    /** Enables direct UTS sync and one-use socket tickets after issuer and clients are ready. */
+    UTS_SESSION_SYNC_ENABLED?: string;
     /** The UTS feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
     UTS_FEED?: UtsFeedBinding;
+    /** The UTS mint Worker's `TicketRedeemer` entrypoint, which consumes one-use live tickets. */
+    UTS_TICKETS?: UtsTicketRedeemer;
   };
 
 /**
@@ -145,15 +153,15 @@ type ExchangeBody = z.infer<typeof exchangeRequestSchema>;
  * database must still confirm; a UTS token was checked against the revocation feed, which covers
  * both (`revoked_before` and the revoked `sid`).
  */
-type Credential =
+type AccountCredential =
   | {
       kind: 'legacy';
       userID: string;
       pepper: string | null;
-      expiresAt: number;
       deviceSessionID: string | undefined;
     }
-  | { kind: 'uts'; userID: string; expiresAt: number };
+  | { kind: 'uts'; userID: string };
+type Credential = AccountCredential & { expiresAt: number };
 
 /** Refuses a secret that is missing or shorter than the minimum this Worker requires. */
 function requireSecret(value: string, minBytes: number): string {
@@ -308,7 +316,7 @@ async function verifyCredential(
 
 async function checkAccount(
   db: WorkerDb,
-  credential: Credential,
+  credential: AccountCredential,
   organizationID: string | undefined
 ): Promise<Response | undefined> {
   const deviceSessionID =
@@ -367,6 +375,22 @@ async function checkAccount(
   return undefined;
 }
 
+/** Recheck the account and organization on every directly admitted UTS request. */
+export async function authorizeUtsAccount(
+  env: Pick<AuthEnv, 'HYPERDRIVE'>,
+  principal: Principal
+): Promise<Response | undefined> {
+  try {
+    return await checkAccount(
+      getWorkerDb(env.HYPERDRIVE.connectionString),
+      { kind: 'uts', userID: principal.userID },
+      principal.tenant.type === 'organization' ? principal.tenant.id : undefined
+    );
+  } catch (error) {
+    return unavailable('authorize', error);
+  }
+}
+
 /**
  * Handles `POST /v1/auth/exchange`. `gate` is the UTS gate; tests pass one built on their own
  * fixture keys and scope registry.
@@ -402,7 +426,12 @@ export async function exchange(
   if (!token) return missingCredential(bearerEnv, gate, waitUntil);
   const body = await readExchangeBody(request);
   if (body instanceof Response) return body;
-  const hosted = await exchangeCloudAgentUpload(token, body.organizationID, env);
+  const hosted = await exchangeCloudAgentUpload(
+    token,
+    body.organizationID,
+    env,
+    request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER) ?? undefined
+  );
   if (hosted) return hosted;
 
   try {
@@ -416,17 +445,20 @@ export async function exchange(
       body.organizationID
     );
     if (decision.kind === 'refused') return decision.response;
-    const credential: Credential | Response =
-      decision.kind === 'uts'
-        ? { kind: 'uts', userID: decision.caller.userId, expiresAt: decision.claims.exp }
-        : await verifyCredential(
-            token,
-            requireSecret(
-              await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
-              MIN_GRANT_SECRET_BYTES
-            ),
-            environment
-          );
+    let credential: Credential | Response;
+    if (decision.kind === 'uts') {
+      // A UTS access token is already the resource-bound device credential: it is verified
+      // against the live revocation feed by the gate above, names the exact device session, and
+      // is signed by the issuer rather than this Worker. The exchange confirms the same account
+      // and tenant and returns it unchanged; there is no Worker-local signing secret.
+      credential = { kind: 'uts', userID: decision.caller.userId, expiresAt: decision.claims.exp };
+    } else {
+      const nextAuthSecret = requireSecret(
+        await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+        MIN_GRANT_SECRET_BYTES
+      );
+      credential = await verifyCredential(token, nextAuthSecret, environment);
+    }
     if (credential instanceof Response) return credential;
     const accountDenied = await rateLimit(env.EXCHANGE_ACCOUNT_LIMITER, credential.userID);
     if (accountDenied) return accountDenied;
@@ -448,12 +480,24 @@ export async function exchange(
     if (denied) return denied;
 
     const now = Math.floor(Date.now() / 1000);
-    const exp = Math.min(now + GRANT_TTL_SECONDS, credential.expiresAt);
-    if (exp <= now) return invalidCredential();
+    if (credential.expiresAt <= now) return invalidCredential();
+    if (credential.kind === 'uts' && env.UTS_SESSION_SYNC_ENABLED === 'true') {
+      return jsonResponse(
+        {
+          version: 1,
+          token,
+          expiresAt: new Date(credential.expiresAt * 1000).toISOString(),
+          tenant: issued.data.tenant,
+          userID: issued.data.userID,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
     const grantSecret = requireSecret(
       await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
       MIN_GRANT_SECRET_BYTES
     );
+    const exp = Math.min(now + GRANT_TTL_SECONDS, credential.expiresAt);
     const grant = await new SignJWT({ version: 1, tenant: issued.data.tenant, env: environment })
       .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
       .setIssuer(GRANT_ISSUER)
@@ -478,12 +522,25 @@ export async function exchange(
   }
 }
 
+export type SyncCredential = { principal: Principal; expiresAt: number };
+
+const LEGACY_SYNC_ONLY = { legacy: true, uts: false } as const;
+
+/** Before direct UTS admission, the bearer mode applies to exchange, not to signed sync grants. */
+export function syncBearerAcceptance(
+  env: Pick<AuthEnv, 'USER_BEARER_ACCEPT' | 'UTS_SESSION_SYNC_ENABLED'>
+) {
+  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
+  if (acceptance === null) return null;
+  return env.UTS_SESSION_SYNC_ENABLED === 'true' ? acceptance : LEGACY_SYNC_ONLY;
+}
+
 /** Validates a grant and exposes its deadline without accepting raw Kilo credentials. */
 export async function verifyGrant(
   token: string,
   env: AuthEnv,
   ctx?: SecretsExecutionContext
-): Promise<{ principal: Principal; expiresAt: number } | undefined> {
+): Promise<SyncCredential | undefined> {
   const key = await syncSigningKey(env, ctx);
   let payload: unknown;
   try {
@@ -508,22 +565,124 @@ export async function verifyGrant(
   return bound.success ? { principal: bound.data, expiresAt: claims.data.exp } : undefined;
 }
 
-/** Verifies a sync grant. Raw Kilo credentials are never accepted here. */
-export async function authorize(
-  request: Request,
-  env: AuthEnv,
-  ctx?: SecretsExecutionContext
-): Promise<Principal | Response> {
-  const token = extractBearerToken(request.headers.get('Authorization'));
-  if (!token) return failure(401, 'unauthenticated', 'A sync grant is required');
+/**
+ * The UTS route a token names. The organization claim is read before verification only to select
+ * the route; the gate verifies the token and refuses a token bound to another organization.
+ */
+function utsRouteOf(token: string): { route: SessionSyncUserRoute; org?: string } {
   try {
-    const verified = await verifyGrant(token, env, ctx);
-    return (
-      verified?.principal ?? failure(401, 'invalid_grant', 'The sync grant is invalid or expired')
-    );
+    const claims = decodeJwt(token);
+    const org = typeof claims.org === 'string' ? claims.org.toLowerCase() : undefined;
+    return org === undefined ? { route: 'exchange' } : { route: 'organizationExchange', org };
+  } catch {
+    return { route: 'exchange' };
+  }
+}
+
+/** A refused UTS credential answers the Worker's existing sync-grant error, never a raw gate body. */
+function refusedCredential(response: Response): Response {
+  if (response.status >= 500) {
+    console.error('Session sync auth dependency failure', { operation: 'authorize' });
+    return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
+  }
+  return failure(
+    response.status === 403 ? 403 : 401,
+    'invalid_grant',
+    'The sync grant is invalid or expired'
+  );
+}
+
+async function verifyUtsCredential(
+  token: string,
+  env: AuthEnv,
+  ctx: SecretsExecutionContext | undefined,
+  gate: UtsUserGate<SessionSyncUserRoute>
+): Promise<SyncCredential | Response | undefined> {
+  const environment = env.ENVIRONMENT;
+  if (!environment) {
+    console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
+    return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
+  }
+  const bearerEnv: UserBearerEnv = {
+    mode: env.USER_BEARER_ACCEPT,
+    environment,
+    feed: env.UTS_FEED,
+  };
+  const waitUntil = (promise: Promise<unknown>) => void ctx?.waitUntil(promise);
+  const { route, org } = utsRouteOf(token);
+  try {
+    const decision = await gate.decide(token, bearerEnv, route, waitUntil, org);
+    if (decision.kind === 'refused') return refusedCredential(decision.response);
+    if (decision.kind === 'legacy') return undefined;
+    const tenant =
+      decision.caller.org === null
+        ? { type: 'user' as const, id: decision.caller.userId }
+        : { type: 'organization' as const, id: decision.caller.org };
+    const principal = principalSchema.safeParse({ userID: decision.caller.userId, tenant });
+    if (!principal.success) return undefined;
+    const denied = await authorizeUtsAccount(env, principal.data);
+    if (denied) return denied;
+    return { principal: principal.data, expiresAt: decision.claims.exp };
   } catch (error) {
     return unavailable('authorize', error);
   }
+}
+
+/**
+ * Verifies a sync credential: the Worker's own short-lived grant (legacy path) or a UTS access
+ * token admitted by `USER_BEARER_ACCEPT`, verified live against the revocation feed. The two
+ * bearer families never fall back into each other. `undefined` means the bearer is not a valid
+ * credential; a `Response` is the answer to send (a refusal or an unavailable dependency).
+ */
+async function verifySyncToken(
+  token: string,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+): Promise<SyncCredential | Response | undefined> {
+  const acceptance = syncBearerAcceptance(env);
+  if (acceptance === null) {
+    console.error('Session sync auth configuration error', { missing: 'USER_BEARER_ACCEPT' });
+    return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
+  }
+  if (userBearerFamily(token) === 'uts') {
+    if (!acceptance.uts) {
+      return failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
+    }
+    return verifyUtsCredential(token, env, ctx, gate);
+  }
+  if (!acceptance.legacy) {
+    return failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
+  }
+  try {
+    return await verifyGrant(token, env, ctx);
+  } catch (error) {
+    return unavailable('authorize', error);
+  }
+}
+
+/** Verifies the credential and retains its hard expiry for downstream delegation. */
+export async function authorizeSyncCredential(
+  request: Request,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+): Promise<SyncCredential | Response> {
+  const token = extractBearerToken(request.headers.get('Authorization'));
+  if (!token) return failure(401, 'unauthenticated', 'A sync grant is required');
+  const verified = await verifySyncToken(token, env, ctx, gate);
+  return verified ?? failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
+}
+
+/** Verifies a sync credential. Raw Kilo credentials are never accepted here. */
+export async function authorize(
+  request: Request,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+): Promise<Principal | Response> {
+  const credential = await authorizeSyncCredential(request, env, ctx, gate);
+  return credential instanceof Response ? credential : credential.principal;
 }
 
 const transcriptClaims = z.object({

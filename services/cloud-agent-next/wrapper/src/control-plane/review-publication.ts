@@ -1,20 +1,28 @@
 import {
   assistantReportsNoActionableOutput,
+  classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
+  isVerifiedPublicationSignal,
   messageInfoReportsAssistantError,
   type PublicationRecoverySignal,
 } from '../publication-recovery.js';
 import type { GitHubReviewTarget } from '../../../src/shared/github-review-target.js';
+import type {
+  ControlPlaneReviewPublicationTarget,
+  GitLabReviewRecoveryWarning,
+} from '../../../src/shared/control-plane-protocol.js';
 import type { ActivityMessage, HarnessActivity } from './harness-activity.js';
 
 export const REVIEW_PUBLICATION_RECOVERY_SUBMIT_TIMEOUT_MS = 15_000;
 
 export function createReviewPublication(input: {
   target?: GitHubReviewTarget;
+  /** The trusted GitLab publication target; only a GitLab code review carries it. */
+  reviewPublicationTarget?: ControlPlaneReviewPublicationTarget;
   submit: (signal: AbortSignal) => Promise<void>;
   abortAndResume: () => void;
-  warn: (message: string) => void;
+  warn: (message: string, gitLabReason?: GitLabReviewRecoveryWarning) => void;
   /** V2 completion must also confirm the recovery submission's response and drain. */
   awaitSubmissionResponse?: boolean;
   scheduler: {
@@ -22,9 +30,11 @@ export function createReviewPublication(input: {
     clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
   };
 }) {
+  const gitlabTarget = input.reviewPublicationTarget;
   let state: 'unused' | 'submitted' | 'running' | 'spent' | 'abandoned' = 'unused';
   let signal: PublicationRecoverySignal | null = null;
   let failure: unknown;
+  let unverifiedWarned = false;
   let assistantMessage: { id: string; created?: number } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const abort = new AbortController();
@@ -77,8 +87,11 @@ export function createReviewPublication(input: {
       }
       const messageId = activity.type === 'part' ? activity.part.messageId : activity.messageId;
       if (messages.get(messageId)?.role !== 'assistant') return;
-      if (signal?.kind !== 'verified' && activity.type === 'part' && activity.part.tool) {
-        const result = classifyPublicationToolPart(activity.part.tool);
+      if (!isVerifiedPublicationSignal(signal) && activity.type === 'part' && activity.part.tool) {
+        const result =
+          gitlabTarget === undefined
+            ? classifyPublicationToolPart(activity.part.tool)
+            : classifyGitLabPublicationToolPart(activity.part.tool, gitlabTarget);
         if (result) signal = result;
       }
       if (messageId !== assistantMessage?.id) return;
@@ -102,20 +115,33 @@ export function createReviewPublication(input: {
     },
     recover(): boolean {
       if (state === 'submitted' || state === 'running') return true;
-      if (
-        decidePublicationRecovery({
-          configured: input.target !== undefined,
-          turnFailed: failure !== undefined,
-          signal,
-          budgetUsed: state === 'spent' || state === 'abandoned',
-        }) === 'seal'
-      )
+      const decision = decidePublicationRecovery({
+        configured: input.target !== undefined || gitlabTarget !== undefined,
+        turnFailed: failure !== undefined,
+        signal,
+        budgetUsed: state === 'spent' || state === 'abandoned',
+      });
+      if (decision === 'seal') {
+        if (
+          gitlabTarget !== undefined &&
+          state === 'spent' &&
+          !unverifiedWarned &&
+          failure === undefined &&
+          signal === null
+        ) {
+          unverifiedWarned = true;
+          input.warn('Review summary was not verified as published', 'unverified');
+        }
         return false;
+      }
       state = 'submitted';
       timer = input.scheduler.setTimeout(() => {
         state = 'abandoned';
         abort.abort(new Error('Review publication recovery submission timed out'));
-        input.warn('Review publication recovery submission timed out');
+        input.warn(
+          'Review publication recovery submission timed out',
+          gitlabTarget === undefined ? undefined : 'submission_timeout'
+        );
         input.abortAndResume();
       }, REVIEW_PUBLICATION_RECOVERY_SUBMIT_TIMEOUT_MS);
       void input
@@ -125,7 +151,10 @@ export function createReviewPublication(input: {
           if (abort.signal.aborted) return;
           state = 'abandoned';
           clearTimer();
-          input.warn('Review publication recovery submission failed');
+          input.warn(
+            'Review publication recovery submission failed',
+            gitlabTarget === undefined ? undefined : 'submission_rejected'
+          );
           input.abortAndResume();
         });
       return true;

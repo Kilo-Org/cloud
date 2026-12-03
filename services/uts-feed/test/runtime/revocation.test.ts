@@ -366,9 +366,13 @@ describe('FeedReader entrypoint', () => {
   const allowed = [
     'cloud-agent-next',
     'event-service',
+    'git-token-service',
     'kilo-chat',
+    'kilo-mcp',
+    'notifications',
     'session-ingest',
     'session-sync',
+    'user-data-export',
   ];
 
   it.each([

@@ -23,7 +23,13 @@ import type {
 
 const mockCreateTRPCClient = jest.fn(() => ({}));
 const mockHttpLink =
-  jest.fn<(options: { url: string; headers: () => Record<string, string> }) => undefined>();
+  jest.fn<
+    (options: {
+      url: string;
+      headers: (input: { op: { path: string } }) => Promise<Record<string, string>>;
+      fetch: typeof fetch;
+    }) => undefined
+  >();
 const mockCaptureException = jest.fn();
 const mockGetWorktreeChanges =
   jest.fn<(input: { cloudAgentSessionId: string }) => Promise<unknown>>();
@@ -113,6 +119,27 @@ const realCloudAgentClientModule =
   jest.requireActual<typeof CloudAgentClientModule>('./cloud-agent-client');
 const { CloudAgentNextClient, createSkippedBalanceCheckCloudAgentNextClient } =
   realCloudAgentClientModule;
+
+describe('CloudAgentNextClient interruptSession', () => {
+  it.each([
+    ['CONFLICT', 'Could not stop workspace preparation. Try Stop again.', 0],
+    ['CONFLICT', 'Unexpected conflict', 1],
+    ['INTERNAL_SERVER_ERROR', 'Stop failed', 1],
+  ] as const)('captures %s (%s) in Sentry %i times', async (code, message, captures) => {
+    const error = Object.assign(new TRPCClientError(message), { data: { code } });
+    const mutate = jest.fn<() => Promise<never>>().mockRejectedValueOnce(error);
+    mockCreateTRPCClient.mockReturnValueOnce({ interruptSession: { mutate } });
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const client = new CloudAgentNextClient('control-token');
+      await expect(client.interruptSession('workspace-test')).rejects.toBe(error);
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledTimes(captures);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+});
 
 describe('CloudAgentNextClient DO session history', () => {
   const input = {
@@ -785,8 +812,11 @@ describe('createSkippedBalanceCheckCloudAgentNextClient', () => {
     expect(mockHttpLink).toHaveBeenCalledWith({
       url: 'http://cloud-agent-next/trpc',
       headers: expect.any(Function),
+      fetch: expect.any(Function),
     });
-    expect(await mockHttpLink.mock.calls[0]?.[0].headers()).toEqual({
+    expect(
+      await mockHttpLink.mock.calls[0]?.[0].headers({ op: { path: 'prepareSession' } })
+    ).toEqual({
       Authorization: `Bearer ${token}`,
       'x-skip-balance-check': 'true',
       'x-internal-api-key': 'test-secret',
@@ -962,6 +992,27 @@ describe('CloudAgentNextClient sandbox selection', () => {
     mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
     await new CloudAgentNextClient('auth-token').prepareSession(input);
     expect(mutate).toHaveBeenCalledWith(input);
+  });
+
+  it('relays unconfirmed split registration as unavailable without resubmitting prepare', async () => {
+    const message = 'Session registration could not be confirmed.';
+    const error = new TRPCClientError(message, {
+      result: {
+        error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+      },
+    });
+    const mutate = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ prepareSession: { mutate } });
+    const client = new CloudAgentNextClient('auth-token');
+
+    await expect(
+      client
+        .prepareSession({ prompt: 'Initial prompt', mode: 'code', model: 'test/model' })
+        .catch(realCloudAgentClientModule.rethrowCloudAgentError)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1161,6 +1212,7 @@ describe('CloudAgentNextClient.deleteSession visible failures', () => {
     'UNAUTHORIZED',
     'PRECONDITION_FAILED',
     'BAD_REQUEST',
+    'SERVICE_UNAVAILABLE',
   ])('rethrows the worker %s code so the caller can report it', async code => {
     const error = failure({ code });
     await expect(new CloudAgentNextClient('auth-token').deleteSession(sessionId)).rejects.toBe(
@@ -1177,7 +1229,7 @@ describe('CloudAgentNextClient.deleteSession visible failures', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  it.each(['PAYMENT_REQUIRED', 'SERVICE_UNAVAILABLE', 'TOO_MANY_REQUESTS'])(
+  it.each(['PAYMENT_REQUIRED', 'TOO_MANY_REQUESTS'])(
     'swallows the worker %s code into an unsuccessful result',
     async code => {
       failure({ code });
@@ -1220,7 +1272,9 @@ describe('CloudAgentNextClient.deleteWorktree', () => {
         cleanup: 'complete',
       });
       expect(mutate).toHaveBeenCalledWith(input);
-      expect(await mockHttpLink.mock.calls[0]?.[0].headers()).toEqual({
+      expect(
+        await mockHttpLink.mock.calls[0]?.[0].headers({ op: { path: 'deleteWorktree' } })
+      ).toEqual({
         Authorization: 'Bearer auth-token',
         'x-internal-api-key': 'test-secret',
       });

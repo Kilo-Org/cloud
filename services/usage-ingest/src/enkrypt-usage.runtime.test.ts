@@ -45,6 +45,7 @@ it('carries an Enkrypt record from /enkrypt-usage through the queue and consumer
           configPath: new URL('../wrangler.jsonc', import.meta.url),
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
+            USAGE_INGEST_PUBLISH_AUTH: 'legacy',
           },
           secrets: {
             USAGE_INGEST_PUBLISH_SECRET: publishSecret,

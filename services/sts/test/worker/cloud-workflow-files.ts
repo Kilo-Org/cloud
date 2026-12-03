@@ -34,7 +34,6 @@ export const CLOUD_WORKFLOW_FILES = [
   'notify-main-failure.yml',
   'notify-production-deploy-failure.yml',
   'promote-vercel-deployment.yml',
-  'push-dev-kiloclaw.yml',
   'redeploy-web.yml',
   'sbom.yml',
   'setup-smoke.yml',
@@ -43,4 +42,5 @@ export const CLOUD_WORKFLOW_FILES = [
   'sts-deployment-watch-health.yml',
   'sts-deployment-watch.yml',
   'trufflehog.yml',
+  'uts-production-migrations.yml',
 ] as const;

@@ -20,14 +20,11 @@
     "GITHUB_APP_BOT_USER_ID": "240665456",
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
-    // Where every runtime secret read goes: `sts` (the bundle over the `STS` binding) or
-    // `secrets-store` (the Secrets Store bindings and plain Worker secrets below). An absent value
-    // means `secrets-store`; any other value refuses every read. The `sts` source never falls back
-    // to the legacy source. Rollback is this value back to `secrets-store`; the bindings below stay
-    // bound until the cutover removes them.
-    "SECRETS_SOURCE": "sts",
-    // Keep serving from STS without reading legacy credentials in the background.
-    "SECRETS_COMPARE_ENABLED": "false",
+    // E003: deploy the receiver in legacy-only; enable legacy-and-sts only after supplying the
+    // environment's STS_ENVIRONMENT, STS_RESOURCE_ORIGIN and GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS
+    // (public Ed25519 keys only). Roll back the Web sender to legacy before dropping dual acceptance.
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-only",
+    "WORKER_ENV": "production",
   },
   "observability": {
     "enabled": true,
@@ -51,14 +48,19 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // git-token-service.yaml grants every credential below. Production reads all of them through this
-  // binding; `env.dev` sets no `SECRETS_SOURCE`, so local development keeps reading the legacy
-  // secrets.
+  // git-token-service.yaml grants every credential below. Every runtime secret read goes through
+  // this binding.
   "services": [
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "git-token-service" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "git-token-service" },
     },
   ],
@@ -102,6 +104,8 @@
       "preview_urls": false,
       "routes": [],
       "vars": {
+        "GIT_TOKEN_DEV_SECRET_BINDINGS": "true",
+        "WORKER_ENV": "development",
         "GITHUB_APP_SLUG": "kiloconnect-development",
         "GITHUB_APP_BOT_USER_ID": "242397087",
         "GITHUB_LITE_APP_SLUG": "",

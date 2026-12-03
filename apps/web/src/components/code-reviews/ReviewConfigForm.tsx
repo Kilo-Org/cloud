@@ -66,6 +66,7 @@ import {
 import { CodeReviewActionRequiredAlert } from './CodeReviewActionRequiredAlert';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
 import { parseGuidelineSourceRepositories } from './guideline-source-repositories';
+import { SkipBranchesSection, type BranchExclusionRepositoryEntry } from './SkipBranchesSection';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -259,6 +260,10 @@ export function ReviewConfigForm({
   const [repositoryModelOverrides, setRepositoryModelOverrides] = useState<
     Map<number, RepositoryModelOverrideValue>
   >(new Map());
+  const [excludedBaseBranches, setExcludedBaseBranches] = useState<string[]>([]);
+  const [repositoryExcludedBaseBranches, setRepositoryExcludedBaseBranches] = useState<
+    BranchExclusionRepositoryEntry[]
+  >([]);
   // Org-level council config (shared by every council-enabled repo) + per-repo opt-in set.
   // Council is "on" when at least one repo opts in — there is no separate global toggle.
   const [councilAggregation, setCouncilAggregation] = useState<CouncilAggregationStrategy>(
@@ -451,6 +456,8 @@ export function ReviewConfigForm({
         }
       }
       setRepositoryModelOverrides(overridesMap);
+      setExcludedBaseBranches(configData.excludedBaseBranches ?? []);
+      setRepositoryExcludedBaseBranches(configData.repositoryExcludedBaseBranches ?? []);
       const loadedCouncil = configData.council ?? null;
       setCouncilAggregation(
         loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY
@@ -733,6 +740,8 @@ export function ReviewConfigForm({
         selectedRepositoryIds,
         manuallyAddedRepositories,
         repositoryModelOverrides: repositoryModelOverridesPayload,
+        excludedBaseBranches,
+        repositoryExcludedBaseBranches,
         council: councilPayload,
         councilEnabledRepositoryIds: councilEnabledRepositoryIdsPayload,
         disableReviewMd: !useReviewMd,
@@ -754,6 +763,8 @@ export function ReviewConfigForm({
         selectedRepositoryIds,
         manuallyAddedRepositories,
         repositoryModelOverrides: repositoryModelOverridesPayload,
+        excludedBaseBranches,
+        repositoryExcludedBaseBranches,
         disableReviewMd: !useReviewMd,
         reviewGuidelineSourceRepositories: sources.data,
         skipBotPullRequests,
@@ -1172,6 +1183,17 @@ export function ReviewConfigForm({
                   )}
                 </div>
               )}
+
+              {/* Skip branches stays available in every mode, including when the provider
+                repository list is unavailable, so stored entries stay visible and editable. */}
+              <SkipBranchesSection
+                availableRepositories={selectableRepositories}
+                excludedBaseBranches={excludedBaseBranches}
+                onExcludedBaseBranchesChange={setExcludedBaseBranches}
+                repositoryExcludedBaseBranches={repositoryExcludedBaseBranches}
+                onRepositoryExcludedBaseBranchesChange={setRepositoryExcludedBaseBranches}
+                disabled={!isEnabled}
+              />
 
               {/* Per-repository model overrides — independent of the trigger selection
                 mode above; applies whether reviews run on all or selected repos. */}

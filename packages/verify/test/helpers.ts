@@ -289,6 +289,7 @@ export function fakeFeed(signer: Issuer): FakeFeed {
 export type FakeBootstrap = {
   ages: KeySetAges | null;
   mode: SourceMode;
+  error: Error;
   gate: Gate | null;
   calls: number;
   source: UtsBootstrapSource;
@@ -298,12 +299,13 @@ export function fakeBootstrap(jwks: FakeJwks, feed: FakeFeed): FakeBootstrap {
   const fake: FakeBootstrap = {
     ages: { newest: 0, oldest: 0 },
     mode: 'ok',
+    error: new Error('bootstrap unreachable'),
     gate: null,
     calls: 0,
     source: async () => {
       fake.calls++;
       if (fake.gate !== null) await fake.gate.promise;
-      if (fake.mode === 'fail') throw new Error('bootstrap unreachable');
+      if (fake.mode === 'fail') throw fake.error;
       if (fake.mode === 'hang') return await never();
       const { head, list } = await feed.current();
       // A port typed `KeySetAges` can still answer null at runtime; the library must refuse it.

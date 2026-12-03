@@ -1,7 +1,12 @@
+import { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   CONTROL_PLANE_FAILURE_REASON_VALUES,
   type ControlPlaneFailureReason,
 } from '../../shared/control-plane-protocol.js';
+import {
+  workspaceFailureUserMessage,
+  type WorkspaceFailureSubtype,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../../shared/credential-upgrade.js';
 
 const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
@@ -26,6 +31,7 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   network_secret_configuration_invalid:
     'Network secret configuration is invalid. Check the variable names and allowed domains.',
   sandbox_create_failed: 'The sandbox could not be created',
+  sandbox_unreachable: SANDBOX_UNREACHABLE_MESSAGE,
   connection_lost: 'The sandbox connection was lost',
   sandbox_lost: 'The sandbox was lost',
   agent_restarted: 'The agent restarted',
@@ -68,4 +74,17 @@ export function isControlPlaneFailureReason(value: string): value is ControlPlan
  */
 export function messageFailureText(reason: string): string {
   return isControlPlaneFailureReason(reason) ? CONTROL_REASON_MESSAGES[reason] : reason;
+}
+
+/**
+ * The reviewed opt-in copy for the `commit_read_timeout` subtype, or `undefined`
+ * for every other reason and subtype. This is the one specific-only decision:
+ * all pre-existing workspace subtypes, and every gate-off case, keep the legacy
+ * raw reason copy, so older clients and the existing generic path are unchanged.
+ * The sentence stays owned by the shared failure contract.
+ */
+export function specificWorkspaceSubtypeMessage(
+  subtype: WorkspaceFailureSubtype | undefined
+): string | undefined {
+  return subtype === 'commit_read_timeout' ? workspaceFailureUserMessage(subtype) : undefined;
 }

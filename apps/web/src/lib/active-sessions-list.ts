@@ -3,13 +3,20 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
+import { ActiveSessionsReadError } from '@/lib/active-sessions-read-error';
 import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
+  untilAborted,
+  withinBudget,
 } from '@/lib/bounded-service-fetch';
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
-import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { STS_SESSION_INGEST_ACTIVE_SESSIONS_READ } from '@kilocode/sts-contracts';
+import {
+  assertSessionIngestWebDestination,
+  sessionIngestWebRequest,
+} from '@/lib/session-ingest-web-request';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, cloud_agent_session_runs } from '@kilocode/db/schema';
 import { sessionAssociatedPr } from '@/lib/session-associated-pr';
@@ -22,6 +29,8 @@ export const activeSessionSchema = z.object({
   status: z.string(),
   title: z.string(),
   connectionId: z.string(),
+  scopedRosterWorktreeId: z.string().nullable().optional(),
+  scopedRosterFence: z.uuid().optional(),
   gitUrl: z.string().optional(),
   gitBranch: z.string().optional(),
   createdOnPlatform: z.string().optional(),
@@ -374,6 +383,7 @@ const ACTIVE_SESSIONS_LIST_BUDGET_MS = 7_000;
  * makes a partial answer possible.
  */
 const SESSION_INGEST_READ_BUDGET_MS = 4_500;
+const REFUSAL_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** Raised when a merge phase runs out of the answer's budget. */
 class ActiveSessionsBudgetError extends Error {
@@ -475,6 +485,10 @@ export async function listActiveSessions({
   let upstreamReadFailed = false;
 
   if (!SESSION_INGEST_WORKER_URL) {
+    // A sender switched away from `legacy` expects a service credential, so a
+    // missing destination is a configuration failure there rather than the
+    // legacy "no source" state the branches below answer.
+    assertSessionIngestWebDestination();
     if (requireCompleteSnapshot) {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
@@ -487,36 +501,65 @@ export async function listActiveSessions({
     // An unconfigured source cannot have live CLI rows at all, so the empty
     // heartbeat part is complete; the cloud merge below still runs.
   } else {
-    const token = await generateBoundedInternalServiceToken(userId, {
-      audience: SESSION_INGEST_AUDIENCE,
-      expiresIn: 60 * 60,
-    });
-    const url = `${SESSION_INGEST_WORKER_URL}/api/sessions/active`;
-
+    // The read's budget starts before the credential read, so a cold STS mint
+    // and the fetch it precedes share `SESSION_INGEST_READ_BUDGET_MS` instead
+    // of adding up, and the merge keeps its share of the answer's budget.
+    const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
+    let stage: 'operation' | 'fetch_headers' | 'response_body' = 'operation';
+    let upstreamStatus: number | undefined;
     try {
-      // Bounded: a session-ingest worker that never answers aborts inside
-      // `SESSION_INGEST_READ_BUDGET_MS` and rejects with
+      // Both phases are bounded and both failures land in the same handler: a
+      // refused sender or a mint that does not settle is this read's failure,
+      // so it degrades (or is reported as retryable) like any other upstream
+      // failure instead of escaping, and never sends the legacy credential. The
+      // caller's own deadline ends its wait here too, without cancelling the
+      // shared mint the process keeps for later answers.
+      const credential = sessionIngestWebRequest(
+        '/api/sessions/active',
+        userId,
+        STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
+      );
+      const { url, init } = await withinBudget(
+        signal === undefined ? credential : untilAborted(credential, signal),
+        readDeadlineAt - Date.now()
+      );
+
+      // A credential that answered at the deadline leaves nothing to dispatch
+      // with: the read failed, exactly as a fetch that ran out would have.
+      const remainingBudgetMs = readDeadlineAt - Date.now();
+      if (remainingBudgetMs <= 0) {
+        throw new ServiceFetchTimeoutError(0, SESSION_INGEST_READ_BUDGET_MS, 'fetch_headers');
+      }
+
+      // Bounded: a session-ingest worker that never answers aborts inside what
+      // the credential left of the budget and rejects with
       // `ServiceFetchTimeoutError`, which the catch below already degrades
       // exactly as any other upstream failure does. The cap leaves the merge
       // its own share of the answer's budget, and the body is read inside what
       // the headers left of it: a worker that sends headers and then stalls the
       // body must not hold the answer open either.
-      const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
+      stage = 'fetch_headers';
       const response = await fetchWithinBudget(
         url,
         {
-          headers: { Authorization: `Bearer ${token}` },
+          ...init,
           signal,
         },
-        { budgetMs: SESSION_INGEST_READ_BUDGET_MS }
+        { budgetMs: remainingBudgetMs }
       );
 
+      upstreamStatus = response.status;
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         if (requireCompleteSnapshot) {
-          throw new TRPCError({
-            code: 'INTERNAL_SERVER_ERROR',
-            message: 'Failed to fetch active sessions',
+          const refusalId = response.redirected
+            ? null
+            : response.headers.get(ACTIVE_SESSIONS_REFUSAL_ID_HEADER);
+          throw new ActiveSessionsReadError({
+            reason: 'upstream_non_ok',
+            stage,
+            upstreamStatus,
+            refusalId: refusalId && REFUSAL_ID_PATTERN.test(refusalId) ? refusalId : undefined,
           });
         }
         console.warn(`[active-sessions] fetch failed: ${response.status} ${response.statusText}`);
@@ -525,26 +568,49 @@ export async function listActiveSessions({
         // runs", with or without the cloud merge.
         upstreamReadFailed = true;
       } else {
+        stage = 'response_body';
         const raw = await readJsonWithinBudget(
           response,
           readDeadlineAt - Date.now(),
           SESSION_INGEST_READ_BUDGET_MS
         );
-        parsed = activeSessionsResponseSchema.parse(raw);
+        const validated = activeSessionsResponseSchema.safeParse(raw);
+        if (!validated.success) {
+          if (requireCompleteSnapshot) {
+            throw new ActiveSessionsReadError({ reason: 'invalid_schema', stage, upstreamStatus });
+          }
+          throw validated.error;
+        }
+        parsed = validated.data;
       }
     } catch (error) {
+      if (requireCompleteSnapshot) {
+        if (error instanceof ActiveSessionsReadError) throw error;
+        if (error instanceof ServiceFetchTimeoutError) {
+          throw new ActiveSessionsReadError({
+            reason: 'read_deadline',
+            stage: error.stage,
+            upstreamStatus,
+          });
+        }
+        if (
+          stage === 'response_body' &&
+          upstreamStatus !== undefined &&
+          error instanceof SyntaxError
+        ) {
+          throw new ActiveSessionsReadError({ reason: 'invalid_json', stage, upstreamStatus });
+        }
+        throw new ActiveSessionsReadError(
+          stage === 'operation'
+            ? { reason: 'credential_failure', stage }
+            : { reason: 'transport_failure', stage, upstreamStatus }
+        );
+      }
       if (error instanceof ServiceFetchTimeoutError) {
         console.warn({
           event: 'active_sessions_list_timeout',
           stage: error.stage,
           budget: 'session_ingest_active_sessions_read',
-        });
-      }
-      if (requireCompleteSnapshot) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to fetch active sessions',
-          cause: error,
         });
       }
       if (!(error instanceof ServiceFetchTimeoutError)) {

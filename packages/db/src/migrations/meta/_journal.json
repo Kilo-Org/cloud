@@ -2843,6 +2843,125 @@
       "when": 1796163973995,
       "tag": "0405_uts_web_authority",
       "breakpoints": true
+    },
+    {
+      "idx": 406,
+      "version": "7",
+      "when": 1796214499195,
+      "tag": "0406_worktree_deletion_sole_root",
+      "breakpoints": true
+    },
+    {
+      "idx": 407,
+      "version": "7",
+      "when": 1796224239735,
+      "tag": "0407_routing_usage_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 408,
+      "version": "7",
+      "when": 1796227378019,
+      "tag": "0408_secret_midnight",
+      "breakpoints": true
+    },
+    {
+      "idx": 409,
+      "version": "7",
+      "when": 1796239498271,
+      "tag": "0409_organization_policy_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 410,
+      "version": "7",
+      "when": 1796246572170,
+      "tag": "0410_uts_web_authority_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 411,
+      "version": "7",
+      "when": 1796248163313,
+      "tag": "0411_cli_session_ingest_publications",
+      "breakpoints": true
+    },
+    {
+      "idx": 412,
+      "version": "7",
+      "when": 1796250727954,
+      "tag": "0412_gitlab_publisher_instance",
+      "breakpoints": true
+    },
+    {
+      "idx": 413,
+      "version": "7",
+      "when": 1796250740231,
+      "tag": "0413_drop_superseded_review_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 414,
+      "version": "7",
+      "when": 1796262177915,
+      "tag": "0414_session_retirements",
+      "breakpoints": true
+    },
+    {
+      "idx": 415,
+      "version": "7",
+      "when": 1796267455230,
+      "tag": "0415_legacy_device_auth_issuance",
+      "breakpoints": true
+    },
+    {
+      "idx": 416,
+      "version": "7",
+      "when": 1796273474961,
+      "tag": "0416_security_finding_provider_repository_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 417,
+      "version": "7",
+      "when": 1796280394575,
+      "tag": "0417_uts_guided_subject_reservations",
+      "breakpoints": true
+    },
+    {
+      "idx": 418,
+      "version": "7",
+      "when": 1796280406966,
+      "tag": "0418_uts_guided_subject_write_fence",
+      "breakpoints": true
+    },
+    {
+      "idx": 419,
+      "version": "7",
+      "when": 1796282778934,
+      "tag": "0419_live_roster_fence",
+      "breakpoints": true
+    },
+    {
+      "idx": 420,
+      "version": "7",
+      "when": 1796282778935,
+      "tag": "0420_delivery_grant_sid",
+      "breakpoints": true
+    },
+    {
+      "idx": 421,
+      "version": "7",
+      "when": 1796289268050,
+      "tag": "0421_substack_credential_saved_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 422,
+      "version": "7",
+      "when": 1796294825319,
+      "tag": "0422_widget_grant_provenance",
+      "breakpoints": true
     }
   ]
 }

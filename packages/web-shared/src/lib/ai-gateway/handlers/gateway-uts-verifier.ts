@@ -3,16 +3,12 @@ import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
   KILO_GATEWAY_AUDIENCE,
-  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_FEED_HTTPS_WORKLOADS,
   resourceOriginOf,
-  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-
-const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
-const scopeEntry = utsScopeEntry(SCOPE);
+import { verifyGatewayUtsAccess } from './gateway-uts-access';
 
 function configureVerifier(): Verifier<false> | null {
   const config = utsEnvironmentTransport();
@@ -38,7 +34,10 @@ function configureVerifier(): Verifier<false> | null {
 
 let state: Verifier<false> | null | undefined;
 
-export async function verifyGatewayUtsBearer(authorization: string) {
+export async function verifyGatewayUtsBearer(
+  authorization: string,
+  chat?: { ci: boolean; requestedOrganizationId: string | null }
+) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
     return {
@@ -51,40 +50,13 @@ export async function verifyGatewayUtsBearer(authorization: string) {
   }
   // Only the transport's bootstrap/head/list reads need the STS credential. A verifier cache hit
   // must not touch the token client, even when its held feed credential is due for renewal.
-  const result = await state.verify(authorization, { issuer: 'uts', scope: SCOPE }, { waitUntil });
-  if (!result.ok) {
-    return {
-      kind: 'refused',
-      status: result.status,
-      error: result.error ?? 'invalid_token',
-      reason: result.reason,
-      scope: result.body?.scope,
-      retryAfter: result.headers['retry-after'],
-    } as const;
-  }
-  if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
-    return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
-  }
-  const { actor, clientId, org, subject } = result.caller;
-  const reason =
-    actor !== null || result.claims.req !== undefined || 'bot_user' in result.claims
-      ? 'non_user_grant'
-      : !scopeEntry?.allowedClients.includes(clientId)
-        ? 'client_not_allowed'
-        : result.claims.exp - result.claims.iat > scopeEntry.maxLifetimeSeconds
-          ? 'lifetime'
-          : null;
-  if (reason !== null) {
-    return {
-      kind: 'refused',
-      status: 403,
-      error: 'insufficient_scope',
-      reason,
-      scope: SCOPE,
-    } as const;
-  }
-  if (org !== null) {
-    return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
-  }
-  return { kind: 'uts', subject } as const;
+  return verifyGatewayUtsAccess(
+    authorization,
+    state,
+    { waitUntil },
+    chat && {
+      requestedOrganizationId: chat.requestedOrganizationId,
+      payer: chat.ci ? process.env.KILO_GATEWAY_CI_INFERENCE : undefined,
+    }
+  );
 }

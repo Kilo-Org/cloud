@@ -25,9 +25,10 @@ The wire schema comes from `@kilocode/usage-contracts` through its package expor
 That package depends only on Zod at runtime; the Worker does not depend on
 web-shared or database modules in its bundle.
 
-Send `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>`, or, once
-`USAGE_INGEST_PUBLISH_AUTH` allows it, an STS service token
-([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write)).
+Send an STS service token
+([STS service tokens for publish and write](#sts-service-tokens-for-publish-and-write));
+production accepts only that token. Elsewhere `USAGE_INGEST_PUBLISH_AUTH` selects the
+credential, and absent or `legacy` keeps the shared Bearer secret.
 Authentication runs before body reads; under the default a missing/empty configured
 secret returns 503, and missing/wrong
 auth returns 401. Invalid JSON/schema returns 400, requests or serialized events
@@ -40,9 +41,8 @@ parses under `EnkryptUsageWriteSchema` and sends exactly one
 [Dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback)).
 The path names the kind, so this ingress is the only place that builds the
 envelope; an envelope-shaped body, an LLM usage body, or any other unknown key
-returns 400, and an Enkrypt record on `/usage` returns 400. It uses the same
-`USAGE_INGEST_PUBLISH_SECRET`, checked before the body is read, because the
-gateway is the only Enkrypt producer and already holds it. Bodies over 8,192
+returns 400, and an Enkrypt record on `/usage` returns 400. Production requires a scoped
+STS service token from the Gateway before reading the body. Bodies over 8,192
 bytes return 413; other statuses and the `usage_ingest_rejected`,
 `usage_ingest_enqueue_start` and `usage_ingest_enqueue` events match `/usage`,
 with an added `usage_kind: "enkrypt_usage"`. Body read and send failures also
@@ -54,11 +54,9 @@ Authenticated `POST /exa-usage` works the same way for Exa: it accepts one bare 
 parses under `ExaUsageRecordSchema` and sends exactly one `{kind: 'exa_usage', v: 1, record}`
 message to the same dedicated `USAGE_INGEST_ENKRYPT_QUEUE` `/enkrypt-usage` uses. An envelope-shaped body, an LLM usage body, an Enkrypt record or
 any other unknown key returns 400, and an Exa record on `/usage` or `/enkrypt-usage` returns 400.
-The organization id stays a strict UUID, as the Exa contract defines. It uses the same
-`USAGE_INGEST_PUBLISH_SECRET`, checked before the body is read. The web app, the only Exa
-producer, already holds `INTERNAL_API_SECRET`, which writes usage directly to the writer
-routes, so also holding the publish secret adds little. The 8,192-byte cap, statuses and logs
-match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
+The organization id stays a strict UUID, as the Exa contract defines. Production requires
+a scoped STS service token from the Web app before reading the body. The 8,192-byte cap,
+statuses and logs match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
 fields, but Exa log values never include the user, organization, path, cost, feature, type or
 `occurredAt`. See [Exa usage rollout](#exa-usage-rollout).
 
@@ -259,14 +257,13 @@ source as described in Exa usage rollout — and let the consumer drain.
 
 `usage_record_completion` is a persistence event for lasting
 diagnosis and log-derived counts/latency. `entrypoint` is `gateway`,
-`writer_endpoint`, or `unknown`; `writer_caller` is `queue`, `queue_vercel`,
+`writer_endpoint`, or `unknown`; `writer_caller` is `queue`,
 `region_handoff`, or `unknown`. These finite fields separate concurrent paths:
 
 | Persistence path | `entrypoint` | `writer_caller` |
 |---|---|---|
 | Frankfurt gateway direct write or SFO local fallback | `gateway` | `unknown` |
 | Queue consumer through HTTP writer | `writer_endpoint` | `queue` |
-| Retired staging Vercel queue consumer, in older deployments only | `writer_endpoint` | `queue_vercel` |
 | SFO gateway handoff through HTTP writer | `writer_endpoint` | `region_handoff` |
 | HTTP writer without a classified caller, including classifier/grader writes | `writer_endpoint` | `unknown` |
 | Unclassified local caller | `unknown` | `unknown` |
@@ -274,12 +271,14 @@ diagnosis and log-derived counts/latency. `entrypoint` is `gateway`,
 The Queue consumer explicitly opts into `x-usage-write-source: queue`; the SFO
 handoff client sets `region_handoff`. Other shared-client users, including the
 classifier and benchmark grader, omit the marker. After internal API authentication,
-the writer route accepts only `queue`, `queue_vercel`, or `region_handoff`; missing
+the writer route accepts only `queue` or `region_handoff`; missing
 or other values map to `unknown` without logging the raw header. This is caller-supplied diagnostic
-context, not an authorization or accounting input. Older clients remain compatible.
+context, not an authorization or accounting input. Unclassified clients remain accepted.
 The staging Vercel queue prototype is retired and new gateway builds no longer
-publish to it. The writer keeps accepting `queue_vercel` so older staging
-deployments that still contain its consumer can finish any retained work.
+publish to it. The retired `queue_vercel` marker is treated as `unknown`, including bypassing queue
+admission like other unclassified callers. Deploy this cleanup only after the old
+staging queue has no retained work and supported rollback builds no longer contain
+the Vercel prototype consumer. Do not roll back to that consumer after this cleanup.
 `execution_region` identifies the persistence function's region when available:
 SFO HTTP handoffs record `fra1`; a local fallback in SFO records `sfo1`.
 Missing or unrecognized `VERCEL_REGION` values are reported as `unknown`.
@@ -515,8 +514,8 @@ or authorize a production rollout, capacity increase, or replay.
 ### Writer admission protection
 
 The Frankfurt LLM HTTP writer (`/api/internal/usage/record`) authenticates and
-validates the request before applying one admission guard to `queue` and
-`queue_vercel` callers. Both transports share a
+validates the request before applying one admission guard to `queue`
+callers. These calls share a
 per-runtime active-call limit of `max(1, pool.options.max - 2)`, currently **8**
 with the unchanged pool maximum of 10. The writer returns HTTP **429** before usage
 database work as follows:
@@ -981,7 +980,7 @@ holds or encrypted shared entries (design 4.4) come first.
 ## STS service tokens for publish and write
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
-service tokens. The production publish receiver accepts both credentials in `dual`; the production
+service tokens. The production publish receiver accepts only the STS token; the production
 queue writer selects `sts`. The scopes come from `@kilocode/sts-contracts`; the canary scopes are
 not reused.
 
@@ -1006,6 +1005,10 @@ any other workload gets 403 `{"error":"insufficient_scope"}` before the body is 
   credential gets the secret's answers: 503 without a configured secret, else 401.
 - `sts`: only an STS token. The secret gets the verifier's 401.
 - Any other value: 503 for every publish, logged as `usage_ingest_publish_auth_misconfigured`.
+
+The production block selects `sts`; the named staging block leaves the setting absent and keeps
+`legacy`. Each setting is a deployment-time choice, and only `dual` or `sts` serves the protected
+resource metadata below.
 
 Under `dual` and `sts` the `usage_ingest_enqueue_start` line adds `auth` (`legacy` or `sts`) and,
 for STS, `auth_caller` (the workload). That counts the publishes the secret still
@@ -1050,23 +1053,27 @@ writer's admission and route provenance stay the same.
 
 1. Verify the production broker serves the existing publish and record grants. Take a 15-minute
    baseline and pin the current serving versions and legacy settings before each change.
-2. The receiver-only state is a prerequisite already serving in production: the Worker runs
-   `USAGE_INGEST_PUBLISH_AUTH=dual` and the Web app runs `USAGE_RECORD_AUTH=dual`. To replay that
-   receiver-only deploy from this revision, override `USAGE_WRITER_AUTH=legacy`; the checked-in
-   value selects `sts`. Verify each receiver is dual on all serving production versions before
-   changing any sender. Both expose their protected-resource metadata in dual mode; the setting
-   readback distinguishes dual from STS-only.
+2. Deploy the Worker with `USAGE_INGEST_PUBLISH_AUTH=dual` and its writer on `legacy`, and the Web
+   app with `USAGE_RECORD_AUTH=dual`. The Web receiver must be dual on all serving production
+   versions before the writer changes. Both expose their protected-resource metadata in dual mode;
+   the setting readback distinguishes dual from STS-only.
 3. Set `USAGE_PUBLISHER_AUTH=sts` separately on the Gateway for LLM and Enkrypt and on Web for Exa.
    The destination must match the production Usage Ingest endpoint exactly. This revision's deploy
    selects `USAGE_WRITER_AUTH=sts` after the Web receiver is dual. Verify the serving version and
    compare 15 minutes of publish and record failures and STS refusals against the baseline after
    each sender change. Use organic traffic; do not send test usage to production.
-4. Keep both receivers dual and retain the legacy credentials. To roll back a sender, restore
-   that sender's legacy setting or known-good version while its receiver remains dual. Do not
-   roll a receiver back to legacy until all of its senders are back on compatible versions.
-   Returning the Web publisher to legacy restores its existing behavior, including direct Exa
-   recording when there is no publish secret. The Web record receiver also handles writers outside
-   this rollout; do not switch it to STS-only until those callers are accounted for.
+4. Retain the legacy credentials until the rollback window ends. Before rolling back a publish
+   sender, restore `USAGE_INGEST_PUBLISH_AUTH=dual` through the normal Usage Ingest deployment
+   and verify it is serving. Only then restore the sender's legacy setting or known-good version.
+   Returning the Web publisher to legacy restores direct Exa recording when no publish secret is
+   configured. For a writer rollback, first verify the Web record receiver is dual. Do not move
+   either receiver to legacy while it still has STS senders, or move the Web record receiver to
+   STS-only until its other writers are accounted for.
+
+Production has completed the publish leg: the Gateway publishers send STS tokens and the
+production block admits only those, so the shared publish secret is refused there. The Web app's
+Exa publisher is unconfigured until its deployment selects `sts`; enabling it sends only STS
+tokens.
 
 ## Deploy
 
@@ -1667,3 +1674,7 @@ reconcile unresolved IDs; do not purge or replay as part of the comparison.
 Rollback is a small follow-up PR restoring the first admission window to 1–2
 seconds, followed by the normal review/deployment process. Already scheduled
 delayed deliveries remain scheduled. There is no runtime switch for rollback.
+
+## Additive routing metadata
+
+The [routing usage contract](../../packages/usage-contracts/routing-metadata.md) defines nullable routing fields, stable smallint codes, expected blanks and schema/reader-first rollout. Deploy the updated usage ingest and Frankfurt writer before new gateway writers; old ingest schemas strip these fields. Legacy messages remain readable and are not backfilled.

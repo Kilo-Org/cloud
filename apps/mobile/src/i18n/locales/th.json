@@ -1977,7 +1977,6 @@
     },
     "scopeEntry": {
       "connectDescription": "ติดตั้ง Kilo GitHub App เพื่อซิงค์การแจ้งเตือน Dependabot โดยอัตโนมัติและจัดการข้อค้นพบด้านความปลอดภัยในคลังโค้ดของคุณ",
-      "connectOwnerOnly": "ขอให้เจ้าขององค์กรหรือผู้ดูแลระบบเชื่อมต่อ {{platform}}",
       "connectTitle": "เชื่อมต่อ GitHub เพื่อเริ่มต้น",
       "couldNotLoad": "ไม่สามารถโหลดเอเจนต์ความปลอดภัยได้",
       "installApp": "ติดตั้ง GitHub App",

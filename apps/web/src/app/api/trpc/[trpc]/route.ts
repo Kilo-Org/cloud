@@ -3,8 +3,10 @@ import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { UtsBrowserSessionRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { KILO_API_UTS_REFUSAL_HEADERS } from '@kilocode/web-shared/lib/trpc/transport';
 import { sessionCheckResponseHeaders } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { sessionIngestResponseHeaders } from '@/lib/session-ingest-client';
 import { rootRouter } from '@/routers/root-router';
 import {
+  hostedRepositoryUtsPolicy,
   kiloApiUtsProcedurePolicy,
   kiloApiUtsResponseMeta,
 } from '@/lib/trpc/kilo-api-uts-procedures';
@@ -82,7 +84,16 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
-        return await createTRPCContext({ ...opts, uts: kiloApiUtsProcedurePolicy(opts.info) });
+        const ctx = await createTRPCContext({
+          ...opts,
+          uts:
+            hostedRepositoryUtsPolicy(req.method, opts.info) ??
+            kiloApiUtsProcedurePolicy(opts.info),
+        });
+        if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
+          ctx.interactiveUtsBrowser = true;
+        }
+        return ctx;
       } catch (error) {
         if (error instanceof TRPCError) {
           contextFailures.push({ error, accept: opts.info.accept, type: opts.info.type });
@@ -94,7 +105,10 @@ const handler = async (req: Request): Promise<Response> => {
     // browser session keeps its Retry-After.
     responseMeta: ({ errors }) =>
       contextRefusalMeta(contextFailures.at(-1)?.error ?? null) ?? {
-        headers: sessionCheckResponseHeaders(errors),
+        headers: {
+          ...sessionCheckResponseHeaders(errors),
+          ...sessionIngestResponseHeaders(errors),
+        },
       },
     allowMethodOverride: true,
     // A batched call answers 207 when one procedure fails, and folds the failure

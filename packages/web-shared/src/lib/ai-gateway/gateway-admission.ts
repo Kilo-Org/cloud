@@ -103,8 +103,13 @@ export async function gatewayAccountRateLimitRejection(
 ): Promise<NextResponse | null> {
   let accountKey: string;
   try {
-    if (gatewayBearer?.kind === 'uts') accountKey = gatewayBearer.subject;
-    else if (gatewayBearer?.kind === 'refused') accountKey = getAnonymousUserId(ipAddress ?? '');
+    if (
+      gatewayBearer?.kind === 'uts' ||
+      gatewayBearer?.kind === 'uts-ci' ||
+      gatewayBearer?.kind === 'uts-benchmark'
+    ) {
+      accountKey = gatewayBearer.subject;
+    } else if (gatewayBearer?.kind === 'refused') accountKey = getAnonymousUserId(ipAddress ?? '');
     else {
       const bearer = extractBearerToken(request.headers.get('authorization'));
       accountKey = await (bearer === null
@@ -230,7 +235,7 @@ export function resolveGatewayCaller(
 }
 
 /** Free models are not usage-funded, so reading their balance skips auto top-up. */
-export function readGatewayBalance(
+export async function readGatewayBalance(
   user: User,
   organizationId: string | undefined,
   model: string,
@@ -242,7 +247,7 @@ export function readGatewayBalance(
   options: { noAutoTopUp?: boolean; fresh?: boolean } = {}
 ): Promise<BalanceAndOrgSettings> {
   const read = gatewayBalanceRead({
-    isFreeModel: isFreeModel(model),
+    isFreeModel: await isFreeModel(model),
     benchmark: Boolean(options.fresh || options.noAutoTopUp),
   });
   return getBalanceAndOrgSettings(

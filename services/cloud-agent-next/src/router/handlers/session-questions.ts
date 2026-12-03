@@ -4,7 +4,11 @@ import { logger, withLogTags } from '../../logger.js';
 import type { SessionId, Env } from '../../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { fetchSessionMetadata } from '../../session/metadata.js';
-import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
+import {
+  cloudAgentManagedProcedure,
+  cloudAgentPendingInteractionsReadProcedure,
+  protectedProcedure,
+} from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { answerWithAdmission } from '../../session/answer-admission.js';
@@ -16,6 +20,7 @@ import {
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import type { ControlPlaneAnswerReply } from '../../shared/control-plane-protocol.js';
 import { withDORetry } from '../../utils/do-retry.js';
+import type { TRPCContext } from '../../types.js';
 
 /**
  * Forwards one question/permission reply through the shared answer admission.
@@ -27,7 +32,7 @@ import { withDORetry } from '../../utils/do-retry.js';
 async function answerControlPlane(
   env: Env,
   userId: string,
-  authToken: string | undefined,
+  credential: Pick<TRPCContext, 'authToken' | 'utsWriteBearer' | 'personalRuntimeControl'>,
   sessionId: SessionId,
   reply: ControlPlaneAnswerReply,
   /** The payer the mutation's own access gate already resolved. */
@@ -42,7 +47,9 @@ async function answerControlPlane(
     env,
     ctx,
     userId,
-    ...(authToken === undefined ? {} : { authToken }),
+    authToken: credential.authToken,
+    utsWriteBearer: credential.utsWriteBearer,
+    personalRuntimeControl: credential.personalRuntimeControl,
     cloudAgentSessionId: sessionId,
     resolvedPayer,
     reply,
@@ -114,11 +121,15 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              ctx.authToken,
+              ctx,
               sessionId,
               {
                 action: 'answer',
@@ -163,11 +174,15 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              ctx.authToken,
+              ctx,
               sessionId,
               {
                 action: 'reject',
@@ -212,11 +227,15 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: ctx.personalRuntimeControl
+                ? null
+                : ctx.utsSessionReaderOrganizationId,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
               env,
               userId,
-              ctx.authToken,
+              ctx,
               sessionId,
               {
                 action: 'permission',
@@ -247,7 +266,7 @@ export function createSessionQuestionHandlers() {
      * session: an unauthorized read fails rather than reporting an empty pending
      * set.
      */
-    getPendingInteractions: cloudAgentManagedProcedure
+    getPendingInteractions: cloudAgentPendingInteractionsReadProcedure
       .input(
         z.object({ cloudAgentSessionId: sessionIdSchema, organizationId: z.string().optional() })
       )
@@ -258,12 +277,14 @@ export function createSessionQuestionHandlers() {
         })
       )
       .query(async ({ input, ctx }) => {
-        const { userId, env } = ctx;
+        const { env, utsSessionReaderUserId } = ctx;
+        const userId = utsSessionReaderUserId ?? ctx.userId;
         const sessionId = input.cloudAgentSessionId as SessionId;
         await requireCurrentSessionAccess({
           env,
           kiloUserId: userId,
           cloudAgentSessionId: sessionId,
+          ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
         });
         const pending = await withDORetry(
           () => getSandboxSessionStub(env, userId, sessionId),

@@ -26,6 +26,7 @@ export type Env = {
   MIGRATION_PROXY_GITHUB_API_URL?: string;
   /** Empty: reads go straight to GitHub; else the GitHub relay (readConfig pins the value). */
   MIGRATION_PROXY_GITHUB_RELAY_URL?: string;
+  MIGRATION_PROXY_GITHUB_RELAY_MINT?: string;
 };
 
 declare global {

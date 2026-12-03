@@ -34,7 +34,7 @@ import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { cloudAgentTrpcFetch, cloudAgentTrpcHeaders } from './sender-auth';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import {
   cloudSessionMessagesPageInputSchema,
@@ -85,7 +85,11 @@ import {
   type EnvironmentBuildStatus,
 } from '@cloud-agent-shared/environment-build-status';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
-import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+  workspaceStopRetryMessage,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
 export type { SendMessagePayload } from './types.js';
 
@@ -293,7 +297,7 @@ export type DeleteWorktreeInput = {
   onlyIfSoleSessionId?: string;
 };
 
-const deleteWorktreeOutputSchema = z.object({
+export const deleteWorktreeOutputSchema = z.object({
   success: z.literal(true),
   deletedSessionIds: z.array(z.string()),
   cleanup: z.enum(['complete', 'pending']).default('complete'),
@@ -549,8 +553,7 @@ export class CloudAgentBillingError extends Error {
 }
 
 /**
- * The worker answers these six codes, and a 404, to a delete the caller may
- * report itself instead of swallowing.
+ * Delete failures the caller can act on instead of treating deletion as unconfirmed.
  */
 const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'NOT_FOUND',
@@ -559,6 +562,7 @@ const DELETE_SESSION_VISIBLE_CODES = new Set<TRPC_ERROR_CODE_KEY>([
   'UNAUTHORIZED',
   'PRECONDITION_FAILED',
   'BAD_REQUEST',
+  'SERVICE_UNAVAILABLE',
 ]);
 
 function isDeleteSessionFailureVisible(error: unknown): boolean {
@@ -599,6 +603,14 @@ export function rethrowCloudAgentError(error: unknown): never {
         throw workerError;
       }
     }
+  }
+  throw error;
+}
+
+export function rethrowCloudAgentInterruptError(error: unknown): never {
+  const message = workspaceStopRetryMessage(error);
+  if (message !== undefined) {
+    throw new TRPCError({ code: 'CONFLICT', message, cause: error });
   }
   throw error;
 }
@@ -823,6 +835,7 @@ export type CloudAgentNextClientOptions = {
    * Skip balance validation in cloud-agent for free/BYOK model sessions.
    */
   skipBalanceCheck?: boolean;
+  delegatedAuthority?: boolean;
 };
 
 /**
@@ -833,30 +846,24 @@ export type CloudAgentNextClientOptions = {
  */
 export class CloudAgentNextClient {
   private client: CloudAgentNextTRPCClient;
-  private authToken: string;
-  private options: CloudAgentNextClientOptions;
 
   constructor(authToken: string, options: CloudAgentNextClientOptions = {}) {
-    this.authToken = authToken;
-    this.options = options;
-
-    const baseHeaders: Record<string, string> = {
-      Authorization: `Bearer ${this.authToken}`,
-    };
-    if (this.options.skipBalanceCheck) {
-      baseHeaders['x-skip-balance-check'] = 'true';
-    }
-
     // Create TRPC client - only uses httpLink for mutations/queries
     // (streaming is handled via WebSocketManager)
     this.client = createTRPCClient({
       links: [
         httpLink({
           url: `${CLOUD_AGENT_NEXT_API_URL}/trpc`,
-          headers: async () => ({
-            ...baseHeaders,
-            'x-internal-api-key': await readInternalApiSecret(),
+          headers: async ({ op }) => ({
+            Authorization: `Bearer ${authToken}`,
+            ...(await cloudAgentTrpcHeaders(
+              CLOUD_AGENT_NEXT_API_URL,
+              op.path,
+              options.skipBalanceCheck === true,
+              options.delegatedAuthority === true
+            )),
           }),
+          fetch: (input, init) => cloudAgentTrpcFetch(CLOUD_AGENT_NEXT_API_URL, input, init),
         }),
       ],
     }) as unknown as CloudAgentNextTRPCClient;
@@ -996,13 +1003,15 @@ export class CloudAgentNextClient {
       return result;
     } catch (error) {
       console.error(`Error interrupting session ${sessionId}:`, error);
-      captureException(error, {
-        tags: {
-          source: 'cloud-agent-next-client',
-          endpoint: 'interruptSession',
-        },
-        extra: { sessionId },
-      });
+      if (workspaceStopRetryMessage(error) === undefined) {
+        captureException(error, {
+          tags: {
+            source: 'cloud-agent-next-client',
+            endpoint: 'interruptSession',
+          },
+          extra: { sessionId },
+        });
+      }
       throw error;
     }
   }
@@ -1283,6 +1292,17 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      if (
+        normalizedError instanceof TRPCClientError &&
+        readCloudAgentErrorFields(normalizedError).code === 'SERVICE_UNAVAILABLE' &&
+        normalizedError.message === UNCONFIRMED_SESSION_REGISTRATION_MESSAGE
+      ) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+          cause: normalizedError,
+        });
+      }
 
       console.log('[CloudAgentNextClient.prepareSession] Request failed', {
         elapsed: Date.now() - startTime,
@@ -1517,10 +1537,12 @@ export function createCloudAgentNextClient(
  * Create a client that skips the worker balance check, used for free/BYOK models.
  */
 export function createSkippedBalanceCheckCloudAgentNextClient(
-  authToken: string
+  authToken: string,
+  delegatedAuthority?: boolean
 ): CloudAgentNextClient {
   return new CloudAgentNextClient(authToken, {
     skipBalanceCheck: true,
+    delegatedAuthority,
   });
 }
 
@@ -1541,10 +1563,10 @@ export function createSkippedBalanceCheckCloudAgentNextClient(
  */
 export function createCloudAgentNextClientForModel(
   authToken: string,
-  model: { isFree: boolean; hasUserByokAvailable: boolean }
+  model: { isFree: boolean; hasUserByokAvailable: boolean; delegatedAuthority?: boolean }
 ): CloudAgentNextClient {
   if (model.isFree || model.hasUserByokAvailable) {
-    return createSkippedBalanceCheckCloudAgentNextClient(authToken);
+    return createSkippedBalanceCheckCloudAgentNextClient(authToken, model.delegatedAuthority);
   }
   return createCloudAgentNextClient(authToken);
 }

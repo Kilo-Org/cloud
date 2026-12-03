@@ -16,6 +16,7 @@ import { session, sessionRoles } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
 import { errorBodySchema, sessionStateSchema, type Principal } from '../../src/protocol';
 import { batch, client, member, newSessionID, personal, sha256, testEnv } from '../helpers';
+import { sessionSyncTestSecrets } from '../sts-secrets';
 
 async function setup() {
   const organizationID = crypto.randomUUID();
@@ -49,9 +50,6 @@ async function expectDenied(response: Response) {
 
 it('accepts a session-scoped web transcript credential for reads only and checks the creator ACL', async () => {
   const { owner, other, id, hash } = await setup();
-  const binding = testEnv.NEXTAUTH_SECRET;
-  const secret = typeof binding === 'string' ? binding : await binding?.get();
-  if (!secret) throw new Error('Missing test signing secret');
   const token = (user: Principal, ttl = 60, iat = Math.floor(Date.now() / 1000)) =>
     new SignJWT({ sessionID: id, organizationID: user.tenant.id, env: testEnv.ENVIRONMENT })
       .setProtectedHeader({ alg: 'HS256' })
@@ -60,7 +58,7 @@ it('accepts a session-scoped web transcript credential for reads only and checks
       .setSubject(user.userID)
       .setIssuedAt(iat)
       .setExpirationTime(iat + ttl)
-      .sign(new TextEncoder().encode(secret));
+      .sign(new TextEncoder().encode(sessionSyncTestSecrets.NEXTAUTH_SECRET));
   const path = `/v1/sessions/${id}`;
   const read = (path: string, token: string, method = 'GET') =>
     SELF.fetch(`https://session-sync.test${path}`, {

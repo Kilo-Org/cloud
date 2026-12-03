@@ -69,6 +69,7 @@
     "@kilocode/session-ingest-contracts": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/usage-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
     "@kilocode/web-shared": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
@@ -189,6 +190,7 @@
   "devDependencies": {
     "@chromatic-com/playwright": "0.12.8",
     "@jest/globals": "30.3.0",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "@octokit/graphql-schema": "15.26.1",
     "@playwright/test": "1.65.0",
     "@swc/jest": "0.2.39",

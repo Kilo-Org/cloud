@@ -1,3 +1,11 @@
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+} from '@kilocode/sts-contracts';
+import {
+  resolveWebInternalCredential,
+  type WebInternalAuthEnv,
+} from '@kilocode/worker-utils/web-internal-credential';
 import { z } from 'zod';
 import { generateInternalServiceToken } from './token.js';
 
@@ -52,4 +60,76 @@ export async function fetchLatestAssistantText(params: {
     throw new Error(`Session ingest export failed with ${response.status}`);
   }
   return extractLastAssistantText(SessionSnapshotSchema.parse(await response.json()));
+}
+
+type AnalysisResultTarget = {
+  findingId: string;
+  cloudAgentSessionId: string;
+  kiloSessionId: string;
+  claim: string;
+};
+
+type AnalysisResultEnv = {
+  SESSION_INGEST_WORKER_URL: string;
+} & Pick<WebInternalAuthEnv, 'STS'>;
+
+const scopedResultSchema = z.strictObject({
+  text: z
+    .string()
+    .max(256 * 1024)
+    .nullable(),
+});
+
+export type AnalysisResultRead = string | null | { kind: 'too_large' | 'refused' };
+
+export async function fetchAnalysisResult(
+  env: AnalysisResultEnv,
+  target: AnalysisResultTarget,
+  useScopedResult: boolean,
+  fetchLegacy: () => Promise<string | null>
+): Promise<AnalysisResultRead> {
+  if (!useScopedResult) return fetchLegacy();
+  if (!z.uuidv4().safeParse(target.claim).success) return { kind: 'refused' };
+  return fetchScopedAnalysisResult(env, target);
+}
+
+async function fetchScopedAnalysisResult(
+  env: AnalysisResultEnv,
+  target: AnalysisResultTarget
+): Promise<AnalysisResultRead> {
+  if (env.SESSION_INGEST_WORKER_URL !== SESSION_INGEST_PRODUCTION_ORIGIN) {
+    return { kind: 'refused' };
+  }
+  const credential = await resolveWebInternalCredential(
+    { ...env, WEB_INTERNAL_AUTH: 'sts' },
+    STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+    async () => undefined
+  );
+  if (credential.kind !== 'sts') {
+    if (credential.kind === 'unavailable' && credential.reason === 'token_unavailable') {
+      throw new Error('Security analysis result credential unavailable');
+    }
+    return { kind: 'refused' };
+  }
+  const response = await fetch(
+    `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${credential.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(target),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10_000),
+    }
+  );
+  if (response.status === 413) return { kind: 'too_large' };
+  if (
+    response.status >= 400 &&
+    response.status < 500 &&
+    response.status !== 408 &&
+    response.status !== 429
+  ) {
+    return { kind: 'refused' };
+  }
+  if (!response.ok) throw new Error(`Session ingest result read failed with ${response.status}`);
+  return scopedResultSchema.parse(await response.json()).text;
 }

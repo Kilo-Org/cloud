@@ -25,6 +25,9 @@ export type CloudAgentErrorFields = {
   answeredByServer: boolean;
 };
 
+export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
+  'Session registration could not be confirmed.';
+
 type ErrorField = 'data' | 'shape' | 'code' | 'httpStatus';
 
 /** One field of a value that may be any error shape; `unknown` when absent. */
@@ -75,4 +78,17 @@ export function readCloudAgentErrorFields(error: unknown): CloudAgentErrorFields
   if (code !== undefined) fields.code = code;
   if (httpStatus !== undefined) fields.httpStatus = httpStatus;
   return fields;
+}
+
+export const WORKSPACE_STOP_RETRY_MESSAGE = 'Could not stop workspace preparation. Try Stop again.';
+
+export function workspaceStopRetryMessage(error: unknown): string | undefined {
+  if (
+    error instanceof Error &&
+    error.message === WORKSPACE_STOP_RETRY_MESSAGE &&
+    readCloudAgentErrorFields(error).code === 'CONFLICT'
+  ) {
+    return error.message;
+  }
+  return undefined;
 }

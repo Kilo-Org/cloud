@@ -15,6 +15,10 @@ import {
   deleteSession,
   shareSession,
   SessionShareTooLargeError,
+  SessionIngestAuthDeniedError,
+  SessionIngestUnavailableError,
+  sessionIngestResponseHeaders,
+  sessionIngestTrpcError,
   unshareSession,
   fetchSharedSession,
   fetchSharedSessionMetadata,
@@ -227,7 +231,14 @@ describe('deleteSession', () => {
   it('resolves successfully on 200', async () => {
     mockFetch.mockResolvedValue({ ok: true, status: 200 });
 
-    await expect(deleteSession('ses_abc123', 'user_123')).resolves.toBeUndefined();
+    await expect(deleteSession('ses_abc123', 'user_123')).resolves.toBe('complete');
+  });
+
+  it('reports a committed delete awaiting physical cleanup as pending', async () => {
+    mockFetch.mockResolvedValue(
+      Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+    );
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).resolves.toBe('pending');
   });
 
   it('calls DELETE on the correct URL', async () => {
@@ -238,6 +249,22 @@ describe('deleteSession', () => {
     expect(mockFetch).toHaveBeenCalledWith(
       'https://ingest.test.example.com/api/session/ses_abc123',
       expect.objectContaining({ method: 'DELETE' })
+    );
+  });
+
+  it('sends an exact Cloud ID to the managed-personal DELETE without redirect fallback', async () => {
+    const cloudId = 'workspace_12345678-1234-4234-9234-123456789abc';
+    mockFetch.mockResolvedValue(new Response(null, { status: 202 }));
+    await expect(
+      deleteSession('ses_abc123', 'user_123', { personalCloudSessionId: cloudId })
+    ).resolves.toBe('pending');
+    expect(mockFetch).toHaveBeenCalledWith(
+      `https://ingest.test.example.com/api/session/ses_abc123/managed-personal?cloudAgentSessionId=${cloudId}`,
+      expect.objectContaining({
+        method: 'DELETE',
+        redirect: 'error',
+        headers: { Authorization: 'Bearer mock-jwt-token' },
+      })
     );
   });
 
@@ -284,17 +311,18 @@ describe('deleteSession', () => {
     );
   });
 
-  it('resolves successfully on 404 (idempotent delete)', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 404,
-      statusText: 'Not Found',
-      text: () => Promise.resolve(''),
-    });
-
-    await expect(deleteSession('ses_nonexistent', 'user_123')).resolves.toBeUndefined();
-    expect(mockCaptureException).not.toHaveBeenCalled();
-  });
+  it.each(['user_123', { token: 'uts-token' }])(
+    'does not treat a worker 404 as confirmed deletion',
+    async credential => {
+      mockFetch.mockResolvedValue(
+        Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+      );
+      await expect(deleteSession('ses_abc123', credential)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     'workspace_requires_root_session',
@@ -328,6 +356,63 @@ describe('deleteSession', () => {
       'Session ingest delete failed: 409 Conflict - {"success":false,"error":"session_deleted"}'
     );
     expect(mockCaptureException).toHaveBeenCalled();
+  });
+
+  it('maps a repeated delete race to the retryable answer', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ success: false, error: 'session_delete_retry' }), {
+        status: 409,
+        statusText: 'Conflict',
+      })
+    );
+
+    await expect(deleteSession('ses_abc123', 'user_123')).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('uses a supplied scoped bearer without minting an internal token', async () => {
+    mockFetch.mockResolvedValue({ ok: true, status: 200 });
+
+    await deleteSession('ses_abc123', { token: 'uts-token' });
+
+    expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://ingest.test.example.com/api/session/ses_abc123',
+      expect.objectContaining({
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer uts-token' },
+        redirect: 'error',
+      })
+    );
+  });
+
+  it('keeps a scoped refusal typed and never reads its body', async () => {
+    const json = jest.fn();
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      body: null,
+      json,
+    });
+
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).rejects.toBeInstanceOf(
+      SessionIngestAuthDeniedError
+    );
+    expect(json).not.toHaveBeenCalled();
+    expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps a scoped 503 retryable with the worker Retry-After', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(null, { status: 503, headers: { 'Retry-After': '7' } })
+    );
+
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).rejects.toMatchObject({
+      retryAfterSeconds: 7,
+    });
   });
 
   it('encodes session ID in URL', async () => {
@@ -1123,6 +1208,58 @@ describe('fetchSessionMessagesPage', () => {
   });
 });
 
+describe('UTS worker answers', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+    mockGenerateBoundedInternalServiceToken.mockReset().mockResolvedValue('mock-jwt-token');
+  });
+
+  it('keeps a worker 401 as a typed auth denial and never reads its body', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('invalid token detail', { status: 401, statusText: 'Unauthorized' })
+    );
+
+    const error = await fetchSessionMessagesPage('ses_abc123', { token: 'uts-token' }, {}).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestAuthDeniedError);
+    expect(String((error as Error).message)).not.toContain('invalid token detail');
+    expect(sessionIngestTrpcError('Failed to fetch session messages page', error).code).toBe(
+      'UNAUTHORIZED'
+    );
+  });
+
+  it('keeps a worker 503 retryable and keeps its Retry-After', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail', { status: 503, headers: { 'Retry-After': '7' } })
+    );
+
+    const error = await fetchSessionSnapshot('ses_abc123', { token: 'uts-token' }).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(7);
+    expect(String((error as Error).message)).not.toContain('worker detail');
+    const trpcError = sessionIngestTrpcError('Failed to fetch session messages', error);
+    expect(trpcError.code).toBe('SERVICE_UNAVAILABLE');
+    expect(sessionIngestResponseHeaders([trpcError])).toEqual({ 'Retry-After': '7' });
+  });
+
+  it('drops an absent Retry-After instead of inventing one', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    const error = await fetchSessionSnapshot('ses_abc123', { token: 'uts-token' }).catch(
+      (cause: unknown) => cause
+    );
+
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBeNull();
+    expect(sessionIngestResponseHeaders([sessionIngestTrpcError('Failed', error)])).toEqual({});
+  });
+});
+
 describe('bounded upstream budget', () => {
   beforeEach(() => {
     jest.useFakeTimers();
@@ -1180,6 +1317,42 @@ describe('bounded upstream budget', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
     // The budget timer is disarmed once the call has settled.
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('bounds the page fetch by what is left of the caller deadline', async () => {
+    mockFetch.mockImplementation(() => new Promise<Response>(() => {}));
+
+    const outcome = fetchSessionMessagesPage('ses_abc123', 'user_123', { budgetMs: 2_000 }).then(
+      () => null,
+      (error: unknown) => error
+    );
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    await jest.advanceTimersByTimeAsync(1_999);
+    expect(settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+
+    expect(await outcome).toBeInstanceOf(ServiceFetchTimeoutError);
+  });
+
+  it('bounds the page body read by what the headers left of the budget', async () => {
+    const stalled = new ReadableStream<Uint8Array>({ start() {} }, { highWaterMark: 0 });
+    mockFetch.mockResolvedValueOnce(new Response(stalled, { status: 200 }));
+
+    const outcome = fetchSessionMessagesPage('ses_abc123', 'user_123', { budgetMs: 2_000 }).then(
+      () => null,
+      (error: unknown) => error
+    );
+
+    await jest.advanceTimersByTimeAsync(2_000);
+
+    const error = await outcome;
+    expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect((error as ServiceFetchTimeoutError).stage).toBe('response_body');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('emits one allow-listed timeout line with no session id, token or query string', async () => {

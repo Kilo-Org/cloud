@@ -32,6 +32,7 @@ const WORKSPACE_SUBTYPE_REASONS = {
   sandbox_storage_full: 'workspace_capacity',
   git_clone_timeout: 'repository_clone_failed',
   git_checkout_timeout: 'repository_clone_failed',
+  commit_read_timeout: 'workspace_setup_failed',
   git_rate_limited: 'repository_clone_failed',
   git_network_failed: 'repository_clone_failed',
   git_authentication_failed: 'repository_auth_failed',
@@ -106,6 +107,9 @@ const ASSISTANT_REASON_REASONS = {
   insufficient_credits: 'billing',
   model_unavailable: 'model_not_found',
   model_catalog_unavailable: 'assistant_failed',
+  chatgpt_usage_limit: 'assistant_chatgpt_usage_limit',
+  organization_unavailable: 'organization_unavailable',
+  variant_unsupported: 'model_variant_unsupported',
   unknown: 'assistant_failed',
 } as const satisfies Record<CloudAgentAssistantFailureReason, CodeReviewTerminalReason>;
 

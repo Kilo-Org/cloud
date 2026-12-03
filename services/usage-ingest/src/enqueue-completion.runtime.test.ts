@@ -49,6 +49,7 @@ it('registers the observation on the real ExecutionContext and logs one accepted
         compatibility_flags: service.compatibility_flags,
         vars: {
           ...service.vars,
+          USAGE_INGEST_PUBLISH_AUTH: 'legacy',
           USAGE_INGEST_PUBLISH_SECRET: publishSecret,
           USAGE_WRITER_AUTH: 'legacy',
         },

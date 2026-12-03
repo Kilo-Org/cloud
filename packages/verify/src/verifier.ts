@@ -24,7 +24,14 @@ import {
   type JwksSource,
   type KeySetCache,
 } from './jwks';
-import { decodeJws, hasJwsExtension, verifyEd25519 } from './jws';
+import {
+  decodeJws,
+  hasJwsExtension,
+  inspectJwsPayload,
+  verifyEd25519,
+  type InspectedJws,
+} from './jws';
+import { MAX_AUTHORIZATION_LENGTH } from './limits';
 import { hashPat, hasPatPrefix, parsePat } from './pat-format';
 import {
   createPatResolver,
@@ -59,6 +66,8 @@ export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
  */
 const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
+  workflow_grant: z.literal(true).optional(),
+  sandbox_grant: z.literal(true).optional(),
 });
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 
@@ -183,10 +192,10 @@ export type UtsTokenRecord = BrowserSessionRecord & { kid: string };
 
 /**
  * What a record check answers. `ok: true` only says the feed revokes nothing about the record; it
- * grants nothing. `reason` is for the caller's logs and tests.
+ * grants nothing. A required refresh also reports the verified signed head time in milliseconds.
  */
 export type RecordCheckResult =
-  | { ok: true }
+  | { ok: true; feedHeadAt?: number }
   | {
       ok: false;
       status: 401;
@@ -199,6 +208,11 @@ export type RecordCheckResult =
     }
   | { ok: false; status: 503; reason: 'revocation_unavailable'; retryAfterSeconds?: number };
 
+export type BrowserSessionCheckContext = {
+  waitUntil: WaitUntil;
+  feed?: 'refresh' | 'held-only';
+};
+
 export type Verifier<RequireAddress extends boolean = true> = {
   /**
    * Checks the bearer credential of `input` (a request or its `Authorization` header value)
@@ -208,7 +222,8 @@ export type Verifier<RequireAddress extends boolean = true> = {
   verify(
     input: Request | string | null,
     route: Route,
-    ctx: VerifyContext<RequireAddress>
+    ctx: VerifyContext<RequireAddress>,
+    inspection?: BearerInspection
   ): Promise<VerifyResult>;
   /**
    * Starts the cold-start fetches (the UTS bootstrap, or the UTS key set without one, and the STS
@@ -217,12 +232,12 @@ export type Verifier<RequireAddress extends boolean = true> = {
    */
   warm(ctx: { waitUntil: WaitUntil }): void;
   /**
-   * Checks a browser session record against the held revocation feed, with the 60 s head-age limit
-   * of a long-lived credential. Rejects only when the verifier has no UTS issuer.
+   * Checks a browser session against the revocation feed. A caller can require a refresh or
+   * inspect only the held verified list without touching the network.
    */
   checkBrowserSession(
     record: BrowserSessionRecord,
-    ctx: { waitUntil: WaitUntil }
+    ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult>;
   /**
    * Checks a UTS token record, as `checkBrowserSession` does, plus its signing key. Never feed it a
@@ -251,13 +266,35 @@ const ConfigSchema = z.object({
   uts: z.object({ issuer: IssuerUrlSchema }).optional(),
 });
 
-/**
- * The longest `Authorization` value the verifier parses. A longer one is refused before any
- * split, base64 decode or JSON parse; every Kilo credential is far shorter.
- */
-export const MAX_AUTHORIZATION_LENGTH = 8_192;
+export { MAX_AUTHORIZATION_LENGTH } from './limits';
 
 const BEARER = /^Bearer +([^\s]+) *$/i;
+
+type InspectedBearer = { authorization: string; token: string; jws: InspectedJws | null };
+type SignedTokenSource = string | InspectedJws | null;
+
+const inspections = new WeakMap<BearerInspection, InspectedBearer>();
+
+export type BearerInspection = { readonly scopeHint: string | null };
+
+/** Only the verifier can read the parsed claims, and only for the exact header it inspected. */
+export function inspectBearerScope(authorization: string | null): BearerInspection | null {
+  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return null;
+  const token = BEARER.exec(authorization)?.[1];
+  if (token === undefined) return null;
+  const jws = inspectJwsPayload(token);
+  const payload = jws?.payload;
+  const scope =
+    typeof payload === 'object' &&
+    payload !== null &&
+    'scope' in payload &&
+    Object.hasOwn(payload, 'scope')
+      ? payload.scope
+      : null;
+  const inspection = { scopeHint: typeof scope === 'string' ? scope : null };
+  inspections.set(inspection, { authorization, token, jws });
+  return inspection;
+}
 
 const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -390,12 +427,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
    * decoded once; the payload returned is the one the signature covers, not yet validated.
    */
   async function verifySignedToken(
-    token: string,
+    source: SignedTokenSource,
     issuer: StsIssuer | UtsIssuer,
     other: string | null,
     scope: CallScope
   ): Promise<{ ok: true; kid: string; payload: unknown } | VerifyFailure> {
-    const jws = decodeJws(token);
+    const jws = source === null ? null : decodeJws(source);
     if (jws === null) return failures.invalidToken('malformed_token');
     const header = jws.header;
     if (hasJwsExtension(header)) return failures.invalidToken('header_extension');
@@ -454,12 +491,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   }
 
   async function verifyStsToken(
-    token: string,
+    source: SignedTokenSource,
     route: Route,
     issuer: StsIssuer,
     scope: CallScope
   ): Promise<VerifyResult> {
-    const signed = await verifySignedToken(token, issuer, uts?.issuer ?? null, scope);
+    const signed = await verifySignedToken(source, issuer, uts?.issuer ?? null, scope);
     if (!signed.ok) return signed;
     // Rows 4 (one string aud) and 7 (identity), plus the STS service-token profile.
     const parsed = ServiceTokenClaimsSchema.safeParse(signed.payload);
@@ -491,14 +528,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   }
 
   async function verifyUtsToken(
-    token: string,
+    source: SignedTokenSource,
     route: Route,
     issuer: UtsIssuer,
     scope: CallScope
   ): Promise<VerifyResult> {
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
-    const signed = await verifySignedToken(token, issuer, sts?.issuer ?? null, scope);
+    const signed = await verifySignedToken(source, issuer, sts?.issuer ?? null, scope);
     if (!signed.ok) return signed;
     const parsed = VerifiedAccessTokenClaimsSchema.safeParse(signed.payload);
     if (!parsed.success) return failures.invalidToken(claimsReason(parsed.error));
@@ -522,7 +559,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
 
     // Rows 10, 11 and 13 against the feed, with the head-age limit for this token's lifetime.
-    const read = await issuer.feed.read(maxHeadAgeForLifetime(claims.exp - claims.iat), scope);
+    const lifetimeHeadAge = maxHeadAgeForLifetime(claims.exp - claims.iat);
+    const read = await issuer.feed.read(
+      claims.workflow_grant || claims.sandbox_grant
+        ? Math.min(lifetimeHeadAge, FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS)
+        : lifetimeHeadAge,
+      scope
+    );
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }
@@ -651,7 +694,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
    * The held feed list, loaded as on the PAT path (bootstrap when cold, then the key set its head
    * verifies under), with the 60 s head-age limit.
    */
-  async function recordFeed(issuer: UtsIssuer, scope: CallScope): Promise<FeedRead> {
+  async function recordFeed(
+    issuer: UtsIssuer,
+    scope: CallScope,
+    requireFresh = false
+  ): Promise<FeedRead> {
+    const wasCold = requireFresh && issuer.feed.cold();
     if (issuer.bootstrap !== null) {
       const loaded = await issuer.bootstrap.load(scope);
       if (loaded.status !== 'ready') {
@@ -660,7 +708,36 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const keys = await issuer.keySet.ready(scope);
     if (keys.status === 'unavailable') return keys;
-    return await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
+    return await issuer.feed.read(
+      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+      scope,
+      requireFresh && !wasCold
+    );
+  }
+
+  function checkRecordAgainstFeed(
+    read: FeedRead,
+    record: BrowserSessionRecord,
+    kid: string | null,
+    reportHead = false
+  ): RecordCheckResult {
+    if (read.status === 'unavailable') {
+      return {
+        ok: false,
+        status: 503,
+        reason: 'revocation_unavailable',
+        retryAfterSeconds: read.retryAfterSeconds,
+      };
+    }
+    const list = read.list;
+    if (kid !== null && list.revokedKids.has(kid)) return refused('revoked_key');
+    if (list.revokedSids.has(record.sid)) return refused('revoked_session');
+    const revokedBefore = list.revokedBefore.get(record.sub);
+    if (revokedBefore !== undefined && revokedBefore >= record.issuedAt) {
+      return refused('revoked_session');
+    }
+    if (list.blockedAccounts.has(record.sub)) return refused('account_blocked');
+    return reportHead ? { ok: true, feedHeadAt: read.headAt } : { ok: true };
   }
 
   /** A validated record against the feed: its key when it has one, then the session rule. */
@@ -668,28 +745,28 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     issuer: UtsIssuer,
     record: BrowserSessionRecord,
     kid: string | null,
-    ctx: { waitUntil: WaitUntil }
+    ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult> {
+    if (ctx.feed === 'held-only') {
+      return checkRecordAgainstFeed(
+        issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
+        record,
+        kid
+      );
+    }
+    const requireFresh = ctx.feed === 'refresh';
     const scope = newCallScope();
     try {
-      const read = await recordFeed(issuer, scope);
+      const read = await recordFeed(issuer, scope, requireFresh);
       if (read.status === 'unavailable') {
-        return {
-          ok: false,
-          status: 503,
-          reason: 'revocation_unavailable',
-          retryAfterSeconds: read.retryAfterSeconds,
-        };
+        const held = checkRecordAgainstFeed(
+          issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
+          record,
+          kid
+        );
+        if (!held.ok && held.status === 401) return held;
       }
-      const list = read.list;
-      if (kid !== null && list.revokedKids.has(kid)) return refused('revoked_key');
-      if (list.revokedSids.has(record.sid)) return refused('revoked_session');
-      const revokedBefore = list.revokedBefore.get(record.sub);
-      if (revokedBefore !== undefined && revokedBefore >= record.issuedAt) {
-        return refused('revoked_session');
-      }
-      if (list.blockedAccounts.has(record.sub)) return refused('account_blocked');
-      return { ok: true };
+      return checkRecordAgainstFeed(read, record, kid, requireFresh);
     } finally {
       handOff(scope, ctx.waitUntil);
     }
@@ -699,22 +776,24 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     token: string,
     route: Route,
     ctx: VerifyContext<boolean>,
-    scope: CallScope
+    scope: CallScope,
+    inspected: InspectedJws | null | undefined
   ): Promise<VerifyResult> {
+    const signedToken = inspected === undefined ? token : inspected;
     if (route.issuer === 'sts') {
       if (sts === null) throw new Error('unreachable: assertRoute checked the STS issuer');
       // Row 14: a PAT is a UTS credential.
       if (hasPatPrefix(token)) return Promise.resolve(failures.invalidToken('issuer_per_route'));
-      return verifyStsToken(token, route, sts, scope);
+      return verifyStsToken(signedToken, route, sts, scope);
     }
     if (uts === null) throw new Error('unreachable: assertRoute checked the UTS issuer');
     return hasPatPrefix(token)
       ? verifyPat(token, route, uts, ctx, scope)
-      : verifyUtsToken(token, route, uts, scope);
+      : verifyUtsToken(signedToken, route, uts, scope);
   }
 
   return {
-    async verify(input, route, ctx) {
+    async verify(input, route, ctx, inspection) {
       assertRoute(route);
       const authorization =
         typeof input === 'string' || input === null ? input : input.headers.get('authorization');
@@ -724,16 +803,17 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       if (authorization.length > MAX_AUTHORIZATION_LENGTH) {
         return failures.invalidToken('credential_too_long');
       }
-      const match = BEARER.exec(authorization);
-      if (match === null) {
+      const inspected = inspection === undefined ? undefined : inspections.get(inspection);
+      const held = inspected?.authorization === authorization ? inspected : undefined;
+      const token = held?.token ?? BEARER.exec(authorization)?.[1];
+      if (token === undefined) {
         return /^Bearer\b/i.test(authorization)
           ? failures.invalidToken('malformed_token')
           : failures.missingCredential();
       }
-      const token = match[1] ?? '';
       const scope = newCallScope();
       try {
-        return await dispatch(token, route, ctx, scope);
+        return await dispatch(token, route, ctx, scope, held?.jws);
       } finally {
         handOff(scope, ctx.waitUntil);
       }

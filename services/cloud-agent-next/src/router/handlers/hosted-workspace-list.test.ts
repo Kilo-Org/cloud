@@ -7,6 +7,10 @@ import type { Env, TRPCContext } from '../../types.js';
 import type * as workspacePullRequestModule from '../../session/workspace-pull-request.js';
 import { router } from '../auth.js';
 import { getHostedWorkspace, listHostedWorkspaces } from './hosted-workspace-list.js';
+import { workspacePullRequestKey } from '../../session/workspace-pull-request.js';
+
+const personalKey = (workspaceId: string) =>
+  workspacePullRequestKey({ workspaceId, organizationId: null });
 
 const mocks = vi.hoisted(() => ({
   readWorkspacePullRequestSummaries: vi.fn(async () => new Map()),
@@ -157,7 +161,7 @@ describe('hosted workspace discovery', () => {
       expect.objectContaining({ SESSION_INGEST: expect.anything() }),
       {
         userId,
-        workspaces: [{ workspaceId }],
+        workspaces: [expect.objectContaining({ workspaceId, organizationId: null })],
       }
     );
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
@@ -182,7 +186,7 @@ describe('hosted workspace discovery', () => {
     });
     expect(mocks.readWorkspacePullRequestSummaries).toHaveBeenCalledWith(expect.anything(), {
       userId,
-      workspaces: [{ workspaceId }],
+      workspaces: [expect.objectContaining({ workspaceId, organizationId: null })],
     });
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
   });
@@ -190,7 +194,7 @@ describe('hosted workspace discovery', () => {
   it('attaches one workspace-level PR summary independently of root sessions', async () => {
     const test = fixture();
     mocks.readWorkspacePullRequestSummaries.mockResolvedValueOnce(
-      new Map([[workspaceId, pullRequest()]])
+      new Map([[personalKey(workspaceId), pullRequest()]])
     );
 
     await expect(test.caller.listHostedWorkspaces({})).resolves.toMatchObject({
@@ -203,8 +207,8 @@ describe('hosted workspace discovery', () => {
     const test = fixture([workspace(workspaceId), { ...workspace(secondWorkspaceId) }]);
     mocks.readWorkspacePullRequestSummaries.mockResolvedValueOnce(
       new Map([
-        [workspaceId, pullRequest()],
-        [secondWorkspaceId, pullRequest()],
+        [personalKey(workspaceId), pullRequest()],
+        [personalKey(secondWorkspaceId), pullRequest()],
       ])
     );
 

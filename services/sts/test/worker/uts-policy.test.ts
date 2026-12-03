@@ -23,6 +23,7 @@ const UTS_SECRETS = [
   'UTS_TURNSTILE_SECRET_KEY',
   'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
 ];
+const RUNTIME_PEPPER = 'UTS_RUNTIME_DELEGATION_PEPPER';
 
 /** The ExecutionContext a SecretsBroker binding with `props: { caller }` gives the entrypoint. */
 function bindingContext(caller: string, pending: Promise<unknown>[]): ExecutionContext {
@@ -36,6 +37,40 @@ function bindingContext(caller: string, pending: Promise<unknown>[]): ExecutionC
   return ctx as ExecutionContext;
 }
 
+const ROTATION_SECRETS = [
+  'UTS_HYPERDRIVE_SWITCH_TOKEN',
+  'UTS_DB_LOGIN_SEED_APP_A',
+  'UTS_DB_LOGIN_SEED_APP_B',
+  'UTS_DB_LOGIN_SEED_PAT_A',
+  'UTS_DB_LOGIN_SEED_PAT_B',
+  'UTS_DB_LOGIN_SEED_READER_A',
+  'UTS_DB_LOGIN_SEED_READER_B',
+];
+
+it('allows only the login rotation caller to read its scoped production bundle', () => {
+  const rotation = policyFor('production', 'uts-login-rotation');
+  if (rotation === null) throw new Error('expected a login rotation policy');
+  expect(rotation.identity).toEqual({ kind: 'worker-binding' });
+  expect(rotation.audiences).toEqual([]);
+  expect(rotation.scopes).toEqual([]);
+  expect(rotation.secrets).toEqual(ROTATION_SECRETS);
+  expect(bundleFolder(rotation)).toEqual({
+    root: '/workloads',
+    path: '/workloads/uts-login-rotation',
+  });
+  for (const policy of policyIndex.forEnvironment('production')) {
+    if (policy.workload === rotation.workload) continue;
+    const granted = [
+      ...policy.secrets,
+      ...Object.values(policy.environmentGrants).flatMap(grant => grant?.secrets ?? []),
+    ];
+    expect(
+      granted.filter(name => ROTATION_SECRETS.includes(name)),
+      policy.workload
+    ).toEqual([]);
+  }
+});
+
 describe('the uts policy', () => {
   it.each(['staging', 'production'] as const)(
     'grants exactly the UTS runtime secrets over a worker binding in %s, from /workloads/uts',
@@ -45,7 +80,7 @@ describe('the uts policy', () => {
         workload: 'uts',
         environments: ['staging', 'production'],
         identity: { kind: 'worker-binding' },
-        secrets: UTS_SECRETS,
+        secrets: environment === 'production' ? [...UTS_SECRETS, RUNTIME_PEPPER] : UTS_SECRETS,
         audiences: [],
         scopes: [],
         dynamic: [],
@@ -71,7 +106,7 @@ describe('the uts policy', () => {
           ...Object.values(policy.environmentGrants).flatMap(grant => grant?.secrets ?? []),
         ];
         expect(
-          granted.filter(name => UTS_SECRETS.includes(name)),
+          granted.filter(name => name === RUNTIME_PEPPER || UTS_SECRETS.includes(name)),
           policy.workload
         ).toEqual([]);
       }

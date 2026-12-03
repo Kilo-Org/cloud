@@ -166,16 +166,14 @@ function validate(workflow) {
     'the notes step must receive the minted gateway token'
   );
 
-  // The credential is minted from the shared secret the MCP catalog job
-  // already holds: a failed mint must leave the notes step on the deterministic
-  // block instead of failing the release, and the token must never be printed.
+  // An unavailable credential leaves the notes on the deterministic block without failing the release.
   const mint = step(workflow, 'check-changes', 'mint-notes');
   assert.ok(mint, 'check-changes: the notes token mint step (id mint-notes) is missing');
   assert.equal(mint['continue-on-error'], true, 'a failed mint must not fail the release');
   assert.equal(
     mint.env?.MCP_CATALOG_TOKEN_SECRET,
-    "${{ steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}",
-    'the mint must authenticate with the shared MCP catalog secret'
+    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE != 'service-token' && (steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}",
+    'the selected service bearer never receives the legacy mint key'
   );
   const mintKey = step(workflow, 'check-changes', 'sts-notes');
   assert.equal(workflow.jobs['check-changes'].environment.name, 'release-catalog-notes');
@@ -185,16 +183,17 @@ function validate(workflow) {
     workload: 'ci-kilo-app-release-notes',
     secrets: 'MCP_CATALOG_TOKEN_SECRET',
   });
-  assert.match(mintKey.if, /vars\.RELEASE_CATALOG_SECRET_SOURCE == 'sts'/);
-  assert.match(mint.if, /steps\.sts-notes\.outcome == 'success'/);
-  assert.match(
-    mint.run,
-    /\/api\/internal\/mcp-catalog\/token/,
-    'the mint must call the internal token endpoint'
+  assert.equal(
+    mintKey.if,
+    "steps.check.outputs.should_build == 'true' && vars.RELEASE_CATALOG_SECRET_SOURCE == 'sts'"
   );
-  assert.match(mint.run, /::add-mask::\$token/, 'the minted token must be masked');
-  assert.doesNotMatch(mint.run, /echo "\$token"/, 'the minted token must never be printed');
-  assert.match(mint.run, /token=\$token" >> "\$GITHUB_OUTPUT"/, 'the mint must publish the token');
+  assert.match(mint.if, /steps\.sts-notes\.outcome == 'success'/);
+  assert.equal(
+    mint.env.MCP_CATALOG_MINT_AUTH,
+    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}"
+  );
+  assert.equal(mint.run, 'bash scripts/ci/mcp-catalog-token.sh');
+  assert.match(notes.run, /env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL/);
   const checkChangesSteps = workflow.jobs['check-changes'].steps;
   assert.ok(
     checkChangesSteps.indexOf(mint) < checkChangesSteps.indexOf(notes),
@@ -1949,15 +1948,23 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   assert.equal(mint['continue-on-error'], true);
   assert.equal(
     mint.env.MCP_CATALOG_TOKEN_SECRET,
-    "${{ steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}"
+    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE != 'service-token' && (steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}"
   );
-  assert.match(mint.run, /::add-mask::\$token/);
+  assert.equal(
+    mint.env.MCP_CATALOG_MINT_AUTH,
+    "${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}"
+  );
+  assert.equal(mint.run, 'bash scripts/ci/mcp-catalog-token.sh');
 
   const rewrite = jobSteps.find(item =>
     item.run?.includes('kilo-app-changelog-rewrite-history.mjs')
   );
   assert.ok(rewrite, 'the history workflow must run the rewrite script');
   assert.equal(rewrite.env.KILO_CHANGELOG_API_KEY, '${{ steps.mint.outputs.token }}');
+  assert.match(
+    rewrite.run,
+    /env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL/
+  );
   // A partial rewrite (exit 3) is recorded and the PR step still lands what it
   // has; any other failure code fails the job before the PR is opened.
   assert.match(rewrite.run, /set \+e/, 'the rewrite step must read the exit code itself');

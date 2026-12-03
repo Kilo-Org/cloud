@@ -348,7 +348,7 @@ The Dockerfile has two cache bust mechanisms:
 
 These files are COPYed by the Dockerfile and hashed by `scripts/image-content-hash.sh` to
 produce the content-hash image tag. If you add or remove a COPY in the Dockerfile,
-update that script and the path check in `push-dev-kiloclaw.yml` to match.
+update that script to match.
 
 | Path | Purpose |
 |---|---|

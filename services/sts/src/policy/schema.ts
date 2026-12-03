@@ -134,6 +134,7 @@ export const GithubIdentitySchema = z.strictObject({
   jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
   /** Accept GitHub's default (name-only) subject too; see `GITHUB_LEGACY_SUBJECT_REPOSITORY`. */
   legacySubject: z.literal(true).optional(),
+  repoContextRef: z.strictObject({ callerWorkflowRef: JobWorkflowRefSchema }).optional(),
 });
 
 export type GithubIdentity = z.infer<typeof GithubIdentitySchema>;
@@ -158,6 +159,13 @@ export type GithubIdentity = z.infer<typeof GithubIdentitySchema>;
 export const GITHUB_LEGACY_SUBJECT_REPOSITORY = {
   repository: 'Kilo-Org/kilocode',
   repositoryId: '946087422',
+  repositoryOwnerId: '201822503',
+} as const;
+
+// Desktop's existing immutable [repo, context, ref] template is also used by AWS federation.
+const GITHUB_REPO_CONTEXT_REF_REPOSITORY = {
+  repository: 'Kilo-Org/kilo-desktop',
+  repositoryId: '1428884203',
   repositoryOwnerId: '201822503',
 } as const;
 
@@ -466,7 +474,10 @@ export const CloudflareDeployGrantSchema = z.strictObject({
   grant: z.literal(CLOUDFLARE_DEPLOY_GRANT),
   permissionSet: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/),
   permissionGroups: z.array(CloudflarePermissionGroupSchema).min(1).max(8),
-  zones: z.array(CloudflareIdSchema).max(4).default([]),
+  zones: z
+    .array(CloudflareIdSchema)
+    .max(CLOUDFLARE_DEPLOY_PINS.allowedZones.production.length)
+    .default([]),
   intendedScripts: z
     .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/))
     .max(64)
@@ -973,6 +984,29 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('a github-oidc policy that accepts workflow_run cannot grant production');
   }
   const workflowPrefix = `${identity.repository}/.github/workflows/`;
+  if (identity.repoContextRef !== undefined) {
+    const desktop = GITHUB_REPO_CONTEXT_REF_REPOSITORY;
+    if (
+      identity.repository !== desktop.repository ||
+      identity.repositoryId !== desktop.repositoryId ||
+      identity.repositoryOwnerId !== desktop.repositoryOwnerId
+    ) {
+      problems.push(
+        `identity.repoContextRef is allowed only for ${desktop.repository} and its ids`
+      );
+    }
+    if (identity.environment === undefined || identity.legacySubject === true) {
+      problems.push('identity.repoContextRef requires an environment and forbids legacySubject');
+    }
+    const { callerWorkflowRef } = identity.repoContextRef;
+    if (
+      !callerWorkflowRef.startsWith(workflowPrefix) ||
+      identity.refs.length !== 1 ||
+      !callerWorkflowRef.endsWith(`@${identity.refs[0]}`)
+    ) {
+      problems.push('identity.repoContextRef must pin the caller workflow to the only listed ref');
+    }
+  }
   for (const entry of identity.jobWorkflowRefs) {
     if (!entry.startsWith(workflowPrefix)) {
       problems.push(`job workflow ${entry} is not a workflow file of ${identity.repository}`);
@@ -1087,9 +1121,6 @@ function appliedPolicyProblems(
   }
   for (const name of policy.localOnlySecrets ?? []) {
     if (!policy.secrets.includes(name)) problems.push(`local-only secret ${name} is not granted`);
-    if (policy.aliases?.[name] !== undefined) {
-      problems.push(`local-only secret ${name} cannot have a shared alias`);
-    }
   }
   for (const [name, target] of Object.entries(policy.aliases ?? {})) {
     if (!policy.secrets.includes(name)) problems.push(`alias ${name} is not granted in secrets`);

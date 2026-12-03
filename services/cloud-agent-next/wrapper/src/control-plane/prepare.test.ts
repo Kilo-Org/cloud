@@ -819,6 +819,7 @@ function createHarness(
     beforeInstall?: () => Promise<void>;
     recoverWorktree?: typeof restoreWorktreeRecovery;
     beforeWorkspace?: () => Promise<void>;
+    runSetup?: PrepareDeps['runSetup'];
     releaseCleanupDeadlineMs?: number;
     runtimes?: PrepareRuntimePort;
     runSkillInstall?: typeof processUtils.runProcess;
@@ -826,6 +827,8 @@ function createHarness(
     readRecentHistory?: PrepareDeps['readRecentHistory'];
     readHistoryPage?: PrepareDeps['readHistoryPage'];
     supportsHistoryPreload?: boolean;
+    /** The trusted startup env the manager reads the launch gate from. */
+    inheritedEnv?: NodeJS.ProcessEnv;
   } = {}
 ): Harness {
   const frames: ControlPlaneWrapperFrame[] = [];
@@ -1010,7 +1013,7 @@ function createHarness(
     runtimes,
     runSkillInstall: options.runSkillInstall,
     spawnSetup: options.spawnSetup,
-    inheritedEnv: {},
+    inheritedEnv: options.inheritedEnv ?? {},
     homeRoots: homeRootsFor(options.homeRoot ?? '/tmp/prepare-test-homes'),
     allocationId: 'alloc-current',
     readRecentHistory: options.readRecentHistory,
@@ -1053,9 +1056,10 @@ function createHarness(
       }
       return result(0);
     },
-    runSetup: async (command, _directory, _env, onOutput) => {
+    runSetup: async (command, directory, env, onOutput, signal) => {
       setupCalls.push(command);
       await options.beforeWorkspace?.();
+      if (options.runSetup) return options.runSetup(command, directory, env, onOutput, signal);
       setupOutput?.(onOutput ?? (() => undefined));
       return setupResult;
     },
@@ -1260,6 +1264,134 @@ function createRegistryRuntimes(): {
 }
 
 describe('createPreparationManager', () => {
+  it.each(['release', 'replacement'])(
+    'aborts setup on %s and prepares the next attempt',
+    async action => {
+      const entered = Promise.withResolvers<void>();
+      const results: ExecResult[] = [];
+      let active = 0;
+      let maxActive = 0;
+      const harness = createHarness(FAST_TIMERS, {
+        runSetup: async (command, _directory, _env, _onOutput, signal) => {
+          maxActive = Math.max(maxActive, ++active);
+          try {
+            const result = await processUtils.runProcess('sh', ['-c', command], {
+              cwd: os.tmpdir(),
+              signal,
+              timeoutMs: 2_000,
+              terminationGraceMs: 50,
+              onOutput: () => entered.resolve(),
+            });
+            results.push(result);
+            return result;
+          } finally {
+            active--;
+          }
+        },
+      });
+      const spec = routeSpec({ setupCommands: ['echo started; sleep 30'] });
+      const running = harness.manager.prepare(spec);
+      await entered.promise;
+      expect(harness.manager.prepare(spec)).toBe(running);
+      if (action === 'release') harness.manager.release(spec.sessionId);
+      const next = harness.manager.prepare({
+        ...spec,
+        attemptId: 'attempt-2',
+        setupCommands: ['true'],
+      });
+      expect(next).not.toBe(running);
+      await Promise.all([running, next]);
+      expect(results[0]?.terminationReason).toBe('abort');
+      expect(results.map(result => result.exitCode)).toEqual([124, 0]);
+      expect(maxActive).toBe(1);
+      expect(harness.manager.isPreparing()).toBe(false);
+      expect(harness.manager.isPrepared(spec.sessionId)).toBe(true);
+      expect(harness.frames.filter(frame => frame.type === 'session.ready')).toHaveLength(1);
+      expect(harness.frames.some(frame => frame.type === 'session.failed')).toBe(false);
+      const commandEnds = harness.frames.flatMap(frame =>
+        frame.type === 'session.events'
+          ? frame.events.filter(event => event.type === 'session.setup.finished')
+          : []
+      );
+      expect(commandEnds).toHaveLength(1);
+    }
+  );
+
+  it('fails a timed-out commit read before starting Kilo, including without setup commands', async () => {
+    const harness = createHarness();
+    const commitReads: Array<ProcessOptions | undefined> = [];
+    harness.setGit((args, options) => {
+      if (args.join(' ') !== 'rev-parse HEAD') return result(0);
+      commitReads.push(options);
+      return { ...result(124), terminationReason: 'timeout' };
+    });
+    await harness.manager.prepare(routeSpec({ git: { url: 'https://git.test/repo' } }));
+    expect(harness.ensureCalls()).toBe(0);
+    expect(commitReads).toEqual([
+      expect.objectContaining({ timeoutMs: 30_000, signal: expect.any(AbortSignal) }),
+    ]);
+    expect(harness.manager.isPreparing()).toBe(false);
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      reason: 'workspace_setup_failed',
+      subtype: 'workspace_setup_unknown',
+    });
+    expect(
+      harness.logs.some(line => line.includes('Reading the repository commit timed out'))
+    ).toBe(true);
+    expect(progressSteps(harness.frames)).not.toContain('setup');
+  });
+
+  it.each([
+    [undefined, 'workspace_setup_unknown'],
+    ['', 'workspace_setup_unknown'],
+    ['0', 'workspace_setup_unknown'],
+    ['true', 'workspace_setup_unknown'],
+    ['1', 'commit_read_timeout'],
+  ] as const)(
+    'reports the commit-read timeout subtype %s => %s from the launch gate only',
+    async (gate, expectedSubtype) => {
+      const harness = createHarness(FAST_TIMERS, {
+        inheritedEnv: gate === undefined ? {} : { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE: gate },
+      });
+      const commitReads: Array<ProcessOptions | undefined> = [];
+      harness.setGit((args, options) => {
+        if (args.join(' ') !== 'rev-parse HEAD') return result(0);
+        commitReads.push(options);
+        return { ...result(124), terminationReason: 'timeout' };
+      });
+
+      await harness.manager.prepare(routeSpec({ git: { url: 'https://git.test/repo' } }));
+
+      // The gate changes only the reported subtype: one 30 s HEAD read, no Kilo start.
+      expect(commitReads).toEqual([
+        expect.objectContaining({ timeoutMs: 30_000, signal: expect.any(AbortSignal) }),
+      ]);
+      expect(harness.ensureCalls()).toBe(0);
+      const failures = harness.frames.filter(frame => frame.type === 'session.failed');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatchObject({
+        reason: 'workspace_setup_failed',
+        subtype: expectedSubtype,
+      });
+      // Both wire sources carry the one selected subtype.
+      const failed = failures[0];
+      const step = failed?.type === 'session.failed' ? failed.step : undefined;
+      expect(
+        harness.nativeDiagnostics.filter(
+          entry => entry.event === 'wrapper.lifecycle' && entry.fields.phase === 'prepare_failed'
+        )
+      ).toEqual([
+        expect.objectContaining({
+          fields: expect.objectContaining({
+            preparationStep: step,
+            subtype: expectedSubtype,
+          }),
+        }),
+      ]);
+    }
+  );
+
   it('starts a fresh preparation requested before the released owner finishes', async () => {
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();

@@ -194,9 +194,7 @@ async function readFromPostHog({
         if (read === 'payload') {
           return {
             read: 'payload',
-            payload: await posthogClient.getFeatureFlagPayload(flagName, distinctId, {
-              personProperties,
-            }),
+            payload: await posthogClient.getFeatureFlagPayload(flagName, distinctId),
           };
         }
         return {

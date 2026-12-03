@@ -68,7 +68,11 @@ describe('web session resolution', () => {
   });
 
   it.each([
-    { organizationId: '3f1c7a58-6a5d-4b0f-9c1e-5e9f0b2a7d41', transport: 'read-only', listed: false },
+    {
+      organizationId: '3f1c7a58-6a5d-4b0f-9c1e-5e9f0b2a7d41',
+      transport: 'read-only',
+      listed: false,
+    },
     { organizationId: undefined, transport: 'remote', listed: true },
   ] as const)(
     'resolves an uncached stored CLI session without widening its organization context ($transport)',

@@ -415,7 +415,9 @@ it('queries the exact organization roster for an authenticated UTS browser', asy
     'uts'
   );
   try {
-    const rosterRequests = mockUseQueryCalls.filter(call => call.__testKind === 'activeSessions.list');
+    const rosterRequests = mockUseQueryCalls.filter(
+      call => call.__testKind === 'activeSessions.list'
+    );
     expect(rosterRequests).toContainEqual(
       expect.objectContaining({ enabled: true, input: { organizationId } })
     );

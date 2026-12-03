@@ -202,7 +202,8 @@ function bindStream(
             if (result.done || Date.now() >= expiresAt || !(await active())) {
               if (stop()) controller.close();
             } else if (!stopped) {
-              if (!(result.value instanceof Uint8Array)) throw new TypeError('Expected event bytes');
+              if (!(result.value instanceof Uint8Array))
+                throw new TypeError('Expected event bytes');
               controller.enqueue(result.value);
             }
           } catch (error) {

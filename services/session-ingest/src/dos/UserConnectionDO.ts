@@ -387,6 +387,9 @@ type RenameEntry = {
   at: number;
   /** A scoped personal rename: catch-up re-checks the committed title before it replays. */
   personalKiloUserId?: string;
+  /** A verified organization notice: catch-up re-checks this exact owner and tenant. */
+  organizationId?: string;
+  organizationKiloUserId?: string;
 };
 
 /**
@@ -1203,9 +1206,21 @@ export class UserConnectionDO extends DurableObject<Env> {
         continue;
       }
 
+      if (entry.organizationId !== undefined && entry.organizationKiloUserId !== undefined) {
+        await this.deliverOrganizationRename(
+          entry.organizationKiloUserId,
+          entry.organizationId,
+          session.id,
+          entry.title,
+          ws
+        );
+        continue;
+      }
+
       // An unmarked entry carries no tenant or title policy of its own, so after cutover it is
       // deferred to its TTL instead of replayed: a current row cannot establish the tenant it
-      // was queued for. The selector-off legacy replay below is unchanged.
+      // was queued for. The selector-off legacy replay below is unchanged. Only ambiguous
+      // pre-cutover rows reach this branch.
       if (this.env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts') continue;
 
       this.sendToCli(ws, {
@@ -2778,6 +2793,8 @@ export class UserConnectionDO extends DurableObject<Env> {
       await this.ctx.storage.put(`${RENAME_KEY_PREFIX}${sessionId}`, {
         title,
         at: Date.now(),
+        organizationId,
+        organizationKiloUserId: kiloUserId,
       } satisfies RenameEntry);
       const ws = this.findCliForSession(sessionId);
       if (!ws) return { delivered: false };
@@ -2787,6 +2804,41 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
       this.sendToCli(ws, { type: 'system', event: 'session.renamed', data: { sessionId, title } });
       return { delivered: true };
+    });
+  }
+
+  /**
+   * Replay a verified organization notice only while the row still belongs to the same owner and
+   * tenant. Runs under the same row lock as live delivery.
+   */
+  private async deliverOrganizationRename(
+    kiloUserId: string,
+    organizationId: string,
+    sessionId: string,
+    title: string,
+    expectedSocket: WebSocket
+  ): Promise<boolean> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    return db.transaction(async tx => {
+      const [row] = await tx
+        .select({ sessionId: cli_sessions_v2.session_id })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            eq(cli_sessions_v2.session_id, sessionId),
+            eq(cli_sessions_v2.organization_id, organizationId)
+          )
+        )
+        .limit(1)
+        .for('share');
+      if (row === undefined) return false;
+      const ws = this.findCliForSession(sessionId);
+      if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
+      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
+      this.sendToCli(ws, { type: 'system', event: 'session.renamed', data: { sessionId, title } });
+      return true;
     });
   }
 

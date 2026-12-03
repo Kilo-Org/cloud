@@ -530,6 +530,8 @@ it('honors the configured STS admission policy instead of substituting sts-only'
   expect((await request(RENAME_PATH, { ...dual, mode: 'disabled' })).status).toBe(401);
   expect((await request(RENAME_PATH, { ...dual, mode: 'unsupported-mode' })).status).toBe(500);
   expect((await request(RENAME_PATH, { ...dual, mode: 'legacy-only' })).status).toBe(401);
+  // `sts-only` is a later step: the scoped arm refuses until the shared legacy flows migrate.
+  expect((await request(RENAME_PATH, { ...dual, mode: 'sts-only' })).status).toBe(401);
   expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
 });
 

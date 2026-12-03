@@ -388,6 +388,19 @@ describe('Session Ingest personal rename relay', () => {
     expect(scopesSupported.parse(await noSts.json()).scopes_supported).not.toContain(
       'session-ingest:sessions.rename-notify'
     );
+    const stsOnly = await request(
+      '/.well-known/oauth-protected-resource',
+      null,
+      {},
+      makeEnv({
+        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+        STS_ENVIRONMENT: 'production',
+      })
+    );
+    expect(scopesSupported.parse(await stsOnly.json()).scopes_supported).not.toContain(
+      'session-ingest:sessions.rename-notify'
+    );
     // A mixed mode without a valid STS environment/origin is not ready either.
     const missingEnvironment = await request(
       '/.well-known/oauth-protected-resource',
@@ -406,6 +419,21 @@ describe('Session Ingest personal rename relay', () => {
     const renameBearer = await mutationBearer('session-ingest:sessions.rename-notify');
     const service = await renameServiceBearer();
     const path = `/api/session/${id}/rename-notify`;
+    // `sts-only` is a later step: the scoped arm refuses until the shared legacy flows migrate.
+    expect(
+      (
+        await request(
+          path,
+          renameBearer,
+          { ...rename('T'), service },
+          makeEnv({
+            SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
+            SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+            STS_ENVIRONMENT: 'production',
+          })
+        )
+      ).status
+    ).toBe(401);
     expect((await request(path, renameBearer, rename('T'))).status).toBe(401);
     // Selected arm without the STS workload proof refuses before touching the session.
     expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(401);
@@ -590,6 +618,82 @@ describe('Session Ingest personal rename relay', () => {
       .set({ title: 'A newer committed title' })
       .where(eq(cli_sessions_v2.session_id, id));
     await catchUp(socket as unknown as WebSocket, sessions);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('marks an offline organization notice and rechecks owner and tenant on replay', async () => {
+    const id = await seedSession(null, userId, orgId);
+    const title = 'Organization offline title';
+    const env = renameEnv();
+    const stored = new Map<string, unknown>();
+    const connection = new UserConnection(
+      {
+        getWebSockets: () => [],
+        storage: {
+          put: async (key: string, value: unknown) => void stored.set(key, value),
+          get: async (key: string) => stored.get(key),
+          delete: async (key: string) => void stored.delete(key),
+          kv: { get: () => undefined },
+        },
+      } as never,
+      env
+    );
+    await expect(
+      connection.notifyOrganizationSessionRenamed(userId, orgId, id, title)
+    ).resolves.toEqual({ delivered: false });
+    expect(stored.get(`rename:${id}`)).toMatchObject({
+      title,
+      organizationId: orgId,
+      organizationKiloUserId: userId,
+    });
+
+    const connectionId = crypto.randomUUID();
+    const send = vi.fn();
+    const socket = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => ({
+        role: 'cli',
+        connectionId,
+        kiloUserId: userId,
+        heartbeatAt: Date.now(),
+        sessions: [{ id, title: 'Heartbeat title', status: 'idle' }],
+      }),
+      send,
+    };
+    const replay = new UserConnection(
+      {
+        getWebSockets: () => [socket],
+        storage: {
+          put: async (key: string, value: unknown) => void stored.set(key, value),
+          get: async (key: string) => stored.get(key),
+          delete: async (key: string) => void stored.delete(key),
+          kv: { get: () => undefined },
+        },
+      } as never,
+      env
+    );
+    type CatchUpHost = {
+      ensureState(): void;
+      catchUpPendingRenames(ws: WebSocket, sessions: unknown[]): Promise<void>;
+    };
+    const host = replay as unknown as CatchUpHost;
+    host.ensureState();
+    await host.catchUpPendingRenames(socket as unknown as WebSocket, [
+      { id, title: 'Heartbeat title', status: 'idle' },
+    ]);
+    expect(send).toHaveBeenCalledWith(
+      JSON.stringify({ type: 'system', event: 'session.renamed', data: { sessionId: id, title } })
+    );
+
+    // After reclassification the same notice must not replay.
+    send.mockClear();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ organization_id: null })
+      .where(eq(cli_sessions_v2.session_id, id));
+    await host.catchUpPendingRenames(socket as unknown as WebSocket, [
+      { id, title: 'Heartbeat title', status: 'idle' },
+    ]);
     expect(send).not.toHaveBeenCalled();
   });
 

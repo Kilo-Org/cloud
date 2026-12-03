@@ -1,5 +1,6 @@
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken } from '@kilocode/worker-utils';
+import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import {
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
@@ -66,6 +67,10 @@ export function renameArm(env: Env): 'off' | 'ready' | 'refuse' {
   if (env.SESSION_INGEST_UTS_RENAME_NOTIFY !== 'legacy-and-uts') return 'off';
   const user = userBearerAcceptance(env.USER_BEARER_ACCEPT);
   if (user === null || !user.uts) return 'refuse';
+  // Until the shared legacy sender flows migrate, the receiver must admit both credentials:
+  // grandfathered organization/internal calls still arrive on the legacy user credential.
+  const sts = internalCredentialAcceptance(env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT);
+  if (sts === null || !sts.legacy || !sts.sts) return 'refuse';
   // The same validated STS configuration that admission uses: mode, environment and canonical
   // origin. A receiver that would answer `server_misconfigured` is not advertised as ready.
   if (webRouteCredentialMetadata(env) === null) return 'refuse';

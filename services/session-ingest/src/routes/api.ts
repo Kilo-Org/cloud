@@ -1416,19 +1416,12 @@ api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), asyn
       : c.json(result, 200);
   }
 
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: parsed.data,
-  });
-  if (!accessibleSession) {
-    return c.json({ success: false, error: 'session_not_found' }, 404);
-  }
-
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   if (renameArm(c.env) !== 'off') {
-    // The access helper may answer from a cached row, so the tenant used for admission comes
-    // from the primary SQL row, and the Durable Object holds that exact decision under its lock
-    // through the pending write and the send.
+    // The tenant used for admission comes from the primary SQL row; authorization is then
+    // resolved for exactly that tenant, and the Durable Object holds the same decision under
+    // its lock through the pending write and the send. A cached organization answer can never
+    // authorize one tenant while another is delivered.
     const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
     const [tenant] = await db
       .select({ organizationId: cli_sessions_v2.organization_id })
@@ -1441,6 +1434,14 @@ api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), asyn
       )
       .limit(1);
     if (tenant === undefined) {
+      return c.json({ success: false, error: 'session_not_found' }, 404);
+    }
+    const accessible = await resolveAccessibleKiloSession(c.env, {
+      kiloUserId,
+      kiloSessionId: parsed.data,
+      expectedOrganizationId: tenant.organizationId,
+    });
+    if (!accessible) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
     if (tenant.organizationId === null) {
@@ -1470,6 +1471,13 @@ api.post('/session/:sessionId/rename-notify', bodyLimit({ maxSize: 1024 }), asyn
       : c.json(result, 200);
   }
 
+  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
+    kiloUserId,
+    kiloSessionId: parsed.data,
+  });
+  if (!accessibleSession) {
+    return c.json({ success: false, error: 'session_not_found' }, 404);
+  }
   const { delivered } = await stub.notifySessionRenamed(parsed.data, bodyParse.data.title);
   return c.json({ delivered }, 200);
 });

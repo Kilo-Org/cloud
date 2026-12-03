@@ -4327,6 +4327,11 @@ describe('api routes', () => {
         success: false,
         error: 'scoped_rename_required',
       });
+      // Authorization is resolved for exactly the primary tenant (personal), not the cache.
+      expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ expectedOrganizationId: null })
+      );
       expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
 
@@ -4382,12 +4387,39 @@ describe('api routes', () => {
       );
 
       expect(response.status).toBe(200);
+      expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ expectedOrganizationId: 'org_current' })
+      );
       expect(notifyOrganizationSessionRenamed).toHaveBeenCalledWith(
         'usr_test',
         'org_current',
         sessionId,
         'Organization title'
       );
+    });
+
+    it('refuses when authorization only covers a different organization than the primary row', async () => {
+      // The cached authorization names organization A, while the primary row is organization B.
+      vi.mocked(resolveAccessibleKiloSession).mockResolvedValue(null);
+      tenantRow('org_b');
+      const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+      vi.mocked(getUserConnectionDO).mockReturnValue({
+        notifyOrganizationSessionRenamed,
+      } as never);
+
+      const app = makeApiApp();
+      const response = await app.fetch(
+        new Request(`http://local/session/${sessionId}/rename-notify`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Organization title' }),
+        }),
+        cutoverEnv()
+      );
+
+      expect(response.status).toBe(404);
+      expect(notifyOrganizationSessionRenamed).not.toHaveBeenCalled();
     });
   });
 

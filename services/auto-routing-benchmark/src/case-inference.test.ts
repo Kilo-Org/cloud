@@ -197,6 +197,66 @@ describe('case inference handler', () => {
     expect(headers.authorization).toBe('Bearer signed');
   });
 
+  it('forwards the assignment with STS only to the canonical gateway and does not follow redirects', async () => {
+    gatewayReplies = [sse()];
+    const response = await handleCaseInference(
+      deps({ gatewayToken: async () => 'service-token' }),
+      {
+        api: 'chat/completions',
+        request: await request(),
+        db,
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(upstream).toEqual([
+      {
+        url: 'https://ai-gateway.kilo.ai/api/v1/internal/benchmark/case-inference',
+        init: expect.objectContaining({
+          headers: expect.objectContaining({
+            'x-kilo-benchmark-assignment': 'assignment-envelope',
+            authorization: 'Bearer service-token',
+          }),
+          redirect: 'manual',
+        }),
+      },
+    ]);
+  });
+
+  it('reports a mint failure as infrastructure without making a gateway call or falling back', async () => {
+    const response = await handleCaseInference(deps({ gatewayToken: async () => null }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe('infra_unavailable');
+    expect(upstream).toEqual([]);
+  });
+
+  it.each(['deadline', 'cancelled'])(
+    'does not dispatch after mint when the request is %s',
+    async reason => {
+      const abort = new AbortController();
+      let now = Date.now();
+      const response = await handleCaseInference(
+        deps({
+          now: () => now,
+          gatewayToken: async () => {
+            if (reason === 'deadline') now += 15_000;
+            else abort.abort();
+            return 'service-token';
+          },
+        }),
+        {
+          api: 'chat/completions',
+          request: new Request(await request(), { signal: abort.signal }),
+          db,
+        }
+      );
+      expect(response.ok).toBe(false);
+      expect(upstream).toHaveLength(0);
+    }
+  );
+
   it('refuses an unsigned or tampered capability before any upstream call', async () => {
     const response = await handleCaseInference(deps(), {
       api: 'chat/completions',
@@ -742,6 +802,37 @@ describe('a reply that never reached admission', () => {
     // Our own envelope, not the provider's stream: the case was never measured.
     expect(await response.json()).toMatchObject({ error: { code: 'admission_unknown' } });
   });
+
+  it.each([
+    ['exact refusal', 'refused', 'server_misconfigured', false, 'server_misconfigured'],
+    ['no admission marker', null, 'server_misconfigured', false, 'admission_unknown'],
+    ['retryable refusal', 'refused', 'server_misconfigured', true, 'admission_unknown'],
+    ['payer reason on a 500', 'refused', 'payment_refused', false, 'admission_unknown'],
+  ] as const)(
+    'classifies a Gateway configuration error with %s',
+    async (_label, admission, reason, retryable, code) => {
+      gatewayReplies = [
+        Response.json(
+          { error: { code: 'server_misconfigured', reason, retryable } },
+          { status: 500, headers: admission === null ? {} : admissionHeaders(admission) }
+        ),
+      ];
+      const refusePayer = vi.fn(async () => true);
+      const response = await handleCaseInference(deps({ refusePayer }), {
+        api: 'chat/completions',
+        request: await request(),
+        db,
+      });
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe(
+        code === 'server_misconfigured' ? code : 'infra_unavailable'
+      );
+      expect(await response.json()).toMatchObject({ error: { code } });
+      expect(refusePayer).not.toHaveBeenCalled();
+      expect(upstream).toHaveLength(1);
+    }
+  );
 
   it('never rotates or detaches a payer for a rejected assignment envelope', async () => {
     // The gateway answers 401 for an envelope it cannot authenticate. That proves nothing

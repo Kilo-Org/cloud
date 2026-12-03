@@ -6778,6 +6778,13 @@ export const cloud_agent_code_reviews = pgTable(
 
     // Platform-specific project ID (e.g., GitLab numeric project ID)
     platform_project_id: integer(),
+    gitlab_instance_url: text(),
+
+    // Immutable provider repository identity: GitHub numeric repository ID,
+    // instance-qualified GitLab project ID, or Bitbucket repository UUID.
+    // Null on legacy rows and on rows whose ingress could not
+    // establish it; such rows are ineligible for name-independent grants.
+    provider_repository_id: text(),
 
     // Cloud agent session
     session_id: text(), // Cloud agent session ID (agent_xxx)
@@ -6823,14 +6830,24 @@ export const cloud_agent_code_reviews = pgTable(
       .$onUpdateFn(() => sql`now()`),
   },
   table => [
-    uniqueIndex('UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha')
-      .on(table.platform_integration_id, table.repo_full_name, table.pr_number, table.head_sha)
+    uniqueIndex('UQ_code_reviews_webhook_integration_repo_pr_sha_identity')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        table.head_sha,
+        sql`(CASE WHEN ${table.platform} = 'gitlab' THEN COALESCE(${table.provider_repository_id}, '') ELSE '' END)`
+      )
+      .concurrently()
       .where(sql`${table.manual_config} IS NULL`),
-    uniqueIndex('UQ_cloud_agent_code_reviews_active_provider_publisher').on(
-      table.platform_integration_id,
-      table.repo_full_name,
-      table.pr_number
-    ).where(sql`${table.platform_integration_id} IS NOT NULL
+    uniqueIndex('UQ_code_reviews_active_publisher_instance')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        sql`COALESCE(${table.gitlab_instance_url}, '')`
+      )
+      .concurrently().where(sql`${table.platform_integration_id} IS NOT NULL
         AND ${table.status} IN ('pending', 'queued', 'running')
         AND (${table.manual_config} IS NULL OR ${table.manual_config}->>'outputMode' = 'provider')`),
     // Manual-start retry identity, one index per owner branch for the same
@@ -7499,6 +7516,45 @@ export const cli_sessions_v2 = pgTable(
 
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
+
+export const cli_session_retirements = pgTable(
+  'cli_session_retirements',
+  {
+    kilo_user_id: text().notNull(),
+    session_id: text().notNull(),
+    retired_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    erase_root_session_id: text().notNull(),
+    erase_after: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    primaryKey({ columns: [table.kilo_user_id, table.session_id] }),
+    index('cli_session_retirements_pending_tree')
+      .on(table.kilo_user_id, table.erase_root_session_id, table.session_id)
+      .where(sql`${table.erase_after} IS NOT NULL`),
+    index('cli_session_retirements_pending_due')
+      .on(table.erase_after, table.kilo_user_id, table.session_id)
+      .where(sql`${table.erase_after} IS NOT NULL`),
+  ]
+);
+
+export const cli_session_ingest_publications = pgTable(
+  'cli_session_ingest_publications',
+  {
+    session_id: text().notNull(),
+    kilo_user_id: text().notNull(),
+    publication_id: uuid().notNull(),
+    organization_id: uuid(),
+    manifest_sha256: text().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.session_id, table.kilo_user_id] }),
+    foreignKey({
+      columns: [table.session_id, table.kilo_user_id],
+      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+      name: 'cli_session_ingest_publications_session_fk',
+    }).onDelete('cascade'),
+  ]
+);
 
 export const cloud_agent_pr_watches = pgTable(
   'cloud_agent_pr_watches',

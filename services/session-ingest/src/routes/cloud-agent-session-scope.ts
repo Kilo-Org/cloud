@@ -29,6 +29,7 @@ import {
 } from '../services/cloud-agent-worktree-scope';
 import { getSessionExport } from '../services/session-export';
 import { resolveAccessibleKiloSession } from '../services/session-access';
+import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import { applyReportedSessionTitle, reportSessionTitleSchema } from '../services/session-title';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { isWorktreeDeleting } from '../services/worktree-deletion';
@@ -111,6 +112,11 @@ async function handleV1Create(
   const kiloUserId = c.get('user_id');
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await db.transaction(async tx => {
+    const retirement = await sessionRetirementForCreation(tx, {
+      kiloUserId,
+      sessionId: body.sessionId,
+    });
+    if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'user_not_admitted' } as const;
     }
@@ -312,6 +318,11 @@ async function handleV2Create(
   const kiloUserId = c.get('user_id');
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await db.transaction(async tx => {
+    const retirement = await sessionRetirementForCreation(tx, {
+      kiloUserId,
+      sessionId: body.sessionId,
+    });
+    if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'user_not_admitted' } as const;
     }
@@ -404,6 +415,9 @@ async function handleV2Create(
   if (result.status === 'user_not_admitted') {
     return c.json({ success: false, error: 'User account not found' }, 403);
   }
+  if (result.status === 'session_deleted') {
+    return c.json({ success: false, error: 'session_deleted' }, 409);
+  }
   if (result.status === 'root_not_found' || result.status === 'worktree_deleting') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
@@ -477,12 +491,16 @@ async function respondToV1Create(
     | { status: 'user_not_admitted' }
     | { status: 'root_not_found' }
     | { status: 'conflict' }
+    | { status: 'session_deleted' }
     | { status: 'created'; row: typeof cli_sessions_v2.$inferSelect }
     | { status: 'adopted'; row: typeof cli_sessions_v2.$inferSelect }
     | { status: 'existing'; row: typeof cli_sessions_v2.$inferSelect }
 ) {
   if (result.status === 'user_not_admitted') {
     return c.json({ success: false, error: 'User account not found' }, 403);
+  }
+  if (result.status === 'session_deleted') {
+    return c.json({ success: false, error: 'session_deleted' }, 409);
   }
   if (result.status === 'root_not_found') {
     return c.json({ success: false, error: 'session_not_found' }, 404);

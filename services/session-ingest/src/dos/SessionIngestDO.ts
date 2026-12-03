@@ -7,6 +7,7 @@ import {
   type SessionShareDuration,
   type SessionLiveSummary,
 } from '@kilocode/session-ingest-contracts';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
   desc,
   eq,
@@ -28,11 +29,13 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import { getWorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
 import type { IngestBatch } from '../types/session-sync';
+import { lockScopedUploadAccess } from '../ingest/scoped-upload';
 import type { SessionDataItem } from '../types/session-sync';
 import {
   getItemIdentity,
@@ -143,6 +146,7 @@ type IngestMetaKey =
   | 'liveSummaryState'
   | 'lastLiveSummaryPersisted'
   | 'lastBriefingExcerptPersisted'
+  | 'metricsOrganizationId'
   | NumericMetaKey
   | ShareInfoMetaKey;
 
@@ -383,8 +387,9 @@ export async function persistLiveSessionColumns(
     lastActivityAtIso?: string;
     liveSummary?: { summary: SessionLiveSummary; atIso: string };
     briefingExcerpt?: { excerpt: BriefingExcerpt; receivedAtIso: string };
-  }
-): Promise<void> {
+  },
+  expectedOrganizationId?: string | null
+): Promise<boolean> {
   const set: {
     total_cost_microdollars?: SQL;
     last_activity_at?: SQL;
@@ -417,14 +422,27 @@ export async function persistLiveSessionColumns(
     set.briefing_excerpt = briefingExcerptUpdate(excerpt, receivedAtIso);
   }
 
-  if (Object.keys(set).length === 0) return;
+  if (Object.keys(set).length === 0) return true;
 
-  await getWorkerDb(connectionString)
-    .update(cli_sessions_v2)
-    .set(set)
-    .where(
-      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
-    );
+  const db = getWorkerDb(connectionString);
+  const update = (writer: Pick<typeof db, 'update'>) =>
+    writer
+      .update(cli_sessions_v2)
+      .set(set)
+      .where(
+        and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
+      );
+  if (expectedOrganizationId === undefined) {
+    await update(db);
+    return true;
+  }
+  return db.transaction(async tx => {
+    if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+      return false;
+    }
+    await update(tx);
+    return true;
+  });
 }
 
 const INGEST_META_EXTRACTORS: Array<{
@@ -446,7 +464,7 @@ type Changes = Array<{ name: ExtractableMetaKey; value: string | null }>;
 
 export type IngestResult =
   | { accepted: true; changes: Changes; attentionSignals: AttentionSignal[] }
-  | { accepted: false; reason: 'deleted'; changes: never[] };
+  | { accepted: false; reason: 'deleted' | 'scope_changed'; changes: never[] };
 /** How many of the newest message rows to inspect when pairing an idle transition with the assistant turn that just finished. */
 const COMPLETED_MESSAGE_SCAN_LIMIT = 50;
 
@@ -662,6 +680,78 @@ export class SessionIngestDO extends DurableObject<Env> {
     });
   }
 
+  async ingestScoped(
+    payload: IngestBatch,
+    kiloUserId: string,
+    sessionId: string,
+    ingestVersion: number,
+    ingestedAt: number,
+    expectedOrganizationId: string | null,
+    r2References?: Record<string, string>
+  ): Promise<IngestResult> {
+    if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
+    const manifestSha256 = await sha256Hex(
+      JSON.stringify({ payload, ingestVersion, ingestedAt, r2References })
+    );
+
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    const published = await db.transaction(async tx => {
+      if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+        return false;
+      }
+      const manifest = {
+        publication_id: crypto.randomUUID(),
+        organization_id: expectedOrganizationId,
+        manifest_sha256: manifestSha256,
+      };
+      await tx
+        .insert(cli_session_ingest_publications)
+        .values({ session_id: sessionId, kilo_user_id: kiloUserId, ...manifest })
+        .onConflictDoUpdate({
+          target: [
+            cli_session_ingest_publications.session_id,
+            cli_session_ingest_publications.kilo_user_id,
+          ],
+          set: manifest,
+        });
+      return true;
+    });
+    // An acknowledged writer commit authorizes this exact in-memory batch. A failed or
+    // ambiguous commit cannot fall through to the live transcript.
+    const result: IngestResult = published
+      ? await this.ingestBatch(
+          payload,
+          kiloUserId,
+          sessionId,
+          ingestVersion,
+          ingestedAt,
+          r2References,
+          expectedOrganizationId
+        )
+      : { accepted: false, reason: 'scope_changed', changes: [] };
+
+    if (!result.accepted && r2References) {
+      const keys = Object.values(r2References);
+      const referenced = this.db
+        .select({ key: ingestItems.item_data_r2_key })
+        .from(ingestItems)
+        .where(inArray(ingestItems.item_data_r2_key, keys))
+        .all();
+      const live = new Set(referenced.map(row => row.key));
+      const orphaned = keys.filter(key => !live.has(key));
+      if (orphaned.length > 0) {
+        this.ctx.waitUntil(
+          this.env.SESSION_INGEST_R2.delete(orphaned).catch(error => {
+            console.error('Failed to clean up refused scoped ingest items', {
+              errorClass: errorClass(error),
+            });
+          })
+        );
+      }
+    }
+    return result;
+  }
+
   async ingest(
     payload: IngestBatch,
     kiloUserId: string,
@@ -670,14 +760,28 @@ export class SessionIngestDO extends DurableObject<Env> {
     ingestedAt?: number,
     r2References?: Record<string, string>
   ): Promise<IngestResult> {
-    const deletedRow = this.db
-      .select({ value: ingestMeta.value })
-      .from(ingestMeta)
-      .where(eq(ingestMeta.key, 'deleted'))
-      .get();
-    if (deletedRow?.value === 'true') {
+    return this.ingestBatch(
+      payload,
+      kiloUserId,
+      sessionId,
+      ingestVersion,
+      ingestedAt,
+      r2References
+    );
+  }
+
+  private async ingestBatch(
+    payload: IngestBatch,
+    kiloUserId: string,
+    sessionId: string,
+    ingestVersion: number,
+    ingestedAt?: number,
+    r2References?: Record<string, string>,
+    expectedOrganizationId?: string | null
+  ): Promise<IngestResult> {
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
       // Clean up any R2 blobs the caller uploaded for this now-deleted session
-      if (r2References) {
+      if (r2References && expectedOrganizationId === undefined) {
         const keys = Object.values(r2References);
         if (keys.length > 0) {
           await this.env.SESSION_INGEST_R2.delete(keys);
@@ -931,6 +1035,11 @@ export class SessionIngestDO extends DurableObject<Env> {
           );
         for (const extractor of INGEST_META_EXTRACTORS) {
           if (
+            expectedOrganizationId !== undefined &&
+            (extractor.key === 'parentId' || extractor.key === 'orgId')
+          )
+            continue;
+          if (
             olderThanIncomingStatus &&
             (extractor.key === 'status' ||
               extractor.key === 'statusOccurredAt' ||
@@ -983,6 +1092,13 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
     if (ingestVersion >= 1) {
       // v1 clients send explicit open/close pairs. Only those events drive alarms.
+      if (
+        lifecycleEvents.length === 0 &&
+        expectedOrganizationId !== undefined &&
+        hasIngestMeta(this.db, 'metricsAlarmAt')
+      ) {
+        this.attributeMetricsTurn(expectedOrganizationId);
+      }
       for (const event of lifecycleEvents) {
         if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
         if (event.type === 'session_open') {
@@ -991,19 +1107,23 @@ export class SessionIngestDO extends DurableObject<Env> {
             .delete(ingestMeta)
             .where(inArray(ingestMeta.key, ['metricsEmitted', 'closeReason']))
             .run();
-          await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS);
+          await this.scheduleAlarm(
+            Date.now() + INACTIVITY_TIMEOUT_MS,
+            expectedOrganizationId,
+            true
+          );
         } else {
           writeIngestMetaIfChanged(this.db, {
             key: 'closeReason',
             incomingValue: event.reason,
           });
-          await this.scheduleAlarm(Date.now() + POST_CLOSE_DRAIN_MS);
+          await this.scheduleAlarm(Date.now() + POST_CLOSE_DRAIN_MS, expectedOrganizationId);
         }
       }
       // Events without open/close (stragglers) don't touch the alarm.
     } else {
       // v0 (legacy): no open/close signals, rely on inactivity timeout.
-      await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS);
+      await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId);
     }
 
     // Read before the write loop below persists incoming values: whether this session had ever
@@ -1232,7 +1352,18 @@ export class SessionIngestDO extends DurableObject<Env> {
         (async () => {
           try {
             if (this.isDeleted()) return;
-            await persistLiveSessionColumns(connectionString, kiloUserId, sessionId, columns);
+            const persisted = await persistLiveSessionColumns(
+              connectionString,
+              kiloUserId,
+              sessionId,
+              columns,
+              expectedOrganizationId
+            );
+            if (!persisted) {
+              if (excerptInFlight !== undefined)
+                this.releaseBriefingExcerptInFlight(excerptInFlight);
+              return;
+            }
             if (this.isDeleted()) return;
             if (excerptInFlight !== undefined) {
               // Max-merge, so a slower batch that carried an older excerpt cannot replace the
@@ -1963,6 +2094,10 @@ export class SessionIngestDO extends DurableObject<Env> {
       }
     }
 
+    const metricsOrganizationId = readIngestMetaValue(this.db, 'metricsOrganizationId');
+    const expectedOrganizationId =
+      metricsOrganizationId === null ? undefined : metricsOrganizationId || null;
+
     // Best-effort persist the per-session total cost to Postgres so the session
     // list can surface it. Runs before the O11Y RPC so an analytics failure cannot
     // skip it. Failures are logged and swallowed — must never break metrics emission.
@@ -1970,14 +2105,17 @@ export class SessionIngestDO extends DurableObject<Env> {
     try {
       if (Number.isFinite(metrics.totalCost)) {
         const totalCostMicrodollars = Math.max(0, Math.round(metrics.totalCost * 1_000_000));
-        await persistLiveSessionColumns(
+        const persisted = await persistLiveSessionColumns(
           this.env.HYPERDRIVE.connectionString,
           kiloUserId,
           sessionId,
-          { costMicrodollars: totalCostMicrodollars }
+          { costMicrodollars: totalCostMicrodollars },
+          expectedOrganizationId
         );
+        if (!persisted) return false;
       }
     } catch (error) {
+      if (expectedOrganizationId !== undefined) throw error;
       console.error('SessionIngestDO failed to persist session total cost', {
         errorClass: errorClass(error),
       });
@@ -1990,6 +2128,9 @@ export class SessionIngestDO extends DurableObject<Env> {
       ingestVersion,
       model,
       ...metrics,
+      ...(expectedOrganizationId !== undefined && {
+        organizationId: expectedOrganizationId ?? undefined,
+      }),
     });
 
     if (this.isDeleted()) return false;
@@ -2002,8 +2143,26 @@ export class SessionIngestDO extends DurableObject<Env> {
     return true;
   }
 
-  private async scheduleAlarm(metricsAlarmAt?: number): Promise<void> {
+  private attributeMetricsTurn(organizationId: string | null, startsTurn = false): void {
+    if (startsTurn || !hasIngestMeta(this.db, 'metricsOrganizationId')) {
+      writeIngestMetaIfChanged(this.db, {
+        key: 'metricsOrganizationId',
+        incomingValue: organizationId ?? '',
+      });
+    }
+  }
+
+  private async scheduleAlarm(
+    metricsAlarmAt?: number,
+    expectedOrganizationId?: string | null,
+    startsTurn = false
+  ): Promise<void> {
     if (metricsAlarmAt !== undefined) {
+      if (startsTurn && expectedOrganizationId === undefined) {
+        this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'metricsOrganizationId')).run();
+      } else if (expectedOrganizationId !== undefined) {
+        this.attributeMetricsTurn(expectedOrganizationId, startsTurn);
+      }
       writeIngestMetaNumber(this.db, 'metricsAlarmAt', metricsAlarmAt);
     }
     const dueAt = metricsAlarmAt ?? readIngestMetaNumber(this.db, 'metricsAlarmAt');
@@ -2074,7 +2233,10 @@ export class SessionIngestDO extends DurableObject<Env> {
       metricsAlarmAt !== null &&
       readIngestMetaValue(this.db, 'metricsAlarmAt') === metricsAlarmAt
     ) {
-      this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'metricsAlarmAt')).run();
+      this.db
+        .delete(ingestMeta)
+        .where(inArray(ingestMeta.key, ['metricsAlarmAt', 'metricsOrganizationId']))
+        .run();
     }
     await this.scheduleAlarm();
   }
@@ -2138,7 +2300,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (maxBytes !== undefined && body instanceof Uint8Array && body.byteLength > maxBytes) {
       return 'too_large';
     }
-    if (this.isDeleted()) {
+    if ((await this.isRetired(params.kiloUserId, params.sessionId)) || this.isDeleted()) {
       await cancelBody();
       return false;
     }
@@ -2297,7 +2459,18 @@ export class SessionIngestDO extends DurableObject<Env> {
     await this.clearSessionData({ kiloUserId, sessionId });
   }
 
-  async clear(): Promise<void> {
+  private async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
+    if (this.isDeleted()) return true;
+    if (!(await readCommittedSessionRetirement(this.env, kiloUserId, sessionId))) return false;
+    writeIngestMetaValue(this.db, 'deleted', 'true');
+    return true;
+  }
+
+  async clear(identity?: { kiloUserId: string; sessionId: string }): Promise<void> {
+    if (identity) {
+      await this.clearSessionData(identity);
+      return;
+    }
     const meta = this.db
       .select()
       .from(ingestMeta)
@@ -2366,7 +2539,34 @@ export class SessionIngestDO extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
   }
 
-  private async wipeStorage(): Promise<void> {
+  async stageCloneR2Object(
+    kiloUserId: string,
+    sessionId: string,
+    key: string,
+    body: string
+  ): Promise<boolean> {
+    const name = `${kiloUserId}/${sessionId}`;
+    if (
+      !key.startsWith(`items/${name}/clone/`) ||
+      (this.ctx.id.name && this.ctx.id.name !== name)
+    ) {
+      throw new Error('Session R2 identity conflict');
+    }
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) return false;
+    const write = this.env.SESSION_INGEST_R2.put(key, body);
+    this.activeR2Writes.add(write);
+    try {
+      await write;
+      return !this.isDeleted();
+    } finally {
+      this.activeR2Writes.delete(write);
+    }
+  }
+
+  private async wipeStorage(kiloUserId: string, sessionId: string): Promise<void> {
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     // Capture the R2 keys first (synchronous SQLite). The SQLite wipe below must
     // never be separated from this key read by an R2 await: an R2 await opens the
     // Durable Object input gate, so a same-destination stageCloneBatch could commit
@@ -2378,13 +2578,12 @@ export class SessionIngestDO extends DurableObject<Env> {
       .all();
     const r2Keys = r2Rows.map(r => r.item_data_r2_key).filter((k): k is string => k !== null);
 
-    await this.ctx.storage.deleteAlarm();
-    if (this.isDeleted()) throw new Error('Session deleted');
     this.ctx.storage.transactionSync(() => {
       this.db.delete(ingestItems).run();
       this.db.delete(agentNotificationDispatch).run();
       this.db.delete(ingestMeta).run();
     });
+    await this.ctx.storage.deleteAlarm();
 
     // Delete the captured R2 objects last, after the SQLite wipe is complete.
     if (r2Keys.length > 0) {
@@ -2519,8 +2718,13 @@ export class SessionIngestDO extends DurableObject<Env> {
    * same rows and rewrites the same meta. A different stored source, destination,
    * or message cut is rejected without mutation.
    */
-  stageCloneBatch(params: StageCloneBatchParams): StageCloneBatchResult {
-    if (this.isDeleted()) throw new Error('Session deleted');
+  async stageCloneBatch(
+    kiloUserId: string,
+    params: StageCloneBatchParams
+  ): Promise<StageCloneBatchResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind === 'complete') {
@@ -2649,7 +2853,13 @@ export class SessionIngestDO extends DurableObject<Env> {
    * Idempotent for the same stage identity; a stage of another source,
    * destination, or cut is reported as a mismatch without mutation.
    */
-  stageCloneVerification(params: StageCloneVerificationParams): StageCloneVerificationResult {
+  async stageCloneVerification(
+    kiloUserId: string,
+    params: StageCloneVerificationParams
+  ): Promise<StageCloneVerificationResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind !== 'in_progress' || !isSameCloneStage(stage, params)) {
@@ -2672,7 +2882,13 @@ export class SessionIngestDO extends DurableObject<Env> {
     return { status: 'staged' };
   }
 
-  finalizeCloneStage(params: FinalizeCloneStageParams): FinalizeCloneStageResult {
+  async finalizeCloneStage(
+    kiloUserId: string,
+    params: FinalizeCloneStageParams
+  ): Promise<FinalizeCloneStageResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind === 'empty') {
@@ -2717,9 +2933,8 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   /** Delete every staged row, any R2 objects the stage wrote, and the clone state markers. */
-  async resetCloneStage(): Promise<void> {
-    if (this.isDeleted()) throw new Error('Session deleted');
-    await this.wipeStorage();
+  async resetCloneStage(kiloUserId: string, sessionId: string): Promise<void> {
+    await this.wipeStorage(kiloUserId, sessionId);
   }
 }
 

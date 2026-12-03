@@ -1344,11 +1344,6 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
   {
-    route: '/api/cloud-agent/sessions/stream-ticket',
-    method: 'POST',
-    audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
-  },
-  {
     route: '/api/internal/glanceable-agents-snapshot',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },

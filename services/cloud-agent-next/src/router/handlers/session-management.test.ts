@@ -106,6 +106,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     getLatestEventId: vi.fn().mockResolvedValue(null),
     getLatestPreparationAttempt: vi.fn().mockResolvedValue(null),
     getPreparationAttempts: vi.fn().mockResolvedValue([{ id: 'attempt-test', steps: [] }]),
+    getMessageResult: vi.fn(),
   };
   const session = { idFromName: vi.fn(name => name), get: vi.fn(() => stub) };
   const ingest = { fetch: vi.fn() };
@@ -159,6 +160,67 @@ it('does not require session access to delete a session that was never reserved'
   await expect(caller.deleteSession({ sessionId })).resolves.toMatchObject({ success: true });
   expect(access).not.toHaveBeenCalled();
   expect(stub.deleteSession).not.toHaveBeenCalled();
+});
+
+describe('organization message result', () => {
+  const organizationId = '11111111-1111-4111-8111-111111111111';
+  const request = {
+    organizationId,
+    cloudAgentSessionId: sessionId,
+    messageId: 'msg_123456789abc123456789ABCDE',
+    expectedWorktreeId: 'worktree_cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  };
+
+  it('addresses the DO only for the signed tenant, current owner and matching worktree', async () => {
+    const { stub, context, session } = setup();
+    const limit = vi.fn().mockResolvedValue([{ worktreeId: request.expectedWorktreeId }]);
+    const where = vi.fn<(condition: SQL) => { limit: typeof limit }>(() => ({ limit }));
+    const memberJoin = vi.fn<(table: unknown, condition: SQL) => { where: typeof where }>(() => ({
+      where,
+    }));
+    const orgJoin = vi.fn<(table: unknown, condition: SQL) => { innerJoin: typeof memberJoin }>(
+      () => ({ innerJoin: memberJoin })
+    );
+    getPgDb.mockReturnValue({ select: () => ({ from: () => ({ innerJoin: orgJoin }) }) });
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...context,
+      authToken: '',
+      utsSessionReaderUserId: userId,
+      utsSessionReaderOrganizationId: organizationId,
+    });
+
+    await expect(
+      caller.getMessageResult({ ...request, organizationId: 'other-tenant' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(getPgDb).not.toHaveBeenCalled();
+    limit.mockResolvedValueOnce([]);
+    await expect(caller.getMessageResult(request)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    limit.mockResolvedValueOnce([{ worktreeId: 'different-worktree' }]);
+    await expect(caller.getMessageResult(request)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(session.get).not.toHaveBeenCalled();
+
+    const result = {
+      cloudAgentSessionId: sessionId,
+      messageId: request.messageId,
+      status: 'completed',
+      createdAt: 1,
+    };
+    stub.getMessageResult.mockResolvedValueOnce({ type: 'found', result });
+    await expect(caller.getMessageResult(request)).resolves.toEqual(result);
+    const dialect = new PgDialect();
+    expect(dialect.sqlToQuery(where.mock.calls[0][0]).params).toEqual([
+      userId,
+      organizationId,
+      sessionId,
+    ]);
+    expect(dialect.sqlToQuery(orgJoin.mock.calls[0][1]).sql).toContain(
+      '"organizations"."deleted_at" is null'
+    );
+    expect(dialect.sqlToQuery(memberJoin.mock.calls[0][1]).params).toEqual([userId]);
+    expect(stub.getMessageResult).toHaveBeenCalledExactlyOnceWith(request.messageId);
+  });
 });
 
 describe('interruptSession', () => {

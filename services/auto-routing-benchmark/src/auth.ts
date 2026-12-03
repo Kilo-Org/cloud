@@ -35,44 +35,11 @@ import type { HonoEnv } from './hono-env';
 import { readAutoRoutingBenchmarkSecret, requestContext } from './secrets';
 
 /**
- * Which credentials the `/admin/*` routes accept (design 6.5, decision D59: the shared
- * `INTERNAL_API_SECRET` bearer moves to an STS service token with the `auto-routing-benchmark`
- * audience). The values and their meaning are o11y's (`services/o11y/src/admin-middleware.ts`):
- * - absent, empty or `legacy-only`: the shared secret only, exactly as before. No verifier is
- *   built and no key set is fetched;
- * - `legacy-and-sts`: the shared secret, or an STS token of the route's scope;
- * - `sts-only`: only an STS token; the shared secret is never read;
- * - `disabled`: every request in the selected family is refused.
- * `ADMIN_CREDENTIAL_ACCEPT` governs `/admin/*`; `CASE_ADMIT_CREDENTIAL_ACCEPT` and
- * `CLIENT_EVAL_CREDENTIAL_ACCEPT` independently govern their routes. Unset the selected switch
- * or set it to `legacy-only` to roll back.
+ * The credential of the STS-governed routes (`/admin/*`, `POST /internal/case-admit` and the
+ * client-eval forwards) (design 6.5, decision D59: the shared `INTERNAL_API_SECRET` bearer moved
+ * to an STS service token with the `auto-routing-benchmark` audience, which is now these routes'
+ * only credential). Other paths keep the shared secret.
  */
-export const ADMIN_CREDENTIAL_ACCEPT_MODES = [
-  'disabled',
-  'legacy-only',
-  'legacy-and-sts',
-  'sts-only',
-] as const;
-export type AdminCredentialAcceptMode = (typeof ADMIN_CREDENTIAL_ACCEPT_MODES)[number];
-
-type Acceptance = { legacy: boolean; sts: boolean };
-
-const ACCEPTANCE: Readonly<Record<AdminCredentialAcceptMode, Acceptance>> = {
-  disabled: { legacy: false, sts: false },
-  'legacy-only': { legacy: true, sts: false },
-  'legacy-and-sts': { legacy: true, sts: true },
-  'sts-only': { legacy: false, sts: true },
-};
-
-function isAcceptMode(mode: string): mode is AdminCredentialAcceptMode {
-  return Object.hasOwn(ACCEPTANCE, mode);
-}
-
-/** The credentials `mode` admits, or null when the value is outside the closed set. */
-export function adminCredentialAcceptance(mode: string | undefined): Acceptance | null {
-  if (mode === undefined || mode === '') return ACCEPTANCE['legacy-only'];
-  return isAcceptMode(mode) ? ACCEPTANCE[mode] : null;
-}
 
 /** The STS audience of this Worker; all of its route scopes belong to it. */
 export const AUTO_ROUTING_BENCHMARK_STS_AUDIENCE = STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.audience;
@@ -207,14 +174,10 @@ const LOCAL_ORIGIN = 'http://localhost:8814';
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
 /**
- * The deployment settings this guard reads, only from the Worker's own configuration:
- * Each route family selects its accept mode independently. STS tokens must carry the
+ * The deployment settings this guard reads, only from the Worker's own configuration: the
  * environment configured in `STS_ENVIRONMENT`.
  */
 export type AdminCredentialEnv = {
-  ADMIN_CREDENTIAL_ACCEPT?: string;
-  CASE_ADMIT_CREDENTIAL_ACCEPT?: string;
-  CLIENT_EVAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;
@@ -234,15 +197,10 @@ function stsRouteConfig(env: AdminCredentialEnv): StsRouteConfig | { error: stri
 
 /**
  * `GET /.well-known/oauth-protected-resource` (RFC 9728): the metadata the STS challenge names,
- * only while at least one switch admits STS and its environment is configured; otherwise null.
+ * from configuration and code only; null when the STS environment is not configured. The
+ * case-admit scope is advertised only for a production STS environment, matching the route.
  */
 export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Response | null {
-  const adminSts = adminCredentialAcceptance(env.ADMIN_CREDENTIAL_ACCEPT)?.sts === true;
-  const caseSts =
-    env.STS_ENVIRONMENT === 'production' &&
-    adminCredentialAcceptance(env.CASE_ADMIT_CREDENTIAL_ACCEPT)?.sts === true;
-  const evalSts = adminCredentialAcceptance(env.CLIENT_EVAL_CREDENTIAL_ACCEPT)?.sts === true;
-  if (!adminSts && !caseSts && !evalSts) return null;
   const config = stsRouteConfig(env);
   if ('error' in config) return null;
   return Response.json(
@@ -251,19 +209,12 @@ export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Respon
       authorization_servers: [config.issuer],
       bearer_methods_supported: ['header'],
       scopes_supported: Object.entries(ROUTE_CONTRACTS)
-        .filter(([family]) => {
-          if (family === 'caseAdmit') return caseSts;
-          if (family === 'clientEval') return evalSts;
-          return adminSts;
-        })
+        .filter(([family]) => family !== 'caseAdmit' || config.environment === 'production')
         .map(([, contract]) => contract.scope),
     },
     { headers: { 'cache-control': 'public, max-age=300' } }
   );
 }
-
-/** A compact JWS bearer, the only form an STS token takes (usage-ingest's `JWS_BEARER`). */
-const JWS_BEARER = /^Bearer +[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ *$/i;
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
@@ -285,37 +236,6 @@ function refusedLog(family: RouteFamily | null, status: number, reason: string):
     JSON.stringify({ event: 'auto_routing_benchmark_sts_refused', family, scope, status, reason })
   );
 }
-
-/** Preserve the case-admit route's exact legacy bearer check and refusal. */
-const legacyCaseAdmit: MiddlewareHandler<HonoEnv> = async (c, next) => {
-  const authorization = c.req.header('Authorization');
-  const secret = await readAutoRoutingBenchmarkSecret(
-    c.env,
-    'INTERNAL_API_SECRET',
-    requestContext(c)
-  );
-  const prefix = 'Bearer ';
-  const presented = authorization?.startsWith(prefix) ? authorization.slice(prefix.length) : '';
-  if (presented.length > 0 && presented.length <= 512) {
-    const encoder = new TextEncoder();
-    const [a, b] = await Promise.all([
-      crypto.subtle.digest('SHA-256', encoder.encode(presented)),
-      crypto.subtle.digest('SHA-256', encoder.encode(secret)),
-    ]);
-    const left = new Uint8Array(a);
-    const right = new Uint8Array(b);
-    let mismatch = 0;
-    for (let index = 0; index < left.length; index += 1) mismatch |= left[index] ^ right[index];
-    if (mismatch === 0 && presented.length === secret.length) {
-      observeInternalAuth(RECEIVER, CASE_ADMIT_COUNTER_ROUTE, 'legacy_shared_secret');
-      return next();
-    }
-  }
-  return Response.json(
-    { error: { code: 'unauthorized', message: 'Not authorized.' } },
-    { status: 401 }
-  );
-};
 
 /**
  * The guard for benchmark admin, client and case-admit routes. Create it at module scope: one
@@ -346,34 +266,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     return verifier;
   }
 
-  /**
-   * The shared-secret attempt. `legacyCheck` owns the exact, constant-time comparison and its
-   * counter row. Its refusal response is kept for a legacy-shaped request, so a miss never reads
-   * the secret twice; a failing read is reported, not thrown, so a compact STS bearer can still be
-   * verified.
-   */
-  type SharedSecretAttempt =
-    | { outcome: 'admitted' }
-    | { outcome: 'refused'; refusal: Response | undefined }
-    | { outcome: 'unavailable'; error: unknown };
-
-  async function attemptSharedSecret(
-    c: Context<HonoEnv, string>,
-    legacyCheck: MiddlewareHandler<HonoEnv>
-  ): Promise<SharedSecretAttempt> {
-    try {
-      let admittedBySecret = false;
-      const refusal =
-        (await legacyCheck(c, async () => {
-          admittedBySecret = true;
-        })) ?? undefined;
-      return admittedBySecret ? { outcome: 'admitted' } : { outcome: 'refused', refusal };
-    } catch (error) {
-      return { outcome: 'unavailable', error };
-    }
-  }
-
-  /** The STS check alone; a refusal here is final and never reaches the shared secret. */
+  /** The STS check alone: a refusal here is final. */
   async function stsCheck(
     c: Context<HonoEnv>,
     family: RouteFamily,
@@ -415,60 +308,24 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     const path = c.req.path;
     const caseAdmit = method === 'POST' && path === BENCHMARK_CASE_ADMIT_PATH;
     const clientEval = method === 'POST' && CLIENT_EVAL_PATHS.includes(path);
+    // Every other path keeps the shared secret; the case-inference and container routes precede
+    // this middleware.
     if (!caseAdmit && !clientEval && !path.startsWith('/admin/')) return legacy(c, next);
-    const legacyCheck = caseAdmit ? legacyCaseAdmit : legacy;
-    const env: Env & AdminCredentialEnv = c.env;
-    const acceptance = adminCredentialAcceptance(
-      caseAdmit
-        ? env.CASE_ADMIT_CREDENTIAL_ACCEPT
-        : clientEval
-          ? env.CLIENT_EVAL_CREDENTIAL_ACCEPT
-          : env.ADMIN_CREDENTIAL_ACCEPT
-    );
-    if (acceptance === null) return misconfigured('accept_mode');
-    // The default: exactly the shared-secret path. No verifier, key set or new header read.
-    if (acceptance.legacy && !acceptance.sts) return legacyCheck(c, next);
-    if (!acceptance.legacy && !acceptance.sts) return unauthorized(c);
-
-    const authorization = c.req.header('Authorization') ?? null;
-    const stsShaped = authorization !== null && JWS_BEARER.test(authorization);
-    // Under `legacy-and-sts`, compare the presented bearer with the configured shared secret
-    // first, exactly as every mode did before the switch: a secret may contain a comma or have a
-    // compact-JWS shape, and both worked before. Only a non-matching bearer is classified.
-    if (acceptance.legacy) {
-      const attempt = await attemptSharedSecret(c, legacyCheck);
-      if (attempt.outcome === 'admitted') return next();
-      // A failing read keeps the failure for a legacy-shaped bearer; a compact JWS bearer is
-      // verified by STS instead of failing before its own check.
-      if (attempt.outcome === 'unavailable' && !stsShaped) throw attempt.error;
-      // A legacy-shaped request with one credential keeps the legacy check's own refusal body,
-      // without a second read.
-      if (!stsShaped && !authorization?.includes(',')) {
-        const refusal = attempt.outcome === 'refused' ? attempt.refusal : undefined;
-        return refusal ?? unauthorized(c);
-      }
-    }
-    // Both credentials travel in `Authorization`, so a request carries two only as a repeated or
-    // comma-joined header. Answer neither, so no request is decided by the weaker one. The check
-    // is common to both STS modes; in dual mode it runs after the exact legacy comparison had its
-    // chance.
-    if (authorization?.includes(',')) {
-      refusedLog(routeFamily(method, path), 400, 'mixed_credentials');
-      return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
-    }
-    // Under `legacy-and-sts`, a bearer that is not a compact JWS was answered above.
 
     const family = routeFamily(method, path);
     if (family === null) {
       refusedLog(null, 401, 'no_route_scope');
       return unauthorized(c);
     }
+    const env: Env & AdminCredentialEnv = c.env;
     const config = stsRouteConfig(env);
     if ('error' in config) return misconfigured(config.error);
-    if (caseAdmit && config.environment !== 'production') {
+    if (family === 'caseAdmit' && config.environment !== 'production') {
       return misconfigured('case_admit_sts_environment');
     }
-    return (await stsCheck(c, family, config, authorization)) ?? (await next());
+    return (
+      (await stsCheck(c, family, config, c.req.header('Authorization') ?? null)) ?? (await next())
+    );
   };
 }
 

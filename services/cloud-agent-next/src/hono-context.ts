@@ -12,6 +12,7 @@ export type HonoContext = {
     utsSessionReaderOrganizationId?: string;
     utsWriteBearer?: string;
     utsAdmittedModelId?: string;
+    utsEnvironmentBuildReadUserId?: string;
     utsAllocationOffersUserId?: string;
     utsAllocationOffersOrganizationId?: string;
     utsSoleWorktreeDeleteUserId?: string;

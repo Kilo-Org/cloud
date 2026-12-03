@@ -146,6 +146,7 @@ import { syncRoutingTableVersionPointer } from './routing-table-response';
 import {
   addPriorAttempt,
   type AttemptUsage,
+  BENCHMARK_CASE_STOP_REASONS,
   BenchmarkCaseCancelledError,
   BenchmarkCaseNotStartedError,
   CONTAINER_NOT_REACHED_PREFIX,
@@ -2108,6 +2109,8 @@ class PaidCaseUnfundedError extends Error {
  */
 class BenchmarkInfraUnavailableError extends Error {}
 
+class BenchmarkGatewayMisconfiguredError extends Error {}
+
 class BenchmarkThrottleError extends Error {}
 
 class BenchmarkCatalogLoadError extends Error {
@@ -2147,14 +2150,7 @@ export const PROFILE_MODEL_UNAVAILABLE_FAILURE_REASON =
  * is dead code, and a pre-admission stop would be persisted as gradeable pending output.
  */
 const ContainerStopSchema = z.object({
-  reason: z.enum([
-    'paused',
-    'no_payer',
-    'cancelled',
-    'not_live',
-    'infra_unavailable',
-    'model_permanently_failed',
-  ]),
+  reason: z.enum(BENCHMARK_CASE_STOP_REASONS),
   status: z.number().int(),
 });
 
@@ -2730,6 +2726,7 @@ async function processScheduledChunk(
     const outputDeadline =
       error instanceof AmbiguousBenchmarkExecutionError ? error.outputDeadline : null;
     const awaitingOutput = outputDeadline !== null && Date.now() < outputDeadline;
+    const gatewayMisconfigured = error instanceof BenchmarkGatewayMisconfiguredError;
     const reason =
       error instanceof BenchmarkModelUnavailableError
         ? 'model_unavailable'
@@ -2850,26 +2847,25 @@ async function processScheduledChunk(
       );
     } else if (
       error instanceof AmbiguousBenchmarkExecutionError ||
+      gatewayMisconfigured ||
       claim.attempts >= SCHEDULER_MAX_ATTEMPTS
     ) {
-      await failChunk(env.BENCH_DB, id, token);
-      await recordLaneFailure(env.BENCH_DB, {
-        runId: claim.run_id,
-        model: claim.model,
-        variant: claim.variant,
-        rep: claim.rep,
-        chunk: claim.chunk,
-        shard: 0,
-        failureClass: LANE_FAILURE_CLASS_BY_WAIT_REASON[reason],
-      });
-      for (const caseId of z.array(z.string()).parse(JSON.parse(claim.case_ids))) {
-        await queueOutputRecovery(env, {
-          runId: claim.run_id,
-          model: claim.model,
-          variant: claim.variant,
-          rep: claim.rep,
-          caseId,
-        });
+      const failed = await failChunk(
+        env.BENCH_DB,
+        id,
+        token,
+        gatewayMisconfigured ? 'server_misconfigured' : LANE_FAILURE_CLASS_BY_WAIT_REASON[reason]
+      );
+      if (failed) {
+        for (const caseId of z.array(z.string()).parse(JSON.parse(claim.case_ids))) {
+          await queueOutputRecovery(env, {
+            runId: claim.run_id,
+            model: claim.model,
+            variant: claim.variant,
+            rep: claim.rep,
+            caseId,
+          });
+        }
       }
     } else {
       const delaySeconds = schedulerBackoffSeconds(claim.attempts);
@@ -2900,7 +2896,7 @@ async function processScheduledChunk(
         paidOutputDeadline: outputDeadline,
         waitingForOutput: awaitingOutput,
         attempt: claim.attempts,
-        reason,
+        reason: gatewayMisconfigured ? 'server_misconfigured' : reason,
         errorType: error instanceof Error ? error.name : 'unknown',
         errorCategory: benchmarkErrorCategory(error),
       })
@@ -4027,6 +4023,11 @@ async function processDeciderJob(
         // model keeps its record clean. The controller pauses the request on this signal.
         const unfunded = caseInferenceRefusal(result);
         if (unfunded !== null) throw new PaidCaseUnfundedError(unfunded);
+        if (result.stop?.reason === 'server_misconfigured') {
+          throw new BenchmarkGatewayMisconfiguredError(
+            'The benchmark Gateway receiver is misconfigured.'
+          );
+        }
         const throttled = isUnbilledTransientProviderResult(result);
         const unsupported = isUnsupportedModelResult(result, message.model);
         // The billing route itself was unavailable: unbilled infrastructure, retried through
@@ -4470,16 +4471,27 @@ function settledEntryFailures(
   deadLanes: readonly Lane[],
   laneFailures: readonly RunLaneFailureRow[],
   rows: readonly CaseResultRow[]
-): Array<{ entry: { model: string; variant: string }; failure: ProfileFailure }> {
+): Array<{
+  entry: { model: string; variant: string };
+  failure: ProfileFailure;
+  gatewayMisconfigured?: true;
+}> {
   const entryKey = (model: string, variant: string) => JSON.stringify([model, variant]);
   const deadEntryKeys = new Set(deadLanes.map(lane => entryKey(lane.model, lane.variant)));
+  const deadLaneKeys = new Set(deadLanes.map(lane => laneKey(lane.model, lane.variant, lane.rep)));
+  const configurationStops = new Set<string>();
   const laneClasses = new Map<string, BenchmarkProfileFailureClass[]>();
   for (const failure of laneFailures) {
+    if (!deadLaneKeys.has(laneKey(failure.model, failure.variant, failure.rep))) continue;
     const key = entryKey(failure.model, failure.variant);
-    laneClasses.set(key, [
-      ...(laneClasses.get(key) ?? []),
-      parseFailureClass(failure.failure_class),
-    ]);
+    if (failure.failure_class === 'server_misconfigured') {
+      configurationStops.add(key);
+      continue;
+    }
+    const classes = laneClasses.get(key);
+    const failureClass = parseFailureClass(failure.failure_class);
+    if (classes) classes.push(failureClass);
+    else laneClasses.set(key, [failureClass]);
   }
   const rowsByEntry = new Map<string, CaseResultRow[]>();
   for (const row of rows) {
@@ -4491,7 +4503,20 @@ function settledEntryFailures(
   return entries.flatMap(entry => {
     const key = entryKey(entry.model, entry.variant);
     if (deadEntryKeys.has(key)) {
-      const failureClass = mostSevereFailureClass(laneClasses.get(key) ?? []);
+      const classes = laneClasses.get(key);
+      if (!classes && configurationStops.has(key)) {
+        return [
+          {
+            entry,
+            failure: {
+              failureClass: 'unknown',
+              reason: 'The benchmark Gateway receiver is misconfigured.',
+            },
+            gatewayMisconfigured: true,
+          },
+        ];
+      }
+      const failureClass = mostSevereFailureClass(classes ?? []);
       return [{ entry, failure: { failureClass, reason: PROFILE_LANE_DEAD_FAILURE_REASON } }];
     }
     const failure = unsupportedRejection(rowsByEntry.get(key) ?? []);
@@ -4555,6 +4580,15 @@ async function finalizeRunIfComplete(
   // and every owner's custom table are assembled from it, so no decider run
   // publishes an artifact of its own.
   if (kind === 'decider') {
+    const entryFailures = settledEntryFailures(
+      enqueuedModels.map(m => ({ model: m.model, variant: m.variant })),
+      deadLanes,
+      laneFailures,
+      rows
+    );
+    const failureByPair = new Map(
+      entryFailures.map(item => [exactPairKey(item.entry.model, item.entry.variant), item])
+    );
     // A paid run settles only the registry rows it claimed, and only when every slot it
     // materialized produced a result. A paused, cancelled or partially funded request
     // leaves the pair measured-but-incomplete: the row returns to the queue instead of
@@ -4600,15 +4634,6 @@ async function finalizeRunIfComplete(
       // model failure on a user-paid run too; a run stopped by a pause, a no-funds hold or
       // an operator fence is `cancelled`, so it neither extends nor breaks the streak, and
       // a partial run that never attempted its expected cases stays out of the history.
-      const paidFailures = new Map<string, ProfileFailure>();
-      for (const { entry, failure } of settledEntryFailures(
-        enqueuedModels.map(m => ({ model: m.model, variant: m.variant })),
-        deadLanes,
-        laneFailures,
-        rows
-      )) {
-        paidFailures.set(exactPairKey(entry.model, entry.variant), failure);
-      }
       await settleProfileRunAttempts(env.BENCH_DB, {
         runId,
         router: state.router,
@@ -4617,7 +4642,8 @@ async function finalizeRunIfComplete(
         rows,
         attempts: enqueuedModels.map(m => {
           const entry = { model: m.model, variant: variantFromStorage(m.variant) };
-          const failure = paidFailures.get(exactPairKey(m.model, m.variant)) ?? null;
+          const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
+          const failure = stopped?.failure ?? null;
           const pairComplete = completePairs.some(
             done => done.model === entry.model && done.variant === entry.variant
           );
@@ -4625,6 +4651,7 @@ async function finalizeRunIfComplete(
             entry,
             enqueued: m.enqueued,
             failure,
+            gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
             // Per pair, never per run: a pair whose every materialized slot produced a
             // result is a real attempt and resets its own streak, even when a sibling pair
             // in the same request was paused or died. Only an incomplete pair is
@@ -4680,16 +4707,6 @@ async function finalizeRunIfComplete(
     // aggregate consecutive-failure streak and skips work that was not attempted,
     // cancelled, fenced, or only copied. Fail first so the ready sweep only catches
     // survivors; every profile UPDATE keeps the run_id + status='running' no-clobber guard.
-    const entryFailures = settledEntryFailures(
-      enqueuedModels.map(m => ({ model: m.model, variant: m.variant })),
-      deadLanes,
-      laneFailures,
-      rows
-    );
-    const failureByPair = new Map<string, ProfileFailure>();
-    for (const { entry, failure } of entryFailures) {
-      failureByPair.set(exactPairKey(entry.model, entry.variant), failure);
-    }
     // One try block, fail-first. `markProfilesReadyForRun` has no entry filter —
     // it readies every row still `running` under this run — so it must not run
     // when the per-entry failure did not complete, or a dead lane's partial
@@ -4713,13 +4730,17 @@ async function finalizeRunIfComplete(
         engineIdentity: state.engineIdentity,
         repetitions: state.repetitions,
         rows,
-        attempts: enqueuedModels.map(m => ({
-          entry: { model: m.model, variant: variantFromStorage(m.variant) },
-          enqueued: m.enqueued,
-          failure: failureByPair.get(exactPairKey(m.model, m.variant)) ?? null,
-          cancelled: false,
-          fenced: false,
-        })),
+        attempts: enqueuedModels.map(m => {
+          const stopped = failureByPair.get(exactPairKey(m.model, m.variant));
+          return {
+            entry: { model: m.model, variant: variantFromStorage(m.variant) },
+            enqueued: m.enqueued,
+            failure: stopped?.failure ?? null,
+            gatewayMisconfigured: stopped?.gatewayMisconfigured === true,
+            cancelled: false,
+            fenced: false,
+          };
+        }),
       });
       const remeasured = await settleRemeasuresForRun(
         env.BENCH_DB,

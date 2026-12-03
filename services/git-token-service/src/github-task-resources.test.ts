@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
 import { GitHubTaskResources } from './github-task-resources.js';
@@ -12,7 +13,7 @@ const grant: GitHubTaskGrant = {
 };
 const env = {
   GITHUB_APP_CLIENT_ID: 'synthetic-client',
-  GITHUB_APP_CLIENT_SECRET: 'synthetic-secret',
+  STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
 };
 const resources = () => new GitHubTaskResources('synthetic-user-token', env);
 const fetchMock = vi.fn();

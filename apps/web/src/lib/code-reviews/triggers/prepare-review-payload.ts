@@ -1,3 +1,4 @@
+import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-access';
 /**
  * Prepare Code Review Payload
  *
@@ -44,10 +45,8 @@ import {
   fetchGitLabRootTextFileAtRef,
   fetchGitLabRepositorySize,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import {
-  getOrCreateProjectAccessToken,
-  type GitLabIntegrationMetadata,
-} from '@/lib/integrations/gitlab-service';
+import { buildGitLabMergeRequestUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { getOrCreateProjectAccessToken } from '@/lib/integrations/gitlab-service';
 import { isGitLabReconnectRequiredError } from '@/lib/integrations/platforms/gitlab/credential-errors';
 import type {
   ExistingReviewState,
@@ -63,6 +62,7 @@ import {
   updatePreviousReviewSummary,
   updateRepositoryReviewInstructionsMetadata,
 } from '../db/code-reviews';
+import type { GitLabLegacyReviewIdentity } from '../db/gitlab-review-identity';
 import { DEFAULT_CODE_REVIEW_MODEL, DEFAULT_CODE_REVIEW_MODE } from '../core/constants';
 import type { Owner } from '../core';
 import { generateReviewPrompt } from '../prompts/generate-prompt';
@@ -412,6 +412,7 @@ export async function prepareReviewPayload(
     let githubToken: string | undefined;
     let gitlabToken: string | undefined;
     let gitlabInstanceUrl: string | undefined;
+    let gitLabLegacyReview: GitLabLegacyReviewIdentity | undefined;
     let existingReviewState: ExistingReviewState | null = null;
     let summaryObservation: { observed: boolean; body: string | null } | null = null;
     let gitlabContext: GitLabDiffContext | undefined;
@@ -545,12 +546,10 @@ export async function prepareReviewPayload(
         // PrAT is required for cloning private repos and for the glab CLI.
         // Unlike GitHub, we cannot fall back to no-token for GitLab private repos,
         // so auth errors here are hard failures that must propagate.
-        const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-        gitlabInstanceUrl = (metadata?.gitlab_instance_url || 'https://gitlab.com').replace(
-          /\/+$/,
-          ''
-        );
-        const instanceUrl = gitlabInstanceUrl;
+        const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+        if (!instanceUrl)
+          throw new Error('GitLab review instance is unknown or no longer connected');
+        gitlabInstanceUrl = instanceUrl;
 
         logExceptInTest('[prepareReviewPayload] GitLab integration found', {
           integrationId: integration.id,
@@ -565,6 +564,13 @@ export async function prepareReviewPayload(
             `GitLab code review requires platform_project_id. ` +
               `Review ${reviewId} for ${review.repo_full_name} is missing this field.`
           );
+        }
+        if (manualConfig === null && review.provider_repository_id === null) {
+          gitLabLegacyReview = {
+            platformIntegrationId: integration.id,
+            platformProjectId: projectId,
+            prUrl: buildGitLabMergeRequestUrl(instanceUrl, review.repo_full_name, review.pr_number),
+          };
         }
 
         try {
@@ -726,6 +732,13 @@ export async function prepareReviewPayload(
                 platform,
                 repoFullName: review.repo_full_name,
                 prNumber: review.pr_number,
+                ...(platform === PLATFORM.GITLAB
+                  ? {
+                      providerRepositoryId: review.provider_repository_id,
+                      gitLabInstanceUrl: gitlabInstanceUrl,
+                      gitLabLegacyReview,
+                    }
+                  : {}),
                 platformIntegrationId: requireProviderIntegrationId(
                   review.platform_integration_id,
                   reviewId

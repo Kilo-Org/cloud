@@ -18,6 +18,7 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
+  SESSION_INGEST_LIVE_CONNECT_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
@@ -101,6 +102,8 @@ export type KiloWebOutcome<T> =
 
 export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
+export const USER_DATA_EXPORT_DISPATCH_SCOPE =
+  `${USER_DATA_EXPORT_AUDIENCE}:exports.dispatch` as const;
 
 /** The Cloud Agent Next control scopes one operation each; a call names an organization only to
  * mint an organization-bound token. */
@@ -118,18 +121,28 @@ type AccountTokenTarget =
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
   | { scope: CloudAgentControlScope; org?: string }
   | { scope: 'cloud-agent-next:pending-interactions.read'; org?: never }
+  | { scope: 'cloud-agent-next:preview-options.read'; org?: never }
   | {
       scope:
         | 'cloud-agent-next:worktrees.delete-sole-session'
+        | 'cloud-agent-next:environment-build.read'
         | 'session-ingest:sessions.read'
-        | 'session-ingest:sessions.share';
+        | 'session-ingest:sessions.share'
+        | 'session-ingest:sessions.delete-personal'
+        | typeof SESSION_INGEST_LIVE_CONNECT_SCOPE;
       org?: never;
     }
   | { scope: 'session-sync:grants.exchange'; org?: string }
   | { scope: typeof KILO_API_DEV_FIXTURES_WRITE_SCOPE; org?: never }
-  /** One tenant's allocation offers; the grant names that organization and only that one. */
-  | { scope: 'cloud-agent-next:allocation-offers.read'; org: string }
-  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never }
+  /** Exact organization-bound Cloud Agent reads. */
+  | {
+      scope: 'cloud-agent-next:allocation-offers.read' | 'cloud-agent-next:org-message-result.read';
+      org: string;
+    }
+  | {
+      scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
+      org?: never;
+    }
   /** The account-wide live instance roster, on the Session Ingest origin. */
   | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never };
 
@@ -395,12 +408,17 @@ export function createKiloWebClient(config: {
         case 'cloud-agent-next:sessions.preview':
         case 'cloud-agent-next:sessions.delete':
         case 'cloud-agent-next:pending-interactions.read':
+        case 'cloud-agent-next:preview-options.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':
+        case 'cloud-agent-next:org-message-result.read':
+        case 'cloud-agent-next:environment-build.read':
           resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
           break;
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
+        case 'session-ingest:sessions.delete-personal':
+        case SESSION_INGEST_LIVE_CONNECT_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
         case 'session-sync:grants.exchange':
@@ -416,6 +434,7 @@ export function createKiloWebClient(config: {
               : null;
           break;
         case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
+        case USER_DATA_EXPORT_DISPATCH_SCOPE:
           resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
           break;
         case SESSION_INGEST_INSTANCES_READ_SCOPE:

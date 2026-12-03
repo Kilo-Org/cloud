@@ -7,13 +7,25 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
-import type * as KiloTokenSigningModule from '@/lib/auth/kilo-token-signing';
 import type { ForgeAccountToken, ForgeBrowserSession } from './forge-token-mint';
 
 const mockMint =
   jest.fn<(session: ForgeBrowserSession, organizationId: string) => Promise<ForgeAccountToken>>();
-const mockSignLegacy = jest.fn<(kiloUserId: string, options: unknown) => Promise<string>>(
-  async () => 'legacy-bounded-token'
+// The current sender: the STS caller token, with the browser UTS proof when one rides along.
+const mockSenderAuth = jest.fn(
+  async (
+    _path: string,
+    _kiloUserId: string,
+    _organizationId?: string,
+    _body?: string,
+    utsBearer?: string
+  ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> => ({
+    headers: {
+      'x-kilo-service-authorization': 'sts-caller-fixture',
+      'x-kilo-git-user-assertion': utsBearer ?? 'signed-user-fixture',
+    },
+    redirect: 'error',
+  })
 );
 
 // The cache loads its client (and that client loads the mint) on import, so mock and import it
@@ -30,10 +42,7 @@ function prepareMocks(): void {
     mintForgeAccountToken: mockMint,
     forgeTokenServiceOrigin: () => 'https://git-token-service.example.test',
   }));
-  jest.doMock('@/lib/auth/kilo-token-signing', () => ({
-    ...jest.requireActual<typeof KiloTokenSigningModule>('@/lib/auth/kilo-token-signing'),
-    generateBoundedInternalServiceToken: mockSignLegacy,
-  }));
+  jest.doMock('../git-token-service-auth', () => ({ gitTokenServiceAuth: mockSenderAuth }));
 }
 
 const WORKSPACE = {
@@ -119,7 +128,7 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockMint.mockReset();
-    mockSignLegacy.mockClear();
+    mockSenderAuth.mockClear();
     prepareMocks();
   });
 
@@ -153,8 +162,16 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
     expect(String(url)).toBe(
       'https://git-token-service.example.test/internal/bitbucket/repositories'
     );
-    expect(init?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer uts-token' }));
-    expect(mockSignLegacy).not.toHaveBeenCalled();
+    expect(init?.headers).toEqual(
+      expect.objectContaining({ 'x-kilo-git-user-assertion': 'uts-token' })
+    );
+    expect(mockSenderAuth).toHaveBeenCalledWith(
+      '/internal/bitbucket/repositories',
+      user.id,
+      organization.id,
+      undefined,
+      'uts-token'
+    );
 
     const [updated] = await db
       .select({ repositories: platform_integrations.repositories })
@@ -178,7 +195,7 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
     });
 
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(mockSignLegacy).not.toHaveBeenCalled();
+    expect(mockSenderAuth).not.toHaveBeenCalled();
     const [unchanged] = await db
       .select({ repositories: platform_integrations.repositories })
       .from(platform_integrations)

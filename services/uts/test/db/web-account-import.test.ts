@@ -854,7 +854,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     }
   );
   expect(overCapResponse?.status).toBe(400);
-  expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [overCapUser])).rows).toEqual(
-    []
-  );
+  expect(
+    (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [overCapUser])).rows
+  ).toEqual([]);
 });

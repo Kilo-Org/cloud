@@ -737,9 +737,7 @@ it('imports the measured maximum of passkeys whole and refuses one more', async 
   try {
     await db
       .insert(passkey_credentials)
-      .values(
-        Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS }, (_, index) => credential(index))
-      );
+      .values(Array.from({ length: ACCOUNT_IMPORT_MAX_PASSKEYS }, (_, index) => credential(index)));
     const source = await loadUtsAccountSnapshot(user.id);
     expect(source.outcome).toBe('snapshot');
     if (source.outcome !== 'snapshot') throw new Error('The fixture account was not read');

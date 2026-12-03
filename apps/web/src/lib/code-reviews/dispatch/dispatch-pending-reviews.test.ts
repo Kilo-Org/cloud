@@ -72,6 +72,7 @@ import { eq } from 'drizzle-orm';
 import { or } from 'drizzle-orm';
 import { tryDispatchPendingReviews } from './dispatch-pending-reviews';
 import { cronPendingCodeReviewCreatedAtWindowSql } from './dispatch-constants';
+import { gitLabPublicationMarker } from '../summary/gitlab-publication-marker';
 import {
   cancelSupersededReviewsForPR,
   updateRepositoryReviewInstructionsMetadata,
@@ -277,7 +278,7 @@ describe('tryDispatchPendingReviews', () => {
     createdAt: string;
     updatedAt: string;
     startedAt?: string | null;
-    platform?: 'github' | 'bitbucket';
+    platform?: 'github' | 'gitlab' | 'bitbucket';
     manualConfig?: ManualCodeReviewConfig | null;
     checkRunId?: number | null;
     reviewType?: 'standard' | 'council';
@@ -454,6 +455,28 @@ describe('tryDispatchPendingReviews', () => {
         }),
       })
     );
+  });
+
+  it('puts the accepted attempt marker in the GitLab summary instructions', async () => {
+    const timestamp = minutesAgo(1);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    await db.insert(cloud_agent_code_reviews).values(
+      reviewValues({
+        owner,
+        platform: 'gitlab',
+        status: 'pending',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      })
+    );
+
+    await tryDispatchPendingReviews({ ...owner, userId: owner.id });
+
+    expect(mockDispatchReview).toHaveBeenCalledTimes(1);
+    const [{ attemptId, sessionInput }] = mockDispatchReview.mock.calls[0];
+    expect(sessionInput.prompt).toContain(gitLabPublicationMarker(attemptId));
+    expect(sessionInput.prompt).not.toContain(attemptId);
   });
 
   it('uses the global model when no repository override matches', async () => {

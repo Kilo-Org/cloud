@@ -1112,25 +1112,28 @@ describe('browser-session API', () => {
     expect(sessions.calls).toHaveLength(1);
   });
 
-  it('refuses an organization on an account-only scope before minting', async () => {
-    const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
-    const sessions = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
-    const response = await call(
-      formRequest(
-        path('token'),
-        await fields('token', {
-          scope: 'session-ingest:instances.read',
-          resource: 'http://localhost:8821',
-          org,
-          include_session_deadline: 'true',
-        })
-      ),
-      webDeps(sessions)
-    );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('invalid_scope');
-    expect(sessions.calls).toHaveLength(0);
-  });
+  it.each(['session-ingest:instances.read', 'session-ingest:live.connect'])(
+    'refuses an organization on %s before minting',
+    async scope => {
+      const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+      const sessions = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });
+      const response = await call(
+        formRequest(
+          path('token'),
+          await fields('token', {
+            scope,
+            resource: 'http://localhost:8821',
+            org,
+            include_session_deadline: 'true',
+          })
+        ),
+        webDeps(sessions)
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_scope');
+      expect(sessions.calls).toHaveLength(0);
+    }
+  );
 
   it('answers 403 access_denied when the statement finds no membership that allows the scope', async () => {
     const sessions = fakeSessions({ mint: async () => ({ outcome: 'org_denied' }) });

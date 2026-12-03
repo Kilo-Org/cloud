@@ -4,7 +4,7 @@
 // The issue time is fixed and the consumer freezes its clock to it. From the repository root:
 //   pnpm -w exec tsx services/sts/proof/jwks-snapshot-contract.ts
 import { ACCESS_TOKEN_ALGORITHM, STS_ISSUERS } from '@kilocode/sts-contracts';
-import { calculateJwkThumbprint, exportJWK, exportPKCS8, generateKeyPair } from 'jose';
+import { calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { EnvVarsSchema } from '../src/env';
 import { signJwksSnapshot } from '../src/jwks-snapshot';
 import type { TokenJwk } from '../src/tokens/key-ring';
@@ -48,7 +48,7 @@ const wire = await signJwksSnapshot({
   keyVersion: version,
   issuedAt: ISSUED_AT,
   keys: [tokenKey],
-  signingKeyPkcs8: await exportPKCS8(signer.privateKey),
+  signingKey: signer.privateKey,
 });
 if (wire === null) {
   throw new Error('the snapshot signer refused a valid ephemeral key');

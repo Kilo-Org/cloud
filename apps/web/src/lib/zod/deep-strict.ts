@@ -8,8 +8,8 @@ import { z } from 'zod';
  * insufficient for validating the entire shape of a user-supplied JSON
  * document (e.g. an admin editing a custom-LLM definition).
  *
- * Handled wrappers: object, optional, nullable, array, tuple, record, union
- * (covers `z.discriminatedUnion`, which shares `type: 'union'`), and
+ * Handled wrappers: object, optional, nullable, default, array, tuple, record,
+ * union (covers `z.discriminatedUnion`, which shares `type: 'union'`), and
  * intersection. These include the wrappers used by `CustomLlmDefinitionSchema`
  * today.
  *
@@ -17,7 +17,7 @@ import { z } from 'zod';
  * template_literal, bigint, symbol, null, undefined, void, never, any,
  * unknown, nan, file) are returned unchanged.
  *
- * Any other Zod type (map, set, nonoptional, default, prefault,
+ * Any other Zod type (map, set, nonoptional, prefault,
  * readonly, catch, pipe, lazy, transform, promise, function,
  * custom, success) throws, so a future schema change that introduces a new
  * wrapper surfaces here instead of silently skipping deep-strict and
@@ -86,6 +86,12 @@ export function deepStrict<T extends z.ZodType>(schema: T): z.ZodType<z.infer<T>
     case 'nullable': {
       const inner = (anySchema as z.ZodNullable<z.ZodTypeAny>).unwrap();
       return deepStrict(inner).nullable() as unknown as z.ZodType<z.infer<T>>;
+    }
+    case 'default': {
+      const def = (anySchema as z.ZodDefault<z.ZodTypeAny>).def;
+      const inner = deepStrict(def.innerType) as z.ZodTypeAny;
+      // Zod's `defaultValue` getter returns a fresh copy on every read, so read it lazily.
+      return inner.default(() => def.defaultValue) as unknown as z.ZodType<z.infer<T>>;
     }
     case 'array': {
       const element = (anySchema as z.ZodArray<z.ZodTypeAny>).element;

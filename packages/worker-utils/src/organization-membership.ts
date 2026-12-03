@@ -213,7 +213,7 @@ export function personalOrInheritedOrganizationCondition(
  */
 export function activeOrganizationAccessSql(
   organizationIdColumn: AnyPgColumn,
-  kiloUserId: string
+  kiloUserId: string | AnyPgColumn
 ): SQL<boolean> {
   return sql<boolean>`(
     ${organizationIdColumn} IS NULL

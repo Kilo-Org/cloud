@@ -1,5 +1,6 @@
 import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { runAfterResponse } from '@/lib/after-response';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import {
@@ -542,7 +543,7 @@ export const organizationsMembersRouter = createTRPCRouter({
           metadata: { memberKiloUserId: memberId },
         },
         async () => {
-          const { added, removed } = await db.transaction(async tx => {
+          const { added, removed } = await withWebAuthorityWriter(async tx => {
             // The audit rows name the parent organization, so read its display name
             // once here rather than repeating the parent id for every child.
             const [parentOrganization] = await tx

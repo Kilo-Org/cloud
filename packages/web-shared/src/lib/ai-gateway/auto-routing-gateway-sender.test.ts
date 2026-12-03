@@ -97,6 +97,8 @@ const params: EfficientDecisionParams = {
   clientRequestId: null,
   mode: null,
   userAgent: null,
+  feature: null,
+  parentSessionId: null,
 };
 
 type GatewayClients = { decide: () => Promise<unknown>; routingTable: () => Promise<unknown> };

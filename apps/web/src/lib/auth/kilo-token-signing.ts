@@ -100,6 +100,11 @@ export async function generateBoundedInternalServiceToken(
     audience: BoundedInternalServiceAudience;
     expiresIn: number;
     organizationId?: string;
+    /**
+     * The verified UTS grant behind the caller, for Session Ingest's relay ticket mint only: it
+     * records the grant on the ticket so redemption and the open socket recheck its revocation.
+     */
+    relayGrant?: { sid: string; issuedAt: number; expiresAt: number };
   }
 ): Promise<string> {
   if (!boundedInternalServiceAudienceSet.has(options.audience)) {
@@ -119,10 +124,17 @@ export async function generateBoundedInternalServiceToken(
     expiresAt: issuedAt + options.expiresIn,
     tokenPurpose: 'internal-service',
     credentialExchange: false,
-    extra: options.organizationId ? { organizationId: options.organizationId } : undefined,
+    extra: {
+      ...(options.organizationId ? { organizationId: options.organizationId } : {}),
+      ...(options.relayGrant ? { relayGrant: options.relayGrant } : {}),
+    },
   });
 
-  if (isBoundedInternalServiceTokenIssuanceEnabled()) {
+  // The legacy shape cannot carry the relay grant, so a grant-bearing mint is always bounded.
+  if (isBoundedInternalServiceTokenIssuanceEnabled() || options.relayGrant) {
+    if (options.relayGrant && options.audience !== SESSION_INGEST_AUDIENCE) {
+      throw new Error('Only Session Ingest receives a relay grant');
+    }
     return jwt.sign(payload, await readNextAuthSecret(), { algorithm: jwtSigningAlgorithm });
   }
 

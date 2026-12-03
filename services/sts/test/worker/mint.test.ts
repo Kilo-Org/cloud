@@ -63,6 +63,7 @@ import {
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_BYOC_CREDENTIALS_READ,
@@ -749,7 +750,12 @@ describe('UTS grants of the shipped web policy', () => {
   const UTS_GRANTS = [
     { audience: 'uts-feed', scope: 'uts-feed:revocation.read' },
     { audience: 'uts', scope: 'uts:subjects.revoke' },
+    { audience: 'uts', scope: 'uts:authority.sync' },
     { audience: 'uts', scope: 'uts:browser-sessions.end' },
+    { audience: 'uts', scope: 'uts:device-sessions.end' },
+    { audience: 'uts', scope: 'uts:accounts.guided.start' },
+    { audience: 'uts', scope: 'uts:accounts.guided.claim' },
+    { audience: 'uts', scope: 'uts:accounts.guided.resume' },
     { audience: 'uts', scope: 'uts:api-credentials.revoke' },
   ];
   const web: MintCaller = {
@@ -760,39 +766,53 @@ describe('UTS grants of the shipped web policy', () => {
     claims: { provider: 'vercel' },
   };
 
-  it.each(UTS_GRANTS)('allows only the feed among these Web requests for $scope', async entry => {
-    const request = { tokens: [entry] };
-    const staging = await serveMint(env, config, {
-      caller: web,
-      request,
-      waitUntil,
-      authority: defaultMintAuthority,
-    });
-    if (entry.audience === 'uts-feed') {
-      expect(staging).toMatchObject({
-        status: 'ok',
-        tokens: [{ status: 'issued', audience: 'uts-feed' }],
+  it.each(UTS_GRANTS)(
+    'allows only the shipped grants among these Web requests for $scope',
+    async entry => {
+      const request = { tokens: [entry] };
+      const staging = await serveMint(env, config, {
+        caller: web,
+        request,
+        waitUntil,
+        authority: defaultMintAuthority,
       });
-    } else {
-      expect(staging).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
-      });
+      if (entry.audience === 'uts-feed') {
+        expect(staging).toMatchObject({
+          status: 'ok',
+          tokens: [{ status: 'issued', audience: 'uts-feed' }],
+        });
+      } else {
+        expect(staging).toEqual({
+          status: 'ok',
+          tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+        });
+      }
+      const production = await mintAsShipped('production', 'web', entry);
+      // Production grants the feed, the end of a user's own browser sessions, the guided
+      // migration calls and the D206 authority lifecycle scopes; the fixture has no token signer,
+      // so a granted scope reaches the signer and answers unavailable.
+      if (
+        entry.audience === 'uts-feed' ||
+        entry.scope === 'uts:browser-sessions.end' ||
+        entry.scope === 'uts:subjects.revoke' ||
+        entry.scope === 'uts:authority.sync' ||
+        entry.scope === 'uts:device-sessions.end' ||
+        entry.scope === 'uts:api-credentials.revoke' ||
+        entry.scope.startsWith('uts:accounts.guided.')
+      ) {
+        expect(production).toEqual({
+          status: 'unavailable',
+          retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+        });
+      } else {
+        // Production holds the uts audience for those calls, not for revocations.
+        expect(production).toEqual({
+          status: 'ok',
+          tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+        });
+      }
     }
-    const production = await mintAsShipped('production', 'web', entry);
-    if (entry.audience === 'uts-feed') {
-      expect(production).toEqual({
-        status: 'unavailable',
-        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
-      });
-    } else {
-      // Production holds the uts audience for account scopes, not for revocation writes.
-      expect(production).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
-      });
-    }
-  });
+  );
 
   it('issues a custom-staging web function the UTS feed over HTTP', async () => {
     const response = await postShipped(
@@ -1568,6 +1588,7 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_WEB_USER_DATA_EXPORT_READY, 'user-data-export'],
     [STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH, 'cloudflare-security-sync'],
     [STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE, 'security-auto-analysis'],
+    [STS_WEB_BENCHMARK_BOT_TOKEN_MINT, 'auto-routing-benchmark'],
     [STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE, 'auto-routing-benchmark'],
     [STS_WEB_USAGE_RECEIPTS_READ, 'auto-routing-benchmark'],
     [STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ, 'auto-routing-benchmark'],
@@ -1588,10 +1609,13 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_WEB_CODE_REVIEW_STATUS_CALLBACK, 'kilo-code-review-worker'],
     [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'web'],
     [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'kilo-code-review-worker'],
+    [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'security-auto-analysis'],
+    [STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, 'cloudflare-webhook-agent-ingest'],
     [STS_CLOUD_AGENT_NEXT_SESSION_UPDATE, 'kilo-code-review-worker'],
     [STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP, 'web'],
     [STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, 'web'],
     [STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, 'kilo-code-review-worker'],
+    [STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, 'cloudflare-webhook-agent-ingest'],
     [STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ, 'web'],
     [STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ, 'web'],
     [STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ, 'web'],

@@ -78,6 +78,17 @@ describe('getProvider with public custom LLMs', () => {
       encryptedApiKey
     );
     await insertCustomLlmForTest(
+      'acme/authenticated-public-model-free',
+      publicCustomLlmDefinition(['acme'], {
+        public: {
+          inference_providers: ['acme'],
+          description: 'A public custom LLM',
+          require_authentication: true,
+        },
+      }),
+      encryptedApiKey
+    );
+    await insertCustomLlmForTest(
       'acme/unpriced-public-model',
       publicCustomLlmDefinition(['acme']),
       encryptedApiKey
@@ -114,6 +125,7 @@ describe('getProvider with public custom LLMs', () => {
     await deleteCustomLlmForTest('acme/public-web-model-free');
     await deleteCustomLlmForTest('acme/private-model-free');
     await deleteCustomLlmForTest('acme/multi-api-model');
+    await deleteCustomLlmForTest('acme/authenticated-public-model-free');
     await deleteCustomLlmForTest('acme/unpriced-public-model');
     await deleteCustomLlmForTest('acme/unpriced-private-model');
     await deleteCustomLlmForTest('acme/priced-public-model');
@@ -244,6 +256,27 @@ describe('getProvider with public custom LLMs', () => {
       });
     }
   );
+
+  test('serves a free public custom LLM that requires authentication only to signed-in callers', async () => {
+    expect(
+      await onlyRoute(
+        await getProvider(
+          getProviderInput(providerInput('acme/authenticated-public-model-free', user, undefined))
+        )
+      )
+    ).toMatchObject({ provider: { type: 'custom-public' }, isFree: true });
+    await expect(
+      getProvider(
+        getProviderInput(
+          providerInput(
+            'acme/authenticated-public-model-free',
+            createAnonymousContext('127.0.0.1'),
+            undefined
+          )
+        )
+      )
+    ).resolves.toEqual({ kind: 'custom-llm-unavailable' });
+  });
 
   test('refuses an unpriced public custom LLM without a free id to an anonymous caller', async () => {
     await expect(

@@ -130,8 +130,8 @@ function metadata(input: {
       branchName: 'kilo/test-branch',
       sandboxId: input.sandboxId,
       sandboxProvider: input.provider ?? 'vercel',
-      ...(input.provider === 'aws'
-        ? { sandboxProviderBinding: { kind: 'aws', source: { kind: 'byoc', ...BYOC } } }
+      ...(input.provider === 'aws-ec2'
+        ? { sandboxProviderBinding: { kind: 'aws-ec2', source: { kind: 'byoc', ...BYOC } } }
         : {}),
     },
     lifecycle: { version: 1, timestamp: 1 },
@@ -265,7 +265,7 @@ async function createVercelSession(input: {
     sandboxSelection: {
       provider,
       ...(input.billing ? { billing: input.billing } : {}),
-      ...(provider === 'vercel' || provider === 'aws' ? { byoc: BYOC } : {}),
+      ...(provider === 'vercel' || provider === 'aws-ec2' ? { byoc: BYOC } : {}),
       ...(input.contained === undefined
         ? {}
         : {
@@ -1471,7 +1471,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       sandboxId,
       kiloToken: token,
       seal,
-      provider: 'aws',
+      provider: 'aws-ec2',
       contained: true,
     });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));

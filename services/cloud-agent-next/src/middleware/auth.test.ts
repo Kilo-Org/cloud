@@ -1193,6 +1193,48 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   });
 
+  it('admits the personal history hydrator only under its own signed scope and switch', async () => {
+    const hydrate = await mint({
+      scope: 'kilo-api:cloud-agent.session-history.hydrate',
+      client_id: 'kilo-mobile',
+    });
+    expect(
+      (
+        await request(hydrate, {
+          path: '/trpc/getSessionMessagesPage',
+          acceptHistoryHydrate: true,
+        })
+      ).status
+    ).toBe(200);
+    // The passive read scope never selects the effectful hydrator.
+    expect(
+      (
+        await request(await mint(), {
+          path: '/trpc/getSessionMessagesPage',
+          acceptHistoryHydrate: true,
+        })
+      ).status
+    ).toBe(403);
+    // The switch off refuses the same signed hydrate token.
+    expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(401);
+  });
+
+  it('refuses an organization-bearing hydrate token', async () => {
+    const hydrate = await mint({
+      scope: 'kilo-api:cloud-agent.session-history.hydrate',
+      client_id: 'kilo-mobile',
+      org: '22222222-2222-4222-8222-222222222222',
+    });
+    expect(
+      (
+        await request(hydrate, {
+          path: '/trpc/getSessionMessagesPage',
+          acceptHistoryHydrate: true,
+        })
+      ).status
+    ).toBe(403);
+  });
+
   async function request(
     token: string,
     {
@@ -1200,11 +1242,13 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       method = 'GET',
       headers = {},
       acceptBotGrants = false,
+      acceptHistoryHydrate = false,
     }: {
       path?: string;
       method?: string;
       headers?: Record<string, string>;
       acceptBotGrants?: boolean;
+      acceptHistoryHydrate?: boolean;
     } = {}
   ) {
     const app = new Hono<HonoContext>();
@@ -1228,6 +1272,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         UTS_PREPARATION_READ_ACCEPT: 'true',
         UTS_KILO_API_WRITE_ACCEPT: 'true',
         UTS_BOT_WORK_GRANT_ACCEPT: acceptBotGrants ? 'true' : undefined,
+        UTS_SESSION_HISTORY_HYDRATE_ACCEPT: acceptHistoryHydrate ? 'true' : undefined,
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env,
@@ -1273,6 +1318,42 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       }
     }
   );
+
+  it('lets a write grant prepare a session and no read grant, without the write bearer', async () => {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c =>
+      c.json({
+        userId: c.get('userId'),
+        write: c.get('utsWriteBearer') !== undefined,
+        prepare: c.get('utsPrepareBearer') !== undefined,
+      })
+    );
+    const ask = async (token: string) =>
+      app.request(
+        '/trpc/prepareSession',
+        { method: 'POST', headers: { authorization: `Bearer ${token}` } },
+        {
+          NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+          HYPERDRIVE: { connectionString: 'postgres://fixture' },
+          USER_BEARER_ACCEPT: 'legacy-and-uts',
+          UTS_KILO_API_WRITE_ACCEPT: 'true',
+          ENVIRONMENT: 'development',
+          UTS_FEED: (await fixture).feed,
+        } as Env,
+        { waitUntil: () => {}, props: {}, passThroughOnException() {} }
+      );
+
+    const write = await ask(await mint(writeClaims));
+    expect(write.status).toBe(200);
+    expect(await write.json()).toEqual({
+      userId: writeClaims.sub,
+      write: false,
+      prepare: true,
+    });
+
+    expect((await ask(await mint())).status).toBe(403);
+  });
 
   it('lets a write grant use the model lookup but not preparation history', async () => {
     const write = await mint(writeClaims);

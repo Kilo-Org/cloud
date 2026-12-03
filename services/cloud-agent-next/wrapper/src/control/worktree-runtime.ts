@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { BITBUCKET_REVIEW_TARGET_ENV } from '../../../src/shared/bitbucket-review-target.js';
 import { CONTROL_PLANE_SANDBOX_PERMISSION } from '../../../src/shared/control-plane-permission.js';
 import type {
   ControlPlaneRouteSpec,
@@ -55,6 +56,7 @@ const BITBUCKET_METADATA_ENV_VARS = new Set([
   'KILO_BITBUCKET_REPOSITORY_SLUG',
   'KILO_BITBUCKET_WORKSPACE_UUID',
   'KILO_BITBUCKET_REPOSITORY_UUID',
+  BITBUCKET_REVIEW_TARGET_ENV,
 ]);
 const INHERITED_GIT_CREDENTIALS = new Set([
   'GH_TOKEN',

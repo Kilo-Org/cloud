@@ -31,9 +31,23 @@ import { sqliteD1 } from '../test/sqlite-d1.ts';
 const deployScript = fileURLToPath(new URL('./deploy.mjs', import.meta.url));
 const fixtureUrl = new URL('../test/fixtures/deploy-wrangler.mjs', import.meta.url).href;
 
+function runningFixtureProcesses(directory) {
+  return readdirSync(directory)
+    .filter(name => name.endsWith('.running'))
+    .map(name => Number(name.split('.').at(-2)))
+    .filter(pid => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+}
+
 function packageCopy(t) {
   const root = mkdtempSync(join(tmpdir(), 'benchmark-package-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
   mkdirSync(join(root, 'scripts'));
   cpSync(deployScript, join(root, 'scripts', 'deploy.mjs'));
   cpSync(
@@ -136,8 +150,10 @@ function fixture(t, overrides = {}) {
   t.after(async () => {
     if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await result;
+    const deadline = Date.now() + 2_000;
+    while (runningFixtureProcesses(directory).length > 0 && Date.now() < deadline) await sleep(20);
     db.close();
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
   const addChunk = (id, status, slot, leaseUntil) => {
     db.prepare(`INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk,

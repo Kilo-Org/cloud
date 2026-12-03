@@ -376,9 +376,13 @@ Rules 51-55 protect against rapid cross-account reuse of a recently first-used c
 80. For each yearly monthly-base step, the cron MUST find the latest yearly-to-yearly upgrade on the Stripe subscription
     effective at or before the step's due time. The target tier MUST cost more than the source tier. A change qualifies
     if `deleted_at` is null or is at or after `effective_at`; a pre-effective cancellation or replacement does not qualify.
-    The cron MUST hold the step only if a qualifying upgrade exists and no Stripe-invoice issuance header exists for
-    the upgrade's UTC issue month or later. A hold MUST NOT create an issuance header or issue credit, and MUST NOT move
-    that step's cursor. The cron MUST log `kilo_pass_yearly_base_held` and audit the hold as `yearly_upgrade_not_paid`.
+    For a qualifying upgrade, the cron MUST hold the step until a successful invoice audit records payment for the
+    target yearly tier and a billed term starting at or after the upgrade. The audit MUST reference a Stripe-invoice
+    header in the upgrade's UTC issue month or later. A different invoice, such as a renewal, MAY own that header. For a
+    legacy audit without the term start field, the cron MAY accept the header's own invoice if the recorded Stripe
+    price proves the target yearly tier and the audit was written at or after the upgrade took effect.
+    A hold MUST NOT create a header or issue credit, and MUST NOT move that step's cursor. The cron MUST log
+    `kilo_pass_yearly_base_held` and audit the hold as `yearly_upgrade_not_paid`.
     It MUST alert after 24 hours. The hold audit and alert are deduplicated per issue month on a best-effort basis;
     overlapping runs can produce duplicates. An unpaid upgrade can hold all remaining monthly base credits for the year.
 81. A paid Stripe invoice owns the issuance month it pays. When the yearly cron or a usage bonus already created a
@@ -480,9 +484,9 @@ promo or Kilo Pass referral conversion.
 
 ### 2026-12-03 -- Yearly cron holds unpaid upgrades
 
-- The yearly monthly-base cron holds effective yearly upgrades until a Stripe invoice owns the upgrade's UTC issue
-  month or a later month (Rule 80). It leaves credits, issuance, and the cursor unchanged during a hold. Audit and
-  24-hour alert deduplication is best effort under overlap.
+- The yearly monthly-base cron holds effective yearly upgrades until a paid invoice proves the target tier and billed
+  term (Rule 80). A same-month renewal does not settle the upgrade. It leaves credits, issuance, and the cursor
+  unchanged during a hold. Audit and 24-hour alert deduplication is best effort under overlap.
 - A paid invoice claims a cron-sourced header for its month (Rule 81). A data migration claims the headers that
   earlier paid invoices reused.
 

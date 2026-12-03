@@ -831,6 +831,12 @@ export async function handleKiloPassInvoicePaid(params: {
       // commit → emit via after().
       shouldTrackPurchase = !(await hasHandledKiloPassInvoicePaid(tx, invoice.id));
 
+      const invoicePlan = priceMetadata ?? metadataFromInvoice;
+      const yearlyInvoicePeriodStart =
+        invoicePlan?.cadence === KiloPassCadence.Yearly
+          ? getSubscriptionLineItemPeriodStart(invoice, priceMetadata?.priceId)
+          : null;
+
       await appendKiloPassAuditLog(tx, {
         action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
         result: KiloPassAuditLogResult.Success,
@@ -845,6 +851,7 @@ export async function handleKiloPassInvoicePaid(params: {
           tier,
           cadence,
           ...(priceMetadata ? { priceId: priceMetadata.priceId } : {}),
+          ...(cadence === KiloPassCadence.Yearly ? { yearlyInvoicePeriodStart } : {}),
           issuanceHeaderWasCreated: issuanceHeader.wasCreated,
           ...(positiveSettlementReason ? { positiveSettlementReason } : {}),
           ...(initialWelcomePromoEligibilityReason ? { initialWelcomePromoEligibilityReason } : {}),

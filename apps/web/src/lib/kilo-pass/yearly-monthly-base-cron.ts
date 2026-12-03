@@ -110,18 +110,42 @@ async function findUnpaidYearlyUpgradeHold(
 
   const upgradeEffectiveAt = dayjs(upgrade.effectiveAt).utc();
   const upgradeIssueMonth = computeIssueMonth(upgradeEffectiveAt);
-  const [paidIssuance] = await tx
-    .select({ id: kilo_pass_issuances.id })
-    .from(kilo_pass_issuances)
+  const audit = kilo_pass_audit_log;
+  const payload = audit.payload_json;
+  const periodStart = sql`${payload}->'yearlyInvoicePeriodStart'`;
+  const [paidInvoice] = await tx
+    .select({ id: audit.id })
+    .from(audit)
+    .innerJoin(kilo_pass_issuances, eq(kilo_pass_issuances.id, audit.related_monthly_issuance_id))
     .where(
       and(
+        eq(audit.kilo_pass_subscription_id, subscription.subscriptionId),
+        eq(audit.action, KiloPassAuditLogAction.KiloPassInvoicePaidHandled),
+        eq(audit.result, KiloPassAuditLogResult.Success),
+        isNotNull(audit.stripe_invoice_id),
         eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.subscriptionId),
         eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
-        gte(kilo_pass_issuances.issue_month, upgradeIssueMonth)
+        gte(kilo_pass_issuances.issue_month, upgradeIssueMonth),
+        sql`${payload}->>'tier' = ${upgrade.toTier}`,
+        sql`${payload}->>'cadence' = ${KiloPassCadence.Yearly}`,
+        or(
+          and(
+            sql`jsonb_typeof(${periodStart}) = 'number'`,
+            sql`${periodStart} >= to_jsonb(${upgradeEffectiveAt.unix()}::bigint)`
+          ),
+          // Historical audits have no term start. Accept only the header's own
+          // invoice with a recorded Stripe price, not a tier from live metadata.
+          and(
+            sql`not (${payload} ? 'yearlyInvoicePeriodStart')`,
+            sql`jsonb_typeof(${payload}->'priceId') = 'string'`,
+            eq(audit.stripe_invoice_id, kilo_pass_issuances.stripe_invoice_id),
+            gte(audit.created_at, upgradeEffectiveAt.toISOString())
+          )
+        )
       )
     )
     .limit(1);
-  if (paidIssuance) return null;
+  if (paidInvoice) return null;
 
   const dueAtUtc = dayjs(dueAt).utc();
   return {

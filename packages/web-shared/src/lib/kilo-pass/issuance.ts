@@ -168,7 +168,7 @@ export async function appendKiloPassAuditLog(
 
 /**
  * A paid invoice owns its month even when the yearly cron or a usage bonus created the
- * header first. The yearly cron uses invoice-sourced issue months for payment evidence and its cap.
+ * header first. Invoice ownership lets the yearly cron recognize payment and start the cap.
  */
 async function claimCronIssuanceHeaderForInvoice(
   tx: DrizzleTransaction,

@@ -8,9 +8,13 @@ import type Stripe from 'stripe';
  * the actual service period being billed. invoice.period_start is NOT suitable
  * because Stripe documents it as looking back one period for subscription invoices.
  */
-export function getSubscriptionLineItemPeriodStart(invoice: Stripe.Invoice): number | null {
+export function getSubscriptionLineItemPeriodStart(
+  invoice: Stripe.Invoice,
+  priceId?: string
+): number | null {
   const lines = invoice.lines?.data ?? [];
   for (const line of lines) {
+    if (priceId && line.pricing?.price_details?.price !== priceId) continue;
     const details = line.parent?.subscription_item_details;
     if (details && !details.proration) {
       return line.period.start;

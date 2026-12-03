@@ -935,10 +935,13 @@ describe('authorization endpoint', () => {
   it('stores a selected organization only for the exact extension scope profile and approved target', async () => {
     const [redirect] = KILO_EXTENSION_RELEASE_REDIRECT_URIS;
     const resource = resourceOriginOf('production', KILO_API_AUDIENCE);
-    if (redirect === undefined || resource === null) throw new Error('missing extension release origins');
+    if (redirect === undefined || resource === null)
+      throw new Error('missing extension release origins');
     const orgId = crypto.randomUUID();
     const browserSessionId = crypto.randomUUID();
-    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }) });
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: 'member' }),
+    });
     const inputs = {
       ...base,
       client_id: 'kilo-extension',
@@ -949,10 +952,17 @@ describe('authorization endpoint', () => {
     };
     const depsFor = (approvedOrg: string | null, enabled = true) => ({
       ...oauthDeps(grants.access, {
-        handoff: async () => ({ status: 'approved', approval: {
-          accountId: 'oauth/user', amr: ['sso'], authTime: new Date(), browserSessionId,
-          clientKind: 'first_party', orgId: approvedOrg,
-        }}),
+        handoff: async () => ({
+          status: 'approved',
+          approval: {
+            accountId: 'oauth/user',
+            amr: ['sso'],
+            authTime: new Date(),
+            browserSessionId,
+            clientKind: 'first_party',
+            orgId: approvedOrg,
+          },
+        }),
       }),
       config: {
         ...config,
@@ -963,7 +973,9 @@ describe('authorization endpoint', () => {
     });
     const off = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId, false)));
     expect(off.searchParams.get('error')).toBe('invalid_request');
-    const uncorrelated = redirectOf(await call(authorizeUrl({ ...inputs, state: '' }), depsFor(orgId)));
+    const uncorrelated = redirectOf(
+      await call(authorizeUrl({ ...inputs, state: '' }), depsFor(orgId))
+    );
     expect(uncorrelated.searchParams.get('error')).toBe('invalid_request');
     for (const other of [null, crypto.randomUUID()]) {
       const refused = redirectOf(await call(authorizeUrl(inputs), depsFor(other)));
@@ -972,9 +984,17 @@ describe('authorization endpoint', () => {
     expect(grants.calls).toEqual([]);
     const approved = redirectOf(await call(authorizeUrl(inputs), depsFor(orgId)));
     expect(approved.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-    expect(grants.calls).toMatchObject([{ method: 'issueCode', input: {
-      audiences: ['kilo-api'], browserSessionId, orgId, scopes: KILO_EXTENSION_ORG_AGENT_SCOPES,
-    }}]);
+    expect(grants.calls).toMatchObject([
+      {
+        method: 'issueCode',
+        input: {
+          audiences: ['kilo-api'],
+          browserSessionId,
+          orgId,
+          scopes: KILO_EXTENSION_ORG_AGENT_SCOPES,
+        },
+      },
+    ]);
   });
 
   it.each([

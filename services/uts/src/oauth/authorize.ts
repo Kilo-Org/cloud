@@ -341,11 +341,15 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return refuse('invalid_request', 'organization authorization requires state');
   }
   if (
-    isExtension && orgHint !== null &&
+    isExtension &&
+    orgHint !== null &&
     (scopes.length !== KILO_EXTENSION_ORG_AGENT_SCOPES.length ||
       !KILO_EXTENSION_ORG_AGENT_SCOPES.every(scope => scopes.includes(scope)))
   ) {
-    return refuse('invalid_request', 'organization authorization requires the extension Cloud Agent scopes');
+    return refuse(
+      'invalid_request',
+      'organization authorization requires the extension Cloud Agent scopes'
+    );
   }
   if (
     scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&

@@ -4608,41 +4608,52 @@ describe('createSessionWithLedger admission ladder', () => {
     expect(admitOperationMock).not.toHaveBeenCalled();
   });
 
-  it('includes jitter and the pending replay in the 500 ms admission budget', async () => {
-    vi.useFakeTimers();
-    try {
-      const firstAttempt = Promise.withResolvers<void>();
-      const doStub = makeDoStub();
-      const admit = doStub.createSessionWithInitialAdmission
-        .mockImplementationOnce(() => {
-          firstAttempt.resolve();
-          throw new Error('Durable Object reset because its code was updated.');
-        })
-        .mockImplementationOnce(() => new Promise(() => {}));
-      const result = runCreate(makeContext(doStub));
-      const outcome = result.catch((error: unknown) => error);
-      await firstAttempt.promise;
-      await vi.advanceTimersByTimeAsync(0);
-      await vi.advanceTimersByTimeAsync(24);
-      expect(admit).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(76);
-      expect(admit).toHaveBeenCalledTimes(2);
-      await vi.advanceTimersByTimeAsync(399);
-      expect(markReconcilePendingMock).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      await expect(outcome).resolves.toMatchObject({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Initial session admission could not be confirmed',
-      });
-      expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
-        rowId: ROW_ID,
-      });
-      expect(deleteCliSessionMock).not.toHaveBeenCalled();
-      expect(settleOperationMock).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
+  it.each([0, 5, 20])(
+    'bounds the pending replay with %i ms of timer dispatch delay',
+    async delayMs => {
+      vi.useFakeTimers();
+      const schedule = globalThis.setTimeout;
+      const timer = vi
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation((callback, delay, ...args) =>
+          schedule(callback, delay !== undefined && delay >= 400 ? delay + delayMs : delay, ...args)
+        );
+      try {
+        const firstAttempt = Promise.withResolvers<void>();
+        const doStub = makeDoStub();
+        const admit = doStub.createSessionWithInitialAdmission
+          .mockImplementationOnce(() => {
+            firstAttempt.resolve();
+            throw new Error('Durable Object reset because its code was updated.');
+          })
+          .mockImplementationOnce(() => new Promise(() => {}));
+        const result = runCreate(makeContext(doStub));
+        const outcome = result.catch((error: unknown) => error);
+        await firstAttempt.promise;
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(24);
+        expect(admit).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(76);
+        expect(admit).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(350);
+        expect(markReconcilePendingMock).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
+          rowId: ROW_ID,
+        });
+        await expect(outcome).resolves.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Initial session admission could not be confirmed',
+          cause: expect.objectContaining({ retryable: false }),
+        });
+        expect(deleteCliSessionMock).not.toHaveBeenCalled();
+        expect(settleOperationMock).not.toHaveBeenCalled();
+      } finally {
+        timer.mockRestore();
+        vi.useRealTimers();
+      }
     }
-  });
+  );
 
   it('surfaces a typed retryable internal error when the completed settle fails after a successful DO registration', async () => {
     // The DO registered the session and admitted the initial turn, but the

@@ -6,6 +6,7 @@ import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
 import { withDORetry } from '../utils/do-retry.js';
 
 const ADDED_WAIT_BUDGET_MS = 500;
+const TIMER_DISPATCH_RESERVE_MS = 25;
 type AdmissionStub = Pick<SandboxSessionV2, 'createSessionWithInitialAdmission'>;
 type AdmissionInput = Parameters<AdmissionStub['createSessionWithInitialAdmission']>[0];
 
@@ -35,7 +36,7 @@ export async function createWithInitialAdmissionReplay(
       throw unconfirmedAdmission(firstError);
     }
 
-    const deadlineAt = rejectedAt + ADDED_WAIT_BUDGET_MS;
+    const deadlineAt = rejectedAt + ADDED_WAIT_BUDGET_MS - TIMER_DISPATCH_RESERVE_MS;
     let replay: Awaited<ReturnType<AdmissionStub['createSessionWithInitialAdmission']>>;
     try {
       replay = await withDORetry(

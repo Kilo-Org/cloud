@@ -2903,16 +2903,84 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
     expect(submitted).toEqual(['legacy-token']);
   });
 
-  it('answers no_tokens when every token belongs to a grant that is not live', async () => {
+  it('answers no_tokens when every token belongs to a grant that is not live, for good', async () => {
     grantsAnswer(200);
     installDbMock({
       tokens: [{ user_id: 'user-1', token: 'revoked-token', uts_sid: DEAD_SID }],
     });
+    const stub = getDO('grants-dead');
 
-    const result = await getDO('grants-dead').dispatchPush(baseInput({ idempotencyKey: 'g3' }));
+    const result = await stub.dispatchPush(baseInput({ idempotencyKey: 'g3' }));
 
     expect(result).toEqual({ kind: 'no_tokens' });
     expect(sendPushNotifications).not.toHaveBeenCalled();
+    // A complete answer that names nothing live is terminal: a replay sends nothing.
+    expect(await stub.dispatchPush(baseInput({ idempotencyKey: 'g3' }))).toEqual({
+      kind: 'duplicate',
+    });
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+  });
+
+  it('stays retryable when UTS cannot answer at the token read, and a replay after recovery sends', async () => {
+    const utsFetch = grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'live-token', uts_sid: LIVE_SID }],
+    });
+    utsFetch.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    const stub = getDO('grants-outage-read');
+
+    const first = await stub.dispatchPush(baseInput({ idempotencyKey: 'g6' }));
+
+    expect(first.kind).toBe('failed');
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+
+    const replay = await stub.dispatchPush(baseInput({ idempotencyKey: 'g6' }));
+
+    expect(replay.kind).toBe('delivered');
+    expect(submitted).toEqual(['live-token']);
+    // The replay reused the first attempt's badge increment.
+    await expect(stub.listNonZeroBuckets()).resolves.toEqual([
+      { badgeBucket: 'conv1', badgeCount: 1 },
+    ]);
+  });
+
+  it('stays retryable when UTS cannot answer right before the send, and a replay after recovery sends', async () => {
+    const utsFetch = grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'live-token', uts_sid: LIVE_SID }],
+    });
+    utsFetch.mockImplementationOnce(async () =>
+      Response.json({ live: [{ user_id: 'user-1', sid: LIVE_SID }] })
+    );
+    utsFetch.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    const stub = getDO('grants-outage-send');
+
+    const first = await stub.dispatchPush(baseInput({ idempotencyKey: 'g7' }));
+
+    expect(first.kind).toBe('failed');
+    expect(submitted).toEqual([]);
+
+    const replay = await stub.dispatchPush(baseInput({ idempotencyKey: 'g7' }));
+
+    expect(replay.kind).toBe('delivered');
+    expect(submitted).toEqual(['live-token']);
+    await expect(stub.listNonZeroBuckets()).resolves.toEqual([
+      { badgeBucket: 'conv1', badgeCount: 1 },
+    ]);
+  });
+
+  it('never replays a legacy push it already sent while a stamped token waited on UTS', async () => {
+    grantsAnswer(503);
+    const stub = getDO('grants-outage-mixed');
+
+    const first = await stub.dispatchPush(baseInput({ idempotencyKey: 'g8' }));
+
+    expect(first.kind).toBe('delivered');
+    expect(submitted).toEqual(['legacy-token']);
+    expect(await stub.dispatchPush(baseInput({ idempotencyKey: 'g8' }))).toEqual({
+      kind: 'duplicate',
+    });
+    expect(submitted).toEqual(['legacy-token']);
   });
 
   it('answers no_tokens when the only grant ends between the token read and the send', async () => {

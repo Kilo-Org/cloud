@@ -64,7 +64,7 @@ export function glanceableDeliveryDeps(
         }),
         liveness
       )
-    ).map(row => row.item);
+    ).rows.map(row => row.item);
   const iosTargets = new Map<
     string,
     Pick<typeof user_activity_tokens.$inferSelect, 'id' | 'updated_at' | 'kind'>

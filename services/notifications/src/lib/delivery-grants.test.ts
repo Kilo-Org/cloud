@@ -73,7 +73,9 @@ describe('delivery grant liveness', () => {
 
     const kept = await deliverableRows(rows(), liveness);
 
-    expect(kept.map(row => row.token)).toEqual(['legacy', 'live']);
+    expect(kept.rows.map(row => row.token)).toEqual(['legacy', 'live']);
+    // A complete answer is never unknown, even for the pairs it left out.
+    expect(kept.unknown).toBe(false);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toBe(`${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`);
     expect(requests[0]?.authorization).toBe('Bearer minted.uts.token');
@@ -90,7 +92,10 @@ describe('delivery grant liveness', () => {
       [{ token: 'legacy', userId: 'user-a', utsSid: null }],
       utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx)
     );
-    expect(kept.map(row => row.token)).toEqual(['legacy']);
+    expect(kept).toEqual({
+      rows: [{ token: 'legacy', userId: 'user-a', utsSid: null }],
+      unknown: false,
+    });
     expect(requests).toEqual([]);
   });
 
@@ -120,7 +125,9 @@ describe('delivery grant liveness', () => {
       ctx
     );
     const kept = await deliverableRows(rows(), liveness);
-    expect(kept.map(row => row.token)).toEqual(['legacy']);
+    expect(kept.rows.map(row => row.token)).toEqual(['legacy']);
+    // Staging can never answer; every other failure may pass, so a later attempt may send.
+    expect(kept.unknown).toBe(setup.workerEnv !== 'staging');
   });
 
   it('skips a malformed sid and the pairs past the bound without asking about them', async () => {
@@ -137,8 +144,9 @@ describe('delivery grant liveness', () => {
       ask
     );
     expect(ask.mock.calls[0]?.[0]).toHaveLength(200);
-    expect(kept.map(row => row.token)).not.toContain('t200');
-    expect(kept.map(row => row.token)).not.toContain('bad');
-    expect(kept).toHaveLength(200);
+    expect(kept.rows.map(row => row.token)).not.toContain('t200');
+    expect(kept.rows.map(row => row.token)).not.toContain('bad');
+    expect(kept.rows).toHaveLength(200);
+    expect(kept.unknown).toBe(false);
   });
 });

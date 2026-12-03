@@ -27,6 +27,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
   deriveCredentialKind,
+  isBrowserSessionCredential,
   type AdminStepUpDecision,
   type AdminStepUpState,
   type PrivilegedActionClass,
@@ -866,7 +867,7 @@ type AdminGuardFn = Parameters<typeof t.middleware>[0];
 const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
   async ({ ctx, meta, path, type, getRawInput, next }) => {
     const attribution = resolveAdminAttribution(ctx, path, type);
-    const isBearer = attribution.credential !== 'session';
+    const isBearer = !isBrowserSessionCredential(attribution.credential);
     const emitDenied = (ip: string | null = ctx.ip ?? null) =>
       emitPrivilegedAccessEvent({
         surface: 'trpc',

@@ -98,7 +98,8 @@ async function scopedCallback(request: NextRequest): Promise<Response> {
         statusText: response.statusText,
         headers,
       });
-    }
+    },
+    'link'
   );
 }
 

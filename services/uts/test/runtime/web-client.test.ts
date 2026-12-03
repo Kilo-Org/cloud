@@ -1354,6 +1354,8 @@ describe('browser-session API', () => {
 });
 
 describe('authorize for kilo-web', () => {
+  /** The Web sign-in cutover (`UTS_BROWSER_SESSIONS=on`), which serves the kilo-web authorization. */
+  const cutover = { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } };
   const approved = async (_request: Request, pending: PendingAuthorization) => {
     expect(pending.client).toEqual({
       kind: 'confidential_web',
@@ -1389,7 +1391,12 @@ describe('authorize for kilo-web', () => {
     }
     return url.toString();
   };
-  const authorize = async (url: string, issueCode = true, keys?: WebClientDeps['keys']) => {
+  const authorize = async (
+    url: string,
+    issueCode = true,
+    keys?: WebClientDeps['keys'],
+    served: typeof config = cutover
+  ) => {
     const grants = fakeGrants(
       issueCode ? { issueCode: async () => ({ outcome: 'issued', orgRole: null }) } : {}
     );
@@ -1397,7 +1404,7 @@ describe('authorize for kilo-web', () => {
     const response = await handleOAuthRequest(
       new Request(url),
       '/authorize',
-      oauthDeps(grants.access, { web, handoff: approved })
+      oauthDeps(grants.access, { config: served, web, handoff: approved })
     );
     if (response === null) throw new Error('not served');
     return { response, calls: grants.calls };
@@ -1428,7 +1435,11 @@ describe('authorize for kilo-web', () => {
   it("shows the sign-in page without a session, whose form-action adds only the registered callback's origin", async () => {
     const signIn = fakeSignIn();
     const handoff = vi.fn(signInHandoff(signIn.deps, null));
-    const deps = oauthDeps(fakeGrants().access, { web: webDeps(fakeSessions()), handoff });
+    const deps = oauthDeps(fakeGrants().access, {
+      config: cutover,
+      web: webDeps(fakeSessions()),
+      handoff,
+    });
     const shown = await handleOAuthRequest(new Request(authorizeUrl()), '/authorize', deps);
     expect(shown?.status).toBe(200);
     expect(shown?.headers.get('Content-Security-Policy')).toBe(
@@ -1465,6 +1476,13 @@ describe('authorize for kilo-web', () => {
     }));
     expect(response.status).toBe(503);
     expect(response.headers.get('Location')).toBeNull();
+  });
+
+  it('answers 503 on the page, before any sign-in, without the Web sign-in cutover', async () => {
+    const { response, calls } = await authorize(authorizeUrl(), true, undefined, config);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(calls).toEqual([]);
   });
 });
 
@@ -1545,7 +1563,11 @@ describe('a kilo-web scope that needs a step-up', () => {
     const response = await handleOAuthRequest(
       new Request(url),
       '/authorize',
-      oauthDeps(grants.access, { scopes, web: webDeps(fakeSessions(), { scopes }) })
+      oauthDeps(grants.access, {
+        config: { ...config, guidedMigration: { webOrigin: 'http://localhost:3000' } },
+        scopes,
+        web: webDeps(fakeSessions(), { scopes }),
+      })
     );
     const location = new URL(response?.headers.get('Location') ?? 'invalid:');
     expect(location.searchParams.get('error')).toBe('invalid_scope');

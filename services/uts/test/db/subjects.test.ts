@@ -1592,6 +1592,21 @@ describe('uts.apply_subject_operation', () => {
     ).rejects.toMatchObject({ sqlState: '22023' });
   });
 
+  it("ends a user's browser sessions for their own sign out everywhere, and no other reason", async () => {
+    const accountId = await insertAccount(owner);
+    await credentials(accountId);
+    const ended = await operation('end-browser-sessions', accountId, 'sign_out', 1);
+    if (ended.outcome !== 'applied') throw new Error(`sign-out end answered ${ended.outcome}`);
+    expect(new Set(kindsOf(ended.feedEntries))).toEqual(new Set(['session']));
+    expect(await statuses(accountId)).toMatchObject({ browser: 'revoked', 'kilo-cli': 'active' });
+    await expect(
+      operation('end-browser-sessions', accountId, 'user_signout', 2)
+    ).rejects.toMatchObject({ sqlState: '22023' });
+    await expect(operation('end-device-sessions', accountId, 'sign_out', 3)).rejects.toMatchObject({
+      sqlState: '22023',
+    });
+  });
+
   it('deletes: revokes, lists the subject for 24 hours, flags bot keys, removes the row for good', async () => {
     const accountId = await insertAccount(owner);
     const adminId = await insertAccount(owner);

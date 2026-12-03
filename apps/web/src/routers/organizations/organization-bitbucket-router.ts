@@ -11,7 +11,7 @@ import {
   refreshBitbucketOAuthRepositories,
   selectBitbucketOAuthWorkspace,
 } from '@/lib/integrations/platforms/bitbucket/oauth-integration';
-import { createGitForgeGrant } from '@/lib/integrations/platforms/git-forge-grants';
+import { createGitForgeGrant, gitForgeIssuer } from '@/lib/integrations/platforms/git-forge-grants';
 import {
   BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError,
   getBitbucketWorkspaceAccessTokenStatus,
@@ -192,10 +192,10 @@ export const organizationBitbucketRouter = createTRPCRouter({
     .input(ConnectInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        // `BITBUCKET_WORKSPACE_TOKEN_ISSUER=uts`: the connecting member consents here, from their
-        // live browser session, to the durable grant that later releases this workspace's token.
+        // `BITBUCKET_WORKSPACE_TOKEN_ISSUER=enroll|uts`: the connecting member consents here, from
+        // their live browser session, to the durable grant that releases this workspace's token.
         let workflowGrantId: string | undefined;
-        if (process.env.BITBUCKET_WORKSPACE_TOKEN_ISSUER === 'uts') {
+        if (gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') !== 'legacy') {
           const grant = ctx.headersList
             ? await createGitForgeGrant(ctx.headersList, ctx.user.id, {
                 scopes: ['git-token-service:bitbucket.workspace-access-token'],

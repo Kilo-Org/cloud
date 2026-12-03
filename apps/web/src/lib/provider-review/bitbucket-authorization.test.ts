@@ -40,6 +40,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 const mockMintGitForgeToken = jest.fn();
 jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
   mintGitForgeToken: (input: unknown) => mockMintGitForgeToken(input),
+  gitForgeIssuer: (variable: string) => (process.env[variable] === 'uts' ? 'uts' : 'legacy'),
 }));
 
 let mockIntegrationRows: unknown[] = [];
@@ -369,6 +370,7 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
         scope: 'git-token-service:bitbucket.workspace-access-token',
         userId: 'connector_1',
         org: 'org_1',
+        destination: 'https://token-service.example.com',
       });
       expect(mockGitTokenServiceAuth).toHaveBeenCalledWith(
         '/internal/bitbucket/workspace-access-token',

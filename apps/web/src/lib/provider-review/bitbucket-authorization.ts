@@ -21,7 +21,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { BitbucketWorkspaceAccessTokenMetadataSchema } from '@/lib/integrations/platforms/bitbucket/metadata';
-import { mintGitForgeToken } from '@/lib/integrations/platforms/git-forge-grants';
+import { gitForgeIssuer, mintGitForgeToken } from '@/lib/integrations/platforms/git-forge-grants';
 import { TRPCError } from '@trpc/server';
 import {
   isNetworkFailure,
@@ -356,7 +356,7 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
     // mint or a row without the grant is final; nothing falls back to the signed assertion.
     let subject = input.userId;
     let utsBearer: string | undefined;
-    if (process.env.BITBUCKET_WORKSPACE_TOKEN_ISSUER === 'uts') {
+    if (gitForgeIssuer('BITBUCKET_WORKSPACE_TOKEN_ISSUER') === 'uts') {
       const grant = await readWorkspaceGrant(input.organizationId, input.integrationId);
       if (!grant) return { status: 'reconnect_required' };
       const minted = await mintGitForgeToken({
@@ -364,6 +364,7 @@ export async function fetchBitbucketWorkspaceAccessToken(input: {
         scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
         userId: grant.subject,
         org: input.organizationId,
+        destination: GIT_TOKEN_SERVICE_API_URL,
       });
       if (minted.kind === 'refused') return { status: 'reconnect_required' };
       if (minted.kind !== 'ok') return { status: 'temporarily_unavailable' };

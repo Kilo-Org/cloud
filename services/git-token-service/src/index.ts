@@ -1844,7 +1844,8 @@ export default {
           await authorizationService.getAuthorization({
             userId: authorization.kiloUserId,
             orgId: authorization.organizationId,
-            ...(admission.kind === 'uts' ? { workflowGrantId: admission.grantId } : {}),
+            // A UTS release must name the grant bound to the row; a missing one never matches.
+            ...(admission.kind === 'uts' ? { workflowGrantId: admission.grantId ?? '' } : {}),
           });
         if (workspaceAuthorization.status !== 'available') {
           return Response.json(

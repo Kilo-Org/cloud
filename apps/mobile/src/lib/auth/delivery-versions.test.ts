@@ -27,9 +27,9 @@ function fakeServer(activity: Row[], expo: Version | null = null) {
     await Promise.resolve();
     return {
       expo: input.expoToken === undefined ? null : push,
-      activity: rows
-        .filter(row => input.activityTokens?.includes(row.token) ?? false)
-        .map(row => ({ ...row })),
+      activity: structuredClone(
+        rows.filter(row => input.activityTokens?.includes(row.token) ?? false)
+      ),
     };
   });
   const unregisterActivity = vi.fn(async (input: { registrations: Version[] }) => {
@@ -108,7 +108,9 @@ describe('retireOwnedActivityTokens', () => {
       row('other', 'other-token'),
     ]);
 
-    const owed = await retireOwnedActivityTokens(server.client, fixedOwner(), ['device', 'gone']);
+    const owed = await retireOwnedActivityTokens(server.client, fixedOwner(), {
+      tokens: ['device', 'gone'],
+    });
 
     expect(owed).toEqual(new Set());
     expect(server.unregisterActivity).toHaveBeenCalledWith(
@@ -131,7 +133,10 @@ describe('retireOwnedActivityTokens', () => {
       row('follow-b', 'device', 'session-b'),
     ]);
 
-    await retireOwnedActivityTokens(server.client, fixedOwner(), ['device'], 'session-a');
+    await retireOwnedActivityTokens(server.client, fixedOwner(), {
+      tokens: ['device'],
+      sessionId: 'session-a',
+    });
 
     expect(server.rows.map(candidate => candidate.id)).toEqual(['scope', 'follow-b']);
   });
@@ -143,7 +148,9 @@ describe('retireOwnedActivityTokens', () => {
       server.rewriteActivity('scope', 'scope-v2');
     });
 
-    const owed = await retireOwnedActivityTokens(server.client, owner, ['device', 'other']);
+    const owed = await retireOwnedActivityTokens(server.client, owner, {
+      tokens: ['device', 'other'],
+    });
 
     expect(owed).toEqual(new Set());
     expect(server.rows).toEqual([{ ...row('scope', 'device'), updatedAt: 'scope-v2' }]);
@@ -156,12 +163,10 @@ describe('retireOwnedActivityTokens', () => {
     const server = fakeServer([row('follow-a', 'device', 'session-a')]);
     server.unregisterActivity.mockRejectedValueOnce(new Error('network'));
 
-    const owed = await retireOwnedActivityTokens(
-      server.client,
-      fixedOwner(),
-      ['device'],
-      'session-a'
-    );
+    const owed = await retireOwnedActivityTokens(server.client, fixedOwner(), {
+      tokens: ['device'],
+      sessionId: 'session-a',
+    });
 
     expect(owed).toEqual(new Set());
     expect(journal.journalDeliveryVersions).toHaveBeenCalledWith('u1', {
@@ -175,7 +180,7 @@ describe('retireOwnedActivityTokens', () => {
     journal.journalDeliveryVersions.mockResolvedValue(false);
 
     await expect(
-      retireOwnedActivityTokens(server.client, fixedOwner(), ['device'])
+      retireOwnedActivityTokens(server.client, fixedOwner(), { tokens: ['device'] })
     ).resolves.toEqual(new Set(['device']));
   });
 
@@ -186,9 +191,9 @@ describe('retireOwnedActivityTokens', () => {
       throw new Error('superseded');
     });
 
-    await expect(retireOwnedActivityTokens(server.client, owner, ['device'])).rejects.toThrow(
-      'superseded'
-    );
+    await expect(
+      retireOwnedActivityTokens(server.client, owner, { tokens: ['device'] })
+    ).rejects.toThrow('superseded');
     expect(server.unregisterActivity).not.toHaveBeenCalled();
     expect(journal.journalDeliveryVersions).not.toHaveBeenCalled();
   });
@@ -198,7 +203,7 @@ describe('retireOwnedActivityTokens', () => {
     server.lookup.mockRejectedValueOnce(new Error('network'));
 
     await expect(
-      retireOwnedActivityTokens(server.client, fixedOwner(), ['device'])
+      retireOwnedActivityTokens(server.client, fixedOwner(), { tokens: ['device'] })
     ).rejects.toThrow('network');
     expect(server.unregisterActivity).not.toHaveBeenCalled();
   });
@@ -207,9 +212,9 @@ describe('retireOwnedActivityTokens', () => {
     const tokens = Array.from({ length: 150 }, (_, index) => `token-${index}`);
     const server = fakeServer(tokens.map((token, index) => row(`row-${index}`, token)));
 
-    await expect(retireOwnedActivityTokens(server.client, fixedOwner(), tokens)).resolves.toEqual(
-      new Set()
-    );
+    await expect(
+      retireOwnedActivityTokens(server.client, fixedOwner(), { tokens })
+    ).resolves.toEqual(new Set());
 
     expect(server.lookup.mock.calls.map(([input]) => input.activityTokens?.length)).toEqual([
       100, 50,

@@ -69,20 +69,21 @@ export async function deleteActivityTokens(
     if (owner === null) {
       return [...tokens];
     }
-    let kept: ReadonlySet<string>;
-    try {
-      kept = await retireOwnedActivityTokens(trpcClient.user, owner, tokens, sessionId);
-    } catch {
+    const owed = await retireOwnedActivityTokens(trpcClient.user, owner, {
+      tokens,
+      sessionId,
+    }).catch(() => null);
+    if (owed === null) {
       return [...tokens];
     }
     for (const token of tokens) {
-      if (!kept.has(token)) {
+      if (!owed.has(token)) {
         for (const record of records) {
           record.delete(token);
         }
       }
     }
-    return tokens.filter(token => kept.has(token));
+    return tokens.filter(token => owed.has(token));
   }
   const legacyToken = await readUnregisterAuthToken();
   if (legacyToken === null) {

@@ -327,8 +327,10 @@ async function reconcileActivityUnregister(
       if (owner === null) {
         return false;
       }
-      const kept = await retireOwnedActivityTokens(trpcClient.user, owner, record.activityTokens);
-      return kept.size === 0;
+      const owed = await retireOwnedActivityTokens(trpcClient.user, owner, {
+        tokens: record.activityTokens,
+      });
+      return owed.size === 0;
     }
     await Promise.all(
       record.activityTokens.map(async token => {

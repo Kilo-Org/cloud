@@ -1527,6 +1527,12 @@ describe('database URL grants of the shipped policies (decision D67)', () => {
   );
 });
 
+const WORKFLOW_EXCHANGE_WORKERS = [
+  'cloudflare-webhook-agent-ingest',
+  'kilo-code-review-worker',
+  'security-auto-analysis',
+];
+
 describe('phase 2 C1 grants of the shipped policies', () => {
   /**
    * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
@@ -1537,6 +1543,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:user-data-exports.ready': ['user-data-export'],
     'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
+    'session-ingest:security-analysis.result.read': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:models-health.read': ['models-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
@@ -1599,7 +1606,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],
   };
-  /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
+  /** The Workers that send C1 tokens over a production-only worker binding. */
   const ACTIVATED = [
     'container-usage-meter',
     'cloudflare-scim-sync',
@@ -1651,6 +1658,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
+    'session-ingest:account-erasure.delete-leaf': 'dormant receiver; the Web grant is separate',
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
@@ -1730,10 +1738,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       const own = Object.entries(SENDERS)
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
+      if (WORKFLOW_EXCHANGE_WORKERS.includes(workload)) own.push('uts:token-exchange');
       expect(policyFor('production', workload)?.scopes).toEqual(
-        workload === 'cloud-agent-next'
-          ? [...own, 'uts:token-exchange', 'uts:delegation-renew']
-          : own
+        workload === 'cloud-agent-next' ? [...own, 'uts:delegation-renew'] : own
       );
     }
   });
@@ -1798,6 +1805,24 @@ describe('the shipped kilo-mcp policy', () => {
     });
     expect(policyFor('staging', 'kilo-mcp')).toBeNull();
   });
+
+  it.each(STS_ENVIRONMENTS)(
+    'limits STS exchange enrollment to the exact Workers in %s; UTS admission is separate',
+    environment => {
+      const exchangeCallers = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts:token-exchange'));
+      expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
+        environment === 'production'
+          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort()
+          : []
+      );
+      for (const policy of exchangeCallers) {
+        expect(policy.identity).toEqual({ kind: 'worker-binding' });
+        expect(policy.audiences).toContain('uts');
+      }
+    }
+  );
 });
 
 describe('UTS account grants of the shipped web policy (D151)', () => {

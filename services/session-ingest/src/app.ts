@@ -16,8 +16,9 @@ import {
   userBearerMetadata,
   type KiloJwtAuthVariables,
 } from './middleware/kilo-jwt-auth';
-import { api } from './routes/api';
+import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
+import { securityAnalysisResultApi } from './routes/security-analysis-result';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
@@ -125,8 +126,6 @@ app.get(RESOURCE_METADATA_PATH, async (c, next) => {
 
   const legacy = resourceMetadataSchema.parse(await sts.clone().json());
   const user = resourceMetadataSchema.parse(await uts.clone().json());
-  // Different local resources each serve their own RFC 9728 document. Neither
-  // document derives its resource from the request URL.
   if (legacy.resource !== user.resource) {
     return new URL(c.req.url).origin === user.resource ? uts : sts;
   }
@@ -147,6 +146,8 @@ app.get(webRouteCredentialMetadataPath, async (c, next) => {
 
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
+app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
+app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
 app.on(
   'GET',
   [
@@ -170,6 +171,7 @@ app.on(
 );
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);
+app.route('/', accountErasureApi);
 
 // Scoped session routes are internet-reachable. The caller credential authenticates the
 // proxy; the JWT identifies the owning user.
@@ -192,6 +194,7 @@ app.use(
   )
 );
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
+app.route('/', securityAnalysisResultApi);
 
 // Public session endpoint: resolve the purpose-bound share token, then return
 // the public transcript for the current session generation.

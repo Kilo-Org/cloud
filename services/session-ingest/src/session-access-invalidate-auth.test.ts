@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
@@ -97,12 +98,12 @@ function stubFetch() {
 function makeEnv(vars: Record<string, string | undefined>) {
   let reads = 0;
   const env = {
-    INTERNAL_API_SECRET_PROD: {
-      async get() {
+    STS: testSts({
+      INTERNAL_API_SECRET: async () => {
         reads += 1;
         return SECRET;
       },
-    },
+    }),
     ...vars,
   };
   return { env, reads: () => reads };
@@ -510,12 +511,12 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     );
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toMatchObject({
-      resource: 'http://localhost:8800',
+      resource: 'http://localhost:8821',
       authorization_servers: ['http://localhost:8825'],
     });
   });
 
-  it('serves the respective local STS and UTS documents when their resource origins differ', async () => {
+  it('advertises both issuer families on the local development resource', async () => {
     const fetches = stubFetch();
     const { env, reads } = makeEnv({
       ...vars,
@@ -529,24 +530,22 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: fixture.feed,
     };
-    const path = '/.well-known/oauth-protected-resource';
-    const sts = await app.request(`http://localhost:8800${path}`, {}, dualEnv);
-    const uts = await app.request(`http://localhost:8821${path}`, {}, dualEnv);
-    expect(sts.status).toBe(200);
-    expect(await sts.json()).toMatchObject({
-      resource: 'http://localhost:8800',
-      authorization_servers: ['http://localhost:8825'],
-      scopes_supported: ['session-ingest:session-access.invalidate'],
-    });
-    expect(uts.status).toBe(200);
-    expect(await uts.json()).toMatchObject({
+    const metadata = await app.request(
+      'http://localhost:8821/.well-known/oauth-protected-resource',
+      {},
+      dualEnv
+    );
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({
       resource: 'http://localhost:8821',
-      authorization_servers: [fixture.issuer],
+      authorization_servers: ['http://localhost:8825', fixture.issuer],
       scopes_supported: [
+        'session-ingest:session-access.invalidate',
         'session-ingest:sessions.read',
         'session-ingest:sessions.write',
         'session-ingest:sessions.share',
         'session-ingest:instances.read',
+        'session-ingest:dev-connections.manage',
       ],
     });
     expect(reads()).toBe(0);

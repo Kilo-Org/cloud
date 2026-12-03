@@ -141,6 +141,31 @@ it('names the local Kilo Chat origin in development', async () => {
   expect(sent?.get('resource')).toBe('http://localhost:8808');
 });
 
+it.each(['production', 'staging'] as const)('refuses Native Remote minting in %s', async env => {
+  const fetchImpl = jest.fn();
+  const outcome = await clientWith(env, fetchImpl).mintAccountToken(HANDLE, {
+    scope: 'session-sync:grants.exchange',
+  });
+  expect(outcome).toMatchObject({ kind: 'failed', error: 'invalid_target' });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it('names the canonical local Session Sync resource', async () => {
+  const scope = 'session-sync:grants.exchange';
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    const form = init.body;
+    if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
+    expect(form.get('scope')).toBe(scope);
+    expect(form.get('resource')).toBe('http://localhost:8817');
+    expect(form.has('org')).toBe(false);
+    return answer(scope);
+  });
+  expect(await clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope })).toEqual({
+    kind: 'ok',
+    value: 'minted-token',
+  });
+});
+
 it('keeps account credentials on the issuer resource', async () => {
   let sent: URLSearchParams | undefined;
   const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
@@ -230,6 +255,12 @@ it.each([
     'cloud-agent-next:worktrees.delete-sole-session',
   ],
   ['development', 'http://localhost:8794', 'cloud-agent-next:worktrees.delete-sole-session'],
+  [
+    'production',
+    'https://cloud-agent-next.kilosessions.ai',
+    'cloud-agent-next:environment-build.read',
+  ],
+  ['development', 'http://localhost:8794', 'cloud-agent-next:environment-build.read'],
 ] as const)(
   'mints against the canonical Cloud Agent %s resource %s for %s',
   async (environment, resource, scope) => {
@@ -254,6 +285,7 @@ it.each([
 it.each([
   'cloud-agent-next:sessions.read',
   'cloud-agent-next:worktrees.delete-sole-session',
+  'cloud-agent-next:environment-build.read',
 ] as const)('does not mint %s without a canonical Cloud Agent resource', async scope => {
   const fetchImpl = jest.fn();
   await expect(

@@ -74,8 +74,14 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test('two procedures the mobile app calls share the mobile session scope', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe', 'organizations.list'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.mobileSession,
+      allowedClients: ['kilo-mobile'],
+    });
+  });
+
   test.each([
-    ['two first-party scopes', calls('query', 'user.getMe', 'organizations.list')],
     [
       'an unlisted procedure beside a listed one',
       calls('query', 'user.getMe', 'user.listDeviceSessions'),

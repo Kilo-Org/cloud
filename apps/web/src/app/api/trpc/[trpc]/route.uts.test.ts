@@ -529,7 +529,7 @@ describe('/api/trpc with a UTS token', () => {
     expect(refused.headers.get('www-authenticate')).toBeNull();
   });
 
-  test('a batch under two scopes is refused with 403 and the scope challenge', async () => {
+  test('a batch of mobile procedures refuses a procedure-specific token', async () => {
     const user = await insertTestUser();
     const token = await fixture.token({ sub: user.id });
 
@@ -537,13 +537,13 @@ describe('/api/trpc with a UTS token', () => {
 
     expect(response.status).toBe(403);
     expect(response.headers.get('www-authenticate')).toBe(
-      `Bearer error="insufficient_scope", resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
+      `Bearer error="insufficient_scope", scope="${KILO_API_UTS_SCOPES.mobileSession}", resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
     );
     expect(response.headers.get('cache-control')).toBe('no-store');
     const items = (await response.json()) as BatchItem[];
     expect(items.map(item => item.error?.data?.bearerRefusal)).toEqual([
-      { error: 'insufficient_scope' },
-      { error: 'insufficient_scope' },
+      { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.mobileSession },
+      { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.mobileSession },
     ]);
   });
 

@@ -7,6 +7,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
+  generatePurposeLabelledInternalServiceToken: jest.fn().mockResolvedValue('mock-jwt-token'),
 }));
 
 const mockFetch = jest.fn();

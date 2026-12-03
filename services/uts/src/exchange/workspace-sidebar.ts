@@ -40,6 +40,7 @@ export async function handleWorkspaceSidebarGrant(
     const { parent } = input;
     const now = Math.floor(Date.now() / 1000);
     let source: { id: string; issuedAt: Date; kid: string } | undefined;
+    let proofExpiresAt: number | undefined;
     if (input.action === 'register') {
       const verified = await readWorkspaceBrowserAdmission(
         deps,
@@ -77,6 +78,7 @@ export async function handleWorkspaceSidebarGrant(
       ) {
         return oauthError('invalid_grant', 403);
       }
+      proofExpiresAt = claims.exp;
     }
     if (
       'operation' in input &&
@@ -102,7 +104,13 @@ export async function handleWorkspaceSidebarGrant(
     );
     if (input.action === 'revoke') return new Response(null, { status: 204 });
     const issuedAt = Math.floor(Date.now() / 1000);
-    if (!row || row.deadline <= issuedAt) return oauthError('invalid_grant', 403);
+    // Recheck against the time after the identity-store call: a proof may lapse while it runs.
+    if (
+      !row ||
+      row.deadline <= issuedAt ||
+      (proofExpiresAt !== undefined && proofExpiresAt <= issuedAt)
+    )
+      return oauthError('invalid_grant', 403);
     if (input.action !== 'derive') return new Response(null, { status: 204 });
     const signed = await deps.sign(parent.grantId, [
       {

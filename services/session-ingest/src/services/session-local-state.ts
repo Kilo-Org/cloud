@@ -8,18 +8,21 @@ import { getUserConnectionDO } from '../dos/UserConnectionDO';
 export async function clearSessionLocalState(
   env: Env,
   kiloUserId: string,
-  sessionId: string
+  sessionId: string,
+  { ingestAlreadyCleared = false } = {}
 ): Promise<void> {
   await withDORetry(
     () => getSessionAccessCacheDO(env, { kiloUserId }),
     sessionCache => sessionCache.remove(sessionId),
     'SessionAccessCacheDO.remove'
   );
-  await withDORetry(
-    () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-    stub => stub.clear(),
-    'SessionIngestDO.clear'
-  );
+  if (!ingestAlreadyCleared) {
+    await withDORetry(
+      () => getSessionIngestDO(env, { kiloUserId, sessionId }),
+      stub => stub.clear(),
+      'SessionIngestDO.clear'
+    );
+  }
   await withDORetry(
     () => getUserConnectionDO(env, { kiloUserId }),
     stub => stub.clearSession(sessionId),

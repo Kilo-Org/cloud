@@ -2259,6 +2259,23 @@ export class SessionIngestDO extends DurableObject<Env> {
     return true;
   }
 
+  async remoteRegistration(
+    registration: { sid: string; createdAt: string },
+    operation: 'prepare' | 'confirm' | 'cancel'
+  ): Promise<boolean> {
+    const key = 'remote-registration';
+    if (operation === 'prepare') {
+      if (this.isDeleted() || !this.isEmpty()) return false;
+      await this.ctx.storage.put(key, registration);
+      return true;
+    }
+    const held = await this.ctx.storage.get<typeof registration>(key);
+    if (held?.sid !== registration.sid || held.createdAt !== registration.createdAt) return false;
+    if (operation === 'cancel') return this.clearIfEmpty();
+    if (this.isDeleted()) return false;
+    return this.ctx.storage.delete(key);
+  }
+
   isDeleted(): boolean {
     return (
       this.db

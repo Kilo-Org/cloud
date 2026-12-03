@@ -381,6 +381,106 @@ const createSessionSchema = z.object({
   sessionId: sessionIdSchema,
 });
 
+const remoteRegistrationSchema = z.strictObject({
+  sessionId: sessionIdSchema,
+  operation: z.enum(['prepare', 'confirm', 'cancel']),
+});
+
+api.post(
+  '/session/remote-registration',
+  bodyLimit({ maxSize: 512 }),
+  zodJsonValidator(remoteRegistrationSchema),
+  async c => {
+    const sid = c.get('cliWriteGrantId');
+    if (!sid) return c.json({ success: false, error: 'registration_not_authorized' }, 403);
+    const { sessionId, operation } = c.req.valid('json');
+    const kiloUserId = c.get('user_id');
+    const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+    const owned = and(
+      eq(cli_sessions_v2.session_id, sessionId),
+      eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+    );
+    const settle = (createdAt: string) =>
+      withDORetry(
+        () => getSessionIngestDO(c.env, { kiloUserId, sessionId }),
+        stub => stub.remoteRegistration({ sid, createdAt }, operation),
+        'SessionIngestDO.remoteRegistration'
+      );
+
+    // The row lock serializes confirmation and cancellation, and keeps a concurrent child insert
+    // from committing between the leaf check and deletion. The ingest DO fences content atomically.
+    const result = await db.transaction(async tx => {
+      if (operation === 'prepare') {
+        if (!(await canCreateCliSessionForUser(tx, kiloUserId))) return { kind: 'denied' } as const;
+        const [row] = await tx
+          .insert(cli_sessions_v2)
+          .values({ kilo_user_id: kiloUserId, session_id: sessionId })
+          .onConflictDoNothing({
+            target: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+          })
+          .returning({ createdAt: cli_sessions_v2.created_at });
+        if (!row) return { kind: 'conflict' } as const;
+        if (await settle(row.createdAt)) return { kind: 'prepared' } as const;
+        await tx.delete(cli_sessions_v2).where(owned);
+        return { kind: 'conflict' } as const;
+      }
+
+      const [row] = await tx.select().from(cli_sessions_v2).where(owned).for('update');
+      if (!row) return { kind: 'missing' } as const;
+      if (
+        row.organization_id !== null ||
+        row.parent_session_id !== null ||
+        row.public_id !== null ||
+        row.cloud_agent_session_id !== null ||
+        row.cloud_agent_session_scope_id !== null ||
+        row.cloud_agent_worktree_id !== null
+      )
+        return { kind: 'conflict' } as const;
+
+      if (operation === 'cancel') {
+        const [child] = await tx
+          .select({ id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.parent_session_id, sessionId),
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+            )
+          )
+          .limit(1);
+        if (child) return { kind: 'conflict' } as const;
+      }
+      if (!(await settle(row.created_at))) return { kind: 'conflict' } as const;
+      if (operation === 'confirm') return { kind: 'confirmed', row } as const;
+      await tx.delete(cli_sessions_v2).where(owned);
+      return { kind: 'canceled', row } as const;
+    });
+
+    switch (result.kind) {
+      case 'denied':
+        return c.json({ success: false, error: 'registration_not_authorized' }, 403);
+      case 'missing':
+        return c.json({ success: false, error: 'session_not_found' }, 404);
+      case 'conflict':
+        return c.json({ success: false, error: 'registration_conflict' }, 409);
+      case 'prepared':
+        break;
+      case 'confirmed': {
+        const session = mapSessionEventRow(result.row);
+        notifyUserSessionEventFromContext(c, kiloUserId, {
+          type: 'session.created',
+          data: { source: 'v2', session, changedAt: session.updatedAt },
+        });
+        break;
+      }
+      case 'canceled':
+        notifySessionDeleted(c, kiloUserId, result.row, new Date().toISOString());
+        await clearSessionLocalState(c.env, kiloUserId, sessionId, { ingestAlreadyCleared: true });
+    }
+    return c.json({ success: true }, 200);
+  }
+);
+
 const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {

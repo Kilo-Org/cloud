@@ -48,6 +48,7 @@ export type KiloJwtAuthVariables = {
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
   ticketSession?: TicketSession & { confirmedAt: number };
   utsUploadOrganizationId?: string | null;
+  cliWriteGrantId?: string;
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
@@ -257,6 +258,9 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         });
       }
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
+      if (route === 'write' && decision.caller.clientId === 'kilo-cli') {
+        c.set('cliWriteGrantId', decision.caller.sessionId);
+      }
       return next();
     }
   }

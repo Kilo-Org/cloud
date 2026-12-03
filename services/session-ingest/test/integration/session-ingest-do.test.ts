@@ -4289,6 +4289,41 @@ describe('SessionIngestDO integration', () => {
     });
   });
 
+  describe('remote registration', () => {
+    const registration = { sid: 'local-test-grant', createdAt: '2026-12-03T00:00:00.000Z' };
+
+    it('retires only the empty draft that belongs to the registering grant', async () => {
+      const sessionId = 'ses_remote_rollback_000000';
+      const stub = getStub(kiloUserId, sessionId);
+      await expect(stub.remoteRegistration(registration, 'prepare')).resolves.toBe(true);
+      await expect(
+        stub.remoteRegistration({ ...registration, sid: 'other-test-grant' }, 'cancel')
+      ).resolves.toBe(false);
+      await expect(stub.remoteRegistration(registration, 'cancel')).resolves.toBe(true);
+      await expect(stub.isDeleted()).resolves.toBe(true);
+      await expect(stub.remoteRegistration(registration, 'confirm')).resolves.toBe(false);
+    });
+
+    it('keeps an acknowledged draft and keeps a draft with stored content', async () => {
+      const acknowledged = getStub(kiloUserId, 'ses_remote_confirmed_000000');
+      await expect(acknowledged.remoteRegistration(registration, 'prepare')).resolves.toBe(true);
+      await expect(acknowledged.remoteRegistration(registration, 'confirm')).resolves.toBe(true);
+      await expect(acknowledged.remoteRegistration(registration, 'cancel')).resolves.toBe(false);
+
+      const sessionId = 'ses_remote_with_content_0000';
+      const growing = getStub(kiloUserId, sessionId);
+      await expect(growing.remoteRegistration(registration, 'prepare')).resolves.toBe(true);
+      await growing.ingest(
+        [{ type: 'message', data: { id: 'msg_1', role: 'user', content: 'keep this' } }],
+        kiloUserId,
+        sessionId,
+        1
+      );
+      await expect(growing.remoteRegistration(registration, 'cancel')).resolves.toBe(false);
+      await expect(growing.isDeleted()).resolves.toBe(false);
+    });
+  });
+
   describe('deleted flag', () => {
     it('clear() then ingest() returns empty changes', async () => {
       const sessionId = 'ses_deleted_ingest_0000010';

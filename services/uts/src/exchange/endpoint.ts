@@ -281,11 +281,12 @@ export async function handleTokenExchange(
     if (target === null || !UtsProcedureTargetSchema.safeParse(target).success) {
       return oauthError('invalid_request', 400, 'the call scope requires one procedure target');
     }
-  } else if (targetParam.status !== 'absent') {
+  } else if (policy.source === 'access_token' && targetParam.status !== 'absent') {
     return oauthError('invalid_request', 400, 'only the call scope accepts a target');
   }
-  const procedure = target === null ? undefined : mcpInvokeProcedureV1(target);
-  if (target !== null && procedure === undefined) {
+  const procedure =
+    scope === KILO_API_MCP_CALL_SCOPE && target !== null ? mcpInvokeProcedureV1(target) : undefined;
+  if (scope === KILO_API_MCP_CALL_SCOPE && procedure === undefined) {
     return oauthError('invalid_target', 400, 'the procedure is not in the consented catalog');
   }
 

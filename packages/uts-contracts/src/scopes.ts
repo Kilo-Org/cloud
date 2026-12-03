@@ -830,6 +830,20 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       renewable: false,
       environments: ['production', 'staging', 'development'],
     },
+    {
+      source: 'access_token',
+      subjectAudience: KILO_MCP_AUDIENCE,
+      targetScope: KILO_API_MCP_CALL_SCOPE,
+      renewable: false,
+      environments: ['production', 'staging', 'development'],
+    },
+    {
+      source: 'access_token',
+      subjectAudience: KILO_MCP_AUDIENCE,
+      targetScope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      renewable: false,
+      environments: ['production', 'staging', 'development'],
+    },
   ],
   [UTS_RUNTIME_DELEGATION_ACTOR]: [
     {

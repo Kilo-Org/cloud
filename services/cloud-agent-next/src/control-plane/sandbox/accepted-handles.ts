@@ -72,6 +72,12 @@ export type ScopeBackingToken = {
   runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
 };
 
+/** A member whose runtime Session Ingest parent was refused: terminal for the whole handle. */
+export const SCOPE_BACKING_DENIED = { denied: 'runtime_parent' } as const;
+
+/** A member's backing answer: its token, a terminal denial, or null to try the next member. */
+export type ScopeBackingAnswer = ScopeBackingToken | typeof SCOPE_BACKING_DENIED | null;
+
 /**
  * The Sandbox DO's scope-handle resolution outcome. `denied` is a known denial
  * on every candidate; `unavailable` means at least one candidate failed on

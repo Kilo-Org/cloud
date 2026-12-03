@@ -20,7 +20,8 @@ BEGIN
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
   LEFT JOIN pg_temp.browser_protected_relations p ON (p.schema_name, p.relation_name) = (n.nspname, c.relname)
-  WHERE starts_with(c.relname::text, 'web_browser_') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+  WHERE (starts_with(c.relname::text, 'web_browser_') OR starts_with(c.relname::text, 'uts_guided_subject_'))
+    AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
     AND p.relation_name IS NULL
   ORDER BY n.nspname, c.relname
   LIMIT 1;
@@ -43,10 +44,10 @@ BEGIN
     INTO violation
     FROM pg_roles AS actor
     JOIN pg_roles AS target ON pg_has_role(actor.oid, target.oid, 'SET')
-    CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) AS access(name)
+    CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('REFERENCES'), ('TRIGGER')) AS access(name)
     WHERE actor.rolname NOT IN ('postgres', 'pg_read_all_data', 'pg_write_all_data')
       AND (has_table_privilege(target.oid, relation, access.name)
-        OR CASE WHEN access.name IN ('SELECT', 'INSERT', 'UPDATE')
+        OR CASE WHEN access.name IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
              THEN has_any_column_privilege(target.oid, relation, access.name)
              ELSE false
            END)

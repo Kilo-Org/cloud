@@ -201,7 +201,7 @@ import {
   listAcceptedHandlesForScopeIncludingExpired,
   lookupAcceptedHandle,
   retireAcceptedHandlesSync,
-  type ScopeBackingToken,
+  type ScopeBackingAnswer,
   type ScopeHandleResolution,
 } from './accepted-handles.js';
 import { markLastSentHandle, readLastSentHandleDigest } from './scope-handle-delivery.js';
@@ -786,7 +786,7 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
     directory: string;
     kiloSessionId: string;
     destination?: RuntimeTokenDestination;
-  }): Promise<ScopeBackingToken | null>;
+  }): Promise<ScopeBackingAnswer>;
   /**
    * The member's live delegation expiry in milliseconds, or null when this
    * Session DO cannot serve the scope. Used to pick a proactive handoff issuer
@@ -2899,7 +2899,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         sawUnavailable = true;
         continue;
       }
-      let backing: ScopeBackingToken | null;
+      let backing: ScopeBackingAnswer;
       try {
         backing = await withTimeout(
           peer.issueRuntimeProxyBackingToken({
@@ -2915,6 +2915,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         continue;
       }
       if (backing === null) continue;
+      // A refused runtime parent is terminal: never ask another member for its token.
+      if ('denied' in backing) return { type: 'denied' };
 
       // The renewal awaited external I/O. A superseded physical binding or a
       // vanished grant makes the handle stale, not the member's fault: deny

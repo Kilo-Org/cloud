@@ -256,7 +256,9 @@ describe('drizzle', () => {
     function stsEnv(overrides: Record<string, string> = {}): void {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        SECRETS_SOURCE: 'sts',
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
         NEXT_PHASE: '',
         VERCEL_REGION: 'fra1',
         USE_PRODUCTION_DB: 'false',
@@ -298,7 +300,7 @@ describe('drizzle', () => {
       const testDatabaseUrl = process.env.POSTGRES_URL;
       stsEnv({ POSTGRES_URL: testDatabaseUrl ?? '' });
       // A read enrolling none of the database names (the original allowlist): `fromSts` is
-      // false for them, so the selector alone must not take the pools off the environment.
+      // false for them, so the installed read must not take the pools off the environment.
       const read = jest.fn(async (_name: string, envValue: string) => envValue);
       const fake: ServerSecretRead = Object.assign(read, { fromSts: () => false });
       installServerSecretRead(fake);
@@ -499,12 +501,17 @@ describe('drizzle', () => {
   });
 
   describe('cleanupDbForTest', () => {
+    // `cleanupDbForTest` restores migration-seeded runtime controls to their seeded value
+    // rather than leaving them empty, so the emptiness invariant skips those relations.
+    const SEEDED_CONFIG_RELATIONS = ['legacy_device_auth_issuance'];
+
     async function publicRelations() {
       const { rows } = await db.execute<{ name: string }>(sql`
         SELECT format('%I', c.relname) AS name
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
         ORDER BY c.relname
       `);
       return rows.map(row => row.name);
@@ -654,6 +661,7 @@ describe('drizzle', () => {
         WHERE n.nspname = 'public'
           AND c.relkind = 'r'
           AND c.relname <> 'migrations'
+          AND NOT (c.relname = ANY(${sql.param(SEEDED_CONFIG_RELATIONS)}::text[]))
           AND pg_relation_size(c.oid) > 0
       `);
       expect(rows).toEqual([]);

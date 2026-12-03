@@ -1,5 +1,9 @@
 import { KILO_CHAT_USE_SCOPE, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
-import { createKiloWebClient, USER_DATA_EXPORT_DOWNLOAD_SCOPE } from './kilo-web-client';
+import {
+  createKiloWebClient,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+} from './kilo-web-client';
 
 const mockSignClientAssertion = jest.fn<Promise<string>, unknown[]>(async () => 'test-assertion');
 jest.mock('./kilo-web-key', () => ({
@@ -188,63 +192,72 @@ it('refuses the chat target where the environment table names no Kilo Chat origi
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
-describe.each(['session-ingest:sessions.read', 'session-ingest:sessions.share'] as const)(
-  'Session Ingest target %s',
-  scope => {
-    it.each([
-      ['production', 'https://ingest.kilosessions.ai'],
-      ['development', 'http://localhost:8821'],
-    ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
-      const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
-        const form = init.body;
-        if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
-        expect(form.get('scope')).toBe(scope);
-        expect(form.get('resource')).toBe(origin);
-        expect(form.has('org')).toBe(false);
-        return answer(scope);
-      });
-      await expect(
-        clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
-      ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+describe.each([
+  'session-ingest:sessions.read',
+  'session-ingest:sessions.share',
+  'session-ingest:sessions.delete-personal',
+] as const)('Session Ingest target %s', scope => {
+  it.each([
+    ['production', 'https://ingest.kilosessions.ai'],
+    ['development', 'http://localhost:8821'],
+  ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
+    const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+      const form = init.body;
+      if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
+      expect(form.get('scope')).toBe(scope);
+      expect(form.get('resource')).toBe(origin);
+      expect(form.has('org')).toBe(false);
+      return answer(scope);
     });
+    await expect(
+      clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  });
 
-    it('refuses before calling the issuer where no resource is registered', async () => {
-      const fetchImpl = jest.fn();
-      await expect(
-        clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-      ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
-      expect(fetchImpl).not.toHaveBeenCalled();
-    });
-  }
-);
+  it('refuses before calling the issuer where no resource is registered', async () => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
 
 it.each([
-  ['production', 'https://user-data-export.kilosessions.ai'],
-  ['development', 'http://localhost:8818'],
-] as const)('mints the personal export-download scope at its %s origin', async (env, origin) => {
+  ['production', 'https://user-data-export.kilosessions.ai', USER_DATA_EXPORT_DOWNLOAD_SCOPE],
+  ['development', 'http://localhost:8818', USER_DATA_EXPORT_DOWNLOAD_SCOPE],
+  ['production', 'https://user-data-export.kilosessions.ai', USER_DATA_EXPORT_DISPATCH_SCOPE],
+  ['development', 'http://localhost:8818', USER_DATA_EXPORT_DISPATCH_SCOPE],
+] as const)('mints at the %s origin %s for %s', async (env, origin, scope) => {
   const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
     const form = new URLSearchParams(init.body instanceof URLSearchParams ? init.body : undefined);
-    expect(form.get('scope')).toBe('user-data-export:exports.download');
+    expect(form.get('scope')).toBe(scope);
     expect(form.get('resource')).toBe(origin);
     expect(form.has('org')).toBe(false);
     expect(init.redirect).toBe('manual');
-    return answer(USER_DATA_EXPORT_DOWNLOAD_SCOPE);
+    return answer(scope);
   });
-  await expect(
-    clientWith(env, fetchImpl).mintAccountToken(HANDLE, { scope: USER_DATA_EXPORT_DOWNLOAD_SCOPE })
-  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  await expect(clientWith(env, fetchImpl).mintAccountToken(HANDLE, { scope })).resolves.toEqual({
+    kind: 'ok',
+    value: 'minted-token',
+  });
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });
 
-it('refuses the export-download target where the origin is not registered', async () => {
-  const fetchImpl = jest.fn();
-  await expect(
-    clientWith('staging', fetchImpl).mintAccountToken(HANDLE, {
-      scope: USER_DATA_EXPORT_DOWNLOAD_SCOPE,
-    })
-  ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
-  expect(fetchImpl).not.toHaveBeenCalled();
-});
+it.each([USER_DATA_EXPORT_DOWNLOAD_SCOPE, USER_DATA_EXPORT_DISPATCH_SCOPE])(
+  'refuses %s where the origin is not registered',
+  async scope => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({
+      kind: 'failed',
+      reason: 'refused',
+      error: 'invalid_target',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
+);
 
 it.each([
   ['production', 'https://cloud-agent-next.kilosessions.ai', 'cloud-agent-next:sessions.read'],
@@ -292,6 +305,25 @@ it.each([
     clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
   ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it.each([
+  'cloud-agent-next:allocation-offers.read',
+  'cloud-agent-next:org-message-result.read',
+] as const)('requests the Cloud Agent resource and tenant for %s', async scope => {
+  const org = '11111111-1111-4111-8111-111111111111';
+  const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+    expect(body).toBeInstanceOf(URLSearchParams);
+    if (body instanceof URLSearchParams) {
+      expect(body.get('scope')).toBe(scope);
+      expect(body.get('org')).toBe(org);
+      expect(body.get('resource')).toBe('http://localhost:8794');
+    }
+    return answer(scope);
+  });
+  await expect(
+    clientWith('development', fetchImpl).mintAccountToken(HANDLE, { scope, org })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
 });
 
 function ticketAnswer(audience: string) {

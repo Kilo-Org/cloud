@@ -120,7 +120,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
           return await stub.resolveRuntimeCredentialProxyGrant(
             handle,
             originProof,
-            'session-ingest'
+            'ingest-binding'
           );
         } finally {
           mark?.('grant_do_done', retryOrdinal);

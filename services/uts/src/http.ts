@@ -1,4 +1,5 @@
 import {
+  SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
@@ -11,11 +12,16 @@ import {
   UTS_RUNTIME_HANDLE_VERIFY_PATH,
   UTS_SANDBOX_GRANT_PATH,
   UTS_SANDBOX_TOKEN_PATH,
+  UTS_WORKFLOW_GRANTS_PATH,
+  UTS_WORKFLOW_TOKENS_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './account/bearer';
 import { handleAccountCheckRequest, replicaAccountCheck } from './account/check';
+import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { isBrowserSessionPath } from './bff/routes';
+import { webClientKeys } from './bff/client-auth';
+import { type HandleWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest } from './account/routes';
 import { identityStoreAccount } from './account/store';
@@ -60,6 +66,16 @@ import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
 import { handleSandboxRequest, type SandboxRouteDeps, type SandboxRoutes } from './sandbox/routes';
 import { sandboxGrantAccess } from './sandbox/store';
+import { type RuntimeTokenDeps, handleRuntimeTokenRequest } from './session-ingest-runtime/route';
+import { runtimeTokenStore } from './session-ingest-runtime/store';
+import { workflowTokenPolicies } from './workflow-grants/policy';
+import {
+  type WorkflowGrantDeps,
+  type WorkflowTokenDeps,
+  handleWorkflowGrantRequest,
+  handleWorkflowTokenRequest,
+} from './workflow-grants/routes';
+import { workflowGrantAccess } from './workflow-grants/store';
 import { handleRuntimeHandleRequest } from './local-credentials/runtime-handles';
 import { handlePreviewSessionRequest } from './local-credentials/preview-sessions';
 
@@ -80,6 +96,10 @@ export type MintOptions = {
   scopes: ScopeRegistry;
   recordingMailer: SignInMailer | null;
   serviceTokens: ServiceTokenVerifier;
+  /**
+   * Admits any service workload: the bot-token policies and the runtime Session Ingest mint's one
+   * workload narrow it per route.
+   */
   botTokenCallers: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
@@ -97,6 +117,9 @@ const DEPLOYED: Omit<MintOptions, 'serviceTokens' | 'botTokenCallers' | 'stsCall
 
 /** The probe route's per-address lookup windows, per isolate (src/pat/address-limit.ts). */
 const probeWindows: AddressWindows = new Map();
+
+/** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
+const workflowWindows: HandleWindows = new Map();
 
 /**
  * The bot-token mint of this environment's `BOT_TOKEN_POLICIES` (src/bot-token/). Its store
@@ -147,8 +170,79 @@ function sandboxRouteDeps(
     sign: mint.signer ?? signerAccess(env, config),
     grants: binding.kind === 'ready' ? sandboxGrantAccess(binding.connectionString, ctx) : null,
     publish: feedPublisher(env, config, ctx),
+    now: () => Date.now(),
   };
   return { status: 'on', deps };
+}
+
+/**
+ * The runtime Session Ingest mint (src/session-ingest-runtime/), off unless
+ * `UTS_SESSION_INGEST_RUNTIME_MINT` is `on`. Its store waits for the identity store's primary
+ * config; until then a call from the runtime workload answers 503.
+ */
+function runtimeTokenDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): RuntimeTokenDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    callers: mint.botTokenCallers,
+    sign: mint.signer ?? signerAccess(env, config),
+    mint:
+      env.UTS_SESSION_INGEST_RUNTIME_MINT === 'on'
+        ? {
+            status: 'on',
+            store:
+              binding.kind === 'ready' ? runtimeTokenStore(binding.connectionString, ctx) : null,
+          }
+        : { status: 'off' },
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  };
+}
+
+/**
+ * The workflow-grant consent route (src/workflow-grants/): the policies come from
+ * `WORKFLOW_TOKEN_POLICIES`, so the route is off until an environment names them, and the store
+ * waits for the identity store's primary config.
+ */
+function workflowGrantDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): WorkflowGrantDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    keys: () => webClientKeys(env),
+    grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
+    scopes: mint.scopes,
+    policies: workflowTokenPolicies(env, mint.scopes),
+    windows: workflowWindows,
+    now: Date.now,
+  };
+}
+
+/** The unattended workflow-token mint; the same policies gate it and narrow the caller. */
+function workflowTokenDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions
+): WorkflowTokenDeps {
+  const binding = identityStoreBinding(env);
+  return {
+    config,
+    callers: mint.botTokenCallers,
+    scopes: mint.scopes,
+    sign: mint.signer ?? signerAccess(env, config),
+    grants: binding.kind === 'ready' ? workflowGrantAccess(binding.connectionString, ctx) : null,
+    policies: workflowTokenPolicies(env, mint.scopes),
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  };
 }
 
 /**
@@ -320,6 +414,14 @@ export async function handleRequest(
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
   });
   if (accountCheck !== null) return accountCheck;
+  const grantsLive = await handleGrantsLiveRequest(request, pathname, {
+    serviceTokens: mint.serviceTokens,
+    read:
+      env.IDENTITY_STORE === undefined
+        ? null
+        : identityStoreGrantsLive(env.IDENTITY_STORE.connectionString, ctx),
+  });
+  if (grantsLive !== null) return grantsLive;
   if (pathname === UTS_BOT_TOKEN_PATH) {
     return await handleBotTokenRequest(request, botTokenDeps(env, ctx, config, mint));
   }
@@ -350,6 +452,19 @@ export async function handleRequest(
       callers: mint.serviceTokens,
       connectionString: binding.kind === 'ready' ? binding.connectionString : null,
     });
+  }
+  if (pathname === SESSION_INGEST_RUNTIME_TOKEN_PATH) {
+    return await handleRuntimeTokenRequest(request, runtimeTokenDeps(env, ctx, config, mint));
+  }
+  if (pathname === UTS_WORKFLOW_GRANTS_PATH) {
+    return await handleWorkflowGrantRequest(
+      request,
+      pathname,
+      workflowGrantDeps(env, ctx, config, mint)
+    );
+  }
+  if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
+    return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
   }
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);

@@ -274,11 +274,10 @@ describe('paid run per-pair settlement (production migrations)', () => {
     ]);
   });
 
-  it('never turns a container-posted pre-admission stop into gradeable pending output', async () => {
-    // The container callback path is where a stop can still become a measurement: it persists
-    // pending output that the grader later scores. A posted `infra_unavailable` (the gateway
-    // never reached admit) must be rejected before that write, so this test drives the real
-    // `acceptContainerCaseResult` rather than the scheduler, and asserts the pending row.
+  it.each([
+    ['infra_unavailable', 503],
+    ['server_misconfigured', 500],
+  ] as const)('never grades a billed callback carrying %s', async (reason, status) => {
     seedRun();
     const token = 'claim-token-1';
     sqlite
@@ -304,9 +303,12 @@ describe('paid run per-pair settlement (production migrations)', () => {
         response: {
           exitCode: 0,
           durationMs: 12,
-          stdoutLines: ['{"type":"text","text":"should never be graded"}'],
+          stdoutLines: [
+            '{"type":"text","part":{"text":"should never be graded","time":{"end":1}}}',
+            '{"type":"step_finish","part":{"cost":0.03}}',
+          ],
           stderrTail: '',
-          stop: { reason: 'infra_unavailable', status: 503 },
+          stop: { reason, status },
         },
       },
     });

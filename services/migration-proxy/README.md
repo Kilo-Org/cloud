@@ -11,7 +11,8 @@ exactly what is on `main` at an attested commit.
   jurisdiction. It is the single-run lock and holds the runs, the blob and GitHub caches, the
   recorded session pairs and the audit outbox. It owns the one container (`ctx.container`).
 - **Container** (`container/`): Node 24 with `pg` and drizzle-orm, one Postgres session per run
-  with `verify-full` TLS against `ca-bundle.pem` (only the Supabase Root 2021 CA). A standalone
+  with `verify-full` TLS against `ca-bundle.pem` (only the Supabase Root 2021 CA; the UTS
+  production migration workflow pins its SHA-256 in `services/uts/production-migration-target.json`). A standalone
   package outside the pnpm workspace: its own `pnpm-lock.yaml`, exact pins, a digest-pinned base
   image, pnpm pinned by sha512, built from `container/` alone. HTTP(S) out is refused by two
   intercepts registered before `start()`; Postgres TCP stays open.

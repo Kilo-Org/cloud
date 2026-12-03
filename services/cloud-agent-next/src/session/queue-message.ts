@@ -134,7 +134,8 @@ export type QueueMessageContext = {
   userId: string;
   botId?: string;
   authToken?: string;
-  utsWrite?: true;
+  botModelAuthorized?: boolean;
+  utsWrite?: true | 'personal-runtime-control';
 };
 
 /**
@@ -191,6 +192,12 @@ async function preflightChatRuntimeAuthorization(
   }
   if (cloudAgentScoped || !authToken) {
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'delegation_expired');
+    if (ctx.utsWrite === 'personal-runtime-control') {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'Runtime access expired. Your reply was not sent.',
+      });
+    }
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
   }
   if (!state.id) return state.workspaceSessionId;
@@ -279,14 +286,16 @@ export async function preflightAndAdmitPromptMessage<T>(
     procedure,
   });
   await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, ctx);
-  await preflightExistingPromptModel({
-    env: ctx.env,
-    ctx: ctx.executionCtx,
-    userId: ctx.userId,
-    cloudAgentSessionId: input.cloudAgentSessionId,
-    requestedModel: input.agent?.model,
-    procedure,
-  });
+  if (!ctx.botModelAuthorized) {
+    await preflightExistingPromptModel({
+      env: ctx.env,
+      ctx: ctx.executionCtx,
+      userId: ctx.userId,
+      cloudAgentSessionId: input.cloudAgentSessionId,
+      requestedModel: input.agent?.model,
+      procedure,
+    });
+  }
   return admit(input, ctx);
 }
 
@@ -344,6 +353,9 @@ async function queueControlPlaneMessage(
   }
   if (result.type === 'queue-full') {
     throwAdmissionError(pendingQueueFullAdmissionFailure());
+  }
+  if (result.type === 'bot-runtime-stopped') {
+    throwAdmissionError({ success: false, code: 'FORBIDDEN', error: 'Bot runtime stopped' });
   }
   return {
     cloudAgentSessionId: sessionId,

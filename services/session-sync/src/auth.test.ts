@@ -424,6 +424,96 @@ it('limits a verified exchange account before SQL and supplies retry instruction
   });
 });
 
+describe('authorize with a UTS access token', () => {
+  const SCOPE = 'session-sync:grants.exchange';
+  const gate = createUtsUserGate({
+    audience: 'session-sync',
+    resourceOriginOf: () => 'https://session-sync.kiloapps.io',
+    routes: {
+      exchange: { scope: SCOPE, requiresSession: true, org: 'forbidden' },
+      organizationExchange: { scope: SCOPE, requiresSession: true, org: 'required' },
+    },
+    scopeRegistry: fixtureScopeRegistry({ [SCOPE]: { allowedClients: [FIXTURE_CLIENT] } }),
+  });
+  const fixture = createUtsFixture();
+
+  async function utsAuthorize(
+    claims: Partial<FixtureClaims> = {},
+    overrides: Partial<AuthEnv> = {}
+  ) {
+    const { feed, mint } = await fixture;
+    const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER, ...claims });
+    const pending: Promise<unknown>[] = [];
+    const result = await authorize(
+      dataRequest(token),
+      env({
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_SESSION_SYNC_ENABLED: 'true',
+        UTS_FEED: feed,
+        ...overrides,
+      }),
+      { waitUntil: promise => void pending.push(promise) },
+      gate
+    );
+    await Promise.allSettled(pending);
+    return result;
+  }
+
+  it('fails closed if the local account database cannot confirm access', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await errorCode(await utsAuthorize())).toEqual({
+      status: 503,
+      code: 'auth_unavailable',
+    });
+  });
+
+  it('keeps direct UTS admission off until explicitly enabled', async () => {
+    expect(
+      await errorCode(await utsAuthorize({}, { UTS_SESSION_SYNC_ENABLED: undefined }))
+    ).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+  });
+
+  it('refuses a revoked device session and a token without one', async () => {
+    expect(await errorCode(await utsAuthorize({ sid: FIXTURE_REVOKED_SESSION }))).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+    expect(await errorCode(await utsAuthorize({ sid: undefined }))).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+  });
+
+  it('never falls back between bearer families', async () => {
+    // Direct admission requires the original UTS family in uts-only mode.
+    expect(
+      await errorCode(
+        await authorize(
+          dataRequest(await grant()),
+          env({ USER_BEARER_ACCEPT: 'uts-only', UTS_SESSION_SYNC_ENABLED: 'true' }),
+          undefined,
+          gate
+        )
+      )
+    ).toEqual({ status: 401, code: 'invalid_grant' });
+    // A UTS token is refused in legacy-only mode.
+    expect(await errorCode(await utsAuthorize({}, { USER_BEARER_ACCEPT: undefined }))).toEqual({
+      status: 401,
+      code: 'invalid_grant',
+    });
+  });
+
+  it('requires a bearer', async () => {
+    expect(await errorCode(await authorize(dataRequest(), env()))).toEqual({
+      status: 401,
+      code: 'unauthenticated',
+    });
+  });
+});
+
 describe('exchange with a UTS access token', () => {
   const SCOPE = 'session-sync:grants.exchange';
   const OTHER_ORGANIZATION = '00000000-0000-4000-8000-000000000002';

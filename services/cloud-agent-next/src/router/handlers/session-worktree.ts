@@ -33,6 +33,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant } from '../../hosted-tenant.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import {
   CurrentSessionMetadataSchema,
@@ -453,6 +454,7 @@ async function loadWorkspaceSource(
   if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
+  assertHostedTenant(ctx.hostedTenant, organizationId);
   if (organizationId) {
     await assertOrganizationMembership(db, ctx.userId, organizationId);
   }
@@ -1767,11 +1769,17 @@ async function discardUnadmittedSibling(
     throw error;
   }
   try {
-    await withDORetry(
+    const result = await withDORetry(
       () => getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId),
       stub => stub.deleteSession(),
       'deleteSession'
     );
+    if (result === 'revocation-pending') {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'bot_runtime_revocation_pending',
+      });
+    }
   } catch (error) {
     logControlDiagnostic(
       'worktree_chat_result',

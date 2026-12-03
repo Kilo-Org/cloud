@@ -1275,9 +1275,10 @@ describe('queue organization changes', () => {
       status: null,
       status_updated_at: null,
     };
-    // loadSession → metadata lock → membership → read-back.
+    // loadSession → retirement fence → metadata lock → membership → read-back.
     const selectResults: unknown[][] = [
       [{ session_id: sessionId }],
+      [],
       [
         {
           status: null,
@@ -1308,6 +1309,7 @@ describe('queue organization changes', () => {
     const db = {
       select: vi.fn(() => select),
       update: vi.fn(() => update),
+      execute: vi.fn(async () => undefined),
       transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(dbRef)),
     } as unknown as ReturnType<typeof getWorkerDb>;
     Object.assign(dbRef, db);

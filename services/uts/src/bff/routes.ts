@@ -1,4 +1,6 @@
 import {
+  hasInteractiveBrowserSignIn,
+  isPersonalRuntimeControlScope,
   SessionHandleSchema,
   type TicketResponse,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
@@ -8,7 +10,6 @@ import {
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
-  UTS_PREVIEW_TICKET_SCOPE,
   UTS_RESOURCE_ORIGINS,
   UTS_TICKET_LIFETIME_SECONDS,
   UtsScopeSchema,
@@ -139,6 +140,17 @@ async function mintSessionToken(
   if (entry.accountOnly === true && orgId !== null) {
     return oauthError('invalid_scope', 400, 'this scope is account-only');
   }
+  const control = isPersonalRuntimeControlScope(scope.data);
+  const cloudSession = params.one('cloud_session');
+  if (
+    control
+      ? cloudSession.status !== 'present' ||
+        cloudSession.value.length === 0 ||
+        cloudSession.value.length > 255
+      : cloudSession.status !== 'absent'
+  ) {
+    return oauthError('invalid_request', 400, 'cloud_session must name the control target');
+  }
   const origins = UTS_RESOURCE_ORIGINS[deps.config.environment];
   if (
     !Object.hasOwn(origins, resourceParam.value) ||
@@ -150,12 +162,16 @@ async function mintSessionToken(
     sessions.mint({ ...input, scope: scope.data, stepUp: entry.stepUp, orgId })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
+  if (control && !hasInteractiveBrowserSignIn(result.amr)) {
+    return oauthError('invalid_grant', 400, 'runtime control needs interactive sign-in');
+  }
   const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);
   const signed = await signMinted(deps, client, result.sessionId, result, {
     now: deps.now,
     issuedAtSeconds: Math.floor(result.mintTime.getTime() / 1000),
     deadlineSeconds,
     ended: invalidSession,
+    ...(cloudSession.status === 'present' ? { cloudSession: cloudSession.value } : {}),
   });
   if (signed instanceof Response) return signed;
   const [claims] = signed.claims;
@@ -173,9 +189,11 @@ async function mintSessionToken(
 }
 
 /**
- * A one-time ticket from the live browser session (contract C3): the scope's fixed mapping picks
- * the purpose and audience, the resource must be that audience, and the scope's service must run
- * in this environment. The ticket names the session, so ending it fails the redemption.
+ * A one-time ticket from the live browser session (contract C3). `UTS_TICKET_SCOPE_MAPPING` alone
+ * admits the scope and picks the purpose and audience; the scope registry is not consulted, so no
+ * bearer scope mints a ticket and no ticket scope mints a bearer. The resource must be that
+ * audience and the scope's service must run in this environment. The organization, SSO and role
+ * checks are the statement's. The ticket names the session, so ending it fails the redemption.
  */
 async function mintSessionTicket(
   params: Params,
@@ -192,20 +210,9 @@ async function mintSessionTicket(
   ) {
     return oauthError('invalid_request', 400, 'scope, resource and purpose are required once');
   }
-  const scope = UtsScopeSchema.safeParse(scopeParam.value);
-  if (!scope.success)
-    return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
-  const preview = scope.data === UTS_PREVIEW_TICKET_SCOPE;
-  // The preview-ticket scope is admitted only here, never by the access-token mint.
-  const authorityScope = preview ? 'cloud-agent-next:sessions.preview' : scope.data;
-  const entry = deps.scopes(authorityScope);
-  if (
-    entry === null ||
-    clientScopeRefusal([authorityScope], WEB_MINT_CLIENT, deps.scopes) !== null
-  ) {
-    return oauthError('invalid_scope', 400, 'the scope is not registered for this client');
-  }
-  const mapping = ticketMappingOfScope(scope.data);
+  const mapping = UtsScopeSchema.safeParse(scopeParam.value).success
+    ? ticketMappingOfScope(scopeParam.value)
+    : null;
   if (mapping === null) return oauthError('invalid_scope', 400, 'the scope mints no ticket');
   const purpose = UtsTicketPurposeSchema.safeParse(purposeParam.value);
   if (!purpose.success || purpose.data !== mapping.purpose) {
@@ -214,15 +221,11 @@ async function mintSessionTicket(
   if (resourceParam.value !== mapping.audience) {
     return oauthError('invalid_target', 400, "resource is not the scope's ticket audience");
   }
-  if (resourceOriginOf(deps.config.environment, entry.audience) === null) {
+  if (resourceOriginOf(deps.config.environment, mapping.service) === null) {
     return oauthError('invalid_target', 400, "the scope's service is not in this environment");
   }
   const org = orgOf(params);
   if (!org.ok) return oauthError('invalid_request', 400, 'org must be one organization id');
-  // Without an organization no scope that needs one can mint (design 5.8).
-  if (entry.requiresOrgClaim && org.orgId === null) {
-    return oauthError('invalid_scope', 400, 'this scope needs an organization');
-  }
   const resourceIdParam = params.one('resource_id');
   if (resourceIdParam.status === 'repeated') {
     return oauthError('invalid_request', 400, 'resource_id repeats');
@@ -234,7 +237,10 @@ async function mintSessionTicket(
   if (resource !== null && !resource.success) {
     return oauthError('invalid_request', 400, 'resource_id is malformed');
   }
-  if (preview && (!resource?.success || parsePreviewTicketResource(resource.data) === null)) {
+  if (
+    mapping.purpose === 'preview' &&
+    (!resource?.success || parsePreviewTicketResource(resource.data) === null)
+  ) {
     return oauthError('invalid_request', 400, 'the preview target and port are required');
   }
   const ticket = randomCredential();
@@ -246,7 +252,7 @@ async function mintSessionTicket(
       purpose: mapping.purpose,
       audience: mapping.audience,
       resource: resource?.data ?? null,
-      scope: authorityScope,
+      scope: scopeParam.value,
       orgId: org.orgId,
     })
   );

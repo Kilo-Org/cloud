@@ -113,6 +113,7 @@ describe('profile attempt classification', () => {
       'not_attempted',
       'cancelled',
       'payer_failure',
+      'server_misconfigured',
       'fenced',
       'copied_only',
       'not_settled',

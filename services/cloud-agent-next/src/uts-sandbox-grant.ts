@@ -357,7 +357,8 @@ export async function sandboxStateAfterStop(
         ...state,
         attempt: closes ? null : state.attempt,
         current: retires ? null : state.current,
-        retiring: retires && state.current !== null ? [...state.retiring, state.current] : state.retiring,
+        retiring:
+          retires && state.current !== null ? [...state.retiring, state.current] : state.retiring,
         retryAt: retires ? now : state.retryAt,
       },
     };

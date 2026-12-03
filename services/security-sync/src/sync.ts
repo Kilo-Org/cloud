@@ -1232,19 +1232,7 @@ async function upsertSecurityFinding(
         OR ${security_findings.platform_integration_id} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.platform_integration_id.name)}
       )`;
 
-  const result = await db.execute<Record<string, unknown>>(sql`
-    WITH existing_match AS (
-      SELECT ${security_findings.id} AS id,
-             ${security_findings.status} AS previous_status,
-             ${security_findings.severity} AS previous_severity
-      FROM ${security_findings}
-      WHERE ${security_findings.repo_full_name} = ${repoFullName}
-        AND ${security_findings.source} = ${finding.source}
-        AND ${security_findings.source_id} = ${finding.source_id}
-        AND ${findingOwnerPredicate(owner)}
-      FOR UPDATE
-    ),
-    eligible_input AS (
+  const eligibleInput = sql`
       SELECT 1
       FROM ${platform_integrations}
       LEFT JOIN ${github_app_installations}
@@ -1257,8 +1245,40 @@ async function upsertSecurityFinding(
           WHERE lower(repository->>'full_name') = lower(${repoFullName})
             AND jsonb_typeof(repository->'id') = 'number'
             AND (repository->>'id') = ${providerRepositoryId}
-        )
+        )`;
+
+  // A renamed repository keeps its findings: move the row bound to this ID and alert to the new name.
+  await db.execute(sql`
+    UPDATE ${security_findings}
+    SET ${sql.identifier(security_findings.repo_full_name.name)} = ${repoFullName}
+    WHERE ${security_findings.provider_repository_id} = ${providerRepositoryId}
+      AND ${security_findings.source} = ${finding.source}
+      AND ${security_findings.source_id} = ${finding.source_id}
+      AND ${findingOwnerPredicate(owner)}
+      AND ${security_findings.repo_full_name} <> ${repoFullName}
+      AND EXISTS (${eligibleInput})
+      AND NOT EXISTS (
+        SELECT 1 FROM ${security_findings} AS taken
+        WHERE taken.repo_full_name = ${repoFullName}
+          AND taken.source = ${finding.source}
+          AND taken.source_id = ${finding.source_id}
+          AND ${isOrgOwner(owner) ? sql`taken.owned_by_organization_id = ${owner.organizationId}` : sql`taken.owned_by_user_id = ${owner.userId}`}
+      )
+  `);
+
+  const result = await db.execute<Record<string, unknown>>(sql`
+    WITH existing_match AS (
+      SELECT ${security_findings.id} AS id,
+             ${security_findings.status} AS previous_status,
+             ${security_findings.severity} AS previous_severity
+      FROM ${security_findings}
+      WHERE ${security_findings.repo_full_name} = ${repoFullName}
+        AND ${security_findings.source} = ${finding.source}
+        AND ${security_findings.source_id} = ${finding.source_id}
+        AND ${findingOwnerPredicate(owner)}
+      FOR UPDATE
     ),
+    eligible_input AS (${eligibleInput}),
     upserted AS (
       INSERT INTO ${security_findings} (
         ${sql.identifier(security_findings.owned_by_organization_id.name)},
@@ -1394,6 +1414,11 @@ async function upsertSecurityFinding(
         ${security_findings.created_at} AS created_at
     )
     SELECT
+      (SELECT EXISTS (SELECT 1 FROM eligible_input)) AS "eligible",
+      result.*
+    FROM (SELECT 1) AS one
+    LEFT JOIN (
+    SELECT
       upserted.id AS "findingId",
       upserted.was_inserted AS "wasInserted",
       CASE
@@ -1428,10 +1453,16 @@ async function upsertSecurityFinding(
     FROM upserted
     LEFT JOIN existing_match ON existing_match.id = upserted.id
     LIMIT 1
+    ) AS result ON true
   `);
 
-  const upserted = result.rows[0];
-  if (upserted) return upsertSecurityFindingResultSchema.parse(upserted);
+  const { eligible, ...upserted } = z
+    .object({ eligible: z.boolean() })
+    .passthrough()
+    .parse(result.rows[0]);
+  // The integration or its repository list changed before the write: nothing was stored.
+  if (!eligible) throw new Error('Repository is no longer eligible for this integration');
+  if (upserted.findingId != null) return upsertSecurityFindingResultSchema.parse(upserted);
 
   const fallback = await db.execute<Record<string, unknown>>(sql`
     SELECT
@@ -1879,11 +1910,11 @@ async function supersedeDuplicateFindings(
           status AS previous_status,
           severity AS previous_severity,
           ROW_NUMBER() OVER (
-            PARTITION BY ${ownerPartitionColumn}, repo_full_name, source, ghsa_id, package_name, manifest_path
+            PARTITION BY ${ownerPartitionColumn}, repo_full_name, provider_repository_id, source, ghsa_id, package_name, manifest_path
             ORDER BY CASE WHEN source_id ~ '^[0-9]+$' THEN source_id::int ELSE 0 END DESC
           ) AS rn,
           FIRST_VALUE(id) OVER (
-            PARTITION BY ${ownerPartitionColumn}, repo_full_name, source, ghsa_id, package_name, manifest_path
+            PARTITION BY ${ownerPartitionColumn}, repo_full_name, provider_repository_id, source, ghsa_id, package_name, manifest_path
             ORDER BY CASE WHEN source_id ~ '^[0-9]+$' THEN source_id::int ELSE 0 END DESC
           ) AS canonical_id
         FROM security_findings

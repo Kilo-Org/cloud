@@ -546,10 +546,11 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     mutableDb.execute = async () => {
       executeCount++;
-      if (executeCount === 1) {
+      if (executeCount === 2) {
         return {
           rows: [
             {
+              eligible: true,
               findingId,
               wasInserted: true,
               previousStatus: null,
@@ -639,10 +640,11 @@ describe('Worker GitHub auth-invalid sync', () => {
 
     mutableDb.execute = async () => {
       executeCount++;
-      if (executeCount === 1) {
+      if (executeCount === 2) {
         return {
           rows: [
             {
+              eligible: true,
               findingId,
               wasInserted: true,
               previousStatus: null,

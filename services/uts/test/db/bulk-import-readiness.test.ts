@@ -277,9 +277,10 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect(membership.rows).toEqual([{ org_id: org, role: 'member' }]);
 
   for (const lockType of ['advisory', 'transactionid'] as const) {
-    expect(await post(BULK_HEARTBEAT_PATH, {}, syncScope)).toEqual({
+    const renewed = heartbeat();
+    expect(await post(BULK_HEARTBEAT_PATH, renewed, syncScope)).toEqual({
       status: 200,
-      body: { outcome: 'ready' },
+      body: { ready: true, ...renewed },
     });
     const contender = fixture(`${lockType}@example.test`);
     const lock = await database.connectAsOwner();

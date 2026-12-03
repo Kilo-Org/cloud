@@ -1153,10 +1153,13 @@ async function runMobileSelected(admin: pg.Client) {
       [ordinarySession.session_id]
     );
     check(
-      ordinarySession.session_id !== browserSessionId && stamped.rows[0].selected_sso_activation !== null,
+      ordinarySession.session_id !== browserSessionId &&
+        stamped.rows[0].selected_sso_activation !== null,
       'ordinary WorkOS sign-in waited for the held connection row and recorded provenance'
     );
-    console.log('Feature off: ordinary WorkOS start and callback completed while the connection row was held');
+    console.log(
+      'Feature off: ordinary WorkOS start and callback completed while the connection row was held'
+    );
     console.log('Feature off: selected scope refused, personal and widget controls passed');
     return;
   }

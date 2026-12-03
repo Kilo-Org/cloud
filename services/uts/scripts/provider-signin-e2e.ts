@@ -1095,11 +1095,11 @@ async function createSelectedOrganizationSession(admin: pg.Client) {
     `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $3, 'member', 1), ($2, $3, 'member', 1)`,
     [organizationId, otherOrganizationId, subject]
   );
-  return { organizationId, otherOrganizationId, subject };
+  return { organizationId, otherOrganizationId, subject, browserSessionId, email, signInWithSso };
 }
 
 async function runMobileSelected(admin: pg.Client) {
-  const { organizationId, otherOrganizationId, subject } =
+  const { organizationId, otherOrganizationId, subject, browserSessionId, email, signInWithSso } =
     await createSelectedOrganizationSession(admin);
   const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
 

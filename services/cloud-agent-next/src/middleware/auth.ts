@@ -5,7 +5,6 @@ import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
-import { STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD } from '@kilocode/sts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -24,7 +23,11 @@ import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { validateKiloToken } from '../validate-kilo-token.js';
 import { logger } from '../logger.js';
-import { INTERNAL_API_KEY_HEADER, verifyServiceToken } from '../internal-service-auth.js';
+import {
+  INTERNAL_API_KEY_HEADER,
+  ORG_PENDING_INTERACTIONS_FORWARD,
+  verifyServiceToken,
+} from '../internal-service-auth.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
@@ -102,11 +105,6 @@ const orgPendingInteractionsGate = createUtsUserGate({
     },
   },
 });
-
-const orgPendingInteractionsForward = {
-  scope: STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
-  workloads: ['web'],
-};
 
 const routingClaims = z.object({
   aud: z.union([z.string(), z.array(z.string())]).optional(),
@@ -358,7 +356,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           const service = await verifyServiceToken(
             c.env,
             serviceAuthorization,
-            orgPendingInteractionsForward,
+            ORG_PENDING_INTERACTIONS_FORWARD,
             executionCtx
           );
           if (!service.ok) {

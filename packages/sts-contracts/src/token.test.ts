@@ -279,6 +279,7 @@ describe('STS scope registry', () => {
           'uts:accounts.guided.start',
           'uts:accounts.guided.claim',
           'uts:accounts.guided.resume',
+          'uts:selected-organization-grants.current',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
@@ -368,6 +369,7 @@ describe('STS scope registry', () => {
           'cloud-agent-next:byoc-snapshot-build.cleanup',
           'cloud-agent-next:streams.close',
           'cloud-agent-next:widget-approval-key.read',
+          'cloud-agent-next:org-pending-interactions.forward',
         ],
       },
       'community-contributions-dashboard': {

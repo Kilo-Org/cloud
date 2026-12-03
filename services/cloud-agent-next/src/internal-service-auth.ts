@@ -2,6 +2,7 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
+  STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD,
   STS_CLOUD_AGENT_NEXT_SESSION_CLEANUP,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
   STS_CLOUD_AGENT_NEXT_SESSION_UPDATE,
@@ -60,6 +61,11 @@ export const INTERNAL_PROCEDURES = {
 export const BALANCE_BYPASS = {
   scope: STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS.scope,
   workloads: ['web', CODE_REVIEW_WORKLOAD],
+} as const satisfies ServiceContract;
+
+export const ORG_PENDING_INTERACTIONS_FORWARD = {
+  scope: STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
+  workloads: ['web'],
 } as const satisfies ServiceContract;
 
 /**

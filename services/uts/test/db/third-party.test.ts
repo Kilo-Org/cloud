@@ -631,10 +631,22 @@ describe('selected organization MCP delegation', () => {
 
     const approval = { environment, sessionTokenHash, clientId, orgId };
     const genericConsent = await thirdParty.grantConsent({ ...approval, scopes: [SCOPE] });
-    const exactConsent = await thirdParty.grantConsent({
-      ...approval,
-      scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
-    });
+    const selectedScopes = [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE];
+    await expect(thirdParty.grantConsent({ ...approval, scopes: selectedScopes })).resolves.toEqual(
+      {
+        outcome: 'org_denied',
+      }
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions AS browser
+       SET sso_connection_id = connection.workos_connection_id,
+         sso_organization_id = connection.workos_organization_id,
+         selected_sso_activation = connection.selected_sso_activation
+       FROM uts.sso_connections AS connection
+       WHERE browser.id = $1 AND connection.org_id = $2 AND connection.workos_connection_id = $3`,
+      [browserSessionId, orgId, workosConnectionId]
+    );
+    const exactConsent = await thirdParty.grantConsent({ ...approval, scopes: selectedScopes });
     if (genericConsent.outcome !== 'granted' || exactConsent.outcome !== 'granted') {
       throw new Error('expected consent from the active browser');
     }
@@ -655,16 +667,6 @@ describe('selected organization MCP delegation', () => {
       authTime,
       amr: ['sso'],
     };
-    await expect(grants.issueCode(issue)).resolves.toEqual({ outcome: 'access_denied' });
-    await owner.query(
-      `UPDATE uts.browser_sessions AS browser
-       SET sso_connection_id = connection.workos_connection_id,
-         sso_organization_id = connection.workos_organization_id,
-         selected_sso_activation = connection.selected_sso_activation
-       FROM uts.sso_connections AS connection
-       WHERE browser.id = $1 AND connection.org_id = $2 AND connection.workos_connection_id = $3`,
-      [browserSessionId, orgId, workosConnectionId]
-    );
     await expect(
       grants.issueCode({
         ...issue,
@@ -723,6 +725,23 @@ describe('selected organization MCP delegation', () => {
       await expect(exchange(overrides)).resolves.toEqual({ outcome: 'invalid_grant' });
     }
 
+    await expect(
+      grants.refreshThirdParty({
+        environment,
+        tokenHash: refreshTokenHash,
+        clientId,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'invalid_scope' });
+    await expect(
+      owner.query(
+        'SELECT 1 FROM uts.third_party_refresh_tokens WHERE family_id = $1 AND token_hash = $2',
+        [grantId, refreshTokenHash]
+      )
+    ).resolves.toMatchObject({ rowCount: 1 });
+
     await owner.query(
       "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
       [browserSessionId]
@@ -735,6 +754,7 @@ describe('selected organization MCP delegation', () => {
         tokenHash: refreshTokenHash,
         clientId,
         newTokenHash: sha256(token()),
+        selectedMcpEnabled: true,
         scopes: null,
         resources: null,
       })
@@ -757,6 +777,44 @@ describe('selected organization MCP delegation', () => {
     );
     await expect(current()).resolves.toBe(false);
     await expect(exchange()).resolves.toEqual({ outcome: 'invalid_grant' });
+
+    const freshBrowserId = randomUUID();
+    const freshBrowserToken = sha256(token());
+    const freshAuthTime = new Date();
+    await owner.query(
+      `INSERT INTO uts.browser_sessions
+       (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
+         sso_connection_id, sso_organization_id, selected_sso_activation)
+       SELECT $1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days',
+         workos_connection_id, workos_organization_id, selected_sso_activation
+       FROM uts.sso_connections WHERE org_id = $5 AND workos_connection_id = $6`,
+      [freshBrowserId, accountId, freshBrowserToken, freshAuthTime, orgId, workosConnectionId]
+    );
+    const freshLookup = {
+      accountId,
+      clientId,
+      orgId,
+      scopes: selectedScopes,
+      selectedOrganizationBrowser: { sessionId: freshBrowserId, authTime: freshAuthTime },
+    };
+    await expect(thirdParty.findConsent(freshLookup)).resolves.toBeNull();
+    await expect(
+      grants.issueCode({
+        ...issue,
+        codeHash: sha256(token()),
+        browserSessionId: freshBrowserId,
+        authTime: freshAuthTime,
+      })
+    ).resolves.toEqual({ outcome: 'consent_required' });
+    const freshConsent = await thirdParty.grantConsent({
+      ...approval,
+      sessionTokenHash: freshBrowserToken,
+      scopes: selectedScopes,
+    });
+    if (freshConsent.outcome !== 'granted')
+      throw new Error('fresh SSO must allow explicit consent');
+    expect(freshConsent.consentId).not.toBe(exactConsent.consentId);
+    await expect(thirdParty.findConsent(freshLookup)).resolves.toBe(freshConsent.consentId);
   });
 });
 

@@ -38,7 +38,6 @@ export const CATALOG_JSON_DISPLAY_PATH = relative(REPO_ROOT, CATALOG_JSON_PATH);
 /** Source of truth for the enumeration; imported dynamically by dump.ts. */
 export const ROOT_ROUTER_PATH = join(__dirname, '..', '..', 'routers', 'root-router.ts');
 
-
 /**
  * Procedure builders that reject non-admin users. `packages/web-shared/src/lib/trpc/init.ts`
  * builds every admin-only procedure from `adminProcedure`, and the other

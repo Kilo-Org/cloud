@@ -1,4 +1,7 @@
-import { UTS_APPS_PAGE_PATH } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_APPS_PAGE_PATH,
+} from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
@@ -98,6 +101,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           clientId: client.clientId,
           orgId: pending.orgHint,
           scopes: pending.scopes,
+          ...(pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) && {
+            selectedOrganizationBrowser: {
+              sessionId: session.sessionId,
+              authTime: session.authTime,
+            },
+          }),
         })
       );
 

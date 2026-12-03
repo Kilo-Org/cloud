@@ -1446,7 +1446,7 @@ async function runMcpSelected(
   admin: pg.Client,
   callerToken: (workload: string) => Promise<string>
 ) {
-  const { organizationId, otherOrganizationId, subject } =
+  const { organizationId, otherOrganizationId, subject, signInWithSso } =
     await createSelectedOrganizationSession(admin);
   const clientId = 'https://mcp-client.example.com/oauth/client.json';
   const redirectUri = 'https://mcp-client.example.com/oauth/callback';
@@ -1549,17 +1549,17 @@ async function runMcpSelected(
     'exact delegated actor, client, subject, scope, session and organization'
   );
 
-  const lookup = (workload: string, org: string) =>
+  const lookup = (workload: string, org: string, grantId = claims.sid) =>
     fetch(base + UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer uts-dev-sts:${workload}:${UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE}`,
       },
-      body: JSON.stringify({ subject, grantId: claims.sid, clientId, organizationId: org, scope }),
+      body: JSON.stringify({ subject, grantId, clientId, organizationId: org, scope }),
     });
-  const current = async (org: string) => {
-    const response = await lookup('web', org);
+  const current = async (org: string, grantId = claims.sid) => {
+    const response = await lookup('web', org, grantId);
     check(response.ok, `Web lookup ${response.status}`);
     return z.strictObject({ current: z.boolean() }).parse(await response.json()).current;
   };
@@ -1578,16 +1578,37 @@ async function runMcpSelected(
   await admin.query(`UPDATE uts.sso_connections SET status = 'active' WHERE org_id = $1`, [
     organizationId,
   ]);
+  check(!(await current(organizationId)), 'reactivation does not revive the previous grant');
+  await signInWithSso(authorize(consent, organizationId).url);
+  const freshGrant = await authorizeAndRedeem(consent);
+  const freshSubjectToken = keep(freshGrant.issued_tokens[0].access_token);
+  const freshDelegated = await exchange(freshSubjectToken);
+  check(freshDelegated.ok, 'fresh explicit consent authorizes a new exchange');
+  const freshPacket = TokenExchangeResponseSchema.parse(await freshDelegated.json());
+  const freshClaims = UtsAccessTokenClaimsSchema.parse(
+    (await jwtVerify(keep(freshPacket.access_token), keys, { issuer, audience: 'kilo-api' }))
+      .payload
+  );
+  check(
+    freshClaims.sid !== claims.sid && (await current(organizationId, freshClaims.sid)),
+    'only freshly consented grant is current'
+  );
   const revoked = await fetch(`${base}/revoke`, {
     method: 'POST',
     body: new URLSearchParams({
       client_id: clientId,
-      token: keep(z.string().parse(grant.refresh_token)),
+      token: keep(z.string().parse(freshGrant.refresh_token)),
       token_type_hint: UTS_GRANT_TYPES.refreshToken,
     }),
   });
-  check(revoked.ok && !(await current(organizationId)), 'revocation invalidates Web lookup');
-  check((await exchange(subjectToken)).status === 400, 'revocation invalidates broker exchange');
+  check(
+    revoked.ok && !(await current(organizationId, freshClaims.sid)),
+    'revocation invalidates the current Web lookup'
+  );
+  check(
+    (await exchange(freshSubjectToken)).status === 400,
+    'revocation invalidates broker exchange'
+  );
   console.log(
     'WorkOS consent, exact RFC 8693 exchange, Web liveness checks and stale SSO/revocation denials passed'
   );

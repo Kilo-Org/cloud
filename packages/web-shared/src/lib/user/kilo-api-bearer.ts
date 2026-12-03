@@ -1,8 +1,5 @@
 import 'server-only';
-import type {
-  KILO_API_MCP_CALL_SCOPE,
-  KILO_API_MCP_READ_SCOPE,
-} from '@kilocode/uts-contracts';
+import type { KILO_API_MCP_CALL_SCOPE, KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import type { OrgPendingInteractionsScope } from '@kilocode/uts-contracts';

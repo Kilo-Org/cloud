@@ -91,6 +91,7 @@ export type ThirdPartyRefreshInput = TokenSelection & {
   tokenHash: Uint8Array;
   clientId: string;
   newTokenHash: Uint8Array;
+  selectedMcpEnabled?: boolean;
 };
 
 /** What a mint statement returns for the claims of its tokens. */
@@ -432,7 +433,7 @@ export function identityStoreGrants(store: IdentityStore): GrantStore {
 
     async refreshThirdParty(input) {
       const row = await one(
-        `SELECT ${WITH_FEED_ENTRIES} FROM uts.refresh_third_party($1, $2, $3, $4, $5, $6) AS result`,
+        `SELECT ${WITH_FEED_ENTRIES} FROM uts.refresh_third_party($1, $2, $3, $4, $5, $6, $7) AS result`,
         [
           input.environment,
           input.tokenHash,
@@ -440,6 +441,7 @@ export function identityStoreGrants(store: IdentityStore): GrantStore {
           input.newTokenHash,
           input.scopes,
           input.resources,
+          input.selectedMcpEnabled ?? false,
         ],
         ThirdPartyRefreshRowSchema
       );

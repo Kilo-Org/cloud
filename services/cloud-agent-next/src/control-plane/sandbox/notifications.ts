@@ -12,6 +12,12 @@ export const SANDBOX_NOTIFICATION_LIMITS = {
   activeLanes: 4,
 } as const;
 
+/**
+ * Total age a transcript batch may reach while it is retried after expiry. The
+ * per-attempt deadline stays at `budgetMs`; this only caps the sum of attempts.
+ */
+export const SANDBOX_NOTIFICATION_GRACE_MS = 10_000;
+
 export const WORKSPACE_ARTIFACTS_CHANGED_EVENT = 'cloud.workspace.artifacts.changed';
 
 export type WorkspaceArtifactsChanged = { revision: number };
@@ -39,9 +45,21 @@ type ExpiryTotals = {
   maxSendDurationMs?: number;
   maxActiveLanes: number;
 };
+type LossStats = {
+  count: number;
+  eventCount: number;
+  bytes: number;
+  age: number;
+  attempts: number;
+  sessionId?: string;
+};
 export type NotificationLoss = {
   cause: DropCause;
   droppedCount: number;
+  /** Transcript events in the dropped batches, so a loss counts events, not only frames. */
+  eventCount: number;
+  /** Largest number of sends any one dropped batch reached. */
+  attempts: number;
   droppedBytes: number;
   maxQueueAgeMs: number;
   sessionId?: string;
@@ -52,8 +70,10 @@ type Entry = {
   notification: SandboxNotification;
   bytes: number;
   count: number;
+  eventCount: number;
   enqueuedAt: number;
   deadlineAt: number;
+  attempts: number;
 };
 
 export function createSandboxNotificationDispatcher(options: {
@@ -79,23 +99,19 @@ export function createSandboxNotificationDispatcher(options: {
   const size = (sessionId: string, notification: SandboxNotification) =>
     new TextEncoder().encode(JSON.stringify({ sessionId, ...notification })).byteLength;
   const add = (a: number, b: number) => Math.min(Number.MAX_SAFE_INTEGER, a + b);
+  const graceUntil = (entry: Entry) => entry.enqueuedAt + SANDBOX_NOTIFICATION_GRACE_MS;
 
-  function recordLoss(
-    cause: DropCause,
-    count: number,
-    droppedBytes: number,
-    age: number,
-    sessionId?: string,
-    expiry?: ExpirySample
-  ) {
+  function recordLoss(cause: DropCause, dropped: LossStats, expiry?: ExpirySample) {
     const previous = losses.get(cause);
     const loss: NotificationLoss = {
       cause,
-      droppedCount: add(previous?.droppedCount ?? 0, count),
-      droppedBytes: add(previous?.droppedBytes ?? 0, droppedBytes),
-      maxQueueAgeMs: Math.max(previous?.maxQueueAgeMs ?? 0, age),
-      ...(sessionId !== undefined && /^workspace_[a-f0-9-]{36}$/.test(sessionId)
-        ? { sessionId }
+      droppedCount: add(previous?.droppedCount ?? 0, dropped.count),
+      eventCount: add(previous?.eventCount ?? 0, dropped.eventCount),
+      attempts: Math.max(previous?.attempts ?? 0, dropped.attempts),
+      droppedBytes: add(previous?.droppedBytes ?? 0, dropped.bytes),
+      maxQueueAgeMs: Math.max(previous?.maxQueueAgeMs ?? 0, dropped.age),
+      ...(dropped.sessionId !== undefined && /^workspace_[a-f0-9-]{36}$/.test(dropped.sessionId)
+        ? { sessionId: dropped.sessionId }
         : {}),
     };
     if (expiry !== undefined) {
@@ -104,8 +120,11 @@ export function createSandboxNotificationDispatcher(options: {
       loss.expiry = {
         ...previous?.expiry,
         [phase]: {
-          droppedCount: add(totals?.droppedCount ?? 0, count),
-          kindCounts: { ...totals?.kindCounts, [kind]: add(totals?.kindCounts[kind] ?? 0, count) },
+          droppedCount: add(totals?.droppedCount ?? 0, dropped.count),
+          kindCounts: {
+            ...totals?.kindCounts,
+            [kind]: add(totals?.kindCounts[kind] ?? 0, dropped.count),
+          },
           maxQueueWaitMs: Math.max(totals?.maxQueueWaitMs ?? 0, queueWaitMs),
           ...(sendDurationMs === undefined
             ? {}
@@ -117,6 +136,26 @@ export function createSandboxNotificationDispatcher(options: {
     losses.set(cause, loss);
     reportAt ??= Date.now() + options.budgetMs();
     arm();
+  }
+
+  function recordEntryLoss(
+    cause: 'capacity' | 'expired' | 'failed' | 'retired',
+    entry: Entry,
+    age: number,
+    expiry?: ExpirySample
+  ) {
+    recordLoss(
+      cause,
+      {
+        count: entry.count,
+        eventCount: entry.eventCount,
+        bytes: entry.bytes,
+        age,
+        attempts: entry.attempts,
+        sessionId: entry.sessionId,
+      },
+      expiry
+    );
   }
 
   function remove(index: number): Entry {
@@ -133,22 +172,35 @@ export function createSandboxNotificationDispatcher(options: {
   function drop(index: number, cause: 'capacity' | 'expired' | 'retired') {
     const entry = remove(index);
     const queueWaitMs = Math.max(0, Date.now() - entry.enqueuedAt);
-    recordLoss(
+    recordEntryLoss(
       cause,
-      entry.count,
-      entry.bytes,
+      entry,
       queueWaitMs,
-      entry.sessionId,
       cause === 'expired'
         ? { phase: 'queue_expiry', kind: entry.notification.kind, queueWaitMs }
         : undefined
     );
   }
 
+  /**
+   * Re-admits an expired transcript batch inside its fixed total-age grace.
+   * Route, outcome and other notifications keep their single attempt.
+   */
+  function retryWithinGrace(entry: Entry, now: number): boolean {
+    if (entry.notification.kind !== 'events') return false;
+    const until = graceUntil(entry);
+    if (now >= until) return false;
+    entry.deadlineAt = Math.min(now + options.budgetMs(), until);
+    return true;
+  }
+
   function expire() {
+    const now = Date.now();
     for (let index = pending.length - 1; index >= 0; index--) {
       const entry = pending[index];
-      if (entry !== undefined && entry.deadlineAt <= Date.now()) drop(index, 'expired');
+      if (entry === undefined || entry.deadlineAt > now) continue;
+      if (retryWithinGrace(entry, now)) continue;
+      drop(index, 'expired');
     }
   }
 
@@ -192,12 +244,27 @@ export function createSandboxNotificationDispatcher(options: {
           const index = pending.findIndex(entry => entry.sessionId === sessionId);
           const entry = remove(index);
           if (pending.some(item => item.sessionId === sessionId)) ready.push(sessionId);
+          if (
+            entry.notification.kind === 'events' &&
+            entry.notification.payload.delivery === undefined
+          ) {
+            entry.notification = {
+              kind: 'events',
+              payload: {
+                events: entry.notification.payload.events,
+                delivery: { id: crypto.randomUUID(), expiresAt: entry.deadlineAt },
+              },
+            };
+            entry.bytes = size(sessionId, entry.notification);
+          }
+          entry.attempts = add(entry.attempts, 1);
           bytes += entry.bytes;
           const controller = new AbortController();
           active.set(sessionId, { entry, controller });
           options.waitUntil(
             (async () => {
               const sendStartedAt = Date.now();
+              let requeued = false;
               try {
                 await options.send(
                   sessionId,
@@ -209,24 +276,31 @@ export function createSandboxNotificationDispatcher(options: {
                 if (!controller.signal.aborted) {
                   const now = Date.now();
                   const expired = now >= entry.deadlineAt;
-                  recordLoss(
-                    expired ? 'expired' : 'failed',
-                    entry.count,
-                    entry.bytes,
-                    now - entry.enqueuedAt,
-                    sessionId,
-                    expired
-                      ? {
-                          phase: 'send_deadline',
-                          kind: entry.notification.kind,
-                          queueWaitMs: Math.max(0, sendStartedAt - entry.enqueuedAt),
-                          sendDurationMs: Math.max(0, now - sendStartedAt),
-                        }
-                      : undefined
-                  );
+                  if (expired && retryWithinGrace(entry, now)) {
+                    const queued = pending.some(item => item.sessionId === sessionId);
+                    const queuedAt = pending.findIndex(item => item.sessionId === sessionId);
+                    if (queuedAt < 0) pending.push(entry);
+                    else pending.splice(queuedAt, 0, entry);
+                    if (!queued) ready.push(sessionId);
+                    requeued = true;
+                  } else {
+                    recordEntryLoss(
+                      expired ? 'expired' : 'failed',
+                      entry,
+                      now - entry.enqueuedAt,
+                      expired
+                        ? {
+                            phase: 'send_deadline',
+                            kind: entry.notification.kind,
+                            queueWaitMs: Math.max(0, sendStartedAt - entry.enqueuedAt),
+                            sendDurationMs: Math.max(0, now - sendStartedAt),
+                          }
+                        : undefined
+                    );
+                  }
                 }
               } finally {
-                bytes -= entry.bytes;
+                if (!requeued) bytes -= entry.bytes;
                 active.delete(sessionId);
                 schedulePump();
               }
@@ -253,11 +327,13 @@ export function createSandboxNotificationDispatcher(options: {
         notification,
         bytes: size(sessionId, notification),
         count: 1,
+        eventCount: notification.kind === 'events' ? notification.payload.events.length : 0,
         enqueuedAt: now,
         deadlineAt: now + options.budgetMs(),
+        attempts: 0,
       };
       if (entry.bytes > SANDBOX_NOTIFICATION_LIMITS.bytes) {
-        recordLoss('capacity', 1, entry.bytes, 0, sessionId);
+        recordEntryLoss('capacity', entry, 0);
         return;
       }
       const adjacent = pending.findLast(item => item.sessionId === sessionId);
@@ -270,11 +346,13 @@ export function createSandboxNotificationDispatcher(options: {
             1;
       if (
         adjacent?.notification.kind === 'events' &&
+        adjacent.notification.payload.delivery === undefined &&
         notification.kind === 'events' &&
         bytes - adjacent.bytes + combinedBytes <= SANDBOX_NOTIFICATION_LIMITS.bytes
       ) {
         bytes += combinedBytes - adjacent.bytes;
         adjacent.bytes = combinedBytes;
+        adjacent.eventCount = add(adjacent.eventCount, notification.payload.events.length);
         for (const event of notification.payload.events)
           adjacent.notification.payload.events.push(event);
         adjacent.count = add(adjacent.count, 1);
@@ -285,7 +363,7 @@ export function createSandboxNotificationDispatcher(options: {
         ) {
           const index = pending.findIndex(item => item.notification.kind === 'events');
           if (index < 0) {
-            recordLoss('capacity', 1, entry.bytes, 0, sessionId);
+            recordEntryLoss('capacity', entry, 0);
             return;
           }
           drop(index, 'capacity');
@@ -310,18 +388,18 @@ export function createSandboxNotificationDispatcher(options: {
       const running = active.get(sessionId);
       if (running !== undefined && !running.controller.signal.aborted) {
         running.controller.abort();
-        recordLoss(
-          'retired',
-          running.entry.count,
-          running.entry.bytes,
-          Date.now() - running.entry.enqueuedAt,
-          sessionId
-        );
+        recordEntryLoss('retired', running.entry, Date.now() - running.entry.enqueuedAt);
       }
       schedulePump();
     },
     wrapperDropped(count: number) {
-      recordLoss('wrapper', count, 0, 0);
+      recordLoss('wrapper', {
+        count,
+        eventCount: 0,
+        bytes: 0,
+        age: 0,
+        attempts: 0,
+      });
     },
     snapshot() {
       return {

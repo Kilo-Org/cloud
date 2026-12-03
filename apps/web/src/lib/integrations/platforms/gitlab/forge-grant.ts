@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { headers } from 'next/headers';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -55,6 +55,8 @@ export async function enrollGitLabForgeGrant(
       ownedByUserId: platform_integrations.owned_by_user_id,
       ownedByOrganizationId: platform_integrations.owned_by_organization_id,
       providerAccountId: platform_integrations.platform_account_id,
+      updatedAt: platform_integrations.updated_at,
+      rowVersion: sql<string>`${platform_integrations}.xmin::text`,
       metadata: platform_integrations.metadata,
     })
     .from(platform_integrations)
@@ -66,6 +68,7 @@ export async function enrollGitLabForgeGrant(
     !integration ||
     integration.status !== 'active' ||
     !integration.providerAccountId ||
+    gitLabConfiguredWebhookProjectIds(integration.metadata).size === 0 ||
     (integration.ownedByOrganizationId === null && integration.ownedByUserId !== userId)
   ) {
     return 'not_eligible';
@@ -103,6 +106,9 @@ export async function enrollGitLabForgeGrant(
         status: platform_integrations.integration_status,
         ownedByOrganizationId: platform_integrations.owned_by_organization_id,
         providerAccountId: platform_integrations.platform_account_id,
+        ownedByUserId: platform_integrations.owned_by_user_id,
+        updatedAt: platform_integrations.updated_at,
+        rowVersion: sql<string>`${platform_integrations}.xmin::text`,
       })
       .from(platform_integrations)
       .where(eq(platform_integrations.id, integrationId))
@@ -110,6 +116,9 @@ export async function enrollGitLabForgeGrant(
     // The integration must still be the one the user consented for.
     if (
       live?.status !== 'active' ||
+      live.updatedAt !== integration.updatedAt ||
+      live.rowVersion !== integration.rowVersion ||
+      live.ownedByUserId !== integration.ownedByUserId ||
       live.ownedByOrganizationId !== organizationId ||
       live.providerAccountId !== providerAccountId
     ) {

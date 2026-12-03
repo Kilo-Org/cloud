@@ -1622,6 +1622,7 @@ export async function connectWithPAT(
           'token_expires_at',
           'client_id',
           'client_secret',
+          GITLAB_FORGE_GRANT_METADATA_KEY,
           ...(isInstanceChange ? ['configured_webhooks', 'project_tokens'] : []),
         ],
       });

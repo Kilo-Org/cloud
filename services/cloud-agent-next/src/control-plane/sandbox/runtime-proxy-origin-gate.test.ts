@@ -3,6 +3,7 @@ import { runtimeProxyOriginProof } from '../../runtime-credential-proxy-origin.j
 import {
   markRuntimeProxyOriginAllocation,
   runtimeProxyOriginAdmitted,
+  runtimeProxyOriginStatus,
 } from './runtime-proxy-origin-gate.js';
 
 const env = { NEXTAUTH_SECRET: 'origin-gate-secret', RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: '*' };
@@ -127,4 +128,32 @@ describe('runtimeProxyOriginAdmitted', () => {
     expect(await check('org-1', { userId: 'user-1' })).toBe(true);
     expect(await check('*', {})).toBe(false);
   });
+});
+
+it('verifies only a matching proof on a marked allocation with proof-adding egress', async () => {
+  const storage = memoryStorage();
+  const proof = await runtimeProxyOriginProof(env, 'egress-1');
+  const other = await runtimeProxyOriginProof(env, 'egress-2');
+  const input = {
+    storage,
+    env: { NEXTAUTH_SECRET: env.NEXTAUTH_SECRET, WORKER_URL: 'http://localhost:8794' },
+    owner,
+    provider: 'cloudflare-containers' as const,
+    allocationId: 'alloc-1',
+    outboundId: 'egress-1',
+    presented: proof ?? undefined,
+  };
+  expect(await runtimeProxyOriginStatus(input)).toBe('allocation_unmarked');
+  markRuntimeProxyOriginAllocation(storage, input.allocationId);
+  expect(await runtimeProxyOriginStatus(input)).toBe('verified');
+  expect(await runtimeProxyOriginStatus({ ...input, provider: 'aws-ec2' })).toBe(
+    'unsupported_provider'
+  );
+  expect(await runtimeProxyOriginStatus({ ...input, outboundId: null })).toBe(
+    'outbound_unavailable'
+  );
+  expect(await runtimeProxyOriginStatus({ ...input, presented: undefined })).toBe('proof_missing');
+  expect(await runtimeProxyOriginStatus({ ...input, presented: other ?? undefined })).toBe(
+    'proof_mismatch'
+  );
 });

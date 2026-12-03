@@ -1,4 +1,5 @@
 -- Run with psql as postgres on the reviewed primary: -v block=create | rotate.
+-- A Supabase CLI temporary login must first SET ROLE postgres on the same connection.
 -- The create block refuses existing roles and commits the exact journal grants and login together.
 -- No ownership transfers, schema/database CREATE, managed schema privileges or PUBLIC changes.
 -- See rollback-scoped-login.sql for the inverse of the setup.
@@ -19,8 +20,8 @@ SET LOCAL statement_timeout = '30s';
 SET LOCAL password_encryption = 'scram-sha-256';
 DO $$
 BEGIN
-  IF session_user <> 'postgres' OR current_user <> 'postgres' THEN
-    RAISE EXCEPTION 'run as postgres';
+  IF session_user NOT IN ('postgres', 'cli_login_postgres') OR current_user <> 'postgres' THEN
+    RAISE EXCEPTION 'expected postgres or the Supabase CLI temporary login acting as postgres';
   END IF;
   IF current_database() <> 'postgres' OR pg_catalog.pg_is_in_recovery() THEN
     RAISE EXCEPTION 'expected the primary postgres database';

@@ -1,4 +1,5 @@
 -- Run with psql as postgres after disabling the proxy and draining its database sessions.
+-- A Supabase CLI temporary login must first SET ROLE postgres on the same connection.
 -- This undoes setup only. It never reassigns objects or removes migration data or journal rows.
 \set ON_ERROR_STOP 1
 BEGIN;
@@ -6,8 +7,8 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 DO $$
 BEGIN
-  IF session_user <> 'postgres' OR current_user <> 'postgres' OR current_database() <> 'postgres'
-     OR pg_catalog.pg_is_in_recovery() THEN
+  IF session_user NOT IN ('postgres', 'cli_login_postgres') OR current_user <> 'postgres'
+     OR current_database() <> 'postgres' OR pg_catalog.pg_is_in_recovery() THEN
     RAISE EXCEPTION 'expected postgres on the primary postgres database';
   END IF;
   IF NOT EXISTS (

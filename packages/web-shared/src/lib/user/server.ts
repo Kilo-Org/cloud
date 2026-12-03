@@ -637,7 +637,7 @@ export async function readScopedUtsBrowserSession(
  * never ends a live session.
  */
 export type BrowserSessionState =
-  | { status: 'signed_in'; family: 'uts' | 'nextauth'; expires: string }
+  | { status: 'signed_in'; family: 'uts' | 'nextauth'; expires: string; isNewUser: boolean }
   | { status: 'signed_out' }
   | { status: 'ended'; retirement: 'none' | 'pending' }
   | { status: 'refused'; httpStatus: number }
@@ -650,7 +650,12 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
     const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
     if (scoped !== null) {
       if (scoped.auth.user && scoped.family !== null && scoped.expires !== null) {
-        return { status: 'signed_in', family: scoped.family, expires: scoped.expires };
+        return {
+          status: 'signed_in',
+          family: scoped.family,
+          expires: scoped.expires,
+          isNewUser: scoped.auth.isNewUser === true,
+        };
       }
       if (scoped.ended) return { status: 'ended', retirement: scoped.ended };
       if (scoped.auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
@@ -658,14 +663,26 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
     }
     const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
     if (uts !== null) {
-      if (uts.expires !== null) return { status: 'signed_in', family: 'uts', expires: uts.expires };
+      if (uts.expires !== null) {
+        return {
+          status: 'signed_in',
+          family: 'uts',
+          expires: uts.expires,
+          isNewUser: uts.auth.isNewUser === true,
+        };
+      }
       if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
       return refusedOrUnavailable(uts.auth);
     }
     const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
     const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, db);
     if (auth.user && legacy !== null) {
-      return { status: 'signed_in', family: 'nextauth', expires: legacy.expires };
+      return {
+        status: 'signed_in',
+        family: 'nextauth',
+        expires: legacy.expires,
+        isNewUser: auth.isNewUser === true,
+      };
     }
     // Every NextAuth 401 means no session: none, an unreadable one, no account, a rotated pepper.
     if (auth.authFailedResponse?.status === 401) return { status: 'signed_out' };

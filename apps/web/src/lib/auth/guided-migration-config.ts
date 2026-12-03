@@ -24,12 +24,6 @@ export function guidedPagePath(path: string, flowId?: string) {
 export function guidedPreviousSignInPath(flowId?: string) {
   return guidedPagePath(GUIDED_PREVIOUS_PATH, flowId);
 }
-export function guidedRefusalPath(result: string, flowId?: string | null) {
-  const params = new URLSearchParams({ result });
-  if (flowId) params.set('flow', flowId);
-  return `${MOVE_ACCOUNT_PATH}?${params}`;
-}
-
 export function guidedFlowIdFromReturn(path: string | null | undefined): string | undefined {
   const direct = guidedLegacyIntent(path)?.flow ?? undefined;
   if (direct || !path) return direct;

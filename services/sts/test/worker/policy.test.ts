@@ -1849,7 +1849,9 @@ describe('Bouncer Watch credentials', () => {
           .forEnvironment(environment)
           .filter(policy => policy.scopes.includes(scope))
           .map(policy => policy.workload);
-        expect(holders.sort()).toEqual(environment === 'production' ? productionHolders[scope] : []);
+        expect(holders.sort()).toEqual(
+          environment === 'production' ? productionHolders[scope] : []
+        );
       }
     }
   });
@@ -1925,7 +1927,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants only account import, account read, root revocation and CI bot provisioning to Web under uts', () => {
+  it('grants only account import and read, live grant reads, root revocation and CI bot provisioning to Web under uts', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
